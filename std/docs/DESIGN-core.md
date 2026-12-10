@@ -475,14 +475,42 @@ Caution: **Do not turn it back into a function pointer.** `where` / `any` / `all
 
 **`xs.view()` gives a read-only slice of every element, and takes a `Self@`.** `slice`, `sub` and `sub_from` take a `Self$@`, so a function handed a `List<|T|>@` could cut no part of it. `xs.view().sub(start, len)` cuts one now. `Str.view` has the same name and the same reason.
 
-### `push_all` grows once and reads a view of the list itself
+### Building a list from parts: `from`, `push_all` and `push_each`
+
+**A list is built from a known start and then from what other lists give.** Three calls cover it, one for each kind of source:
+
+| Call | The source | How the list grows |
+| :-- | :-- | :-- |
+| `List<\|T\|>.from(items, arena)` | A slice: a new list holding a copy of it | Once, to exactly its length |
+| `xs.push_all(items)` | A slice, appended at the end | At most once, to the size it needs |
+| `xs.push_each(src)` | Any chain (`Iter<\|T\|>`), appended at the end | As it goes, since a chain has no length |
+
+```kspl
+import "std/list" { List }
+import "std/mem" { Arena }
+
+fn link_args(out: U8[], flags: U8[][], srcs: U8[][], arena: Arena$@): List<|U8[]|>
+    $args: = List<|U8[]|>.from(U8[][]::{ "-o", out }, arena)
+    args.push_all(flags)
+    args.push_each(srcs.where(fn(name: U8[]@; ): Bool { return !name.equals("main.h") }))
+    return args
+```
 
 **`xs.push_all(items)` appends every element of a slice, in order.** It replaces the two-line loop that pushes each one. Each element is copied as `push` copies it, so a counted value gains one count.
 
 * **Why that name**: it is `push` for many elements, so the pair reads as one family. A second word, such as `extend` beside `push`, leaves the reader to learn which is which. KSPL has no overloading and no argument labels to tell one from many.
-* **Why a slice, not any sequence**: a slice carries its length, so the list grows at most once, to the size it needs. A `List` passes `xs.slice()`, and a literal passes as it stands.
+* **Why a slice**: a slice carries its length, so the list grows at most once, to the size it needs. A `List` passes `xs.slice()`, and a literal passes as it stands.
 * **The slice can be a view of the list itself** (`xs.push_all(xs.slice())`). Growing replaces the block that the view points into. So the old block is freed only after the copy, as in "A builder can take a view of its own bytes" below. The copy reads only the live elements, and the new ones land past them, so the two ranges never overlap.
 * **It is not a loop moved out of sight.** Hand-written loops stay in `std/`, `ksplc` and the inner loops ("Where it is fine to move to a chain" in [`../../docs/DESIGN-programming-language.md`](../../docs/DESIGN-programming-language.md)). That rule is about closures and chains. `push_all` takes no closure and allocates nothing more than the loop would, so it is used there too.
+
+**`xs.push_each(src)` appends every element a chain yields**, such as `ys.where(p)` or `ys.select(f)`. It replaces `for v in src` with a `push` in its body, and keeps the chain lazy up to the list.
+
+* **Why a second call beside `push_all`**: each takes a source that the other cannot. A chain has no length, so it cannot be a slice. Turning a slice into a chain would give up the single growth. `to_list` first would build a list only to copy it.
+* **Why the name**: `push` with "each" names what the chain hands out, one element at a time. `push_all` takes everything at once.
+* **It is a generic method** (`push_each<|S: Iter<|T|>|>`). The chain's type nests one adapter in another, so no single type names every chain ("Why the chain's stages cannot be folded" above).
+* Caution: **Do not hand it a chain over the same list.** `List_chain` reads the length at each step, so it meets each element pushed and never ends. Push a slice instead: `xs.push_all(xs.slice())`.
+
+**`List<|T|>.from(items, arena)` is `List<|T|>(arena)` and then `push_all(items)`, in one call.** A list built from known parts then reads as one line, as `List.new` and `create` take their arena last.
 
 ### A test or comparison gets `T@`; `select` gets the element
 

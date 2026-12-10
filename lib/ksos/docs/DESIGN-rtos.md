@@ -12,7 +12,7 @@ flowchart TD
     demo --> net["lib/ksos/net/<br/>the network stack"]
     boards --> drivers["lib/ksos/drivers/<br/>a chip's peripheral registers"]
     demo --> kernel["lib/ksos/kernel/<br/>tasks, the scheduler, Sem, Mutex, Queue, Event, Sequence"]
-    kernel -->|nine C functions, chosen at link time| port["lib/ksos/port/<br/>posix, cortex_m, cortex_m0, rp2040, nrf51"]
+    kernel -->|ten C functions, chosen at link time| port["lib/ksos/port/<br/>posix, cortex_m, cortex_m0, rp2040, nrf51"]
 ```
 
 **The kernel core (`lib/ksos/kernel/`) depends on neither hardware nor libc** (the C standard library). The caller allocates the stacks, the `Task` and a queue's buffer statically, so the core runs unchanged on a microcontroller with no `malloc`.
@@ -29,6 +29,7 @@ flowchart TD
 | `ksos_port_irq_save() / _restore(s)` | a critical section: `SIGALRM` and `SIGUSR1` blocked through `sigprocmask` on POSIX, `PRIMASK` on Cortex-M |
 | `ksos_port_in_isr()` | non-zero inside an interrupt handler: `IPSR` on Cortex-M; always 0 on POSIX, whose signal handler runs on top of the interrupted task |
 | `ksos_port_wait_irq()` | called inside a critical section; opens it and sleeps until an interrupt in one step: `wfi` then a brief `cpsie i`, or `sigsuspend` |
+| `ksos_port_run_counter()` | a fast counter that only goes up, in the run times' unit. It counts CPU cycles from SysTick on Cortex-M, and microseconds of the monotonic clock on POSIX. It can wrap at 2^32, but not twice between two ticks |
 
 **Preemption is opt-in.** `enable_preemption(reload)` starts the port's periodic timer. On every timer interrupt (a *tick*), `ksos_tick()` advances the logical time and reschedules, so a task that never yields still gives way.
 
@@ -48,7 +49,7 @@ flowchart TD
 | task notifications | the `xTaskNotify` family | not offered: the existing primitives express it |
 | dynamic heap allocation | `pvPortMalloc` / `vPortFree` | `heap_alloc` / `heap_free` |
 | watching the stack | `configCHECK_FOR_STACK_OVERFLOW`, once configured | a canary written on creation and matched on every `schedule()`, every tick among them; nothing to configure |
-| statistics and a task listing | `uxTaskGetSystemState` and the rest | `t.cpu_percent()` plus `Task.get_prio`/`get_name`/`get_state` |
+| statistics and a task listing | `uxTaskGetSystemState` and the rest; run times once `configGENERATE_RUN_TIME_STATS` is set and a timer is wired | `t.get_run_time()`, `task.idle_run_time()` and `t.cpu_percent()`, exact on every port with nothing to configure, plus `Task.get_prio`/`get_name`/`get_state` |
 
 Caution: **Two names here mean something else in std, which ksos imports.**
 
@@ -111,7 +112,6 @@ flowchart TD
   * **A task made ready that outranks the running one runs at once**, before the code that woke it goes on (`make ksos-wake-preempt`). From a Cortex-M interrupt handler the switch is taken as the handler returns (`make ksos-cm-isr-give`). A woken task of equal priority waits its turn.
   * **It holds whether or not the timer runs.** `enable_preemption` adds time slicing and the tick, and nothing else. Otherwise, with no timer, a woken high-priority task would wait for the waker's next yield.
   * **Nothing is asked of an interrupt handler.** `give` itself decides on the switch. A flag that the handler must pass on to a yield call is a step that can be forgotten without a diagnostic.
-* **The task manager (`cpu_percent` in `lib/ksos/kernel/task.kspl`) samples.** On every tick, `ksos_tick()` adds 1 to whichever task is running, as top and ps do.
 
 ### Waiting and waking
 
@@ -221,6 +221,17 @@ Only Cortex-M has a handler mode (`IPSR`), so only it detects the misuse. The PO
   * Caution: **The canary is 16 bytes, and a frame larger than that can step over it.** The car's deepest frames are about 1 KB (`std/strnum`), so a canary alone cannot prove the stack is large enough. **Size each stack from its measured worst path**: the car firmwares say how theirs was measured, beside `stack_car`.
 * **The idle task (`enable_idle_task` in `lib/ksos/kernel/task.kspl`)** calls its hook between pauses. **With nothing ready and nothing waiting on the clock, it sleeps until an interrupt** (`make ksos-sleep`). Otherwise it pauses on `Task.delay(1)`, so the next tick, or tickless idle, still moves the time. `install_idle_reap` in `lib/ksos/kernel/dynamic.kspl` makes reclaiming deleted tasks its hook. It never ends, so `start_scheduler` returns only on `stop_scheduler`.
 
+### Each task's share of the CPU
+
+**The kernel measures each task's run time exactly, not by sampling.** At every switch it reads the port's run counter (`ksos_port_run_counter`). It adds the advance since the last reading to the task that leaves. While no task runs, the advance goes to the idle time.
+
+* Why not count at each tick: a task that wakes on a tick and sleeps before the next is never found running. Its time goes to whichever task the tick finds. So per-tick work, such as handling a network link, shows 0%. `make ksos-cm-run-time` checks that such a task shows its 30%.
+* **The tick reads the counter too**, so two readings never lie more than a tick apart. A counter that wraps every half minute then stays exact. Without a tick, a task that runs a whole wrap period without a switch loses whole periods from its figure.
+* **An interrupt's time goes to the task it interrupted**, as FreeRTOS counts it. Counting a handler's time apart would need a reading at each entry and exit, in each port and each handler.
+* **The idle time is the time no task ran**: the scheduler asleep until an interrupt, and the idle task. `task.idle_run_time()` returns it, and `t.is_idle()` picks the idle task out of a task listing.
+* **The figures only grow, so a share over an interval is the difference of two readings.** Read `task.total_run_time()`, `task.idle_run_time()` and each `t.get_run_time()`, for example once a minute. Divide each difference by the total's difference. `print_cpu_line` in `lib/ksos/demo/posix/task_manager_demo.kspl` prints them as `CPU[%]: IDLE 15, heavy 61, light 23, monitor 0`. `t.cpu_percent()` gives the share since the start instead.
+* **The run times are in the port's counter units**: CPU cycles on Cortex-M, microseconds on POSIX. A share needs no rate. For seconds, divide by the rate, which the application knows, as it knows the tick's (`declare_tick_hz`).
+
 ### The heap
 
 * **The heap is safe from a task and an ISR, through std's own `alloc`/`dealloc`.** `std/mem.kspl`'s freestanding heap is a free list that joins neighbors. It has a CAS lock for several cores. On one core the lock alone is not enough. A task or an ISR that cuts into the lock's holder would wait for ever: the holder cannot run to let it go. So **`start_scheduler` hands std the kernel's critical section** (`mem.set_heap_guard`), and the heap does its own work with interrupts off. From then on every std type that allocates (`List`, `Arc`, `std/http`) is safe from any task. The POSIX port's `malloc` gets the same guard, since a task switched out inside it leaves it broken.
@@ -253,7 +264,7 @@ Only Cortex-M has a handler mode (`IPSR`), so only it detects the misuse. The PO
 
 ## The ports
 
-Five ports sit under the kernel, and `lib/ksos/kernel/` changes for none of them. `posix`, `cortex_m` and `cortex_m0` implement the nine port functions; `rp2040` and `nrf51` add a chip's boot and memory map to `cortex_m0`.
+Five ports sit under the kernel, and `lib/ksos/kernel/` changes for none of them. `posix`, `cortex_m` and `cortex_m0` implement the ten port functions; `rp2040` and `nrf51` add a chip's boot and memory map to `cortex_m0`.
 
 | Port | Runs on | How it is checked |
 | :-- | :-- | :-- |
@@ -268,6 +279,8 @@ Five ports sit under the kernel, and `lib/ksos/kernel/` changes for none of them
 ### The POSIX host port (`port/posix/`)
 
 It runs the kernel core in Linux user space. `ksos_port_posix.c` does a real context switch with `ucontext` (`makecontext`/`swapcontext`).
+
+**The run counter is the monotonic clock in microseconds**, cut to 32 bits. It wraps every 71.6 minutes. Time while the OS holds the process off the CPU goes to the task that was running, as a wall clock counts it.
 
 **It stays in C.** `makecontext` is variadic, and how it passes control is hidden behind the header's macros. KSPL's `extern` crosses only scalars and raw pointers, so it cannot declare that function ([`../../../docs/SPEC-programming-language.md`](../../../docs/SPEC-programming-language.md) lists the types it cannot cross).
 
@@ -328,6 +341,14 @@ Caution: **The window reaches into a critical section an application holds itsel
 #### Preemption
 
 The timer is SysTick. PendSV is set to the lowest priority, so it *tail-chains* behind SysTick: it runs straight after it, without returning to the task in between.
+
+**The run counter is SysTick's count, with one period added at each wrap.** Every Cortex-M has SysTick, the QEMU boards included. The DWT's cycle counter is missing on Armv6-M. SysTick counts the CPU clock (`ksos_port_tick_start` sets its clock source), so the unit is a CPU cycle.
+
+* **Each wrap is counted once.** SysTick's COUNTFLAG records a wrap, and reading it clears it. A wrap between the two reads of the count shows as the count going up instead.
+* Caution: **Read the counter at least once per SysTick period**, or a second wrap hides behind the first. `SysTick_Handler` reads it on every tick for that reason.
+* **It reads 0 until `enable_preemption` starts SysTick**, so a program that only cooperates shows no run time.
+* **The RP2040 and the nRF51 use the same counter.** The RP2040's 1 MHz timer counts only after `clocks.init`, which a program can leave out. The nRF51's one 32-bit timer is `TIMER0`, which an application would lose.
+* **A port for another chip supplies its own counter.** A narrow timer, such as RX's 16-bit CMT, is combined with a count of its wraps in the same way.
 
 **QEMU (`qemu-system-arm`, `mps2-an385`) runs it as the real chip would.** The demos print through ARM semihosting (a debug channel that asks the emulator to print), and end QEMU through it. **The exit carries the verdict.** On a 32-bit core semihosting's exit takes a reason, and QEMU exits with 0 only for "the application ended". A run exits with 1 in three cases (`exit` and `on_panic` in `lib/ksos/demo/common/semihost_console.kspl`):
 
@@ -475,7 +496,8 @@ Each demo checks one feature. Why, how CI runs them and what makes one pass are 
 | `lib/ksos/demo/posix/isr_signal_demo.kspl` | `make ksos-isr` | `Queue<\|T\|>.try_send` from an ISR (SIGUSR1 stands in for the interrupt) |
 | `lib/ksos/demo/posix/isr_timeout_demo.kspl` | `make ksos-isr-timeout` | With a tick running, `take_for` waits in real time while idle, and takes an interrupt's give |
 | `lib/ksos/demo/posix/sleep_demo.kspl` | `make ksos-sleep` | With every task waiting on an interrupt, CPU time shows the scheduler sleeps |
-| `lib/ksos/demo/posix/task_manager_demo.kspl` | `make ksos-task-manager` | Heap-allocated tasks and queues, and `Task.cpu_percent` following each task's load |
+| `lib/ksos/demo/posix/task_manager_demo.kspl` | `make ksos-task-manager` | Heap-allocated tasks and queues, `Task.cpu_percent` following each task's load, and a `CPU[%]:` line of the shares since the last refresh |
+| `lib/ksos/demo/posix/run_time_demo.kspl` | `make ksos-run-time` | The run times add up to the host's monotonic clock. A task that only sleeps shows little. The arithmetic holds across the counter's wrap |
 | `lib/ksos/demo/posix/kernel_check.kspl` | `make ksos-kernel-check` | Wake order, `delay(0)` and a past `delay_until`, suspension and deletion while waiting, lent priority taken back, the task limit |
 | `lib/ksos/demo/posix/panic_demo.kspl mutex-relock` | `make ksos-mutex-relock` | Relocking a held mutex panics instead of waiting forever |
 | `lib/ksos/demo/posix/panic_demo.kspl mutex-foreign-unlock` | `make ksos-mutex-foreign-unlock` | Unlocking another task's mutex panics |
@@ -510,6 +532,7 @@ Each runs on QEMU's `mps2-an385` (a Cortex-M3). Those that fit 16 KB of RAM and 
 | `lib/ksos/demo/cortex_m/cortex_m_wait_masked.kspl` | `make ksos-cm-wait-masked` | `make ksos-cm0-wait-masked` | `Sem.take` between `irq_save` and `irq_restore` panics, as on POSIX (panic = pass) |
 | `lib/ksos/demo/cortex_m/cortex_m_isr_unlock.kspl` | `make ksos-cm-isr-unlock` | `make ksos-cm0-isr-unlock` | `Mutex.unlock` in an interrupt handler panics (panic = pass) |
 | `lib/ksos/demo/cortex_m/cortex_m_isr_give.kspl` | `make ksos-cm-isr-give` | `make ksos-cm0-isr-give` | Two gives in one handler: the woken tasks run as it returns, highest first, and PendSV saves the task really running |
+| `lib/ksos/demo/cortex_m/cortex_m_run_time.kspl` | `make ksos-cm-run-time` | `make ksos-cm0-run-time` | A task that runs just after each tick and sleeps before the next shows its 30%, and the shares add up to SysTick's ticks |
 | `lib/ksos/demo/cortex_m/cortex_m_stack_guard.kspl` | `make ksos-cm-stack-guard` | `make ksos-cm0-stack-guard` | A damaged canary panics at the next preempting switch (panic = pass) |
 | `lib/ksos/demo/cortex_m/cortex_m_panic_probe.kspl` | `make ksos-cm-panic-probe` | `make ksos-cm0-panic-probe` | a panic's crash record read back across a real soft reset (AIRCR, which Armv6-M has too) |
 | `lib/ksos/demo/cortex_m/cortex_m_panic_record_bounds.kspl` | `make ksos-cm-panic-record-bounds` | — | A crash record whose lengths pass its buffers is refused, not read past its end |

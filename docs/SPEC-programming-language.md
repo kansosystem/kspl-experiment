@@ -2495,7 +2495,7 @@ Caution: **No row of this table stops a program at run time.** Keeping each view
 
 | The view | What ends it | Why |
 | :-- | :-- | :-- |
-| `List.slice`, `List.view`, `List.sub`, `List.sub_from`, or `xs[i]@` of a `List<\|T\|>` | `push`, `push_all` or `insert` that grows the list | The elements move to a new block, and the old block is freed |
+| `List.slice`, `List.view`, `List.sub`, `List.sub_from`, or `xs[i]@` of a `List<\|T\|>` | `push`, `push_all`, `push_each` or `insert` that grows the list | The elements move to a new block, and the old block is freed |
 | The same | `insert` or `remove_at` | The elements after the index shift, so the view shows other elements |
 | The same | `pop`, `clear`, `truncate` or `remove_at` | The element is released, while the view still covers its slot |
 | The same | `List.free` | The block is freed |

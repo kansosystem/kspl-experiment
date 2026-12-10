@@ -34,7 +34,10 @@ void __aeabi_memcpy8(void *dest, const void *src, Sz n) { kspl_copy_bytes(dest, 
  * KSPL's __kspl_asm_volatile accepts no operands on the LLVM target, so this helper uses C.
  * A register variable bound to "sp" does not reliably read its value. Use an output operand.
  * The freestanding tests also compile this file for the host, so each architecture needs its
- * own assembly. Unsupported architectures, and a compiler without GNU C, return 0. */
+ * own assembly. Unsupported architectures, and a compiler without GNU C, return 0.
+ * **A port can supply its own** (CC-RX's `get_usp()`, say): it defines KSPL_PORT_GET_SP when it
+ * compiles the generated C, and this one is left out. Nothing is weak without GNU C. */
+#ifndef KSPL_PORT_GET_SP
 Sz kspl_get_sp(void) {
 #if !KSPL_GNU_C
     return 0;
@@ -50,6 +53,7 @@ Sz kspl_get_sp(void) {
     return 0;
 #endif
 }
+#endif
 
 /* A port supplies the readable word count, capped at capacity. Unknown bounds mean no read.
  * Without GNU C nothing is weak, so a port that supplies its own defines

@@ -9,6 +9,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <sys/time.h>
+#include <time.h>
 #include <ucontext.h>
 
 typedef struct {
@@ -168,4 +169,13 @@ void ksos_port_wait_irq(void) {
 // from ksos_tick() leaves it on the task switched to.
 uint32_t ksos_port_in_isr(void) {
     return 0u;
+}
+
+// The run-time counter: the monotonic clock in microseconds, cut to 32 bits. It wraps every 71.6
+// minutes, and the tick reads it every reload, far more often. A process the OS stops runs no
+// task meanwhile, but that time still goes to the task it stopped, as a host's wall clock does.
+uint32_t ksos_port_run_counter(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint32_t)((uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u);
 }

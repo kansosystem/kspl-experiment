@@ -214,8 +214,7 @@ priv fn step_twice(value: I32): I32!Step_error
 
 ```kspl
 priv fn even_score(firsts: I32[], seconds: I32[]): I32
-    first: = first_even(firsts) catch
-        return -1
+    first: = first_even(firsts) catch { return -1 }
     $score: = first
     if second: = first_even(seconds)
         score += second

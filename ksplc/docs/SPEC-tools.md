@@ -187,7 +187,7 @@ ksplc --sanitize=address,undefined main.kspl main
 | `asm_volatile(…)` | not available: it is written as GNU C's `__asm__` |
 | The atomics, on the builtins | not defined: the port defines them (below) |
 | The stack's place (`kspl_stack_here`) | the address of a local in that function's frame, a few bytes from the frame's own address |
-| The stack pointer for the panic record (`kspl_get_sp`) | 0, so the record holds no stack words |
+| The stack pointer for the panic record (`kspl_get_sp`) | 0, so the record holds no stack words, unless the port supplies its own (below) |
 
 Define `KSPL_NO_GNU` to take the plain path on gcc or clang too. `make test-c-warnings` builds bare-metal C that way.
 
@@ -246,6 +246,15 @@ CC-RX takes the bare name alone and works out each kind itself. It puts the kind
 `#section(".ram_text")` on a function then becomes `#pragma section ram_text`, which CC-RX places in `Pram_text`. std's panic record becomes `#pragma section noinit_panic`, placed in `Bnoinit_panic`. The linker's section list names these. `kind` serves a compiler whose pragma differs by kind, such as TI's `CODE_SECTION` and `DATA_SECTION`. A compiler whose pragma takes a string uses `name` instead, and one whose pragma names the object uses `sym`.
 
 **A port that reads its own stack for the panic record** defines `kspl_panic_stack_words` and compiles the generated C with `KSPL_PORT_PANIC_STACK_WORDS` defined. Without GNU C, the runtime's default is not weak, so two definitions would meet at the link.
+
+**A port supplies `kspl_get_sp` the same way, with `KSPL_PORT_GET_SP` defined.** Without GNU C the runtime cannot read the stack pointer, so its own returns 0, and the record holds no stack words. CC-RX's port reads it with an intrinsic:
+
+```c
+#include <machine.h>
+Sz kspl_get_sp(void) { return (Sz)get_usp(); }
+```
+
+A port picks `get_usp` or `get_isp` by the stack its code runs on.
 
 ### 2.3 The other compiler options
 
@@ -815,7 +824,10 @@ A summary is its run's first line, so it runs past the width instead of being cu
 
 ### 3.2 The formatting settings (`--style`)
 
-`--style` changes the two layout choices that are open: the indent width and the line width. Everything else in this section is fixed and has no switch. So a block that holds a statement is always written across lines; only an empty block stays on one line, as `{}`.
+`--style` changes the two layout choices that are open: the indent width and the line width. Everything else in this section is fixed and has no switch. So a block that holds a statement is written across lines, except in the two cases below. An empty block stays on one line, as `{}`.
+
+* **A function literal's body of one statement, inside a bracket**, stays on the literal's line where it fits: `xs.where(fn(x; n: I32) { return x > n })`.
+* **A `catch` block whose one statement only leaves** goes onto the `catch` line where the whole line fits: `x: = f() catch { return fail("no file") }`. The statement is a `return`, `throw`, `break` or `continue`, with or without a value or a label. A comment up to the line's end keeps the block below, as does a second statement, a call or a `fallback`.
 
 `--style="..."` takes comma-separated settings (`ksplc fmt --in-place --style="IndentWidth: 2, ColumnLimit: 120" main.kspl`).
 

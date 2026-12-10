@@ -431,9 +431,13 @@ Caution: **Do not reorder nodes inside the printer.** `fmt_printer` advances mon
 
 **The order of the declarations in the generated C follows the imports' order**, so a change to the sorting rule rewrites much of `ksplc/seed.c`.
 
-## The formatter folds no block onto one line
+## Which blocks the formatter folds onto one line
 
-**The formatter never squeezes a short block or a short function onto one line, and no setting asks it to.** Only an empty block stays on one line, as `{}`.
+**The formatter folds three kinds of block onto one line, and no setting changes which.** Every other block is written across lines.
+
+* **An empty block**, as `{}`.
+* **A function literal's one-statement body inside a bracket**, where it fits: `xs.where(fn(x; n: I32) { return x > n })`.
+* **A `catch` block whose one statement only leaves**, where the whole line fits: `x: = f() catch { return fail("no file") }`.
 
 ```ksplb
 if n > 0 {
@@ -441,11 +445,31 @@ if n > 0 {
 }
 ```
 
+**Why the rest stay across lines:**
+
 * **A folded block cannot take a breakpoint inside.** The `if`'s condition and its body share the line, so the debugger cannot stop at the body alone.
 * **The common formatters expand a one-statement block by default**, and the line count saved over the whole tree is small. One-statement functions are many in the small files, so a file near the 1000-line cap drops almost nothing.
 * **A setting that folds would give one text two layouts** (Principle 6 in [`../../docs/DESIGN-principles.md`](../../docs/DESIGN-principles.md)), for a gain that is this small.
 
 **An empty block with a comment inside its braces is not folded either** (`has_comment_in` in `fmt/source.kspl`), since only the comment's first line would ride onto the `{` line.
+
+### A `catch` block that only leaves stays on its line
+
+**The block folds when its one statement is a `return`, `throw`, `break` or `continue`**, with or without a value or a label (`only_leaves` in `fmt/kinds.kspl`). The `catch` may name the error (`catch e { throw e }`). Nothing else folds:
+
+* a block with a comment anywhere up to the line's end, or with two statements;
+* a statement that does something and goes on, such as a call or a `fallback`;
+* a line that the folded block would push past `ColumnLimit`.
+
+**The reasons the folded form is worth an exception:**
+
+* **The breakpoint costs nothing here.** The block only leaves, so a breakpoint on the `catch` line stops at the one place the error path does anything.
+* **An error path that only leaves is the common shape.** A script ported from Python spends one extra line on each call that can fail, and those lines say nothing new.
+* **Other formatters keep this shape short.** rustfmt keeps a short `let … else { return }` on one line, and Swift writes `guard … else { return }` the same way. Go's `if err != nil` block, which is always expanded, draws steady complaints about the space that error handling takes.
+
+**The fold is fixed, not chosen.** A short `catch` block that only leaves is always written on its line, and a longer one never is, so one text keeps one layout.
+
+**Caution: The comment check runs to the line's end, not to the `}`.** The indentation reader puts the `}` before a comment that trails the statement (`return 0 // why`). Folded, that comment would move from the statement to the whole line.
 
 ## One level is four spaces (`IndentWidth`)
 

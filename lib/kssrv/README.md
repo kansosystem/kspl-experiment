@@ -51,10 +51,10 @@ fn main(): I32
     defer lg.done()
     defer arena: = Arena(4 * 1024)
     $options: server.Options = ::{ .local = true }
-    cli: = argparse.Parser.create("my_server", "serves my page on this machine alone", arena)
-    server.offer(cli, options@)
+    $cli: = argparse.Parser("my_server", "serves my page on this machine alone", arena)
+    server.offer(cli@, options@)
     cli.parse_or_exit()
-    failed: = server.check(cli, options@, lg@)
+    failed: = server.check(cli@, options@, lg@)
     if failed != 0
         return failed
     return server.run(options@, lg@, .none, .none)

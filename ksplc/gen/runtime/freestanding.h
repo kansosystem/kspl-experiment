@@ -4,8 +4,8 @@
  * the head of core.h). A substance carrying external linkage is on the freestanding.c side.
  *
  * **The four run-time checks are core.h's.** This side only says what a breach does: it builds
- * the message hosted.c prints, without the `panic: ` and the place, and stops as std/lang's
- * `panic` does.
+ * the reason hosted.c prints, without the `panic: `, and stops through std/lang's `panic`, which
+ * adds the place.
  * Caution: **Throw an unused argument away with `(void)`**, or -Wunused-parameter fires
  * (Principle 2); `KSPL_UNUSED` is empty on a target without attributes. */
 
@@ -16,15 +16,16 @@
 /* What a breach of `kspl_bounds_check` and the other checks in core.h does here: it is a panic.
  * std/lang's `check_panic` writes the panic record and calls the program's `panic_hook` once, then
  * stops. **Do not stop in a loop of one's own**: a hook that stops the motors would be skipped, and
- * an index out of range would leave them turning. The place is left out, as `panic` leaves it out
- * of the record (a path takes the message's room). genc defines `kspl_check_panic` as a call of
- * std/lang's function (`emit_check_panic` in gen/c/root.kspl).
+ * an index out of range would leave them turning. **The file and line go to `panic` as they
+ * are**: it alone lays out the place and cuts the reason to fit, so a breach and a call of `panic`
+ * read alike. genc defines `kspl_check_panic` as a call of std/lang's function (`emit_check_panic`
+ * in gen/c/root.kspl).
  * Caution: **Code that must not leave RAM carries no check that can fire** (a Flash window, as
  * ksos's `send_window`): a breach there calls into Flash. ksos's `make test-ksos-ramtext` finds
  * the call. */
-KSPL_NORETURN void kspl_check_panic(U8 *msg_ptr, Sz msg_len);
+KSPL_NORETURN void kspl_check_panic(U8 *msg_ptr, Sz msg_len, const char *file, int line);
 
-/* The message's room: std/lang's `PANIC_MSG_CAP`, all the record keeps. A longer one is cut. */
+/* The reason's room: std/lang's `PANIC_MSG_CAP`, all the record keeps. `panic` cuts it further. */
 #define KSPL_CHECK_MSG_CAP 128
 
 /* helper: kspl_msg_text */
@@ -61,20 +62,18 @@ static inline KSPL_UNUSED KSPL_NORETURN void kspl_bounds_breach(int64_t idx, int
 {
     U8 buf[KSPL_CHECK_MSG_CAP];
     Sz at = kspl_msg_text(buf, 0, "index out of bounds in array (idx: ");
-    (void)file; (void)line;
     at = kspl_msg_i64(buf, at, idx);
     at = kspl_msg_text(buf, at, ", len: ");
     at = kspl_msg_i64(buf, at, len);
     at = kspl_msg_text(buf, at, ")");
-    kspl_check_panic(buf, at);
+    kspl_check_panic(buf, at, file, line);
 }
 
 /* helper: kspl_div_breach */
 static inline KSPL_UNUSED KSPL_NORETURN void kspl_div_breach(const char* file, int line)
 {
     U8 buf[KSPL_CHECK_MSG_CAP];
-    (void)file; (void)line;
-    kspl_check_panic(buf, kspl_msg_text(buf, 0, "division by zero"));
+    kspl_check_panic(buf, kspl_msg_text(buf, 0, "division by zero"), file, line);
 }
 
 /* helper: kspl_shift_breach */
@@ -83,13 +82,12 @@ static inline KSPL_UNUSED KSPL_NORETURN void kspl_shift_breach(int64_t amount, i
 {
     U8 buf[KSPL_CHECK_MSG_CAP];
     Sz at = kspl_msg_text(buf, 0, "shift amount out of range (amount: ");
-    (void)file; (void)line;
     at = amount_unsigned ? kspl_msg_digits(buf, at, (uint64_t)amount, 0)
         : kspl_msg_i64(buf, at, amount);
     at = kspl_msg_text(buf, at, ", width: ");
     at = kspl_msg_i64(buf, at, width);
     at = kspl_msg_text(buf, at, ")");
-    kspl_check_panic(buf, at);
+    kspl_check_panic(buf, at, file, line);
 }
 
 /* helper: kspl_tag_breach */
@@ -98,10 +96,9 @@ static inline KSPL_UNUSED KSPL_NORETURN void kspl_tag_breach(int64_t value, int 
 {
     U8 buf[KSPL_CHECK_MSG_CAP];
     Sz at = kspl_msg_text(buf, 0, "enum ");
-    (void)file; (void)line;
     at = kspl_msg_text(buf, at, enum_name != NULL ? enum_name : "?");
     at = kspl_msg_text(buf, at, " has no tag ");
     at = value_unsigned ? kspl_msg_digits(buf, at, (uint64_t)value, 0)
         : kspl_msg_i64(buf, at, value);
-    kspl_check_panic(buf, at);
+    kspl_check_panic(buf, at, file, line);
 }

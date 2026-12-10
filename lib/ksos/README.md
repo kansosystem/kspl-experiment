@@ -139,9 +139,9 @@ Read from the bottom of the dependencies up, so each file's prerequisites come f
 - `Task.create(stack, entry, arg, prio, name): Bool` fills the receiving task (`loop_task.create(...)`) on a stack slice such as `U8$[]::stack_a`. Larger `prio` values mean higher priority; 0 is the idle task's. At its cap of 32 tasks it returns `false`.
 - `start_scheduler()` runs the tasks until all end or one calls `stop_scheduler()`. `run_single_task(task, stack, entry, name, on_idle, tick_reload)` runs one task for `ksos_main` under a tick, which checks its stack canary, then loops on `on_idle`.
 - `Task.yield()`, `Task.delay(ticks)` and `Task.delay_until(wake_tick)` give way; ticks are logical time. `Task.suspend()`, `Task.resume()` and `Task.delete()` act on another task.
-- `irq_save()` and `irq_restore(state)` disable and restore interrupts around a critical section.
+- `irq_save()` saves the interrupt state and disables interrupts; `irq_restore(state)` restores that state. Together they make a critical section, and they nest.
 - A *canary* at the lowest stack address, checked by every `schedule()`, turns an overflow into the panic `ksos: stack overflow detected`.
-- The nine `ksos_port_*` functions declared `extern` are the kernel's entire interface to the port.
+- The ten `ksos_port_*` functions declared `extern` are the kernel's entire interface to the port.
 
 ### Synchronization: `lib/ksos/kernel/sync.kspl`
 
@@ -158,11 +158,11 @@ Read from the bottom of the dependencies up, so each file's prerequisites come f
 - `lib/ksos/kernel/heap.kspl` provides `heap_alloc` and `heap_free`, the freestanding heap of `std/mem.kspl` made safe from tasks and interrupt handlers.
 - `lib/ksos/kernel/dynamic.kspl` adds heap-allocated creation and deletion (`Task.create_dyn`, `t.delete_dyn()`; the full list is in [`lib/ksos/docs/DESIGN-rtos.md`](docs/DESIGN-rtos.md#what-sets-the-scheduler-apart)).
 - `enable_idle_task(stack, hook)` in `lib/ksos/kernel/task.kspl` adds a priority-0 task that calls `hook` when nothing else can run.
-- Task managers use `t.cpu_percent()`, `Task.get_prio`, `get_name`, `get_state`, `Task.count`, and `Task.at` (`make ksos-task-manager`). Heap usage comes from `heap_used_bytes` and `heap_peak_used_bytes` in `std/mem.kspl`.
+- Task managers use `t.get_run_time()`, `task.idle_run_time()`, `task.total_run_time()`, `t.cpu_percent()`, `t.is_idle()`, `Task.get_prio`, `get_name`, `get_state`, `Task.count`, and `Task.at` (`make ksos-task-manager`). The run times are exact, in the port's counter units. A share over an interval comes from two readings ("Each task's share of the CPU" in [`lib/ksos/docs/DESIGN-rtos.md`](docs/DESIGN-rtos.md#each-tasks-share-of-the-cpu)). Heap usage comes from `heap_used_bytes` and `heap_peak_used_bytes` in `std/mem.kspl`.
 
 ### Ports: `port/posix/`, `port/cortex_m/`, `port/cortex_m0/`, `port/rp2040/`, `port/nrf51/`
 
-Each port implements the nine `extern` functions declared in `lib/ksos/kernel/task.kspl`. Start with `lib/ksos/port/posix/` (`make ksos`), which needs no special tools. What each port runs on, and how it is checked, is "The ports" in [`lib/ksos/docs/DESIGN-rtos.md`](docs/DESIGN-rtos.md). Only the RP2040 car has real-chip confirmation.
+Each port implements the ten `extern` functions declared in `lib/ksos/kernel/task.kspl`. Start with `lib/ksos/port/posix/` (`make ksos`), which needs no special tools. What each port runs on, and how it is checked, is "The ports" in [`lib/ksos/docs/DESIGN-rtos.md`](docs/DESIGN-rtos.md). Only the RP2040 car has real-chip confirmation.
 
 ### Worked examples: `demo/`
 

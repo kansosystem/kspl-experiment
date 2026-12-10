@@ -111,6 +111,38 @@ void ksos_port_switch(void* from, void* to) {
     __asm__ volatile("dsb; isb");
 }
 
+// The run-time counter: CPU cycles, made from SysTick. Every Cortex-M has SysTick, QEMU's boards
+// included, while the DWT's cycle counter is missing on Armv6-M. SysTick counts the CPU clock
+// when CLKSOURCE is set (ksos_port_tick_start), so a cycle is the unit. It is 0 until then.
+// g_run_whole adds one period for each time SysTick reached 0. COUNTFLAG (CTRL bit 16) records
+// that, and reading CTRL clears it, so each wrap is counted once, by whichever reading sees it.
+// Caution: **Read it at least once per period**, or a second wrap is lost behind the first.
+// SysTick_Handler reads it on every tick for that reason.
+static uint32_t g_run_reload;
+static uint32_t g_run_whole;
+
+uint32_t ksos_port_irq_save(void);
+void ksos_port_irq_restore(uint32_t primask);
+
+uint32_t ksos_port_run_counter(void) {
+    if (g_run_reload == 0u) {
+        return 0u;
+    }
+    uint32_t primask = ksos_port_irq_save();
+    uint32_t before = *(volatile uint32_t*)0xE000E018u; // SysTick->VAL, which counts down
+    uint32_t ctrl = *(volatile uint32_t*)0xE000E010u;   // SysTick->CTRL; clears COUNTFLAG
+    uint32_t val = *(volatile uint32_t*)0xE000E018u;
+    // A wrap before the CTRL read shows in COUNTFLAG. One between the CTRL read and the second
+    // VAL read shows as VAL going up, and leaves COUNTFLAG set: read CTRL again to clear it.
+    if ((ctrl & (1u << 16)) != 0u || before < val) {
+        g_run_whole += g_run_reload;
+        (void)*(volatile uint32_t*)0xE000E010u;
+    }
+    uint32_t now = g_run_whole + (g_run_reload - 1u - val);
+    ksos_port_irq_restore(primask);
+    return now;
+}
+
 // Starts SysTick at a period of reload cycles, and sets PendSV's priority too. Returns 0, and
 // starts nothing, for a reload outside 1 to 2^24.
 // SysTick counts LOAD down to 0, so its period is LOAD+1: LOAD takes reload-1. LOAD has 24 bits,
@@ -120,6 +152,7 @@ uint32_t ksos_port_tick_start(uint32_t reload) {
     if (reload == 0 || reload > (1u << 24)) {
         return 0;
     }
+    g_run_reload = reload;
     // SHPR3: PendSV (bits23:16) and SysTick (bits31:24) share the lowest priority. So SysTick
     // tail-chains after a PendSV in progress rather than preempting it.
     * (volatile uint32_t*)0xE000ED20u |= (0xFFu << 16) | (0xFFu << 24);
@@ -156,6 +189,7 @@ void __attribute__((weak)) ksos_tick(void) {
 
 // The SysTick interrupt, delegating to the kernel's tick handling.
 void SysTick_Handler(void) {
+    (void)ksos_port_run_counter(); // counts this period's wrap, whatever ksos_tick reads
     ksos_tick();
 }
 

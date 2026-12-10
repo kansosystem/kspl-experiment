@@ -72,6 +72,8 @@ A Python list becomes a `List` when it grows, and a slice (`T[]`) when it is fix
 | `x in (a, b)`, `x in KEYWORDS` | `T[]::{ a, b }.contains(x)`, `KEYWORDS.contains(x)`: by the element's `equals` | `std/list` | `import "std/list"` |
 | `xs = []`, `xs.append(x)` | `$xs: = List<\|T\|>(arena)`, `xs.push(x)` | `std/list` | `import "std/list" { List }` |
 | `xs.extend(ys)` | `xs.push_all(ys)`, where `ys` is a slice | `std/list` | `import "std/list" { List }` |
+| `xs = [a, b]`, `xs = list(ys)` | `$xs: = List<\|T\|>.from(T[]::{ a, b }, arena)`: a copy of a slice | `std/list` | `import "std/list" { List }` |
+| `xs.extend(f(y) for y in ys)` | `xs.push_each(ys.select(f))`: what a chain yields | `std/list` | `import "std/list" { List }` |
 | `xs == ys` | `xs.equals(ys)`, on a `List` or a slice; another `List` passes `ys.view()` | `std/list` | `import "std/list"` |
 | `[f(x) for x in xs if p(x)]` | `xs.where(p).select(f).to_list(arena)`, on a `List` or a slice | `std/list` | `import "std/list"` |
 | `any(p(x) for x in xs)`, `all(...)` | `xs.any(p)`, `xs.all(p)`, on a `List` or a slice | `std/list` | `import "std/list"` |
@@ -151,6 +153,7 @@ fn main()
 | `re.finditer(p, s)` | `r.find_all(s, arena)` | `std/regex` | `import "std/regex" { Regex }` |
 | `re.sub(p, r, s)`, `re.sub(p, fn, s)`, `re.MULTILINE`, `re.I` | `rx.replace(s, r, arena)`; `rx.replace_by(s, make, arena)`, with a function per match; `Regex.compile_with(p, ::{ .multi_line = true, .ignore_case = true })`. The text `r` is copied as it is: `\1` is no group | `std/regex` | `import "std/regex" { Regex }` |
 | Python's `json.loads(s)`, `data["k"]` | `json.parse(s, arena)`, then `doc.val.get("k").as_str()` | `std/json` | `import "std/json"` |
+| Python's `data["srcs"]`, a list of strings | `doc.val.get("srcs").str_list(arena)`: a `List<\|U8[]\|>`, or `.none` unless every element is a string | `std/json` | `import "std/json"` |
 | Python's `json.dumps(data)` | `value.dump(out@)` into a `Str` | `std/json`, `std/str` | `import "std/json"` |
 
 **A child process gets an argument list, never a shell line**, so no quoting is needed and none can go wrong. A time limit is required: past it, the child and all it started are stopped.

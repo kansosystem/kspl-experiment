@@ -309,12 +309,19 @@ cm_link = $(call bare_link,$(CM_CC),$(CM_OUT),$(CM_DIR)/link.ld,$(CM_OBJS),$(LIB
 
 # $(call qemu_run,<machine>,<cpu>,<elf>): runs it on a QEMU board, under the cap
 # (`ksos_capped_run`), the only stop for a hung demo. QEMU's exit status is the demo's verdict.
-# Caution: **Keep `-icount shift=auto`**: it makes the board's clock count executed instructions.
-# Without it the SysTick follows the host's clock, and a host that stalls QEMU gets two ticks
-# delivered back to back to catch up, which no real board does: the control loop's period check
-# then sees a one-tick slip in about one run in ten (`cortex_m_control_ai_probe.kspl`).
+# Caution: **Keep `-icount shift=auto,sleep=off`**: it makes the board's clock count executed
+# instructions. Without `-icount` the SysTick follows the host's clock, and a host that stalls QEMU
+# gets two ticks delivered back to back to catch up, which no real board does: the control loop's
+# period check then sees a one-tick slip in about one run in ten (`cortex_m_control_ai_probe.kspl`).
+# **`sleep=off` keeps the host's clock out of a sleep too.** With sleep on, a CPU waiting in WFI
+# lets the board's clock run with the host's, past the next deadline, so several SysTick periods
+# end in one interrupt. A Windows host's timer, late by up to 15.6 ms, made 2 ms periods merge:
+# the run counter lost wraps, and `ksos-cm-run-time` read 99% for a task of 30%. Off, the clock
+# jumps to the next deadline exactly.
+# Caution: **The comma stays in `QEMU_ICOUNT`.** Written in the `call`, it ends the argument there.
+QEMU_ICOUNT := shift=auto,sleep=off
 qemu_run = $(call ksos_capped_run,qemu-system-arm -M $(1) -cpu $(2) \
-    -display none -monitor none -serial null -semihosting -icount shift=auto -kernel $(3) </dev/null)
+    -display none -monitor none -serial null -semihosting -icount $(QEMU_ICOUNT) -kernel $(3) </dev/null)
 
 # $(call qemu_demo_rule,<family>,<suffix>,<source stem>,<objects>,<OUT>,<link>,<machine>,<cpu>,<where>)
 # `ksos-<family>-<suffix>` builds `<source stem><suffix>.kspl` into `<OUT>/ksos_<family>_<suffix>.elf`
@@ -395,7 +402,7 @@ nrf51_link = $(call bare_link,$(CM0_CC),$(NRF51_OUT),$(NRF51_DIR)/link.ld,$(NRF5
 # (Armv6-M has none; the RP2040's come from its SIO): the AI, heap, pilot and car probes stay on
 # the Cortex-M3.
 KSOS_CM0_DEMOS := min preempt mq pi event timeout isr-block isr-unlock isr-give stack-guard \
-    panic-probe wait-masked
+    panic-probe wait-masked run-time
 
 CM0_WHERE := Cortex-M0 (thumbv6m, QEMU microbit)
 $(foreach r,$(KSOS_CM0_DEMOS),$(eval $(call qemu_demo_rule,cm0,$(r),demo/cortex_m/cortex_m_,$$(NRF51_LINK_OBJS),$$(NRF51_OUT),nrf51_link,microbit,cortex-m0,CM0_WHERE)))

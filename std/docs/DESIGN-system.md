@@ -12,7 +12,7 @@ With `std/argparse`, each declared item receives **a pointer to the caller's var
 $out: U8[] = "out/result.jsonl" // the default is the variable's initial value itself
 $vocab: I64 = 2000
 $verbose: = false
-p: = argparse.Parser.create("build_corpus", "build a corpus", arena)
+$p: = argparse.Parser("build_corpus", "build a corpus", arena)
 p.str_opt("--out", out@, "where to write")
 p.int_opt("--vocab", vocab@, "the target vocabulary size")
 p.flag("--verbose", verbose@, "show the progress")
@@ -74,6 +74,10 @@ So a program whose main clue is how far it got, such as the test harness, calls 
 ### A freestanding panic leaves a record for the next start
 
 On freestanding, `panic` sets its message, the stack pointer and a piece of the stack aside in RAM that start-up does not clear. After a warm reset, `std/panic_record` reads it once.
+
+**The message ends with the place**: `index out of bounds in Slice.at (idx: 0, len: 0) at app/motor:41`. The place is the file's last two path parts, split at `/` or `\`. A run-time check's breach gets the same layout, since it stops through `panic`. The record holds 128 bytes, so `panic` cuts a long reason and keeps the place whole. The port's `panic_hook` gets the same text.
+
+Why: on a board with no console, the record is the only report. A panic with no place costs more than the flash that the file names take.
 
 Caution: **The code that keeps the record must not itself crash.** `kspl_get_sp` returns 0 where an architecture lacks it, and a read of address 0 would crash with no word about why. So when `sp == 0`, `panic` does not read the stack. Otherwise, `kspl_panic_stack_words` asks the port how many words are readable, by default zero. So a panic inside an interrupt cannot read past the end of RAM either.
 
@@ -1277,3 +1281,11 @@ KSPL holds no option to loosen these. A loose reader lets the sender's broken ou
 **An object is walked once, each key with its value** (`for m in v.obj_members()`, then `m.key` and `m.val`). `get` is a linear scan, so a walk of the keys that then calls `get` for each key is quadratic. A safetensors header or a request body holds keys from outside, and a few MB of them took minutes. The walk hands out the members where they stand, so it allocates nothing and takes no arena. It is the one way to walk an object: a separate list of the keys would only offer the quadratic walk again.
 
 **An array's chain is hidden as an object's is.** `array_val` carries a `json.Array` whose chain is private, read through `arr_list` and `get_at`. A payload that held the first node would hand every `switch` a pointer that is null for `[]`.
+
+**An array of strings is read in one call**: `v.get("srcs").str_list(arena)` gives `List<|U8[]|>?`. It is the shape of a configuration's list of names or flags.
+
+* **It refuses rather than skips.** A value that is not an array, or an array with one element of another kind, gives `.none` (Principle 5 in [`../../docs/DESIGN-principles.md`](../../docs/DESIGN-principles.md)). A skipped name would be a file left out of a build with no message.
+* **An option, not an error, since one reason covers every refusal.** The caller handles it in one line, as for `as_str`: `srcs: = v.get("srcs").str_list(arena) catch { throw .bad_config }`.
+* **The strings are the document's own**, as `as_str` gives them: not copied, so they live as long as the document. Only the list is allocated.
+* **A refusal allocates nothing.** It checks every element before it makes the list, so a caller given `.none` has nothing to free.
+* **An empty array gives an empty list**, which is a value, not a refusal.

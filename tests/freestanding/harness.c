@@ -10,6 +10,8 @@
 #include <stddef.h>
 #include <string.h>
 #ifdef _WIN32
+#define __USE_MINGW_SETJMP_NON_SEH /* a jump back that unwinds nothing: see `hook_exit` */
+#include <setjmp.h>
 #include <windows.h>
 #else
 #include <setjmp.h>
@@ -33,6 +35,8 @@ size_t probe_exact_precision(void);
 void probe_install_hook(void);
 int probe_index(ptrdiff_t i);
 int probe_divide(int a, int b);
+void probe_panic(int which);
+size_t probe_stop_line(void);
 // The freestanding heap's lock, met again by an interrupt handler.
 void probe_heap_churn(ptrdiff_t rounds);
 void probe_heap_once(void);
@@ -168,19 +172,24 @@ static void check_float_format(void) {
 
 // What the hook was handed, and how many times. **The hook leaves by a jump back**, as a port's
 // hook would reset the board: a breach does not return, and the harness has more to check.
-// Caution: **On Windows, use `__builtin_setjmp`, not `setjmp`.** There `longjmp` unwinds the
-// frames between (RtlUnwindEx), and the probe's frames have no unwind data, as bare-metal code has
-// none (clang leaves it out under `-ffreestanding`). The unwind then fails and the process dies
-// with nothing printed. The builtin puts the stack and frame back without unwinding. **Elsewhere,
-// `sigsetjmp`**: clang has no builtin for AArch64, such as macOS on Apple's chips.
+// Caution: **On Windows, the mark holds no frame (`__USE_MINGW_SETJMP_NON_SEH`).** With a frame,
+// `longjmp` unwinds the frames between (RtlUnwindEx), and the probe's frames have no unwind data,
+// as bare-metal code has none (clang leaves it out under `-ffreestanding`). The unwind then fails
+// and the process dies with nothing printed. Without one, it puts back every register the caller
+// keeps, `xmm6` to `xmm15` included, and unwinds nothing.
+// Caution: **Do not use `__builtin_setjmp` on Windows.** Where a function's frame pointer sits
+// above its stack pointer, clang's mark keeps an address below it, and the jump back loads that as
+// the frame pointer. All the function reads through it is then off, the `xmm6` to `xmm15` it gives
+// back to its caller included: the run crashed or hung at the seventh stop. **Elsewhere,
+// `sigsetjmp`.**
 // Caution: **Keep the signal mask out of the jump (`sigsetjmp(buf, 0)`).** A hook reached from the
 // timer's handler jumps out with the timer's signal blocked. macOS's `setjmp` unblocks it again, so
 // a signal already waiting runs the handler at once, which panics and jumps back, before the timer
 // can be stopped: the round hung there. Linux's `setjmp` keeps the mask, so only macOS showed it.
 #ifdef _WIN32
-static void* hook_exit[5];
-#define JUMP_MARK(buf) __builtin_setjmp(buf)
-#define JUMP_BACK(buf) __builtin_longjmp(buf, 1)
+static jmp_buf hook_exit;
+#define JUMP_MARK(buf) setjmp(buf)
+#define JUMP_BACK(buf) longjmp(buf, 1)
 #else
 static sigjmp_buf hook_exit;
 #define JUMP_MARK(buf) sigsetjmp(buf, 0)
@@ -227,23 +236,56 @@ static void arm_breach_limit(void) {
 }
 #endif
 
-// The message is hosted's (`kspl_bounds_fail` in ksplc/gen/runtime/hosted.c) without `panic: `
-// and the place.
-static void check_breach(const char* name, int which, const char* want) {
+// Runs stop `which` (`probe_index`, `probe_divide`, then `probe_panic`'s cases) and returns 1 when
+// the hook ran once. Its message is then in `hook_msg`.
+static int run_stop(const char* name, int which) {
     hook_calls = 0;
     hook_msg[0] = 0;
     if (JUMP_MARK(hook_exit) == 0) {
-        int got = which == 0 ? probe_index(7) : probe_divide(1, 0);
-        printf("FAIL %s: the breach did not stop (it gave %d)\n", name, got);
+        int got = which == 0 ? probe_index(7) : which == 1 ? probe_divide(1, 0) : 0;
+        if (which >= 2) probe_panic(which - 2);
+        printf("FAIL %s: the stop did not stop (it gave %d)\n", name, got);
         fails++;
-        return;
+        return 0;
     }
-    // **Back from the hook, the compiler must read what it wrote again**: GCC takes the builtin's
-    // second return for no call, and keeps the 0 it stored above.
-    __asm__ __volatile__("" ::: "memory");
-    if (hook_calls != 1 || strcmp(hook_msg, want) != 0) {
-        printf("FAIL %s: the hook ran %d time(s) with '%s'; want once with '%s'\n", name,
-            hook_calls, hook_msg, want);
+    if (hook_calls != 1) {
+        printf("FAIL %s: the hook ran %d time(s); want once\n", name, hook_calls);
+        fails++;
+        return 0;
+    }
+    return 1;
+}
+
+// The reason is hosted's (`kspl_bounds_fail` in ksplc/gen/runtime/hosted.c) without `panic: `.
+// The place is the file's last two path parts and the line; a line of 0 means probe.kspl's stop.
+static void check_stop(const char* name, int which, const char* reason, const char* place,
+    size_t line) {
+    char want[200];
+    if (!run_stop(name, which)) return;
+    if (place == NULL) {
+        snprintf(want, sizeof(want), "%s", reason);
+    } else {
+        snprintf(want, sizeof(want), "%s at %s:%zu", reason, place,
+            line != 0 ? line : probe_stop_line());
+    }
+    if (strcmp(hook_msg, want) != 0) {
+        printf("FAIL %s: the hook got '%s'; want '%s'\n", name, hook_msg, want);
+        fails++;
+    }
+}
+
+// A reason too long for the record's 128 bytes is cut; the place is kept whole. A cut never ends
+// inside a UTF-8 character. `unit` is the reason's character width, after its ASCII `head`.
+static void check_cut(const char* name, int which, const char* head, size_t unit) {
+    char tail[64];
+    if (!run_stop(name, which)) return;
+    snprintf(tail, sizeof(tail), " at freestanding/probe:%zu", probe_stop_line());
+    size_t len = strlen(hook_msg), tail_len = strlen(tail), room = 128 - tail_len;
+    size_t want_kept = strlen(head) + (room - strlen(head)) / unit * unit;
+    if (len != want_kept + tail_len || strcmp(hook_msg + want_kept, tail) != 0
+        || strncmp(hook_msg, head, strlen(head)) != 0) {
+        printf("FAIL %s: the hook got '%s' (%zu bytes); want %zu bytes of the reason, then '%s'\n",
+            name, hook_msg, len, want_kept, tail);
         fails++;
     }
 }
@@ -253,8 +295,17 @@ static void check_breaches(void) {
     fflush(stdout);
     arm_breach_limit();
     probe_install_hook();
-    check_breach("index out of range", 0, "index out of bounds in array (idx: 7, len: 4)");
-    check_breach("division by zero", 1, "division by zero");
+    check_stop("index out of range", 0, "index out of bounds in array (idx: 7, len: 4)",
+        "freestanding/probe", 0);
+    check_stop("division by zero", 1, "division by zero", "freestanding/probe", 0);
+    check_stop("panic", 2, "probe: a reason", "freestanding/probe", 0);
+    check_stop("Slice.at", 3, "index out of bounds in Slice.at (idx: 0, len: 0)",
+        "freestanding/probe", 0);
+    check_cut("a long reason", 4, "long reason: ", 1);
+    check_cut("a long reason in UTF-8", 5, "", 3);
+    check_stop("a path of one part", 6, "one part", "probe.kspl", 7);
+    check_stop("a path with \\", 7, "back slash", "app\\motor.kspl", 9);
+    check_stop("no file", 8, "no place", NULL, 0);
 }
 
 // An interrupt handler that allocates while the code it interrupted holds the heap's lock. On one
@@ -281,7 +332,9 @@ static void heap_timer(long usec) {
 }
 
 static void check_heap_from_interrupt(void) {
-    const char* want = "mem: heap locked; alloc from an interrupt handler, or from a preempting task with no heap guard set (mem.set_heap_guard)?";
+    // The reason is cut to make room for the place, whose line moves with std/mem.kspl.
+    const char* want = "mem: heap locked; alloc from an interrupt handler, or from a preempting task";
+    const char* place = " at std/mem:";
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
     sa.sa_handler = heap_interrupt;
@@ -299,10 +352,10 @@ static void check_heap_from_interrupt(void) {
         return;
     }
     heap_timer(0);
-    __asm__ __volatile__("" ::: "memory");
-    if (hook_calls != 1 || strcmp(hook_msg, want) != 0) {
+    if (hook_calls != 1 || strncmp(hook_msg, want, strlen(want)) != 0
+        || strstr(hook_msg, place) == NULL) {
         printf("FAIL heap from an interrupt: the hook ran %d time(s) with '%s'; want once with "
-            "'%s'\n", hook_calls, hook_msg, want);
+            "'%s...%s'\n", hook_calls, hook_msg, want, place);
         fails++;
     }
 }
@@ -413,7 +466,7 @@ int main(void) {
     check_heap_from_interrupt();
 
     if (fails == 0) {
-        printf("RESULT: ALL PASS (freestanding std/math vs libm, rel_err < %.0e; std/str fmt vs snprintf; check breaches reach the panic hook; the heap's lock met again stops)\n",
+        printf("RESULT: ALL PASS (freestanding std/math vs libm, rel_err < %.0e; std/str fmt vs snprintf; check breaches and panics reach the panic hook with their place; the heap's lock met again stops)\n",
             kTol);
         return 0;
     }

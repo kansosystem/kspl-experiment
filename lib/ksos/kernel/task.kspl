@@ -70,7 +70,7 @@ pub struct Task //< one task's state, a top-level variable of the caller's, set 
         //< It points into the waiter's frame, so read it only while `waits_on` says it is blocked.
     priv name: U8[]
     priv stack_guard: U8$@ //< its stack's lowest address (holding stack_guard_bytes of canary)
-    priv cpu_ticks: U64 //< how many ticks found this task running (its CPU use)
+    priv run_time: U64 //< how long it has run, in the port's counter units (`get_run_time`)
 
 priv const MAX_TASKS: Sz = 32
 
@@ -78,12 +78,15 @@ priv $g_tasks: Task$@[32]
 priv $g_task_count: Sz = 0
 $g_current: Task$@ = null // sync.kspl (Mutex.lock/unlock) uses it
 priv $g_running: Bool = false // from start_scheduler's entry to its return
-priv $g_stop: Bool = false // stop_scheduler asked start_scheduler to return
+priv $g_stop_requested: Bool = false // stop_scheduler asked start_scheduler to return
 priv $g_tick: U64 = 0
 priv $g_ticking: Bool = false // a periodic tick runs (enable_preemption), so g_tick is real time
 priv $g_run_seq: U64 = 0 // how many times pick_next has chosen a task (it stamps run_seq)
 priv $g_wait_seq: U64 = 0 // how many waits have begun (block_current stamps each wait with it)
 priv $g_main_ctx: Void$@ = null
+priv $g_run_mark: U32 = 0 // the port's run counter at the last charge (charge_running)
+priv $g_idle_time: U64 = 0 // the counter units charged while no task ran
+priv $g_total_time: U64 = 0 // every unit charged: to the tasks, deleted ones included, and idle
 // --- The port ABI (each port implements it; POSIX: lib/ksos/port/posix/ksos_port_posix.c) ---
 extern fn ksos_port_ctx_create(stack: U8$@, stack_size: Sz): Void$@ //< null when none is left
 extern fn ksos_port_ctx_create_main(): Void$@
@@ -96,7 +99,7 @@ extern fn ksos_port_tick_start(reload: U32): U32 //<
     //< starts the periodic timer (preemption); the port implements it
     //< It returns 0, and starts nothing, for a reload the port's timer cannot take.
 extern fn ksos_port_irq_save(): U32 //<
-    //< disables interrupts and returns the prior state (a critical section begins)
+    //< saves and returns the interrupt state, then disables interrupts (a critical section begins)
 extern fn ksos_port_irq_restore(state: U32) //<
     //< restores the interrupt state (a critical section ends)
 extern fn ksos_port_in_isr(): U32 //< non-zero inside an interrupt handler (0 with no handler mode)
@@ -104,6 +107,10 @@ extern fn ksos_port_wait_irq() //<
     //< [Call it inside a critical section] sleeps until an interrupt, and lets its handler run
     //< It returns inside the critical section again. Opening the section and sleeping are one
     //< step, so an interrupt arriving after the caller's last look still wakes it.
+extern fn ksos_port_run_counter(): U32 //<
+    //< a fast counter that only goes up and wraps at 2^32: the unit of the run times
+    //< The kernel reads it at every switch and every tick. A difference of two readings is the
+    //< time between them, so the counter must not wrap twice between two ticks.
 
 priv fn find_task_slot(): Sz //<
     //< Reuses a free slot (a null slot released by Task.delete), or else adds one at the end
@@ -159,7 +166,7 @@ impl Task
         r.wait_note = null
         r.name = name
         r.stack_guard = stack.ptr
-        r.cpu_ticks = 0
+        r.run_time = 0
         for i in Range(STACK_GUARD_BYTES)
             stack[i] = STACK_GUARD_BYTE
         g_tasks[slot] = r
@@ -260,7 +267,7 @@ impl Task
             preempt_if_outranked()
 
     pub fn get_name(r: Self@): U8[] //<
-        //< The getters for the name, the priority, the state and the CPU use (ticks accumulated)
+        //< The getters for the name, the priority, the state and the run time
         //< The fields are visible only inside lib/ksos/kernel/; these methods expose them to other
         //< files.
         return r.name
@@ -271,19 +278,26 @@ impl Task
     fn waits_on(r: Self$@, obj: Void@): Bool //< whether r is blocked waiting on obj
         //< [Call it inside a critical section] Only then is r's `wait_note` its live record.
         return r.state == .blocked && r.wait_obj == obj
-    pub fn get_cpu_ticks(r: Self@): U64 //<
-        //< How many of ksos_tick()'s firings found r as g_current (accumulated)
-        //< Its ratio to current_tick() gives a rough CPU use (`cpu_percent`).
-        return r.cpu_ticks
-    pub fn cpu_percent(r: Self@): I32 //< CPU use (%, an approximate integer from 0 to 100)
-        //< ksos_tick() samples it per tick. Without enable_preemption() (cooperative only)
-        //< current_tick() does not advance, and it always returns 0. **Heap use is not offered
-        //< here**: call `heap_used_bytes` / `heap_peak_used_bytes` in `std/mem.kspl` directly, as
-        //< a pass-through would be a second entry point for one question.
-        total: = current_tick()
+    pub fn get_run_time(r: Self@): U64 //< how long r has run, in the port's counter units
+        //< The kernel adds the counter's advance to the task leaving at every switch, and to the
+        //< running task at every tick. An interrupt's time goes to the task it interrupted. The
+        //< figure only grows: for the use over an interval, subtract an earlier reading.
+        s: = ksos_port_irq_save()
+        defer ksos_port_irq_restore(s)
+        charge_running()
+        return r.run_time
+    pub fn is_idle(r: Self@): Bool //< whether r is the idle task, whose time idle_run_time counts
+        return g_idle_made && r == g_idle_task@
+    pub fn cpu_percent(r: Self@): I32 //< its share of total_run_time, in % (0 to 100, rounded down)
+        //< It is 0 while the port's counter does not run (Cortex-M before enable_preemption).
+        //< **Heap use is not offered here**: call `heap_used_bytes` / `heap_peak_used_bytes` in
+        //< `std/mem.kspl` directly, as a pass-through would be a second entry point for one
+        //< question.
+        own: = r.get_run_time()
+        total: = total_run_time()
         if total == 0
             return 0
-        return I32::((r.get_cpu_ticks() * 100) / total)
+        return I32::((own * 100) / total)
 
     // --- Reading the task listing and the states (a task manager and the rest use it) ---
     pub fn current(): Task$@ //<
@@ -415,6 +429,7 @@ priv fn pick_next(): Task$@? //< picks the runnable task with the highest priori
 priv fn schedule() //< switches from the current task to the next
     //< When no task is runnable it switches to start_scheduler, which sleeps until an interrupt
     //< or returns (see there).
+    charge_running() // the time up to here is the leaving task's
     prev: = g_current
     if prev != null
         // prev's stack guard is checked at this single place, so it is checked even when
@@ -445,6 +460,42 @@ priv fn switch_to_main(from_ctx: Void$@) //< [Call it inside a critical section]
     g_current = null
     ksos_port_switch(from_ctx, g_main_ctx)
 
+// ============================ The run time of each task ============================
+fn run_delta(mark: U32, now: U32): U64 //< the counter units from mark to now, across a wrap
+    //< U32 subtraction wraps mod 2^32, so the answer is right while the two lie under one wrap.
+    return now - mark
+
+priv fn charge_running() //< [Call it inside a critical section] charges the time since the last
+    //< It goes to the running task, or to the idle time while no task runs. Nothing is charged
+    //< outside start_scheduler: that time is the caller's, not a task's.
+    if !g_running
+        return
+    now: = ksos_port_run_counter()
+    d: = run_delta(g_run_mark, now)
+    g_run_mark = now
+    g_total_time += d
+    cur: = g_current
+    if cur != null
+        cur.run_time += d
+    else
+        g_idle_time += d
+
+pub fn idle_run_time(): U64 //< the time no task ran, in the port's counter units
+    //< That is the scheduler asleep until an interrupt, and the idle task (`enable_idle_task`).
+    s: = ksos_port_irq_save()
+    defer ksos_port_irq_restore(s)
+    charge_running()
+    if g_idle_made
+        return g_idle_time + g_idle_task.run_time
+    return g_idle_time
+
+pub fn total_run_time(): U64 //< all the time start_scheduler has run, in the counter's units
+    //< It equals idle_run_time plus every task's get_run_time, deleted tasks included.
+    s: = ksos_port_irq_save()
+    defer ksos_port_irq_restore(s)
+    charge_running()
+    return g_total_time
+
 pub fn current_tick(): U64 //< the clock, read in one piece
     //< The read takes the critical section. On Armv6-M (RP2040, nRF51) a U64 load is two 32-bit
     //< loads, and a tick between them at a 2^32 boundary would give a value 2^32 ticks off.
@@ -469,12 +520,13 @@ fn deadline_passed(deadline: U64?): Bool //<
         return g_tick >= d
     return false
 // --- The critical section (the synchronization primitives and the drivers use it) ---
-pub fn irq_save(): U32 //< the port's interrupt disable, offered as a kernel API
+pub fn irq_save(): U32 //<
+    //< saves the interrupt state, then disables interrupts (the port's, as an API)
     //< Caution: **Do not copy the port's names around**: an `extern` declaration in each file
     //< multiplies the places that know the ABI. task.kspl itself calls ksos_port_irq_save/restore
     //< directly.
     return ksos_port_irq_save()
-pub fn irq_restore(state: U32) //< ends the critical section the matching irq_save began
+pub fn irq_restore(state: U32) //< restores the interrupt state the matching irq_save saved
     //< Caution: **Between a give and this restore, do not act on the running task.** Do not call
     //< Task.current. A delay, a yield, a lock or a take there panics (open_wait). A give that woke
     //< a higher-priority task has already made it current, and on Cortex-M the switch to it waits
@@ -706,6 +758,7 @@ pub typedef Idle_hook = fn(): Void //<
 
 priv $g_idle_task: Task
 priv $g_idle_hook: Idle_hook = Idle_hook::null
+priv $g_idle_made: Bool = false // enable_idle_task has made g_idle_task
 
 fn idle_entry(_arg: Void$@): Void
     for
@@ -736,7 +789,7 @@ pub fn enable_idle_task(stack: U8$[], hook: Idle_hook) //<
     //< Call it once only. The idle task never ends, so start_scheduler then returns only on
     //< stop_scheduler.
     g_idle_hook = hook
-    g_idle_task.create(stack, idle_entry, null, 0, "idle")
+    g_idle_made = g_idle_task.create(stack, idle_entry, null, 0, "idle")
 
 // The tick work, called from the periodic timer's interrupt (the ISR).
 // No other tick can re-enter it. The Cortex-M port gives SysTick and PendSV the same priority (see
@@ -750,10 +803,11 @@ extern fn ksos_tick()
         g_tick += 1
     wake_delayed_to(g_tick)
     if g_current == null
-        return // before the scheduler starts, or while it sleeps: start_scheduler picks next
-    // Count one tick for g_current: CPU use by sampling, like top and ps, at the tick's resolution.
-    g_current.cpu_ticks += 1
-    schedule()
+        // Before the scheduler starts, or while it sleeps: start_scheduler picks next. The time
+        // asleep is charged here too, so no two readings of the run counter lie over a tick apart.
+        charge_running()
+        return
+    schedule() // it charges the running task its time
 pub fn start_scheduler() //<
     //< runs the registered tasks until none remains or stop_scheduler is called
     //< **While the tasks left are all blocked with no deadline, it sleeps until an interrupt**
@@ -765,8 +819,9 @@ pub fn start_scheduler() //<
     s: = ksos_port_irq_save()
     if g_main_ctx == null
         g_main_ctx = ksos_port_ctx_create_main() // made once: a second start reuses it
+    g_run_mark = ksos_port_run_counter() // the run times count from here
     g_running = true
-    g_stop = false
+    g_stop_requested = false
     ksos_port_irq_restore(s)
     // One critical section runs from choosing a task to the switch into it, as in schedule(). A
     // tick between the two would save this loop's state as the task's context. The task would then
@@ -774,7 +829,8 @@ pub fn start_scheduler() //<
     // own mask (POSIX). So a tick held meanwhile arrives on the task's stack, after the switch.
     for
         st: = ksos_port_irq_save()
-        if g_stop || !any_task_left()
+        charge_running() // the time since the last charge, with no task running, is idle
+        if g_stop_requested || !any_task_left()
             g_running = false
             ksos_port_irq_restore(st)
             return
@@ -807,11 +863,12 @@ pub fn stop_scheduler() //< makes start_scheduler return, leaving every task whe
     defer ksos_port_irq_restore(s)
     if !g_running
         panic("ksos: stop_scheduler while no scheduler runs")
-    g_stop = true
+    g_stop_requested = true
     cur: = g_current
     if cur == null
         return // start_scheduler is between tasks (an ISR while it sleeps): it looks next
     check_stack_guard(cur)
+    charge_running()
     cur.state = .ready
     switch_to_main(cur.ctx)
 
