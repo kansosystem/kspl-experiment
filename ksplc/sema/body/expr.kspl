@@ -1,0 +1,778 @@
+//< Infers an expression's type: the dispatch on its kind, and the kinds no other file takes
+//< `infer_expr` hands a literal, a path, a postfix, a binary operator and a struct literal to their
+//< own files. It keeps the small kinds here: a character, a string, `sizeof` / `offsetof`, a unary
+//< operator, `?:`, a `catch` chain and an enum's `.variant`. Every expression ends in
+//< `settle_expected`, which fits it to the expected type.
+//< **`infer_expr_of` is the one way in from `sema/decl`** (for `sizeof(<an expression>)`).
+import "ksplc/base/ast" as base_ast + { Ast_node }
+import "ksplc/base/ast_ext" as base_ast_ext
+import "ksplc/base/ast_place" as base_ast_place
+import "ksplc/base/ast_spell" as base_ast_spell
+import "ksplc/base/core" as base_core
+import "ksplc/base/literal" as base_literal
+import "ksplc/sema/body/analyze" as sema_body_analyze
+import "ksplc/sema/body/binary" as sema_body_binary
+import "ksplc/sema/body/call" as sema_body_call
+import "ksplc/sema/body/coerce" as sema_body_coerce
+import "ksplc/sema/body/lint_stmt" as sema_body_lint_stmt
+import "ksplc/sema/body/literal" as sema_body_literal
+import "ksplc/sema/body/postfix" as sema_body_postfix
+import "ksplc/sema/body/resolve_path" as sema_body_resolve_path
+import "ksplc/sema/body/stmt" as sema_body_stmt
+import "ksplc/sema/body/struct_literal" as sema_body_struct_literal
+import "ksplc/sema/decl/access" as _sema_decl_access // `refuse_writing_receiver`
+import "ksplc/sema/decl/eval" as sema_decl_eval
+import "ksplc/sema/decl/mono" as sema_decl_mono
+import "ksplc/sema/decl/resolve" as sema_decl_resolve
+import "ksplc/sema/decl/trait_check" as sema_decl_trait_check
+import "ksplc/sema/decl/type_check" as sema_decl_type_check
+import "ksplc/sema/session/ctx" { Sema_ctx, Sema_error }
+import "ksplc/sema/type/def" as sema_type_def
+import "ksplc/sema/type/display" as sema_type_display
+import "ksplc/sema/type/env" as sema_type_env
+import "ksplc/sema/type/query" as sema_type_query
+import "ksplc/sema/type/scope" { Sema_symbol }
+import "std/list" { List }
+
+impl Ast_node
+    fn infer_enum_payload_args(r: Self@, ctx: Sema_ctx$@,
+        variant_def: sema_type_def.Enum_variant@): Void!Sema_error //<
+            //< Infers an enum_init_call's payload arguments, each against its variant field's type
+            //< The node itself is the argument list. The call path and the expr path both use it.
+        $arg_idx: Sz = 0
+        for arg_node in r.children
+            if arg_node.is_literal(",")
+                continue
+            $expected_arg_id: = I32::sema_type_env.Builtin_type_id.unknown
+            if variant_def != null && arg_idx < variant_def.payload_fields.len
+                expected_arg_id = variant_def.payload_fields.get(arg_idx).type_id
+            arg_node.infer_expr(ctx, expected_arg_id)!
+            sema_body_lint_stmt.lint_type_given(ctx, arg_node, expected_arg_id,
+                "The payload's type already gives it.")
+            arg_idx += 1
+
+    fn infer_expr(r: Self$@, ctx: Sema_ctx$@, expected_id: I32): I32!Sema_error
+        if r == null
+            return I32::sema_type_env.Builtin_type_id.unknown
+        // **A type argument an impl wrote into a copied default body is read in the impl's file**
+        // (write_impl_args in `../decl/trait_default.kspl`). Only such a body is asked.
+        prev_file: = ctx.file_name
+        if ctx.copied_body_file().len > 0
+            ctx.enter_written_file(r)
+        defer ctx.set_current_file(prev_file)
+
+        // k_expr_catch / k_result_wrap / k_expr_catch_chain build or unpack a Result, so they see
+        // the expected Result unchanged. Any other expression gets only the inner value type,
+        // except a `.variant` (implicit_variant_target).
+        $effective_expected: = expected_id
+        if ctx.env.is_result(effective_expected)
+            k: = r.kind_id
+            if k == .k_expr_implicit_dot || k == .k_implicit_enum
+                effective_expected = implicit_variant_target(ctx, r, effective_expected)
+            else if k != .k_expr_catch && k != .k_result_wrap && k != .k_expr_catch_chain
+                effective_expected = ctx.env.strip_result(effective_expected)
+
+        // An explicit cast ("::") in the postfix chain fixes the result type, so the outer expected
+        // type is not passed down. If it were, a needless cast would read as an implicit
+        // conversion, and the redundant-cast check would go wrong.
+        if r.has_explicit_cast_in_chain()
+            effective_expected = I32::sema_type_env.Builtin_type_id.unknown
+
+        $type_id: = I32::sema_type_env.Builtin_type_id.unknown
+        switch r.kind_id
+        case .k_expr_catch_chain
+            type_id = infer_catch_chain(r, ctx, effective_expected)!
+        case .k_literal, .k_integer, .k_null, .k_bool, .k_float
+            type_id = sema_body_literal.infer_literal_expr(r, ctx, effective_expected)
+        case .k_primitive_type
+            type_id = infer_primitive_type(r, ctx, effective_expected)!
+        case .k_char
+            type_id = infer_char_expr(r, ctx, effective_expected)!
+        case .k_expr_sizeof
+            type_id = infer_sizeof_expr(r, ctx, effective_expected)!
+        case .k_expr_offsetof
+            type_id = infer_offsetof_expr(r, ctx, effective_expected)!
+        case .k_string
+            type_id = infer_string_expr(r, ctx, effective_expected)!
+        case .k_string_interp
+            // Only `w.s("...\{x\}")` is expanded into a chain (ksplc/parse/desugar.kspl); one
+            // arriving here has nowhere to go as a value. Allowed, it reaches Genc as a
+            // `string_interp`: an ICE.
+            ctx.err(r,
+                "string interpolation can only be written as an argument of a writer chain, such as \
+                    'io.out().s(\"...\")' or 'b.s(\"...\")'. It streams into the writer instead of \
+                    producing a value. Build the value with 'Str' first. Then pass its '.slice()'")
+            type_id = ctx
+                .slice_type_of(ctx.env.make_const(I32::sema_type_env.Builtin_type_id.u8_type))
+        case .k_expr_implicit_dot, .k_implicit_enum, .k_enum_init, .k_enum_init_call
+            type_id = infer_implicit_enum_expr(r, ctx, effective_expected)!
+        case .k_struct_literal, .k_expr_compound
+            type_id = sema_body_struct_literal.infer_struct_literal_expr(r, ctx, effective_expected)!
+        case .k_identifier, .k_expr_path, .k_type_path, .k_generic_path
+            type_id = sema_body_resolve_path.infer_path_expr(r, ctx, effective_expected)!
+        case .k_expr_postfix, .k_method_access, .k_generic_method
+            type_id = sema_body_postfix.infer(r, ctx, effective_expected)!
+        case .k_expr_unary
+            type_id = infer_unary_expr(r, ctx, effective_expected)!
+        case .k_expr
+            type_id = sema_body_binary.infer_binary_expr(r, ctx, effective_expected)!
+        case .k_expr_ternary
+            type_id = infer_ternary_expr(r, ctx, effective_expected)!
+        case .k_expr_upcast
+            type_id = infer_upcast_expr(r, ctx, effective_expected)!
+        case .k_type_expr
+            refuse_type_as_value(r, ctx)
+        default
+            type_id = infer_unknown_expr_type(r, ctx, effective_expected)
+
+        return r.settle_expected(ctx, type_id, expected_id)!
+
+    fn settle_expected(r: Self$@, ctx: Sema_ctx$@, type_id: I32, expected_id: I32): I32!Sema_error //<
+        //< Applies the outer expected type to an expression whose inference has finished
+        //< Caution: **Do not duplicate this final step.** A numeric operation's result is widened
+        //< here, once, after it was computed at its operands' width (`infer_binary_expr` in
+        //< `binary.kspl`).
+        // **A type's name is not a value**, here where a value of the expected type is asked for
+        // (`f: Op = Row`, `Box<|I32|> == f`, an argument). Taken as one, it reached C as a name
+        // no value has. With nothing expected, a declaration refuses it for having no type.
+        if !sema_type_env.is_unknown(expected_id) &&
+            sema_body_resolve_path.refuse_type_name(ctx, r)
+            r.type_id = I32::sema_type_env.Builtin_type_id.unknown
+            return r.type_id
+        settled: = r.apply_type_coercion(ctx, type_id, expected_id)
+        r.check_unnecessary_cast(ctx, expected_id)!
+        r.type_id = settled
+        return sema_body_coerce.as_place_names(ctx, settled, expected_id)
+
+priv fn infer_primitive_type(node: Ast_node$@, ctx: Sema_ctx$@, _expected_id: I32): I32!Sema_error
+    // A type is not a value. Allowed, it would reach genc as a bare `Primitive_type` node: an ICE
+    // rather than an answer (Principle 5 in `../../../docs/DESIGN-principles.md`).
+    ctx.clear_scratch()
+        .s("'\{node.text\}' names a type. A type is not a value. Write the value itself, a cast \
+            ('\{node.text\}::x'), or a static method of the type ('\{node.text\}.width()')")
+    ctx.err(node, ctx.scratch.slice())
+    return ctx.env.get_or_add(node.text)
+
+priv fn check_literal_escapes(node: Ast_node$@, ctx: Sema_ctx$@, one_byte: Bool) //<
+    //< Rejects a literal with a malformed escape or character
+    //< For example a `\b`, a `\u` short of digits, or a character that does not fit in one byte.
+    //<
+    //< Caution: **Do not copy the list of accepted escapes here.** Its canonical source is
+    //< is_known_escape in base/literal.kspl (paired with literal_escape_byte). Call this for both
+    //< strings and characters, or a `'\b'` passes; one_byte is true for a character.
+    found: = base_literal.literal_fault(node.text, one_byte)
+    if found.fault == .none
+        return
+    spell: = node.text.sub(found.at, found.len)
+    m: = ctx.clear_scratch()
+    switch found.fault
+    case .unknown
+        m
+            .s("unknown escape '\{spell\}'. A literal takes only \\n \\r \\t \\0 \\' \\\" \\\\ \\{ \
+                \\} \\uXXXX. In a string, a \\ at the line's end continues the text on the next \
+                line. Write the character itself without the backslash, or '\\\\' for a backslash")
+    case .short_hex
+        m
+            .s("'\\u' takes exactly four hexadecimal digits, such as '\\u00E9'. '\{spell\}' does \
+                not have four hexadecimal digits")
+    case .surrogate
+        m
+            .s("'\{spell\}' names a surrogate (U+D800 to U+DFFF), which is not a character. Two of \
+                them do not pair up as in UTF-16 or JSON. '\\u' reaches only U+FFFF. For a \
+                character above U+FFFF, write the character itself in the source, such as an emoji")
+    case .wide_in_char
+        m
+            .s("'\{spell\}' is more than one byte in UTF-8. A character literal holds one byte. Use \
+                a string literal, or keep '\\u' at U+007F or below")
+    case .line_break
+        m
+            .s("a string cannot hold a line break as it stands: the next line's indentation would \
+                become text. Write '\\n' for a line break, end the line with '\\' to continue the \
+                text on the next one, or use a raw string (\"\"\"…\"\"\")")
+    case .wide_char_body
+        m
+            .s("a character literal holds exactly one byte. '\{spell\}' is more than one byte. Use \
+                a string literal (\"…\") for text that does not fit in a byte")
+    default {}
+    ctx.err(node, ctx.scratch.slice())
+
+priv fn infer_char_expr(node: Ast_node$@, ctx: Sema_ctx$@, expected_id: I32): I32!Sema_error
+    check_literal_escapes(node, ctx, true)
+    u8_id: = I32::sema_type_env.Builtin_type_id.u8_type
+    const_u8_id: = ctx.env.make_const(u8_id)
+    return expected_id if expected_id == const_u8_id else u8_id
+
+priv fn infer_sizeof_expr(node: Ast_node$@, ctx: Sema_ctx$@, _expected_id: I32): I32!Sema_error
+    inner: = node.get_sizeof_target()
+    if inner != null
+        switch inner.sizeof_named_value(ctx)
+        case .some(value)
+            value.infer_expr(ctx, I32::sema_type_env.Builtin_type_id.unknown)!
+            node.set_child(1, value)
+            return I32::sema_type_env.Builtin_type_id.size_type
+        case .none {}
+        if inner.kind_id == .k_type_expr
+            // The declaration pass leaves a target naming a bound name to here
+            // (validate_all_type_exprs in `../decl/type_check.kspl`). So a bound name out of scope
+            // is reported here. Not in an instance: its copy holds names already resolved. A failed
+            // resolve registers the name.
+            if !ctx.is_instantiating()
+                errors_before: = ctx.error_mark()
+                defer $gen_params: = List<|Ast_node$@|>(null)
+                node.validate_all_type_exprs(ctx, gen_params@)
+                if ctx.error_mark() != errors_before
+                    return I32::sema_type_env.Builtin_type_id.size_type
+            inner.resolve_type(ctx)!
+        else
+            inner.infer_expr(ctx, I32::sema_type_env.Builtin_type_id.unknown)!
+    return I32::sema_type_env.Builtin_type_id.size_type
+
+priv fn infer_offsetof_expr(node: Ast_node$@, ctx: Sema_ctx$@, _expected_id: I32): I32!Sema_error //<
+    //< An `offsetof(T, f)` is a `Sz` (like `sizeof`)
+    //< **The field name is not typed.** It goes as written to `field_offset_of` in
+    //< `sema/decl/layout.kspl`. Resolved as an identifier, it would match a local of the same name
+    //< and give a wrong offset with no diagnostic.
+    inner: = node.get_offsetof_type()
+    if inner != null
+        inner.resolve_type(ctx)!
+    // Folded only for its diagnostics (not a struct, no such field); without it an `offsetof`
+    // outside a constant's context reaches Genc undiagnosed.
+    node.eval_constexpr_wide(ctx) catch {}
+    return I32::sema_type_env.Builtin_type_id.size_type
+
+priv fn infer_string_expr(node: Ast_node$@, ctx: Sema_ctx$@, expected_id: I32): I32!Sema_error //<
+    //< The only place that decides which type a string literal takes to match the expected type
+    //< `Void immut@` is for C's format arguments. `printf` takes a plain `char*`, which KSPL cannot
+    //< name (one byte is `U8`: "Primitive types" in docs/SPEC-programming-language.md). A void
+    //< pointer fits both the hosted stdio.h and the freestanding declaration.
+    //< Caution: **Do not add `U8@`.** One of the two then always mismatches in sign
+    //< (-Wpointer-sign).
+    check_literal_escapes(node, ctx, false)
+    u8_ptr_id: = ctx.env
+        .make_ptr(ctx.env.make_const(I32::sema_type_env.Builtin_type_id.u8_type))
+    u8_ptr_id2: = ctx.env.make_ptr(I32::sema_type_env.Builtin_type_id.u8_type)
+    u8_slice_id: = ctx.slice_type_of(I32::sema_type_env.Builtin_type_id.u8_type)
+    void_ptr_id: = ctx.env
+        .make_ptr(ctx.env.make_const(I32::sema_type_env.Builtin_type_id.void_type))
+    // **A typedef's name is its type** (`typedef CStr = Void@`): compared as written, the alias
+    // is a type of its own and the literal fits none of them. The alias itself is answered.
+    real_id: = ctx.env.get_real_type(expected_id)
+    if real_id == u8_ptr_id || real_id == void_ptr_id
+        return expected_id
+    read_only_id: = ctx
+        .slice_type_of(ctx.env.make_const(I32::sema_type_env.Builtin_type_id.u8_type))
+    // **A literal is never writable**: it is placed in `.rodata` (ROM on a freestanding target), so
+    // a write through a `U8$[]` or `U8$@` made from it faults. The explicit cast is refused the
+    // same way (check_slice_cast_writability in postfix.kspl).
+    // `""` as an empty `U8$[]` stays: it has no element, so every write through it is refused by
+    // the bounds check.
+    span: = node.text.literal_span()
+    if real_id == u8_slice_id && span.end == span.start
+        return expected_id
+    if real_id == u8_ptr_id2 || real_id == u8_slice_id
+        shown: = ctx.env.display(expected_id)
+        ctx.clear_scratch()
+            .s("a string literal cannot be used as '\{shown\}'. It is placed in read-only memory, \
+                so a write through it faults. Copy it into storage you own, or take 'U8[]'")
+        ctx.err(node, ctx.scratch.slice())
+        // The expected type, so the mismatch is not reported a second time
+        return expected_id
+    return read_only_id
+
+priv fn infer_unary_expr(node: Ast_node$@, ctx: Sema_ctx$@, expected_id: I32): I32!Sema_error
+    inner: = node.get_unary_target()
+    op: = node.get_unary_op().text
+    // Passes the sign to the literal's range check (the reason is at Fn_ctx.literal_negated). It is
+    // set only when a literal is directly below, so it does not leak into a nested expression.
+    outer_negated: = ctx.fn_ctx.literal_negated
+    ctx.fn_ctx.literal_negated = op.equals("-") && inner.kind_id == .k_integer
+    // A number is negated or inverted at its own width, as a binary operation computes at its
+    // operands' (`infer_binary_expr` in `binary.kspl`): `x: I16 = -a` with `a: I8` holding -128
+    // is -128, widened afterwards. Only an operand with no width of its own takes the expected
+    // type.
+    $pass_id: = expected_id
+    if (op.equals("-") || op.equals("~")) && !sema_type_env.is_unknown(expected_id) &&
+        ctx.env.is_numeric(expected_id) && !sema_body_literal.is_untyped_numeric_expr(inner)
+        pass_id = I32::sema_type_env.Builtin_type_id.unknown
+    inner_type_id: = inner.infer_expr(ctx, pass_id)!
+    ctx.fn_ctx.literal_negated = outer_negated
+
+    // Caution: **Do not let `-` or `~` on a `Bool` pass.** On C's `_Bool`, `-true` and `~true`
+    // truncate `-1` and `-2`, so **both return `true`**; `!` is the negation (Principle 5; the
+    // binary counterpart is `is_bool_arith_operand` in `binary.kspl`).
+    if (op.equals("-") || op.equals("~")) && ctx.env.is_bool(inner_type_id)
+        shown: = ctx.env.display(inner_type_id)
+        ctx.clear_scratch().s("Unary operator '\{op\}' cannot be applied to '\{shown\}'. ")
+            .s("Use '!' for negation. For arithmetic, convert the value first ('I32::flag')")
+        ctx.err(node, ctx.scratch.slice())
+        return I32::sema_type_env.Builtin_type_id.unknown
+    if sema_body_binary.refuses_fn_operator(ctx, node, op, inner_type_id)
+        return I32::sema_type_env.Builtin_type_id.unknown
+    // An unsigned number holds no negative, so `-u` could only wrap (`-5` as a `U32` is
+    // 4294967291). A literal under the minus is left to its range check, which names it.
+    if op.equals("-") && ctx.env.is_integer(inner_type_id) &&
+        ctx.env.is_unsigned(inner_type_id) && !sema_body_literal.is_untyped_int_literal(inner)
+        shown: = ctx.env.display(inner_type_id)
+        ctx.clear_scratch()
+            .s("unary '-' cannot be applied to the unsigned '\{shown\}'. An unsigned type holds no \
+                negative value, so the result would wrap. Write '0 - x' for the wrapping negation, \
+                or cast to a signed type first ('I64::x')")
+        ctx.err(node, ctx.scratch.slice())
+        return I32::sema_type_env.Builtin_type_id.unknown
+
+    // A pointer has no negative, and C has none for it either: let through, `-p` reached the C
+    // compiler as `invalid argument type`, and LLVM IR that does not build (Principle 5).
+    if op.equals("-") && ctx.env.is_pointer(inner_type_id)
+        shown: = ctx.env.display(inner_type_id)
+        ctx.clear_scratch()
+            .s("unary '-' cannot be applied to the pointer type '\{shown\}'. A pointer steps by 'p \
+                + i' and 'p - i'. To negate what it points at, write 'p$' first")
+        ctx.err(node, ctx.scratch.slice())
+        return I32::sema_type_env.Builtin_type_id.unknown
+
+    method_name: = "neg" if op.equals("-") else ("not" if op.equals("!") else "")
+    trait_name: = "Neg" if op.equals("-") else ("Not" if op.equals("!") else "")
+
+    // A pointer's target is not asked, as for a binary operator (infer_binary_expr).
+    if method_name.len > 0 && !ctx.env.is_pointer(inner_type_id)
+        resolved: = ctx.resolve_operator_call(inner_type_id, trait_name, method_name,
+            "Unary operator", op, node)
+        switch resolved
+        case .user(method_sym)
+            node.def_node = method_sym.node
+            ctx.refuse_writing_receiver(inner, method_sym.node, op)
+            node.type_id = method_sym.type_id
+            return method_sym.type_id
+        case .failed
+            return I32::sema_type_env.Builtin_type_id.unknown
+        case .builtin {}
+    if (op.equals("-") || op.equals("~")) &&
+        sema_body_binary.refuses_enum_operand(ctx, node, op, inner_type_id)
+        return I32::sema_type_env.Builtin_type_id.unknown
+    if sema_body_binary.refuses_operator_operand(ctx, node, op, inner_type_id, true)
+        return I32::sema_type_env.Builtin_type_id.unknown
+    if op.equals("!") &&
+        sema_body_binary.refuses_non_bool_logic(ctx, node, op, inner_type_id)
+        return I32::sema_type_env.Builtin_type_id.unknown
+    if op.equals("~") && sema_body_binary.refuses_bit_operand(ctx, node, op, inner_type_id)
+        return I32::sema_type_env.Builtin_type_id.unknown
+    return inner_type_id
+
+priv fn ternary_numeric_type(ctx: Sema_ctx$@, true_node: Ast_node$@, t_id: I32,
+    false_node: Ast_node$@, f_id: I32): I32 //<
+        //< The type two numeric branches meet at, or unknown where neither holds the other
+        //< An integer literal with no suffix takes the other branch's integer type, as in a binary
+        //< operation (operand_type in `binary.kspl`).
+    promoted: = ctx.env.get_promoted_numeric_type(t_id, f_id)
+    if !sema_type_env.is_unknown(promoted)
+        return promoted
+    if ctx.env.is_integer(t_id) && sema_body_literal.is_untyped_int_literal(false_node)
+        return t_id
+    if ctx.env.is_integer(f_id) && sema_body_literal.is_untyped_int_literal(true_node)
+        return f_id
+    return I32::sema_type_env.Builtin_type_id.unknown
+
+priv fn settle_branch_literal(ctx: Sema_ctx$@, node: Ast_node$@, type_id: I32, final_id: I32): I32 //<
+    //< Gives a branch's untyped integer literal the type the branches meet at, and returns its type
+    //< Caution: **Do not wrap it in a cast instead**: from I32, `-1` into a `U32` would widen a
+    //< value the range check never saw.
+    if !sema_type_env.is_unknown(final_id) &&
+        (sema_body_literal.settle_negated_literal(ctx, node, final_id) ||
+        sema_body_literal.settle_untyped_literal(ctx, node, final_id))
+        sema_body_literal.check_operand_literal_bounds(ctx, node, final_id)
+        return final_id
+    return type_id
+
+priv fn infer_ternary_expr(node: Ast_node$@, ctx: Sema_ctx$@, expected_id: I32): I32!Sema_error
+    node.ice_assert(node.children.len == 3, "Ternary expression must have exactly 3 children")
+    cond_node: = node.get_ternary_cond()
+    true_node: = node.get_ternary_true()
+    false_node: = node.get_ternary_false()
+
+    cond_node.infer_expr(ctx, I32::sema_type_env.Builtin_type_id.bool_type)!
+
+    $t_id: = true_node.infer_expr(ctx, expected_id)!
+    $f_id: = false_node.infer_expr(ctx, expected_id)!
+
+    $final_id: = t_id if !sema_type_env.is_unknown(t_id) else f_id
+
+    if !sema_type_env.is_unknown(t_id) && !sema_type_env.is_unknown(f_id) && t_id != f_id
+        if ctx.env.is_numeric(t_id) && ctx.env.is_numeric(f_id)
+            final_id = ternary_numeric_type(ctx, true_node, t_id, false_node, f_id)
+            if sema_type_env.is_unknown(final_id)
+                ctx.clear_scratch().s("ternary operator branches have incompatible types: ")
+                    .s("'\{ctx.env.display(t_id)\}' and '\{ctx.env.display(f_id)\}'. Implicit \
+                        conversion ")
+                    .s("between them is forbidden to prevent data loss. Use an explicit '::' cast.")
+                ctx.err(node, ctx.scratch.slice())
+                throw .analysis_failed
+            t_id = settle_branch_literal(ctx, true_node, t_id, final_id)
+            f_id = settle_branch_literal(ctx, false_node, f_id, final_id)
+        else
+            real_t: = ctx.env.get_real_type(t_id)
+            real_f: = ctx.env.get_real_type(f_id)
+            void_ptr: = I32::sema_type_env.Builtin_type_id.void_ptr
+
+            if real_t == void_ptr &&
+                (ctx.env.is_pointer(f_id) || ctx.env.is_fn_ptr(f_id))
+                final_id = f_id
+            else if real_f == void_ptr &&
+                (ctx.env.is_pointer(t_id) || ctx.env.is_fn_ptr(t_id))
+                final_id = t_id
+            else
+                t_str: = ctx.env.display(t_id)
+                f_str: = ctx.env.display(f_id)
+                // As in apply_type_coercion (`coerce.kspl`), the shapes are compared with
+                // immutability stripped at every level. When they agree, the result is the
+                // immutable side (the safe direction).
+                t_is_const: = ctx.env.has_const_deep(t_id)
+                f_is_const: = ctx.env.has_const_deep(f_id)
+
+                if ctx.env.same_shape_ignoring_const(t_id, f_id) && (t_is_const || f_is_const)
+                    final_id = t_id if t_is_const else f_id
+                else if ctx.env.is_const_compatible(t_id, f_id)
+                    // One level of weakening on a **type argument** (`Slice<|$U8|>` →
+                    // `Slice<|U8|>`, generic_arg_weakens in `../type/query.kspl`), which the arm
+                    // above, looking at `Info.const_of`, misses. The result is the immutable side,
+                    // as when passing an argument (the matching arm in `coerce.kspl`).
+                    final_id = f_id
+                else if ctx.env.is_const_compatible(f_id, t_id)
+                    final_id = t_id
+                else
+                    ctx.clear_scratch()
+                        .s("ternary operator branches have incompatible types: '\{t_str\}' and \
+                            '\{f_str\}'")
+                    ctx.err(node, ctx.scratch.slice())
+                    throw .analysis_failed
+
+    true_node.apply_type_coercion(ctx, t_id, final_id)
+    false_node.apply_type_coercion(ctx, f_id, final_id)
+
+    return final_id
+
+priv fn refuse_type_as_value(node: Ast_node$@, ctx: Sema_ctx$@) //<
+    //< Reports a type that is more than a name where a trait's default body uses its parameter
+    //< as a value or before a `.`
+    //< Only a copied default body holds one: the impl's argument stands where the body names
+    //< the trait's parameter (value_form in `../decl/trait_default.kspl`).
+    type_id: = node.resolve_type(ctx) catch I32::sema_type_env.Builtin_type_id.unknown
+    ctx.clear_scratch()
+        .s("the trait's default body uses its type parameter as a value or before a '.' (as in \
+            'T.make()'), and this impl gives '\{ctx.env.display(type_id)\}' for it. A pointer, a \
+            fixed array and a function type have no members and cannot be called. Write the method \
+            in this impl, or give the trait a type that has the member")
+    ctx.err(node, ctx.scratch.slice())
+
+priv fn infer_unknown_expr_type(node: Ast_node$@, ctx: Sema_ctx$@, _expected_id: I32): I32 //<
+    //< An expression form no rule above takes: reported, then Unknown
+    //< Caution: **Do not return Unknown in silence.** Unknown reads as "already reported" to every
+    //< later check, so the form would pass to the backend and fail there with no word from ksplc.
+    //< Not an internal error that stops: the language server analyses half-written text too.
+    ctx.err(node,
+        "this expression has a form the analysis has no rule for. It cannot be used as a value here")
+    return I32::sema_type_env.Builtin_type_id.unknown
+
+priv fn infer_upcast_expr(node: Ast_node$@, ctx: Sema_ctx$@, _expected_id: I32): I32!Sema_error
+    if node.children.len > 0
+        inner: = node.get_upcast_inner()
+        inner.infer_expr(ctx, I32::sema_type_env.Builtin_type_id.unknown)!
+    return node.type_id
+
+fn require_result_operand(ctx: Sema_ctx$@, node: Ast_node$@, type_id: I32, op: U8[]): Bool //<
+    //< Unknown already has a diagnostic; only a known non-Result needs another one
+    //< On an Option the hint names its own idioms: a `T?`'s none is an answer, not a failure. So
+    //< the reader who wrote `!` out of habit learns the spellings that take it apart.
+    if sema_type_env.is_unknown(type_id) || ctx.env.is_result(type_id)
+        return true
+    ctx.clear_scratch().s("'\{op\}' operator can only be applied to a Result type")
+    if ctx.env.is_option(type_id)
+        ctx.scratch
+            .s("\n  Hint: the operand has type '\{ctx.env.display(type_id)\}'. Its 'none' \
+                represents absence of a value, not failure. Take the value or leave with 'x: = opt \
+                catch { return }'. Take it in a condition with 'if x: = …', or supply a substitute \
+                with '.unwrap_or(v)'.")
+    ctx.err(node, ctx.scratch.slice())
+    return false
+
+fn check_propagation_target(ctx: Sema_ctx$@, node: Ast_node$@, target_id: I32, ret_id: I32) //<
+    //< Refuses a `!` whose error the enclosing function cannot pass on, naming how to write it
+    //< `!` throws the operand's error from the function as it stands, so the function must return
+    //< a Result with the same error type. **Each message names both ways out**: change what the
+    //< function returns, or handle the error where it is made.
+    if sema_type_env.is_unknown(ret_id) || sema_type_env.is_unknown(target_id)
+        return
+    target_err_id: = ctx.env.get_real_type(ctx.env.get_result_err_id(target_id))
+    if !ctx.env.is_result(ret_id)
+        ret: = ctx.env.display(ret_id)
+        ctx.clear_scratch()
+            .s("cannot use '!' operator in a function that does not return a Result type\n  Hint: \
+                '!' passes the error to the caller, so the function must return a result: declare \
+                its return type '\{ret\}!\{ctx.env.display(target_err_id)\}' in place of '\{ret\}'. \
+                Or handle the error here: 'x catch <value>' uses a value in its place, and 'x catch \
+                e' with a block below it runs the block.")
+        ctx.err(node, ctx.scratch.slice())
+        return
+    ret_err_id: = ctx.env.get_real_type(ctx.env.get_result_err_id(ret_id))
+    if target_err_id == ret_err_id || sema_type_env.is_unknown(target_err_id) ||
+        sema_type_env.is_unknown(ret_err_id)
+        return
+    t_err_str: = ctx.env.display(target_err_id)
+    r_err_str: = ctx.env.display(ret_err_id)
+    variant: = variant_holding(ctx, ret_err_id, target_err_id)
+    ctx.clear_scratch()
+        .s("cannot propagate error of type '\{t_err_str\}' using '!' operator. The enclosing \
+            function expects error type '\{r_err_str\}'.\n  Hint: take the error with 'catch', \
+            convert it, and throw it: write 'x: = f() catch e', with 'throw .\{variant\}(e)' \
+            indented below it")
+    if variant.equals("<variant>")
+        ctx.scratch.s(". Give '\{r_err_str\}' a variant that holds a '\{t_err_str\}' for it")
+    ctx.scratch.c('.')
+    ctx.err(node, ctx.scratch.slice())
+
+priv fn variant_holding(ctx: Sema_ctx@, enum_id: I32, payload_id: I32): U8[] //<
+    //< The first variant of `enum_id` whose one payload is a `payload_id`; `<variant>` where none is
+    switch ctx.env.get_info(enum_id)
+    case .enum_type(def)
+        for v in def.variants_list
+            if v.payload_fields.len == 1 &&
+                ctx.env.get_real_type(v.payload_fields.get(0).type_id) == payload_id
+                return v.name
+    default {}
+    return "<variant>"
+
+priv fn require_catch_operand(ctx: Sema_ctx$@, node: Ast_node$@, type_id: I32) //<
+    //< Refuses a `catch` on a type that is neither a Result nor an Option
+    if sema_type_env.is_unknown(type_id) || ctx.env.is_result(type_id) ||
+        ctx.env.is_option(type_id)
+        return
+    ctx.clear_scratch()
+        .s("'catch' cannot be written on type '\{ctx.env.display(type_id)\}'. Write it only on a \
+            result ('T!E') or an optional ('T?')")
+    ctx.err(node, ctx.scratch.slice())
+
+priv fn infer_catch_chain(node: Ast_node$@, ctx: Sema_ctx$@, expected_id: I32): I32!Sema_error
+    // Read and cleared at once: the flag applies to this catch alone. A catch nested in its subject
+    // or arguments passes its value to a reader.
+    value_unread: = ctx.fn_ctx.catch_value_unread
+    ctx.fn_ctx.catch_value_unread = false
+    left: = node.get_catch_chain_expr()
+    catch_node: = node.get_catch_chain_catch()
+
+    current_id: = left.infer_expr(ctx, I32::sema_type_env.Builtin_type_id.unknown)!
+    require_catch_operand(ctx, node, current_id)
+    base_id: = ctx.env.caught_value(current_id)
+    $err_id_node: Ast_node$@ = null
+    $target_block: Ast_node$@ = null
+    $target_expr: Ast_node$@ = null
+    for ch in catch_node.children
+        if ch.kind_id == .k_identifier
+            err_id_node = ch
+        else if ch.kind_id == .k_stmt_block
+            target_block = ch
+        else if ch.kind_id != .k_keyword
+            target_expr = ch
+    // The expression form takes the path below on an Option too: its substitute runs only on
+    // `.none`, as on a Result's failure.
+    if ctx.env.is_option(current_id) && target_expr == null
+        infer_option_catch(ctx, catch_node, current_id, err_id_node, target_block)!
+        return base_id
+    if target_block != null
+        lint_rethrow_only(ctx, catch_node, target_block, err_id_node)
+        infer_catch_block(ctx, catch_node, target_block, err_id_node,
+            ctx.env.get_result_err_id(current_id), base_id, value_unread)!
+        return base_id
+    if target_expr == null
+        return base_id
+    $exp_for_fb: = expected_id
+    if sema_type_env.is_unknown(exp_for_fb) || sema_type_env.is_void(exp_for_fb)
+        exp_for_fb = base_id
+    // Caution: **Set the same flag as the `fallback` statement.** It lets a `#noreturn` call pass
+    // at a value position (sema/body/coerce.kspl); without it here, only `catch panic(…)` would be
+    // rejected.
+    prev_in_fallback: = ctx.fn_ctx.in_fallback_value
+    ctx.fn_ctx.in_fallback_value = true
+    fb_id: = target_expr.infer_expr(ctx, exp_for_fb)!
+    sema_body_lint_stmt.lint_type_given(ctx, target_expr, exp_for_fb,
+        "The type of the value it stands in for already gives it.")
+    ctx.fn_ctx.in_fallback_value = prev_in_fallback
+    // A substitute that is itself a result makes the whole a result, failing as the substitute
+    // does.
+    // Caution: **Not where the value is that result already** (`(A!B)!E catch b()`, b giving
+    // `A!B`): the substitute then stands in for the value, as any other.
+    if ctx.env.is_result(fb_id) &&
+        ctx.env.get_clean_real_type(fb_id) != ctx.env.get_clean_real_type(base_id)
+        return ctx.result_type_of(base_id, ctx.env.get_result_err_id(fb_id))
+    return base_id
+
+priv fn infer_option_catch(ctx: Sema_ctx$@, catch_node: Ast_node$@, opt_id: I32,
+    err_id_node: Ast_node$@, block: Ast_node$@): Void!Sema_error //<
+        //< A `catch` block on an Option: a block with no name, which leaves
+        //< **The block must leave**, wherever the value goes. So the value is always bound after
+        //< the `catch`. A value in `.none`'s place is the expression form's job (`opt catch v`),
+        //< so `fallback` is refused in the block: one way per purpose (Principle 6 in
+        //< `../../../docs/DESIGN-principles.md`).
+    shown: = ctx.env.display(opt_id)
+    if err_id_node != null
+        ctx.clear_scratch()
+            .s("an optional ('\{shown\}') has no error value, so its 'catch' takes no name. Remove \
+                '\{err_id_node.text\}' and write 'catch { … }'")
+        ctx.err(err_id_node, ctx.scratch.slice())
+    if block == null
+        return
+    ctx.symtab.enter_scope()
+    prev_on_option: = ctx.fn_ctx.catch_on_option
+    ctx.fn_ctx.catch_on_option = true
+    ctx.fn_ctx.catch_depth += 1
+    defer
+        ctx.fn_ctx.catch_depth -= 1
+        ctx.fn_ctx.catch_on_option = prev_on_option
+        ctx.symtab.exit_scope()
+    block.infer_stmts(ctx)!
+    if !block.is_guaranteed_to_leave(true)
+        ctx.clear_scratch()
+            .s("the 'catch' block on an optional ('\{shown\}') can reach its end. End it with \
+                'return', 'throw', 'break', 'continue' or a call that does not return, such as \
+                'panic'\n  Note: write 'opt catch v' to use 'v' where 'opt' is '.none'.")
+        ctx.err(catch_node, ctx.scratch.slice())
+
+priv fn lint_rethrow_only(ctx: Sema_ctx$@, catch_node: Ast_node$@, block: Ast_node@,
+    err_id_node: Ast_node@) //<
+        //< [I0701] A handler that only throws the error it caught, which `!` says shorter
+    if !base_core.config.run_lint_checks || err_id_node == null
+        return
+    $stmt_count: = 0
+    $target_stmt: Ast_node$@ = null
+    for c_node in block.children
+        if c_node.kind_id != .k_empty && c_node.kind_id != .k_underscore
+            stmt_count += 1
+            target_stmt = c_node
+    if stmt_count != 1 || target_stmt.kind_id != .k_stmt_throw
+        return
+    throw_expr: = target_stmt.get_throw_expr()
+    // A bare variable is a k_expr_path after normalization; checking k_identifier alone would miss
+    // `throw e`.
+    if throw_expr != null && throw_expr.is_path_or_ident() &&
+        throw_expr.get_path_or_ident_name().equals(err_id_node.text)
+        ctx.information(catch_node,
+            "[I0701] Redundant error propagation. Use '!' instead of 'catch e { throw e; }'.")
+
+priv fn infer_catch_block(ctx: Sema_ctx$@, catch_node: Ast_node$@, block: Ast_node$@,
+    err_id_node: Ast_node$@, err_type_id: I32, base_id: I32, value_unread: Bool): Void!Sema_error //<
+        //< A `catch` handler's block, with the caught error bound in a scope of its own
+    ctx.symtab.enter_scope()
+    prev_fb_type: = ctx.fn_ctx.fallback_type
+    prev_on_option: = ctx.fn_ctx.catch_on_option
+    ctx.fn_ctx.fallback_type = base_id
+    ctx.fn_ctx.catch_on_option = false
+    ctx.fn_ctx.catch_depth += 1
+    if err_id_node != null
+        err_sym: = Sema_symbol(.variable, err_id_node.text, err_id_node)
+        err_sym.type_id = err_type_id
+        err_sym.flags.is_mut = false // a write would change only the handler's copy
+        err_sym.flags.is_made_binding = true
+        ctx.declare_symbol(err_id_node.text, err_sym, false)
+        err_id_node.def_node = err_id_node
+        err_id_node.type_id = err_type_id
+    block.infer_stmts(ctx)!
+    // Caution: **A handler in a value position must produce a value.** Reaching its end would
+    // silently leave the zero value, while `catch alt()` produces one, so the two spellings would
+    // silently differ (Principle 8 in `../../../docs/DESIGN-principles.md`).
+    if !value_unread && !sema_type_env.is_void(base_id) && !sema_type_env.is_unknown(base_id) &&
+        !block.is_guaranteed_to_leave(true)
+        ctx.clear_scratch()
+            .s("'catch' is expected to produce '\{ctx.env.display(base_id)\}', but control may \
+                reach the end of its block without 'fallback'")
+        ctx.err(catch_node, ctx.scratch.slice())
+    ctx.fn_ctx.catch_depth -= 1
+    ctx.fn_ctx.catch_on_option = prev_on_option
+    ctx.fn_ctx.fallback_type = prev_fb_type
+    ctx.symtab.exit_scope()
+
+fn mark_variant_used(ctx: Sema_ctx$@, enum_name: U8[], variant_name: U8[]) //<
+    //< Marks `Enum.variant`'s symbol used, for a variant written as the shorthand `.variant`
+    //< The shorthand (in an expression or a `case`) skips symbol resolution, so unless marked used
+    //< here the unused-symbol warnings ([W0206] and the like) misfire.
+    name: = ctx.clear_scratch().s(enum_name).s(".").s(variant_name).slice()
+    sym: = ctx.symtab.resolve(name).unwrap_or(null)
+    if sym != null
+        sym.flags.is_used = true
+
+priv fn implicit_variant_target(ctx: Sema_ctx$@, node: Ast_node$@, result_id: I32): I32 //<
+    //< The type a `.variant` builds where a Result is expected
+    //< **The value's enum comes first**: `.red` against `Color!E` is the value, wrapped as any
+    //< value is. Only a variant the value's type lacks and the Result has (`.ok(v)`, `.err(e)`)
+    //< builds the Result itself.
+    ok_id: = ctx.env.strip_result(result_id)
+    variant: = node.get_implicit_enum_variant()
+    if variant == null
+        return ok_id
+    if d: = ctx.env.get_enum_def(ctx.env.get_str(ctx.env.get_clean_real_type(ok_id)))
+        if _v: = d.get_variant(variant.text)
+            return ok_id
+    if d: = ctx.env
+        .get_enum_def(ctx.env.get_str(ctx.env.get_clean_real_type(result_id)))
+        if _v: = d.get_variant(variant.text)
+            return result_id
+    return ok_id
+
+priv fn refuse_variant_without_enum(ctx: Sema_ctx$@, node: Ast_node$@, expected_id: I32) //<
+    //< Refuses a `.variant` where the expected type is no enum, naming that type
+    variant: = node.get_implicit_enum_variant().text
+    shown: = ctx.env.display(expected_id)
+    ctx.clear_scratch()
+        .s("'.\{variant\}' needs an enum here. The expected type is '\{shown\}'. Write the value in \
+            full")
+    ctx.err(node, ctx.scratch.slice())
+
+priv fn infer_implicit_enum_expr(node: Ast_node$@, ctx: Sema_ctx$@, expected_id: I32):
+    I32!Sema_error
+    if sema_type_env.is_unknown(expected_id) || sema_type_env.is_void(expected_id)
+        ctx.err(node,
+            "cannot infer the enum type for an implicit variant. The context does not provide an \
+                expected type.")
+        return expected_id
+
+    // Caution: **Look the enum up past an alias and the immutable mark.** An array literal's
+    // element expects `Kind immut`, which names no enum, and `.small` there was refused.
+    enum_name: = ctx.env.get_str(ctx.env.get_clean_real_type(expected_id))
+    enum_def: = ctx.env.get_enum_def(enum_name) catch
+        refuse_variant_without_enum(ctx, node, expected_id)
+        return expected_id
+
+    variant_node: = node.get_implicit_enum_variant()
+    node.ice_assert(variant_node != null, "implicit_enum is missing variant node")
+    variant_name: = variant_node.text
+    variant_def: = enum_def.get_variant(variant_name) catch
+        ctx.clear_scratch().s("enum '\{enum_name\}' has no variant named '\{variant_name\}'")
+        ctx.err(node, ctx.scratch.slice())
+        return expected_id
+    variant_node.def_node = variant_def.node
+    node.def_node = variant_def.node
+    mark_variant_used(ctx, enum_name, variant_name)
+
+    args_node: = node.get_implicit_enum_args()
+    if args_node != null && args_node.kind_id == .k_expr_args
+        node.set_kind(.k_enum_init_call)
+        inner_enum: = Ast_node(.k_enum_init, "enum_init", node.loc)
+        inner_enum.add_child(variant_node)
+        inner_enum.type_id = expected_id
+        flat: = base_ast.new_ast_node_list()
+        flat.push(inner_enum)
+        flat.push(args_node)
+        node.children = flat
+
+        sema_body_call.check_variant_call_arity(ctx, node, args_node, variant_def, true)
+        args_node.infer_enum_payload_args(ctx, variant_def)!
+    else
+        sema_body_call.check_variant_call_arity(ctx, node, null, variant_def, false)
+        node.set_kind(.k_enum_init)
+        flat: = base_ast.new_ast_node_list()
+        flat.push(variant_node)
+        node.children = flat
+    return expected_id
+
+fn infer_expr_of(node: Ast_node$@, ctx: Sema_ctx$@, expected_id: I32): I32!Sema_error //<
+    //< The function stored in Sema_ctx.infer_expr_fn
+    //< A `sizeof(<expr>)` in a declaration gets its type here (infer_expr_fn in
+    //< sema/session/ctx.kspl; set in ksplc/compile/pipeline.kspl).
+    return node.infer_expr(ctx, expected_id)!

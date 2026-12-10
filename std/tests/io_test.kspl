@@ -1,0 +1,340 @@
+//< Tests of `std/io`
+//< Reading files at their edges (a directory, a size reported as 0, past 2 GiB). Also what a
+//< stream's writes put down, the failures a device reports only at the flush, and a write after
+//< `free()`.
+import "std/chars"
+import "std/fs"
+import "std/io"
+import "std/list"
+import "std/mem" { Arena }
+import "std/mem" { dealloc }
+import "std/str" { Str }
+import "std/strfmt" as _strfmt // the width and separator items of `test_io_stream_writes`
+import "std/subproc"
+import "std/sys"
+import "std/tests/sys_test"
+import "std/verdict"
+
+fn test_io_read_edges() //< a directory is refused; a file under-reporting its size is read whole
+    verdict.start("[Io] read_file / open on a directory, and on a file that says it is empty...")
+    dir: = "out/tmp/kspl_test_io_read_dir"
+    fs.mkdir_all(dir) catch panic("mkdir_all should succeed under out/tmp")
+    // Caution: **Test both functions.** `read_file` asks for a size a directory does not have, and
+    // `open` returns a stream that reads as nothing, so each needs its own refusal.
+    $read_refused: = false
+    io.read_file(dir, null) catch e
+        switch e
+        case .read_failed
+            read_refused = true
+        default
+            panic("reading a directory should fail as read_failed")
+    assert(read_refused, "read_file must refuse a directory")
+    $open_refused: = false
+    io.open(dir, "rb") catch
+        open_refused = true
+        fallback io.File_stream::{ .stream = null }
+    assert(open_refused, "open must refuse a directory for reading")
+    // A file under `/proc` reports 0 bytes; where one exists, it must still be read whole.
+    status: = "/proc/self/status"
+    if fs.exists(status)
+        text: = io.read_file(status, null) catch panic("/proc/self/status should be readable")
+        assert(text.len > 0 && text.find_str("Name:").is_some(),
+            "a /proc file must be read to its end")
+        dealloc(Void$@::text.ptr)
+    verdict.pass("a directory is refused on both entry points, and a size is only a first guess.")
+
+priv fn open_reason(path: U8[], mode: U8[]): U8[] //< why `open` refused, by name; `opened` if not
+    $file: = io.open(path, mode) catch e
+        return error_reason(e, path)
+    file.free()
+    return "opened"
+
+priv fn error_reason(error: io.Io_error, path: U8[]): U8[] //< the error's name, checking its path
+    switch error
+    case .file_not_found(p)
+        return "file_not_found" if p.equals(path) else "file_not_found, another path"
+    case .write_failed(p)
+        return "write_failed" if p.equals(path) else "write_failed, another path"
+    case .invalid_arg
+        return "invalid_arg"
+    default
+        return "another error"
+
+fn test_io_open_missing() //< a file not there is told apart for reading and for writing
+    //< **Reading names it not found; writing names the write**, since a write fails as well where
+    //< the file stands but cannot be opened. Each error carries the path it was given.
+    verdict.start("[Io] open and read_file on a path that is not there...")
+    dir: = "out/tmp/kspl_test_io_missing"
+    fs.mkdir_all(dir) catch panic("mkdir_all should succeed under out/tmp")
+    missing: = "out/tmp/kspl_test_io_missing/absent.txt"
+    under_missing: = "out/tmp/kspl_test_io_missing/absent/new.txt"
+    verdict.check("reading a missing file is file_not_found",
+        open_reason(missing, "rb").equals("file_not_found"), open_reason(missing, "rb"))
+    verdict.check("writing under a missing folder is write_failed",
+        open_reason(under_missing, "wb").equals("write_failed"),
+        open_reason(under_missing, "wb"))
+    verdict.check("a path holding a NUL is refused as invalid_arg, before the OS sees it",
+        open_reason("out/tmp/a\0b", "rb").equals("invalid_arg"),
+        open_reason("out/tmp/a\0b", "rb"))
+    $read_why: U8[] = "read"
+    text: = io.read_file(missing, null) catch e
+        read_why = error_reason(e, missing)
+        fallback ""
+    verdict.check("read_file on a missing file is file_not_found",
+        read_why.equals("file_not_found") && text.len == 0, read_why)
+    verdict.pass("A missing file is not found for reading and a failed write for writing.")
+
+priv const BIG_SIZE: U8[] = "3221225472" //< 3 GiB: past what a 32-bit `long` can hold as a size
+
+fn test_io_read_past_2gib(arena: Arena$@) //<
+    //< That a file past 2 GiB reads from its head, not as empty
+    //< Asked with a 32-bit `long`, as Windows's ftell does, its size fails and the read finds the
+    //< position still at the end. The file is sparse where the OS makes one, and only its head is
+    //< read.
+    verdict.start("[Io] reading the head of a file past 2 GiB...")
+    dir: = "out/tmp/kspl_test_io_big"
+    fs.mkdir_all(dir) catch panic("mkdir_all should succeed under out/tmp")
+    path: = "out/tmp/kspl_test_io_big/big.bin"
+    io.write_file(path, "head") catch panic("the head must be writable")
+    // Only a tool grows it without writing every byte: `dd` on POSIX, PowerShell's SetLength on
+    // Windows.
+    grow: =
+        (U8[][]::{ "powershell", "-NoProfile", "-Command",
+        arena.text()
+        .s("$f = [IO.File]::OpenWrite('\{path\}'); $f.SetLength(\{BIG_SIZE\}); $f.Close()").take() }
+        if sys.is_windows()
+        else U8[][]::{ "/bin/sh", "-c",
+        arena.text().s("dd if=/dev/null of='\{path\}' bs=1 seek=\{BIG_SIZE\} 2>/dev/null").take() })
+    // A tool that answers 0 without growing it would let the read below pass on a 4-byte file.
+    grown: = sys_test.ran_to_zero(grow, arena)
+    info: = fs.stat(path) catch
+        fallback fs.File_info::{ .size = 0, .kind = .other, .mtime = 0 }
+    if !grown || info.size != 3221225472I64
+        fs.remove_path(path) catch {}
+        verdict.skip("this machine cannot grow a file past 2 GiB without writing it")
+        return
+    head: = io.read_file_capped(path, 4, arena)
+        catch panic("a file past 2 GiB should open and read")
+    // **A seek past 2 GiB lands there**: a 32-bit offset would wrap and read from near the head.
+    $f: = io.open(path, "rb") catch panic("a file past 2 GiB should open")
+    $far: U8[2] = ::{ 'x', 'x' }
+    f.seek_to(3221225470I64) catch panic("a seek past 2 GiB should succeed")
+    far_n: = f.read(U8$[]::far) catch panic("a read past 2 GiB should succeed")
+    $near: U8[3] = ::{}
+    f.seek_to(1I64) catch panic("a seek back to the head should succeed")
+    near_n: = f.read(U8$[]::near) catch panic("a read after a seek should succeed")
+    f.free()
+    fs.remove_path(path) catch {}
+    assert(head.equals("head"), "a file past 2 GiB reads from its head")
+    assert(far_n == 2 && far[0] == '\0' && far[1] == '\0',
+        "a seek past 2 GiB reads the file's last bytes")
+    assert(near_n == 3 && (U8[]::near).equals("ead"), "a seek reads from the offset named")
+    verdict.pass("A file past 2 GiB reads from its head, and a seek past 2 GiB lands there.")
+
+fn test_io_stream_writes(arena: Arena$@) //<
+    //< a stream holds every byte its byte, string and number writes put
+    verdict.start("[Io] a stream's byte, string and number writes land as written...")
+    fs.mkdir_all("out/tmp") catch panic("out/tmp must be creatable")
+    path: = "out/tmp/kspl_test_stream_writes.txt"
+    $w: = io.open(path, "wb") catch panic("the file must open")
+    // A NUL byte lands like any other byte.
+    w.c('a').c('\0').c('b').s("|")
+    big: I64 = -1234567
+    w.s("\{0\}|\{7\}|\{12:,\}|\{999:,\}|\{1000:,\}|\{12345:,\}|\{123456:,\}|")
+        .s("\{big:,\}|\{big:12,\}|\{42:05\}")
+    w.sync() catch panic("the writes must reach the file")
+    w.free()
+    got: = io.read_file_capped(path, 256, arena) catch panic("the file must be readable")
+    want: = "a\0b|0|7|12|999|1,000|12,345|123,456|-1,234,567|  -1,234,567|00042"
+    assert(got.equals(want), "the file must hold each write as it was written")
+    verdict.pass("each byte, a NUL included, and each number's digits and separators land.")
+
+fn test_io_sync_to_disk(arena: Arena$@) //<
+    //< sync_to_disk succeeds on an open stream and refuses a freed one or an earlier refused write
+    verdict.start("[Io] sync_to_disk on an open, a freed and a refused stream...")
+    fs.mkdir_all("out/tmp") catch panic("out/tmp must be creatable")
+    path: = "out/tmp/kspl_test_sync_to_disk.txt"
+    $w: = io.open(path, "wb") catch panic("the file must open")
+    w.s("on the disk")
+    w.sync_to_disk() catch panic("an open stream's data must reach the disk")
+    got: = io.read_file_capped(path, 64, arena) catch panic("the file must be readable")
+    assert(got.equals("on the disk"), "the file must hold what was written before the sync")
+    w.free()
+    // A use after `free()` does not compile; a stream with no file is what `free()` leaves.
+    $closed: = io.File_stream::{ .stream = null }
+    $freed: = false
+    closed.sync_to_disk() catch e
+        switch e
+        case .invalid_arg
+            freed = true
+        default
+            panic("a freed stream should fail as invalid_arg")
+    closed.free()
+    assert(freed, "sync_to_disk must refuse a freed stream")
+    full: = "/dev/full"
+    if !fs.exists(full)
+        verdict.skip("a refused write needs /dev/full, which only Linux has")
+        return
+    // A write wider than the stream's buffer is refused at once; only the error mark tells.
+    $wf: = io.open(full, "wb") catch panic("/dev/full must open for writing")
+    defer $wide: = Str()
+    for _i in Range(1 << 16)
+        wide.c('x')
+    wf.s(wide.slice())
+    $refused: = false
+    wf.sync_to_disk() catch
+        refused = true
+    wf.free()
+    assert(refused, "sync_to_disk must report a write the stream refused before it")
+    verdict.pass("an open stream syncs, and a freed one or a refused write is reported.")
+
+fn test_io_write_refused_at_close() //< a write the device refuses only at the flush is a failure
+    verdict.start("[Io] write_file to a device that is always full...")
+    // Caution: **A short write fits the stream's buffer**, so `fwrite` accepts it; the refusal
+    // comes only when the buffer is flushed at the close.
+    full: = "/dev/full"
+    if !fs.exists(full)
+        verdict.skip("it needs /dev/full, which only Linux has")
+        return
+    $refused: = false
+    io.write_file(full, "hello") catch e
+        switch e
+        case .write_failed
+            refused = true
+        default
+            panic("a refused write should fail as write_failed")
+    assert(refused, "write_file must report the write a full device refused at the close")
+    verdict.pass("a write refused at the close is reported, not taken for success.")
+
+fn test_io_stream_errors() //< an open stream's read and write failures are reported, not lost
+    verdict
+        .start("[Io] a stream's read error is no end of file, and its refused write reaches sync...")
+    // A stream opened for writing alone refuses a read on every OS (EBADF); taken as the end, it
+    // would read as an empty file.
+    fs.mkdir_all("out/tmp") catch panic("out/tmp must be creatable")
+    $wo: = io.open("out/tmp/kspl_test_write_only.txt", "wb") catch panic("the file must open")
+    $buf: U8[16] = ::{}
+    $failed: = false
+    _n: = wo.read(U8$[]::buf) catch
+        failed = true
+        fallback 0
+    wo.free()
+    assert(failed, "a read the stream refused must fail, not read as the end")
+    full: = "/dev/full"
+    if !fs.exists(full)
+        verdict.skip("the read is checked; the write needs /dev/full, which only Linux has")
+        return
+    // A write wider than the stream's buffer goes out at once and is refused there. The flush at
+    // `sync` then has nothing left to write, so only the stream's error mark tells.
+    $w: = io.open(full, "wb") catch panic("/dev/full must open for writing")
+    defer $wide: = Str()
+    for _i in Range(1 << 16)
+        wide.c('x')
+    w.s(wide.slice())
+    $refused: = false
+    w.sync() catch
+        refused = true
+    w.free()
+    assert(refused, "sync must report a write the stream refused before it")
+    verdict.pass("a refused read fails, and a write refused before sync is reported by it.")
+
+priv const WRITE_AFTER_FREE_SRC: U8[] = //< a child that writes to a file stream it has freed
+    """import "std/io"
+
+fn write_late(file: io.File_stream$@)
+  file.s("late").flush()
+
+fn main()
+  $kept: = io.open("out/tmp/kspl_test_child/freed.txt", "wb") catch panic("the file must open")
+  through: = kept@
+  kept.free()
+  write_late(through)
+"""
+
+fn test_io_write_after_free(ksplc: U8[], arena: Arena$@) //< ksplc runs the child
+    verdict.start("[Io] a write to a file stream after free()...")
+    // Unchecked, the freed stream's null reads as standard output, and the write lands there. The
+    // stream is reached through a pointer, which the compile-time check on a local's free does not
+    // follow.
+    named: = sys_test.child_stops_with(ksplc, "write_after_free", WRITE_AFTER_FREE_SRC,
+        "io: a File_stream was written after free()", arena)
+    assert(named, "a write after free() must stop the program with the reason")
+    verdict.pass("a write to a freed file stream stops the program instead of going elsewhere.")
+
+extern fn kspl_fopen_plan(mode_cstr: U8@): I32 //< what an open asks for a mode (`hosted_io.c`)
+    //< Bits: 1 read, 2 write, 4 create, 8 empty it, 16 write at the end, 32 fail where it exists.
+    //< **Both OSes open by this one answer**, so its table is checked here on every OS.
+
+priv fn open_plan(mode: U8[]): I32 //< `kspl_fopen_plan`'s answer for mode
+    cstr: = mode.to_cstr().unwrap_or(null)
+    if cstr == null
+        return -2
+    defer dealloc(Void$@::cstr)
+    return kspl_fopen_plan(cstr)
+
+fn test_io_open_modes() //< what each mode asks of the file, on Windows and on POSIX alike
+    verdict.start("[Io] what each mode asks of an open...")
+    // `r+` never creates a file, and `wx` never empties one. Windows opens by the same bits as
+    // POSIX: `CREATE_NEW` for 32, `CREATE_ALWAYS` for 8, `OPEN_ALWAYS` for 4, else `OPEN_EXISTING`.
+    modes: U8[][15] = ::{ "r", "rb", "r+", "rb+", "r+b", "w", "wb", "w+", "wx", "wbx", "w+x", "a",
+        "ab", "a+", "ab+" }
+    plans: I32[15] = ::{ 1, 1, 3, 3, 3, 14, 14, 15, 46, 46, 47, 22, 22, 23, 23 }
+    for i in Range(modes.len)
+        assert(open_plan(modes[i]) == plans[i], "a mode asks the open for other bits")
+    // A letter C11 does not give, or `x` after `r` or `a`, is refused on both OSes.
+    for bad in U8[][8]::{ "", "x", "rx", "ax", "rt", "wN", "w,ccs=UTF-8", "b" }
+        assert(open_plan(bad) == -1, "a mode outside C11's set must be refused")
+    verdict.pass("each mode asks for the same bits on every OS, and a foreign letter is refused.")
+
+extern fn kspl_closed_pipe_on(err: I32, os_code: I32, windows: Bool): Bool //<
+    //< Whether a refused write met a closed pipe (`hosted_io.c`): it then ends quietly
+    //< **Windows's C library names two of the pipe codes EINVAL**, and only the OS's own code tells
+    //< them apart. The answer touches no OS, so both OSes' answers are checked here on every OS.
+
+priv const EPIPE_NUM: I32 = 32 //< EPIPE, the same number in glibc, macOS's libc and Windows's
+priv const EINVAL_NUM: I32 = 22 //< EINVAL, likewise
+priv const ENOSPC_NUM: I32 = 28 //< ENOSPC, a full disk, likewise
+
+fn test_io_closed_pipe_codes() //< a closed pipe is told from a refusal on Windows and POSIX alike
+    verdict.start("[Io] which refused write met a closed pipe...")
+    for windows in Bool[2]::{ false, true }
+        assert(kspl_closed_pipe_on(EPIPE_NUM, 0, windows), "EPIPE is a closed pipe on every OS")
+        assert(!kspl_closed_pipe_on(ENOSPC_NUM, 0, windows), "a full disk is no closed pipe")
+    // ERROR_BROKEN_PIPE, ERROR_NO_DATA and ERROR_PIPE_NOT_CONNECTED, which the CRT names EINVAL.
+    for code in I32[3]::{ 109, 232, 233 }
+        assert(kspl_closed_pipe_on(EINVAL_NUM, code, true),
+            "Windows's EINVAL with a pipe code is a closed pipe")
+        assert(!kspl_closed_pipe_on(EINVAL_NUM, code, false), "POSIX has no such code")
+        assert(!kspl_closed_pipe_on(ENOSPC_NUM, code, true), "a pipe code needs EINVAL beside it")
+    // ERROR_DISK_FULL, and EINVAL on its own, stay refusals that the exit reports.
+    assert(!kspl_closed_pipe_on(EINVAL_NUM, 112, true), "another OS code is not a closed pipe")
+    assert(!kspl_closed_pipe_on(EINVAL_NUM, 0, true), "a bare EINVAL is not a closed pipe")
+    verdict.pass("EPIPE, and on Windows EINVAL with a pipe's code, end quietly; the rest report.")
+
+fn test_read_stdin_for(ksplc: U8[], arena: Arena$@) //< ksplc builds the stand-in child
+    //< **A pipe held open with nothing in it is the case a plain read never returns from.** Then
+    //< the bytes that come, and the pipe's end. On Windows a thread of the runtime reads it.
+    verdict.start("[IO] standard input read with a time limit: nothing yet, a line, the end...")
+    exe: = sys_test.stand_in(ksplc, arena)
+    $child: =
+        subproc.spawn_piped(U8[][]::{ exe, "read_for", "300", "read_for", "30000", "read_for",
+        "30000" }, "") catch panic("the stand-in must start")
+    defer $said: = Str()
+    awaits(child@, said@, "none\n")
+    child.write("hi\n", 10000) catch panic("the child should take the line")
+    awaits(child@, said@, "none\ngot hi\n")
+    child.close_stdin()
+    awaits(child@, said@, "none\ngot hi\nend\n")
+    child.kill()
+    verdict.pass("nothing yet comes back in time, then the line, then the input's end.")
+
+priv fn awaits(child: subproc.Piped_child@, said: Str$@, want: U8[]) //<
+    //< Reads the child's output until it holds `want`, or stops the test saying what came
+    $buf: U8[64] = ::{}
+    for said.len < want.len
+        n: = child.read(U8$[]::buf, 30000) catch
+            panic("the child should answer within 30 s")
+        said.s(U8[]::{ .ptr = buf[0]@, .len = n })
+    if !said.slice().equals(want)
+        $m: = Panic_msg()
+        panic(m.s("the child said \"").s(said.slice()).s("\", not \"").s(want).s("\"").slice())

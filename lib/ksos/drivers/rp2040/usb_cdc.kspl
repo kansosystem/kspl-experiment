@@ -1,0 +1,701 @@
+//< The USB CDC device for the real Raspberry Pi Pico / Pico W (RP2040) chip
+//< It is a composite device providing **two functions** over one USB cable.
+
+// ==========================================
+// The two functions and the register map are in "USB CDC (`usb_cdc.kspl`)" in
+// lib/ksos/docs/DESIGN-rtos.md.
+// Caution: **Call clocks.init() first.** USB needs exactly 48MHz on clk_usb (full speed's
+// tolerance is ±0.25%). On the built-in ROSC it does not even reach enumeration.
+// **It runs by polling, not by interrupt.** So ksos's scheduler does not share interrupt priorities
+// with it. (If lost events start to matter, move to the NVIC: `enable_irq` in
+// lib/ksos/drivers/cortex_m/scs.kspl.)
+// ==========================================
+// QEMU has no RP2040 model. So a real Pico W checks it (lib/ksos/docs/TUTORIAL-bring-up.md), and
+// lib/ksos/tests/usb_descriptors.kspl checks the descriptors statically.
+// ==========================================
+import "ksos/drivers/cdc_ncm" as ncm
+import "ksos/drivers/mmio"
+import "ksos/drivers/rp2040/resets"
+import "ksos/drivers/rp2040/usb_desc"
+import "ksos/drivers/rp2040/usb_hw" as hw
+import "std/bytes"
+import "std/ring"
+
+const MAC_ADDR: U8[6] = ::{ 0x02, 0x00, 0x00, 0x00, 0x00, 0x01 } //< the device's own MAC
+    //< It must differ from the host's (usb_desc.desc_mac).
+
+// ==========================================
+// The state
+// ==========================================
+
+// Caution: DATA0/DATA1 must alternate per endpoint. The host silently drops a packet with the wrong
+// PID: "it is connected and nothing arrives".
+$ep0_in_pid: U32 = 0
+$ep2_in_pid: U32 = 0
+$ep2_out_pid: U32 = 0
+$ep3_in_pid: U32 = 0
+$ep4_in_pid: U32 = 0
+$ep4_out_pid: U32 = 0
+// SET_ADDRESS takes effect only after its response has been sent in full (the host waits for it
+// at address 0).
+$pending_address: U32 = 0
+$device_address: U32 = 0
+$configured: Bool = false
+
+// Whether `init()` completed. **It is `poll_once`'s guard** (the reason is at `poll_once`).
+$started: Bool = false
+
+// EP0's data stage. **It can take more than one packet (64 bytes).** The response is copied here.
+// The rest goes out on each completion (stop partway and enumeration fails).
+$ep0_tx: U8[256] // the largest is the configuration descriptor's 160 bytes
+$ep0_tx_len: U32 = 0
+$ep0_tx_sent: U32 = 0
+$ep0_tx_active: Bool = false
+$ep0_tx_zlp: Bool = false
+// Whether a host-to-device data stage is still being received.
+$ep0_out_active: Bool = false
+
+const TX_RING_SIZE: Sz = 512 //< the send queue (EP2 IN)
+    //< It exists **so the caller does not see the 64-bytes-per-packet limit**.
+    //< poll_once sends it one packet at a time.
+$tx_buf: U8[TX_RING_SIZE]
+// **Its buf stays null** until the start of init(). Do not call write/pending before init (both
+// check configured, so the normal path never gets that far).
+$tx: ring.Ring<|TX_RING_SIZE|>
+$tx_busy: Bool = false // whether an armed packet awaits completion
+
+// ==========================================
+// The NCM (network) side's state
+// ==========================================
+
+// The alternate setting the host chose for the data interface (IF 3). **Do not send while it is
+// still 0**: that setting has no endpoints.
+$ncm_alt: U32 = 0
+
+const NOTIFY_IDLE: U32 = 0 //< the steps for sending the notifications
+    //< **The order is fixed.** First the speed, then the connection. Reversed, Windows leaves the
+    //< adapter disabled as "connected but the speed is unknown".
+const NOTIFY_WANT_SPEED: U32 = 1
+const NOTIFY_WANT_CONNECT: U32 = 2
+const NOTIFY_DONE: U32 = 3
+$notify_state: U32 = 0
+$notify_busy: Bool = false // whether an armed notification awaits completion
+
+// ==========================================
+// NCM's frame exchange
+// ==========================================
+
+const RX_NTB_CAP: Sz = 2048 //<
+    //< The size of the buffer a received NTB is reassembled in [bytes]
+    //< **An NTB arrives split into 64-byte packets** and is reassembled here. Keep its size equal
+    //< to dwNtbOutMaxSize in GET_NTB_PARAMETERS (if smaller, it overflows).
+$rx_ntb: U8[2048]
+$rx_len: Sz = 0 // the bytes received so far
+$rx_want: Sz = 0 // the total length read from the NTH16 (0 = not readable yet)
+$rx_index: Sz = 0 // the index of the next datagram to return
+$rx_ready: Bool = false // whether one NTB is fully received and waiting to be read
+
+// For sending: 802.3's largest frame, 1514, plus the 28-byte header.
+$tx_ntb: U8[1600]
+$tx_ntb_len: Sz = 0
+$tx_ntb_sent: Sz = 0
+$tx_ntb_busy: Bool = false // whether an NTB is still being sent
+$tx_ntb_inflight: Bool = false // whether an armed EP4 packet awaits completion
+$tx_ntb_zlp: Bool = false // whether a zero-length packet is needed to mark the end
+$tx_seq: Sz = 0
+// The frames dropped because they could not be sent.
+// Caution: Always count them. Dropped silently, "sometimes it does not arrive" cannot be traced.
+$tx_drops: U32 = 0
+
+const STAGE_INIT: U32 = 1 //< the stage showing how far it got
+    //< It lets the buzzer and the like report progress on real hardware (there is no SWD).
+const STAGE_BUS_RESET: U32 = 2
+const STAGE_SETUP_SEEN: U32 = 3
+const STAGE_ADDRESSED: U32 = 4
+const STAGE_LONG_REPLY: U32 = 5 //<
+    //< The stage at which a response over 64 bytes has been sent in full, split into packets
+    //< That response is the configuration descriptor. If it stops before this stage, suspect the
+    //< split sending.
+const STAGE_CONFIGURED: U32 = 6
+const STAGE_NCM_UP: U32 = 7 //<
+    //< The stage at which the host has enabled NCM's data endpoints (alt 1) and the link is up
+    //< The device has finished sending the notification that the link is up.
+$stage: U32 = 0
+
+fn current_stage(): U32 //< how far it got
+    return stage
+
+fn is_configured(): Bool
+    return configured
+
+fn ncm_is_up(): Bool //< whether it is usable as a network
+    //< Caution: **Do not send a frame while this is false.** Under alt 0 the endpoints do not
+    //< exist.
+    return configured && ncm_alt == 1 && notify_state == NOTIFY_DONE
+
+fn ncm_alt_setting(): U32 //< the alternate setting the host has chosen
+    //< If it stays 0, suspect SET_INTERFACE.
+    return ncm_alt
+
+priv fn stall_ep0(is_in: Bool) //< rejects a request (a protocol STALL)
+    //< On EP0, **EP_STALL_ARM is set first**, then the buffer control's STALL (reversed, it has no
+    //< effect). The next SETUP clears it. Left unanswered, the host waits seconds per request.
+    ep0_tx_active = false
+    ep0_out_active = false
+    mmio.write32(hw.REGS_EP_STALL_ARM, hw.STALL_ARM_EP0_IN if is_in else hw.STALL_ARM_EP0_OUT)
+    addr: = hw.buf_ctrl_addr(0, is_in)
+    mmio.write32(addr, hw.BUF_CTRL_STALL)
+
+priv fn ack_ep0() //< a response with no content (the status stage)
+    //< The convention is to return it as DATA1.
+    ep0_tx_active = false
+    empty: U8[1] = ::{ 0 }
+    hw.send(0, hw.DPRAM_EP0_BUF, empty[0]@, 0, 1)
+    ep0_in_pid = 0
+
+priv fn ep0_tx_next() //< sends one packet of the rest of the stored response
+    //< With nothing left it becomes a zero-length packet.
+    //< Caution: ep0_tx_sent is also an index into ep0_tx, so do not let it pass ep0_tx_len.
+    $n: U32 = ep0_tx_len - ep0_tx_sent
+    if n > hw.MAX_PACKET
+        n = hw.MAX_PACKET
+    hw.send(0, hw.DPRAM_EP0_BUF, ep0_tx[Sz::ep0_tx_sent]@, n, ep0_in_pid)
+    ep0_in_pid = 1 - ep0_in_pid
+    ep0_tx_sent += n
+
+priv fn reply_ep0(data: U8[], want: U32) //<
+    //< Returns a descriptor or similar on EP0, never more than the requested length (wLength)
+    //< What does not fit in 64 bytes is sent by poll_once's send-completion path.
+    // `sub` cuts the reply at wLength. copy_from returns **the number copied**, and the lengths
+    // below use it (any other would let ep0_tx_sent run past the capacity).
+    dst: = U8$[]::ep0_tx
+    len: = U32::dst.copy_from(0, data.sub(0, Sz::want))
+    ep0_tx_len = len
+    ep0_tx_sent = 0
+    ep0_tx_active = true
+    // If the response is shorter than requested and exactly a multiple of 64, no short packet marks
+    // the end of the data stage. So a zero-length packet is added. (If len is 0, the first packet
+    // is itself a short packet, so none is needed.)
+    ep0_tx_zlp = len != 0 && len < want && (len % hw.MAX_PACKET) == 0
+    ep0_tx_next()
+
+// ==========================================
+// Handling the SETUP packet
+// ==========================================
+priv fn setup_byte(off: U32): U32
+    a: = hw.DPRAM_SETUP + off
+    return mmio.read8(a)
+
+priv fn handle_get_descriptor(value: U32, want: U32) //< GET_DESCRIPTOR
+    //< The high byte is the type and the low byte the index.
+    kind: = (value >> 8) & 0xff
+    index: = value & 0xff
+    if kind == 1
+        reply_ep0(U8[]::usb_desc.DESC_DEVICE, want)
+    else if kind == 2
+        reply_ep0(U8[]::usb_desc.DESC_CONFIG, want)
+    else if kind == 3
+        if index == 0
+            reply_ep0(U8[]::usb_desc.DESC_LANG, want)
+        else if index == 1
+            reply_ep0(U8[]::usb_desc.DESC_MANUFACTURER, want)
+        else if index == 2
+            reply_ep0(U8[]::usb_desc.DESC_PRODUCT, want)
+        else if index == 3
+            reply_ep0(U8[]::usb_desc.DESC_MAC, want)
+        else
+            // Windows also asks for 0xee (the MS OS descriptor); answered with a string, Windows
+            // misreads it, so it is answered as absent.
+            stall_ep0(true)
+    else
+        stall_ep0(true) // a type not provided, such as DEVICE_QUALIFIER (6)
+
+priv fn handle_ncm_request(req: U32, want: U32): Bool //< NCM's class requests
+    //< true if it was handled.
+    //< Caution: Reject what cannot be handled with a STALL. If it is ACKed silently, the host
+    //< believes the device accepted it, and later nothing adds up.
+    if req == 0x80 // GET_NTB_PARAMETERS
+        reply_ep0(U8[]::usb_desc.DESC_NTB_PARAMS, want)
+        return true
+    if req == 0x85 // GET_NTB_INPUT_SIZE
+        in_size: U8[_] = ::{ 0x00, 0x08, 0x00, 0x00 }
+        reply_ep0(U8[]::in_size, want)
+        return true
+    if req == 0x83 // GET_NTB_FORMAT: 16bit(0)
+        ntb_format: U8[_] = ::{ 0, 0 }
+        reply_ep0(U8[]::ntb_format, want)
+        return true
+    // SET_NTB_INPUT_SIZE (0x86). A data stage follows, so a receive buffer is armed before the
+    // empty response; the data is not used.
+    if req == 0x86
+        ep0_out_active = true
+        hw.arm_recv(0, 1, hw.MAX_PACKET)
+        return true
+    // SET_NTB_FORMAT (0x84) / SET_ETHERNET_PACKET_FILTER (0x43): no data stage. The device is
+    // fixed at 16-bit with no filter, so the empty response is enough.
+    if req == 0x84 || req == 0x43
+        ack_ep0()
+        return true
+    return false
+
+// The data endpoints, by their USB address (bit 7 set: IN), as `toggles_reset_by` names them.
+const EP2_OUT: U32 = 0x02
+const EP2_IN: U32 = 0x82
+const EP3_IN: U32 = 0x83
+const EP4_OUT: U32 = 0x04
+const EP4_IN: U32 = 0x84
+
+fn toggle_bit(addr: U32): U32 //< an endpoint address's bit in a toggle mask
+    //< Bits 0 to 15 are OUT endpoints 0 to 15, bits 16 to 31 the IN ones.
+    return 1U32 << ((addr & 0x0f) + (16U32 if (addr & 0x80) != 0 else 0U32))
+
+// Every data endpoint's bit (toggle_bit of each): EP2 OUT and EP4 OUT, then EP2, EP3 and EP4 IN.
+const DATA_ENDPOINTS: U32 =
+    (1U32 << 2) | (1U32 << 4) | (1U32 << 18) | (1U32 << 19) | (1U32 << 20)
+
+fn toggles_reset_by(bm: U32, req: U32, value: U32, index: U32): U32 //<
+    //< The data endpoints whose toggle a setup request starts again at DATA0, as a toggle mask
+    //< SET_CONFIGURATION resets all of them, and CLEAR_FEATURE(ENDPOINT_HALT) the one it names.
+    //< It reads no register, so a host test checks it.
+    if bm == 0x00 && req == 9
+        return DATA_ENDPOINTS
+    if bm == 0x02 && req == 1 && value == 0
+        return toggle_bit(index & 0x8f) & DATA_ENDPOINTS
+    return 0
+
+priv fn reset_toggles(mask: U32) //< starts each endpoint in mask again at DATA0
+    if (mask & toggle_bit(EP2_OUT)) != 0
+        ep2_out_pid = 0
+    if (mask & toggle_bit(EP2_IN)) != 0
+        ep2_in_pid = 0
+    if (mask & toggle_bit(EP3_IN)) != 0
+        ep3_in_pid = 0
+    if (mask & toggle_bit(EP4_OUT)) != 0
+        ep4_out_pid = 0
+    if (mask & toggle_bit(EP4_IN)) != 0
+        ep4_in_pid = 0
+
+priv fn handle_setup()
+    bm: = setup_byte(0)
+    req: = setup_byte(1)
+    value: = setup_byte(2) | (setup_byte(3) << 8)
+    index: = setup_byte(4) | (setup_byte(5) << 8)
+    want: = setup_byte(6) | (setup_byte(7) << 8)
+
+    // After SETUP it always starts with DATA1; any previous request in progress is discarded.
+    ep0_in_pid = 1
+    ep0_tx_active = false
+    ep0_out_active = false
+    mmio.write32(hw.REGS_EP_STALL_ARM, 0U32) // clear the previous STALL
+    if stage < STAGE_SETUP_SEEN
+        stage = STAGE_SETUP_SEEN
+
+    is_standard: = (bm & 0x60) == 0
+    // **Both requests start their endpoints again at DATA0** (USB 2.0, 9.1.1.5 and 9.4.5). The
+    // host does, so a toggle left as it was makes it drop the next packet without a word.
+    toggles: = toggles_reset_by(bm, req, value, index)
+    reset_toggles(toggles)
+    if is_standard && req == 6
+        handle_get_descriptor(value, want)
+        return
+    if is_standard && req == 5
+        // SET_ADDRESS. **Do not set it yet** (see `pending_address`).
+        pending_address = value & 0x7f
+        ack_ep0()
+        return
+    if is_standard && req == 9
+        configured = value != 0
+        if configured
+            stage = STAGE_CONFIGURED
+            // Arm one reception (so input from the host is not lost)
+            hw.arm_recv(2, ep2_out_pid, hw.MAX_PACKET)
+        // A new configuration resets the alternate setting to 0 and restarts the notifications.
+        ncm_alt = 0
+        notify_state = NOTIFY_IDLE
+        ack_ep0()
+        return
+    // SET_INTERFACE. **This brings NCM's link up**: alt 1 on IF 3 makes the endpoints usable, and
+    // the notifications start.
+    if is_standard && req == 11
+        if index == 3
+            ncm_alt = value
+            if ncm_alt == 1
+                ep4_out_pid = 0
+                ep4_in_pid = 0
+                tx_ntb_busy = false
+                tx_ntb_inflight = false
+                rx_rearm()
+                notify_state = NOTIFY_WANT_SPEED
+            else
+                notify_state = NOTIFY_IDLE
+            ack_ep0()
+        else if value == 0
+            ack_ep0() // the other interfaces have only alt 0
+        else
+            stall_ep0(true)
+        return
+    // CLEAR_FEATURE(ENDPOINT_HALT): its toggle went back to DATA0 above. An OUT endpoint waits
+    // with a buffer armed for the old toggle, so it is armed again for DATA0.
+    if toggles != 0
+        if (toggles & toggle_bit(EP2_OUT)) != 0 && configured
+            hw.arm_recv(2, ep2_out_pid, hw.MAX_PACKET)
+        if (toggles & toggle_bit(EP4_OUT)) != 0 && ncm_alt == 1
+            rx_rearm() // a part of an NTB is lost with it: the host starts the stream again
+        ack_ep0()
+        return
+    // GET_INTERFACE.
+    // Caution: Return one byte. Without it the host cannot check the alternate setting.
+    if is_standard && req == 10
+        $cur: U8[1] = ::{ 0 }
+        if index == 3
+            cur[0] = U8::ncm_alt
+        reply_ep0(U8[]::cur, want)
+        return
+    // GET_STATUS. **The host stops unless two bytes are returned** (0,0: neither self-powered nor
+    // remote-wakeup).
+    if is_standard && req == 0
+        st: U8[_] = ::{ 0, 0 }
+        reply_ep0(U8[]::st, want)
+        return
+    // NCM's class requests go to the control interface (IF 2). **Their numbers overlap ACM's**
+    // (IF 0; 0x21 is ACM's GET_LINE_CODING), so they are split by destination first.
+    if (bm & 0x60) == 0x20 && index == 2
+        if !handle_ncm_request(req, want)
+            stall_ep0((bm & 0x80) != 0)
+        return
+    // CDC's class requests. The device can ignore SET_LINE_CODING (0x20) / SET_CONTROL_LINE_STATE
+    // (0x22). But **it must always return a response**, or the host cannot open the port.
+    if (bm & 0x60) == 0x20 && req == 0x21
+        // GET_LINE_CODING: it answers 115200 8N1 (the value itself means nothing)
+        lc: U8[_] = ::{ 0x00, 0xc2, 0x01, 0x00, 0, 0, 8 }
+        reply_ep0(U8[]::lc, want)
+        return
+    if (bm & 0x80) != 0
+        stall_ep0(true) // a device-to-host request whose data cannot be returned
+        return
+    // A request carrying host-to-device data **receives that first**, then returns the empty
+    // response (without an armed receive buffer the host cannot continue).
+    if want != 0
+        ep0_out_active = true
+        hw.arm_recv(0, 1, hw.MAX_PACKET)
+        return
+    ack_ep0()
+
+// ==========================================
+// The main part
+// ==========================================
+
+fn init(): Void!mmio.Driver_error //< starts running as a USB device
+    //< Caution: Call it after clocks.init().
+    // First of all, so the send queue has a buffer even after an early return.
+    tx = ring.Ring<|TX_RING_SIZE|>(U8$[]::tx_buf)
+    started = false
+    resets.reset_then_unreset(hw.RESET_USBCTRL)!
+
+    // Fill DPRAM with 0; leftovers that look like an endpoint control enumerate an unused endpoint.
+    for $i: U32 = 0; i < 0x180; i += 4
+        a: = hw.DPRAM + i
+        mmio.write32(a, 0U32)
+
+    mmio.write32(hw.REGS_MUXING, hw.MUXING_TO_PHY | hw.MUXING_SOFTCON)
+    // Override the VBUS detection to "enabled": the Pico does not wire VBUS to the USB controller.
+    mmio.write32(hw.REGS_PWR, hw.PWR_VBUS_DETECT | hw.PWR_VBUS_DETECT_OVERRIDE_EN)
+    mmio.write32(hw.REGS_MAIN_CTRL, hw.MAIN_CTRL_CONTROLLER_EN)
+    mmio.write32(hw.REGS_SIE_CTRL, hw.SIE_CTRL_EP0_INT_1BUF)
+
+    // EP0 has no control register (only a buffer control); EP1 to EP4 are enabled.
+    hw.enable_ep(1, true, hw.EP_TYPE_INTERRUPT, hw.EP1_IN_BUF)
+    hw.enable_ep(2, false, hw.EP_TYPE_BULK, hw.EP2_OUT_BUF)
+    hw.enable_ep(2, true, hw.EP_TYPE_BULK, hw.EP2_IN_BUF)
+    hw.enable_ep(3, true, hw.EP_TYPE_INTERRUPT, hw.EP3_IN_BUF)
+    hw.enable_ep(4, false, hw.EP_TYPE_BULK, hw.EP4_OUT_BUF)
+    hw.enable_ep(4, true, hw.EP_TYPE_BULK, hw.EP4_IN_BUF)
+
+    stage = STAGE_INIT
+    // Setting the pull-up last makes the device visible to the host.
+    sc: = mmio.read32(hw.REGS_SIE_CTRL)
+    mmio.write32(hw.REGS_SIE_CTRL, sc | hw.SIE_CTRL_PULLUP_EN)
+    started = true
+
+fn poll_once() //< handles one round of pending work
+    //< **Call it regularly** (without the calls, enumeration does not advance). **It is safe to
+    //< call before `init()`**: it returns at once, since reading USBCTRL before its reset is
+    //< released stops the bus for good. So firmware without USB can share code that calls it.
+    if !started
+        return
+    status: = mmio.read32(hw.REGS_SIE_STATUS)
+
+    if (status & hw.SIE_STATUS_BUS_RESET) != 0
+        mmio.write32(hw.REGS_SIE_STATUS, hw.SIE_STATUS_BUS_RESET) // write to clear
+        mmio.write32(hw.REGS_ADDR_ENDP, 0U32)
+        device_address = 0
+        pending_address = 0
+        configured = false
+        ep0_in_pid = 1
+        reset_toggles(DATA_ENDPOINTS)
+        ep0_tx_active = false
+        ep0_out_active = false
+        // Discard what is still being sent: keeping tx_busy set would block sending forever (the
+        // completion never comes).
+        tx.clear()
+        tx_busy = false
+        // Reset the NCM side too (the alternate setting goes back to 0).
+        ncm_alt = 0
+        notify_state = NOTIFY_IDLE
+        notify_busy = false
+        rx_len = 0
+        rx_want = 0
+        rx_index = 0
+        rx_ready = false
+        tx_ntb_busy = false
+        tx_ntb_inflight = false
+        if stage < STAGE_BUS_RESET
+            stage = STAGE_BUS_RESET
+
+    // The endpoints whose sending or receiving finished.
+    // Caution: **Write 1 to clear it.** If not cleared, the same work is picked up again and again.
+    // **Read it before SETUP.** Both can appear in the same round; in the other order an old
+    // completion is taken for the new request's, corrupting the data being sent.
+    $buff: U32 = mmio.read32(hw.REGS_BUFF_STATUS)
+    if buff != 0
+        mmio.write32(hw.REGS_BUFF_STATUS, buff)
+
+    if (status & hw.SIE_STATUS_SETUP_REC) != 0
+        mmio.write32(hw.REGS_SIE_STATUS, hw.SIE_STATUS_SETUP_REC)
+        buff = buff & ~3U32 // EP0's leftover completions are void once a new request arrives
+        handle_setup()
+
+    // bit0 = EP0 IN.
+    if (buff & 1U32) != 0
+        if pending_address != 0
+            // Once this completes, SET_ADDRESS may take effect.
+            device_address = pending_address
+            pending_address = 0
+            mmio.write32(hw.REGS_ADDR_ENDP, device_address)
+            stage = STAGE_ADDRESSED
+        else if ep0_tx_active
+            if ep0_tx_sent < ep0_tx_len
+                ep0_tx_next() // send the rest (the configuration descriptor takes two packets, 64 + 3)
+            else if ep0_tx_zlp
+                ep0_tx_zlp = false
+                ep0_tx_len = 0
+                ep0_tx_sent = 0
+                ep0_tx_next()
+            else
+                // A zero-length OUT follows the data stage. **Without an armed receive buffer it
+                // keeps NAKing** and the request never completes.
+                ep0_tx_active = false
+                if ep0_tx_len > hw.MAX_PACKET && stage < STAGE_LONG_REPLY
+                    stage = STAGE_LONG_REPLY
+                hw.arm_recv(0, 1, 0)
+    // bit1 = EP0 OUT. A fully received data stage gets the empty response.
+    if (buff & (1U32 << 1)) != 0 && ep0_out_active
+        ep0_out_active = false
+        ack_ep0()
+    // bit4 = EP2 IN. One packet has been sent, so any remaining data is sent next.
+    if (buff & (1U32 << 4)) != 0
+        tx_busy = false
+    // bit5 = EP2 OUT. The data is discarded and the next reception armed; DATA0/DATA1 alternates
+    // here too.
+    if (buff & (1U32 << 5)) != 0
+        ep2_out_pid = 1 - ep2_out_pid
+        hw.arm_recv(2, ep2_out_pid, hw.MAX_PACKET)
+    // bit6 = EP3 IN. One notification has been sent, so move to the next stage.
+    if (buff & (1U32 << 6)) != 0
+        notify_busy = false
+        if notify_state == NOTIFY_WANT_SPEED
+            notify_state = NOTIFY_WANT_CONNECT
+        else if notify_state == NOTIFY_WANT_CONNECT
+            notify_state = NOTIFY_DONE
+            stage = STAGE_NCM_UP
+    // bit8 = EP4 IN. Send the rest of the NTB.
+    if (buff & (1U32 << 8)) != 0
+        tx_ntb_inflight = false
+    // bit9 = EP4 OUT. Append what arrived to the NTB.
+    if (buff & (1U32 << 9)) != 0
+        rx_packet_done()
+    pump_notify()
+    pump_ncm_tx()
+    pump_tx()
+
+// ==========================================
+// NCM's frame exchange (EP4) — the three functions ksos/net's Link uses
+// ==========================================
+
+priv fn rx_rearm() //< re-arms the receive buffer to wait for the next NTB
+    rx_len = 0
+    rx_want = 0
+    rx_index = 0
+    rx_ready = false
+    hw.arm_recv(4, ep4_out_pid, hw.MAX_PACKET)
+
+priv fn rx_packet_done() //< one packet arrived on EP4 OUT
+    //< It reassembles the NTB and, once complete, marks it ready to be read.
+    //< Caution: **Keep re-arming the receive buffer until the NTB is complete, and not after.**
+    //< Stop partway and the host cannot send the rest; re-arm once complete and an NTB not yet read
+    //< is overwritten.
+    n: = hw.recv_len(4)
+    ep4_out_pid = 1 - ep4_out_pid
+    if rx_len + n <= RX_NTB_CAP
+        hw.copy_from_dpram(hw.EP4_OUT_BUF, U8$[]::rx_ntb, rx_len, n)
+        rx_len += n
+    else
+        rx_rearm() // it does not fit, so the stream is out of step: discard it and start over
+        return
+    if rx_want == 0
+        rx_want = ncm.block_length(U8[]::rx_ntb, rx_len)
+        // A wrong signature or an oversized length means the stream is out of step: discard it.
+        if rx_len >= ncm.NTH16_LEN && (rx_want == 0 || rx_want > RX_NTB_CAP)
+            rx_rearm()
+            return
+    if rx_want != 0 && rx_len >= rx_want
+        // Caution: **Discard an NTB that holds no frame to read**, as one out of step is. Marked
+        // ready, nothing reads it (every caller asks `rx_available` first, which says no). Only
+        // reading re-arms. So one malformed NTB from the host would stop receiving for good.
+        if !ncm.datagram_at(U8[]::rx_ntb, rx_want, 0).ok
+            rx_rearm()
+            return
+        rx_index = 0
+        rx_ready = true
+        return // it does not re-arm (the host waits until the NTB is read)
+    if n < Sz::hw.MAX_PACKET
+        rx_rearm() // it ended on a short packet but is incomplete: it was cut off partway
+        return
+    hw.arm_recv(4, ep4_out_pid, hw.MAX_PACKET)
+
+fn rx_available(): Bool //< whether a received frame is waiting
+    //< It does not block (the caller polls).
+    if !rx_ready
+        return false
+    return ncm.datagram_at(U8[]::rx_ntb, rx_want, rx_index).ok
+
+fn recv_frame(out: U8$[]): Sz //< takes one frame and returns its actual byte count
+    //< Caution: Call it only if rx_available is true.
+    if !rx_ready
+        return 0
+    d: = ncm.datagram_at(U8[]::rx_ntb, rx_want, rx_index)
+    if !d.ok
+        rx_rearm()
+        return 0
+    // copy_from returns **the number copied**: a frame too big for the caller's buffer is
+    // truncated.
+    src: = U8[]::rx_ntb
+    n: = out.copy_from(0, src.sub(d.offset, d.len))
+    rx_index += 1
+    // Once this NTB is fully read, the next one is accepted.
+    if !ncm.datagram_at(U8[]::rx_ntb, rx_want, rx_index).ok
+        rx_rearm()
+    return n
+
+priv fn pump_ncm_tx() //< sends the stored NTB one packet at a time
+    if !tx_ntb_busy || tx_ntb_inflight || ncm_alt != 1
+        return
+    if tx_ntb_sent >= tx_ntb_len
+        // An exact multiple of 64 has no short packet, so a zero-length packet marks the end.
+        if tx_ntb_zlp
+            tx_ntb_zlp = false
+            hw.send(4, hw.EP4_IN_BUF, tx_ntb[0]@, 0, ep4_in_pid)
+            ep4_in_pid = 1 - ep4_in_pid
+            tx_ntb_inflight = true
+            return
+        tx_ntb_busy = false
+        return
+    $n: = tx_ntb_len - tx_ntb_sent
+    if n > Sz::hw.MAX_PACKET
+        n = Sz::hw.MAX_PACKET
+    hw.send(4, hw.EP4_IN_BUF, tx_ntb[tx_ntb_sent]@, U32::n, ep4_in_pid)
+    ep4_in_pid = 1 - ep4_in_pid
+    tx_ntb_sent += n
+    tx_ntb_inflight = true
+
+fn send_frame(frame: U8[], len: Sz): Bool //< sends one frame
+    //< **true once it is sent**, and false if it cannot be sent now (ksos/net/link.Send_frame).
+    //< There is only one NTB buffer, so it is false until the host has taken the previous frame.
+    //< Call poll_once() until ncm_tx_busy() is false, then try again. tx_dropped() counts the
+    //< refusals.
+    if ncm_alt != 1 || tx_ntb_busy
+        tx_drops += 1
+        return false
+    n: = ncm.build_one(U8$[]::tx_ntb, frame, len, tx_seq)
+    if n == 0
+        tx_drops += 1
+        return false
+    tx_seq += 1
+    tx_ntb_len = n
+    tx_ntb_sent = 0
+    tx_ntb_busy = true
+    tx_ntb_zlp = (n % Sz::hw.MAX_PACKET) == 0
+    pump_ncm_tx()
+    return true
+
+fn ncm_tx_busy(): Bool //< whether an NTB (an Ethernet frame) is still being sent
+    //< The `ncm_` prefix keeps it apart from `tx_busy` (sending on the CDC serial port).
+    //< Waiting on it avoids wasted retries; what send_frame returns is what decides success.
+    return tx_ntb_busy
+
+fn tx_dropped(): U32 //< the frames dropped because they could not be sent
+    //< If it keeps growing, sending is backing up.
+    return tx_drops
+
+// ==========================================
+// NCM's notifications (EP3 IN). **Without them, Windows leaves the adapter at "A network cable is
+// not plugged in".** Two are sent: the speed change (0x2A), then the connection (0x00).
+// ==========================================
+priv fn pump_notify()
+    if notify_busy || !configured || ncm_alt != 1
+        return
+    if notify_state == NOTIFY_WANT_SPEED
+        // CONNECTION_SPEED_CHANGE: an 8-byte header plus the down- and upstream bit rates (32 bits
+        // each); 12 Mbps = 0x00b71b00, full-speed USB's raw speed.
+        msg: U8[16] = ::{ 0xa1, 0x2a, 0, 0, 2, 0, 8, 0, 0x00, 0x1b, 0xb7, 0x00, 0x00, 0x1b, 0xb7,
+            0x00 }
+        hw.send(3, hw.EP3_IN_BUF, msg[0]@, 16, ep3_in_pid)
+        ep3_in_pid = 1 - ep3_in_pid
+        notify_busy = true
+        return
+    if notify_state == NOTIFY_WANT_CONNECT
+        // NETWORK_CONNECTION: wValue = 1 means "connected". There is no data stage.
+        msg: U8[8] = ::{ 0xa1, 0x00, 1, 0, 2, 0, 0, 0 }
+        hw.send(3, hw.EP3_IN_BUF, msg[0]@, 8, ep3_in_pid)
+        ep3_in_pid = 1 - ep3_in_pid
+        notify_busy = true
+        return
+
+// ==========================================
+// Sending. One packet (64 bytes at most) at a time, never armed over a send in progress
+// (tx_busy), which would overwrite the previous packet. EP2 IN's completion arms the next.
+// ==========================================
+priv fn pump_tx()
+    if tx_busy || tx.is_empty() || !configured
+        return
+    // peek returns only the contiguous part up to the ring's wrap. Filling one packet can take
+    // **two rounds** (stop after one and the packet is short at the wrap point).
+    $n: U32 = 0
+    for n < hw.MAX_PACKET && !tx.is_empty()
+        chunk: = tx.peek()
+        $c: = U32::chunk.len
+        if c > hw.MAX_PACKET - n
+            c = hw.MAX_PACKET - n
+        for $i: U32 = 0; i < c; i += 1
+            a: = hw.EP2_IN_BUF + n + i
+            mmio.write8(a, chunk[Sz::i])
+        tx.consume(Sz::c)
+        n += c
+    hw.arm_in(2, n, ep2_in_pid)
+    ep2_in_pid = 1 - ep2_in_pid
+    tx_busy = true
+
+fn write(data: U8[]): Bool //< adds data to the send queue
+    //< true once it is queued. **If it does not fit it returns false without queuing a single
+    //< byte** (a torn line is useless in a log). When not configured, it always returns false.
+    // Ring.write's contract allows a partial write, so whether it fits is checked **first**.
+    if !has_room(data.len)
+        return false
+    tx.write(data)
+    pump_tx() // if there is room, the first packet is sent at once
+    return true
+
+fn has_room(count: Sz): Bool //< whether there is room to queue `count` bytes
+    //< Caution: **Check with this before sending data that must not be lost.** By the time `write`
+    //< returns false, a caller that reuses its buffer has already lost the data.
+    return configured && count <= tx.free_space()

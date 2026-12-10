@@ -1,0 +1,418 @@
+//< Reads a `.kspeg` file's notation and builds the rule tree a parse runs on
+//< It returns a `Target` ready to parse with. This hand-written recursive descent reads
+//< `.kspeg`'s own notation; **it is not the KSPEG engine** (`kspeg/engine`).
+import "kspeg/engine"
+import "kspeg/rule" { Kspeg_signal, Rule, Rule_entry, collect_keywords, collect_references,
+    fold_keyword_choices, keyword_set_boundary, keyword_set_rule, left_recursive_rule,
+    MAX_PARSE_DEPTH, walk_limit }
+import "std/chars"
+import "std/list" { List }
+import "std/map" { Map }
+import "std/mem" { Arena }
+import "std/stack_limit" { Stack_limit }
+import "std/str" // `text` and `unescape_to_arena`
+
+// `is_kspeg_escape` holds the only escapes `.kspeg` allows, `\uXXXX` among them
+// ("Escape sequences" in `lib/kspeg/docs/SPEC-notation.md`).
+// Caution: **Reject an escape it does not know.** `unescape_to_arena` is meant for JSON and passes
+// an unknown `\X` through as the character, so `\d` would silently become `d`, showing up only as
+// a wrong match far away.
+priv const BAD_ESCAPE_MSG: U8[] =
+    "Unknown escape in a literal (valid: \\n \\r \\t \\\" \\' \\\\ \\[ \\] \\- \\uXXXX)"
+
+// For a character above 007F inside a character class, typed as it is or written `\u`.
+priv const WIDE_IN_CLASS_MSG: U8[] =
+    "A character above 007F is not allowed in a character class. A class matches one byte at a \
+        time, so write the character in a literal instead"
+
+// For a range such as `[z-a]`, whose end lies below its start.
+priv const BACKWARD_RANGE_MSG: U8[] =
+    "A range in a character class must not end below its start: write [a-z], not [z-a]"
+
+priv fn is_kspeg_escape(ec: U8): Bool
+    return ec == 'n' || ec == 'r' || ec == 't' || ec == '"' || ec == '\'' || ec == '\\' || ec == '['
+        || ec == ']' || ec == '-' || ec == 'u'
+
+priv fn is_ascii_escape(raw: U8[], at: Sz): Bool //<
+    //< Whether a `\uXXXX`'s code point is 0x7F or below
+    //< The hex need not be decoded: the first two digits are `00` and the third is 0 to 7.
+    //< Caution: **Return true when the digits are not all there**; `unescape_to_arena` then rejects
+    //< it with a readable reason.
+    if at + 4 > raw.len
+        return true
+    if (raw.ptr + at)$ != '0' || (raw.ptr + at + 1)$ != '0'
+        return false
+    hi: = (raw.ptr + at + 2)$
+    return hi >= '0' && hi <= '7'
+
+pub struct Meta //< one `.kspeg` grammar being read into rules, and how far the reader has got
+    pub source: U8[] //< the grammar's own text, not the input the rules will be applied to
+    pub pos: Sz //< how far the reader has got, in bytes from the start of the grammar
+    pub arena: Arena$@ //< the arena the rules built from the grammar are allocated from
+    depth: Sz //< parse_primary's recursion depth (see the max_parse_depth guard below)
+    stack: Stack_limit //< where that recursion stops short of the stack's end
+
+impl Meta
+    pub fn new(source: U8[], arena: Arena$@): Meta //< a grammar ready to be read from its start
+        return Meta::{ .source = source, .pos = 0, .arena = arena, .depth = 0,
+            .stack = walk_limit() }
+
+    priv fn is_eof(r: Self@): Bool
+        return r.pos >= r.source.len
+
+    priv fn peek(r: Self@): U8
+        return 0 if r.is_eof() else (r.source.ptr + r.pos)$
+
+    priv fn skip_ws(r: Self$@)
+        for !r.is_eof()
+            if r.peek().is_space()
+                r.pos += 1
+            else if r.source.starts_with("//", r.pos)
+                // A line ends at a carriage return alone too (`_New_line` in
+                // `lib/kspeg/docs/kspeg.kspeg`); the loop's next turn skips a `\n` after it.
+                for !r.is_eof() && r.peek() != '\n' && r.peek() != '\r'
+                    r.pos += 1
+                if !r.is_eof()
+                    r.pos += 1
+            else
+                break
+
+    priv fn match_str(r: Self$@, text: U8[]): Bool
+        r.skip_ws()
+        if r.source.starts_with(text, r.pos)
+            r.pos += text.len
+            return true
+        return false
+
+    priv fn stray_text(r: Self@): U8[] //<
+        //< the text at the position, up to its line's end or 20 bytes
+        $end: = r.pos
+        for end < r.source.len && end - r.pos < 20 && r.source[end] != '\n' &&
+            r.source[end] != '\r'
+            end += 1
+        return r.source.sub(r.pos, end - r.pos)
+
+    priv fn parse_identifier(r: Self$@): U8[]!Kspeg_signal
+        r.skip_ws()
+        start: = r.pos
+        if r.is_eof() || !r.peek().is_alpha()
+            throw .mismatch
+
+        r.pos += 1
+        for !r.is_eof() && r.peek().is_alnum()
+            r.pos += 1
+        return r.source.sub(start, r.pos - start)
+
+    priv fn unescape_string(r: Self$@, raw: U8[], ascii_only: Bool): U8[]!Kspeg_signal //<
+        //< Checks the escapes in a quoted literal and returns it unescaped in the arena
+        //< Caution: **Set `ascii_only` for a character class**, which is a byte-at-a-time table
+        //< (`Rule.char_class`'s `ranges`). A multi-byte `あ` or `\u3042` would make a table
+        //< matching any one of its three bytes, with no diagnostic.
+        $i: Sz = 0
+        for i < raw.len
+            if (raw.ptr + i)$ == '\\'
+                if i + 1 >= raw.len || !is_kspeg_escape((raw.ptr + i + 1)$)
+                    throw .fatal(BAD_ESCAPE_MSG)
+                if ascii_only && (raw.ptr + i + 1)$ == 'u' && !is_ascii_escape(raw, i + 2)
+                    throw .fatal(WIDE_IN_CLASS_MSG)
+                i += 2
+                continue
+            if ascii_only && (raw.ptr + i)$ >= 0x80U8
+                throw .fatal(WIDE_IN_CLASS_MSG)
+            i += 1
+        return raw.unescape_to_arena(r.arena) catch
+            throw .fatal("Invalid escape in a literal")
+
+    priv fn class_ranges(r: Self$@, raw: U8[]): U8[]!Kspeg_signal //<
+        //< Reads a character class's text into the form `Rule.char_class` stores: 3-byte ranges
+        //< A lone byte `X` is stored as the range `X-X`. **An escaped `\-` is the byte `-` itself,
+        //< never the hyphen of a range**, so `[+\-*/]` holds four bytes and `[a\-z]` three.
+        //< Caution: **Do not decide a range on the unescaped text.** There, `\-` and `-` are the
+        //< same byte, and `[+\-*/]` would read as the range from `+` to `*`.
+        _checked: = r.unescape_string(raw, true)!
+        bytes: = List<|U8|>.create(r.arena)
+        escaped: = List<|Bool|>.create(r.arena)
+        $i: Sz = 0
+        for i < raw.len
+            if (raw.ptr + i)$ != '\\'
+                bytes.push((raw.ptr + i)$)
+                escaped.push(false)
+                i += 1
+                continue
+            // unescape_string has passed it, so a `\u` has its four digits and is one byte.
+            n: Sz = 6 if (raw.ptr + i + 1)$ == 'u' else 2
+            one: = raw.sub(i, n).unescape_to_arena(r.arena) catch
+                throw .fatal("Invalid escape in a literal")
+            bytes.push((one.ptr + 0)$)
+            escaped.push(true)
+            i += n
+        b: = r.arena.text()
+        $k: Sz = 0
+        for k < bytes.len
+            if k + 2 < bytes.len && bytes.get(k + 1) == '-' && !escaped.get(k + 1)
+                // A backward range holds no byte, so a branch that needs it could never be taken.
+                if bytes.get(k) > bytes.get(k + 2)
+                    throw .fatal(BACKWARD_RANGE_MSG)
+                b.c(bytes.get(k)).c('-').c(bytes.get(k + 2))
+                k += 3
+                continue
+            b.c(bytes.get(k)).c('-').c(bytes.get(k))
+            k += 1
+        return b.take()
+
+    priv fn scan_until(r: Self$@, close_ch: U8, err_msg: U8[]): U8[]!Kspeg_signal //<
+        //< parse_primary's scan of a quoted string or a character class
+        //< It returns the raw text before close_ch, and skips close_ch. **A line end before it
+        //< leaves the text unterminated**, as `!_New_line` does in `lib/kspeg/docs/kspeg.kspeg`.
+        start: = r.pos
+        for
+            if r.is_eof() || r.peek() == '\n' || r.peek() == '\r'
+                throw .fatal(err_msg)
+            if r.peek() == '\\'
+                r.pos += 2
+                continue
+            if r.peek() == close_ch
+                break
+            r.pos += 1
+        raw: = r.source.sub(start, r.pos - start)
+        r.pos += 1
+        return raw
+
+    priv fn parse_primary(r: Self$@): Rule$@!Kspeg_signal
+        // A '(' recurses parse_choice -> parse_sequence -> parse_prefix -> parse_suffix ->
+        // parse_primary, so both limits are checked here too, as in Rule.parse.
+        r.depth += 1
+        defer r.depth -= 1
+        if r.depth > MAX_PARSE_DEPTH || r.stack.near()
+            throw .fatal("Grammar definition nested too deeply")
+
+        r.skip_ws()
+        c: = r.peek()
+        is_kw: = (c == '\'')
+
+        if c == '"' || is_kw
+            quote: = c
+            r.pos += 1
+            raw_text: = r.scan_until(quote, "Unterminated literal")!
+            unescaped: = r.unescape_string(raw_text, false)!
+            rule: = Rule.keyword_literal(unescaped) if is_kw else Rule.literal(unescaped)
+            return r.arena.create(rule)
+
+        if c == '['
+            r.pos += 1
+            raw_text: = r.scan_until(']', "Unterminated character class")!
+            // `Char_class` in `lib/kspeg/docs/kspeg.kspeg` holds one item at least: `[]` would
+            // match no byte, so a branch holding it could never be taken.
+            if raw_text.len == 0
+                throw .fatal("A character class must hold one byte at least")
+            return r.arena.create(Rule.char_class(r.class_ranges(raw_text)!))
+
+        if c == '.'
+            r.pos += 1
+            return r.arena.create(Rule.wildcard)
+
+        // `~"…"` swallows input up to one of the bytes written, and also marks the run as lenient
+        // (`Rule.recover` in `rule.kspl`). It is a string because it holds bytes to stop at, not
+        // text to match.
+        if c == '~'
+            r.pos += 1
+            if r.pos >= r.source.len || r.source[r.pos] != '"'
+                throw .fatal("Expected a string of stopping bytes after '~'")
+            r.pos += 1
+            raw_stops: = r.scan_until('"', "Unterminated stopping-byte set")!
+            stops: = r.unescape_string(raw_stops, false)!
+            if stops.len == 0
+                throw .fatal("'~' wants at least one stopping byte")
+            return r.arena.create(Rule.recover(stops))
+
+        if c == '('
+            r.pos += 1
+            inner: = r.parse_choice()!
+            if !r.match_str(")")
+                throw .fatal("Expected closing parenthesis ')'")
+            return inner
+
+        start_pos: = r.pos
+        ident: = r.parse_identifier()!
+
+        r.skip_ws()
+        if !r.is_eof() && r.peek() == '='
+            r.pos = start_pos
+            throw .mismatch
+
+        r.pos = start_pos + ident.len
+        return r.arena.create(Rule.reference(ident))
+
+    priv fn parse_suffix(r: Self$@): Rule$@!Kspeg_signal
+        base_rule: = r.parse_primary()!
+        if r.match_str("?")
+            return r.arena.create(Rule.optional(base_rule))
+        if r.match_str("*")
+            return r.arena.create(Rule.zero_or_more(base_rule))
+        if r.match_str("+")
+            return r.arena.create(Rule.one_or_more(base_rule))
+        return base_rule
+
+    priv fn parse_prefix(r: Self$@): Rule$@!Kspeg_signal
+        if r.match_str("&")
+            return r.arena.create(Rule.and_pred(r.parse_suffix()!))
+        if r.match_str("!")
+            return r.arena.create(Rule.not_pred(r.parse_suffix()!))
+        return r.parse_suffix()
+
+    priv fn parse_sequence(r: Self$@): Rule$@!Kspeg_signal
+        rules: = List<|Rule$@|>.create(r.arena)
+        rules.push(r.parse_prefix()!)
+        for
+            saved_pos: = r.pos
+            // A mismatch ends the sequence; a fatal is the grammar's own error and goes up as it
+            // is, or "x\q" after another element would be reported as a plain mismatch.
+            next_rule: = r.parse_prefix() catch e
+                switch e
+                case .fatal
+                    throw e
+                default {}
+                r.pos = saved_pos
+                break
+            rules.push(next_rule)
+        return rules.get(0) if rules.len == 1 else r.arena.create(Rule.sequence(rules))
+
+    priv fn parse_choice(r: Self$@): Rule$@!Kspeg_signal
+        rules: = List<|Rule$@|>.create(r.arena)
+        rules.push(r.parse_sequence()!)
+        for r.match_str("|")
+            seq: = r.parse_sequence() catch e
+                switch e
+                case .fatal
+                    throw e
+                default {}
+                throw .fatal("Expected sequence after '|'")
+            rules.push(seq)
+        return rules.get(0) if rules.len == 1 else r.arena.create(Rule.choice(rules))
+
+    priv fn parse_definition(r: Self$@): Rule_entry$@!Kspeg_signal
+        // **Text where a rule's name belongs is named**: refused with a mismatch, a grammar with a
+        // stray `)` gave its reader no reason, only a position.
+        name: = r.parse_identifier() catch
+            throw .fatal(r.arena.text().s("Expected a rule's name, found '").s(r.stray_text())
+                .s("'").take())
+        if !r.match_str("=")
+            throw .fatal("Expected '=' in rule definition")
+
+        // A fatal keeps its own message (a bad escape, say); only a mismatch is "Invalid rule
+        // body".
+        rule: = r.parse_choice() catch e
+            switch e
+            case .fatal
+                throw e
+            default {}
+            throw .fatal("Invalid rule body")
+        return r.arena.create(Rule_entry::{ .name = name, .rule = rule })
+
+    pub fn parse_grammar( //< reads the whole grammar and returns a target loaded with its rules
+        r: Self$@,
+    ): engine.Target$@!Kspeg_signal
+        rules: = List<|Rule_entry$@|>.create(r.arena)
+
+        for
+            r.skip_ws()
+            if r.is_eof()
+                break
+            def_res: = r.parse_definition()!
+            rules.push(def_res)
+        // **The normative grammar takes one definition at least** (`definition+` in
+        // `lib/kspeg/docs/kspeg.kspeg`). With none, only the synthesized rules would stand.
+        if rules.len == 0
+            throw .fatal("A grammar must define one rule at least")
+
+        const DEFAULT_RULES_STR: U8[] = "\n_Space = [ \\t\\r\\n]*\n_Boundary = [A-Za-z0-9_]\n"
+        $default_meta: = Meta(DEFAULT_RULES_STR, r.arena)
+        for
+            default_meta.skip_ws()
+            if default_meta.is_eof()
+                break
+            def_res: = default_meta.parse_definition()!
+
+            $found: = false
+            for i in Range(rules.len)
+                if rules.get(i).name.equals(def_res.name)
+                    found = true
+                    break
+            if !found
+                rules.push(def_res)
+
+        keywords: = List<|U8[]|>.create(r.arena)
+        for entry in rules
+            collect_keywords(entry.rule, keywords)
+
+        // One set lookup where it can fold (keyword_set_boundary), else a choice; both match the
+        // same.
+        $boundary_rule: Rule$@ = null
+        for entry in rules
+            if entry.name.equals("_Boundary")
+                boundary_rule = entry.rule
+                break
+        $kw_rule: Rule$@ = null
+        switch keyword_set_boundary(boundary_rule, keywords)
+        case .some(ranges)
+            kw_rule = keyword_set_rule(keywords, ranges, r.arena)
+        case .none
+            choice_rules: = List<|Rule$@|>.create(r.arena)
+            for kw in keywords
+                choice_rules.push(r.arena.create(Rule.keyword_literal(kw)))
+            kw_rule = r.arena.create(Rule.choice(choice_rules))
+
+        // A grammar's own _Keyword takes precedence, as with _Space/_Boundary above.
+        $has_user_keyword: = false
+        for entry in rules
+            if entry.name.equals("_Keyword")
+                has_user_keyword = true
+                break
+        if !has_user_keyword
+            rules
+                .push(r.arena.create(Rule_entry::{ .name = "_Keyword", .rule = kw_rule }))
+
+        for entry in rules
+            fold_keyword_choices(entry.rule, boundary_rule, r.arena)
+
+        r.check_rule_names(rules)!
+
+        ctx: = r.arena.create(engine.Target(r.source, r.arena))
+        ctx.load_rules(rules)
+        // Caution: **After load_rules**, which works out what each rule can begin with.
+        switch left_recursive_rule(rules, r.arena)
+        case .some(names)
+            b: = r.arena.text()
+            b.s("Rule '").s(names[0]).s("' can enter itself before reading a character")
+            // **Name the rules on the way.** A cycle through `_Space` is not written in any rule.
+            for i in Range(names.len - 1)
+                b.s(", through " if i == 0 else ", ").c('\'').s(names[i + 1]).c('\'')
+            why: = b.s(" (left recursion), so it never ends").take()
+            // The caller never receives the target, so its name table is freed here.
+            ctx.free_memo()
+            throw .fatal(why)
+        case .none {}
+        return ctx
+
+    priv fn check_rule_names(r: Self$@, rules: List<|Rule_entry$@|>@): Void!Kspeg_signal //<
+        //< Rejects a rule defined twice, and a reference to another rule that names no rule
+        //< A name defined twice would leave one definition silently unused, whichever won.
+        //< Caution: **Do not delay the lookup until parsing**, or an undefined name shows only when
+        //< its branch runs. **Call it after the synthesized rules are added**, or references to
+        //< `_Space`, `_Boundary` and `_Keyword` look undefined.
+        defined: = r.arena.create(Map<|U8[], Bool|>.new_with_cap(256, r.arena))
+        for entry in rules
+            if defined.get(entry.name).unwrap_or(false)
+                throw .fatal(r.arena.text().s("Rule '").s(entry.name).s("' is defined twice").take())
+            defined.set(entry.name, true)
+        // Caution: **Also name the rule that refers to it.** The name alone can be referred to from
+        // many places. No line and column can be given, since a grammar can be embedded in an
+        // executable.
+        for entry in rules
+            refs: = List<|U8[]|>.create(r.arena)
+            collect_references(entry.rule, refs)
+            for want in refs
+                found: = defined.get(want).unwrap_or(false)
+                if !found
+                    throw .fatal(r.arena.text().s("Undefined rule '").s(want)
+                        .s("' referenced from '").s(entry.name).s("'").take())

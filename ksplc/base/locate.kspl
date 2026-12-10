@@ -1,0 +1,686 @@
+//< Where a source comes from, and the logical name it is known by
+//< It covers std's folder, the folders other packages are found in, and the packages that named
+//< themselves.
+//< It also holds the path helpers, and maps a logical name back to the file it is read from.
+//< **The dependency goes one way**: this file imports `core.kspl`, never the reverse.
+//< std's folder is found beside the executable unless set. Environment variables are the main way
+//< to set them. They reach the LSP's separate analysis process (lsp-worker); command-line
+//< arguments do not.
+import "ksplc/base/core" as base_core
+import "std/chars"
+import "std/filepath"
+import "std/fs"
+import "std/list" { List }
+import "std/str" { Arena_str, Str }
+import "std/strfmt"
+import "std/sys"
+import "std/url"
+
+const STD_DIR_ENV_NAME: U8[] = "KSPLC_STD_DIR"
+priv const DEFAULT_STD_DIR: U8[] = "std"
+
+const PKG_SRC_DIR_ENV_NAME: U8[] = "KSPLC_PKG_SRC_DIR" //<
+    //< Where a package other than `std` (of the shape `ksdb/…`) is looked for
+    //< Caution: **Do not merge it with `std`'s.** The standard library ships with the compiler, so
+    //< it can live apart from the other packages (`/usr/local/lib/kspl/std` versus the repository).
+
+priv const STD_PREFIX: U8[] = "std/" //< the logical prefix `import "std/..."` reserves
+    //< Only this prefix is resolved by std_dir() instead of a search order. In a search order, the
+    //< project's `std/` folder would silently hide the real standard library (or the reverse).
+    //< Rust, Go and Zig treat `std` specially too.
+
+fn is_std_file(file_path: U8[]): Bool //< whether that definition comes from std
+    //< It reads the import's string (`std/mem.kspl`), not where `--std-dir` points.
+    return file_path.starts_with(STD_PREFIX)
+
+fn std_name(rest: U8[]): U8[] //< the logical name of the file at `rest` under std's folder
+    out: = base_core.arena.text()
+    out.s(STD_PREFIX).s(rest)
+    return out.take()
+
+fn package_of(file_path: U8[]): U8[] //< the name of the package that file belongs to
+    //< The logical name up to its first separator; empty if there is none (the project's top files
+    //< are one package). **Default visibility covers this unit** (`sema/decl/access.kspl`), not a
+    //< folder: `ksai/tensor` is in `ksai`, `std/str` in `std`. **An absolute name is in none.**
+    if filepath.is_absolute(file_path)
+        // Caution: **Use `filepath.is_absolute`, not a check for a leading `/`.** A file no package
+        // claims keeps its path as its name (`to_project_relative` below). On Windows, `C:/…`
+        // would become a package `C:`, with the package folder put in front
+        // (`deps/C:/Users/…/s.kspl`, not found).
+        return ""
+    if slash: = file_path.find_char('/')
+        return file_path.sub(0, slash)
+    return ""
+
+fn std_dir(): U8[] //< the standard library's folder, resolved once (`SPEC-tools.md` §2.9.1)
+    if base_core.config.std_dir.len > 0
+        return base_core.config.std_dir
+    if v: = sys.get_env(STD_DIR_ENV_NAME)
+        if v.len > 0
+            base_core.config.std_dir_origin = "the environment variable KSPLC_STD_DIR"
+            // get_env returns a view into libc's static buffer, so it is copied (see
+            // std/sys.get_env).
+            // Caution: **Allocate the copy from perm_arena.** It goes into config, which lives as
+            // long as the process. From the arena, config.std_dir dangles after the LSP's first
+            // rewind, and every later import resolution reads it (see base_core.perm_arena).
+            base_core.config.std_dir = base_core.perm_arena.dup_str(v)
+            return base_core.config.std_dir
+    beside: = std_beside_exe()
+    base_core.config.std_dir_origin =
+        "the default, std in the current folder" if beside.len == 0 else "beside ksplc"
+    base_core.config.std_dir = DEFAULT_STD_DIR if beside.len == 0 else beside
+    return base_core.config.std_dir
+
+fn std_found(): Bool //< whether the standard library's folder taken holds `lang.kspl`
+    return fs.exists(filepath.join(std_dir(), STD_LANDMARK, base_core.arena))
+
+fn std_dir_origin(): U8[] //< where the folder std_dir() took was named, for a message
+    named: = base_core.config.std_dir_origin
+    return "--std-dir=" if named.len == 0 else named
+
+fn std_missing_note(): U8[] //< where std was looked for and which folder was taken
+    //< For a std holding no `lang.kspl`. **Name every place, with the path each stands for
+    //< here.** With the bare "std/lang.kspl not found", a reader outside the repository has to
+    //< guess which folder was meant.
+    exe_dir: = exe_folder()
+    out: = base_core.arena.text()
+    out.s("ksplc: the standard library is not found: \{to_absolute(std_dir())\} holds no ")
+        .s(STD_LANDMARK).s(" (it was taken from ").s(std_dir_origin()).s(").\n")
+        .s("  ksplc takes the first of these:\n    --std-dir=DIR\n")
+        .s("    the environment variable KSPLC_STD_DIR\n")
+    for rel in STD_BESIDE
+        where: =
+            (fold_dots(filepath.join(exe_dir, rel, base_core.arena)) if exe_dir.len > 0 else rel)
+        out.s("    ").s(where).s(", where it holds ").s(STD_LANDMARK).c('\n')
+    out.s("    std in the current folder: ").s(to_absolute(DEFAULT_STD_DIR))
+        .s("\n  Name the folder with --std-dir= or KSPLC_STD_DIR; `ksplc info std-dir` names the \
+            one taken.\n")
+    return out.take()
+
+extern fn kspl_exe_path(buf: U8$@, cap: Sz): Sz //< this executable's path, links resolved; else 0
+extern fn kspl_real_path(path: U8@, path_len: Sz, buf: U8$@, cap: Sz): I32 //<
+    //< the path with every link resolved, its length; -1 where it cannot be resolved
+
+fn real_path(path: U8[]): U8[] //<
+    //< The path with every link, junction and `subst` drive resolved; empty where it cannot be
+    //< **For a comparison that must not refuse a folder reached through a link** (macOS's `/tmp`,
+    //< a linked checkout). The caller compares the spelling where it is empty.
+    $buf: U8[OS_PATH_BYTES] = ::{}
+    n: = kspl_real_path(path.ptr, path.len, buf[0]@, OS_PATH_BYTES)
+    if n < 0
+        return ""
+    out: = base_core.arena.text()
+    write_slashed(U8[]::{ .ptr = buf[0]@, .len = n }, out)
+    return out.take()
+
+priv const STD_BESIDE: U8[][2] = ::{ "std", "../lib/kspl/std" } //<
+    //< Where std is looked for from the executable's folder, in order
+    //< An unpacked release zip holds it beside the executable; `make install` puts it under the
+    //< prefix (`<prefix>/bin/ksplc`, `<prefix>/lib/kspl/std`).
+
+priv const STD_LANDMARK: U8[] = "lang.kspl" //< the file that says a folder holds std
+    //< Every program reads `std/lang` (`lang_file_path`), so every std holds it.
+    //< Caution: **Do not take a folder named `std` for one**: a project's own `std/` beside a
+    //< copied executable would then hide the real library.
+
+priv fn std_beside_exe(): U8[] //< the std standing beside this executable; empty where none does
+    dir: = exe_folder()
+    if dir.len == 0
+        return ""
+    for rel in STD_BESIDE
+        // The links are resolved, so folding `bin/..` by spelling names the folder it reaches.
+        at: = fold_dots(filepath.join(dir, rel, base_core.arena))
+        if fs.exists(filepath.join(at, STD_LANDMARK, base_core.arena))
+            // Caution: **Keep it on perm_arena**, as the variable's copy above.
+            return base_core.perm_arena.dup_str(at)
+    return ""
+
+fn append_exe_path(out: Str$@): Bool //<
+    //< It writes this executable's path, links resolved, into out; false where it is unknown
+    //< Caution: **Do not take the executable from argv[0]** (the reason is at `kspl_exe_path` in
+    //< `gen/runtime/hosted_spawn.c`).
+    $buf: U8[OS_PATH_BYTES] = ::{}
+    n: = kspl_exe_path(buf[0]@, OS_PATH_BYTES)
+    if n == 0
+        return false
+    // `/` throughout, as cwd() below does, so `info std-dir` names it in one spelling.
+    write_slashed(U8[]::{ .ptr = buf[0]@, .len = n }, out)
+    return true
+
+fn write_slashed(path: U8[], out: Writer): Writer //< writes path with every `\` as `/`
+    //< Each separator `filepath.is_path_sep` names becomes `/`, on every OS.
+    for c in path
+        out.c('/' if filepath.is_path_sep(c) else c)
+    return out
+
+priv fn exe_folder(): U8[] //< this executable's folder, links resolved; empty where unknown
+    defer $exe: = Str()
+    if !append_exe_path(exe@)
+        return ""
+    return base_core.arena.dup_str(filepath.get_dir_name(exe.slice()))
+
+fn pkg_src_dir(): U8[] //< the folder `--pkg-src-dir=` or `KSPLC_PKG_SRC_DIR` names; empty if none
+    //< **Empty is a valid answer**; `pkg_src_dir_known` says whether it is resolved.
+    if base_core.config.pkg_src_dir_known
+        return base_core.config.pkg_src_dir
+    base_core.config.pkg_src_dir_known = true
+    if base_core.config.pkg_src_dir.len > 0
+        return base_core.config.pkg_src_dir
+    if v: = sys.get_env(PKG_SRC_DIR_ENV_NAME)
+        if v.len > 0
+            // A copy of get_env's view, as in std_dir().
+            // Caution: **Allocate it from perm_arena**; on the arena the LSP rewinds, it dangles on
+            // the next request.
+            base_core.config.pkg_src_dir = base_core.perm_arena.dup_str(v)
+    return base_core.config.pkg_src_dir
+
+priv const LIBS_BESIDE_STD: U8[] = "lib" //< the folder beside std's that holds the libraries
+    //< The repository holds `std/` and `lib/` side by side. `make install` puts the same pair
+    //< under the prefix (`<prefix>/lib/kspl/std` and `<prefix>/lib/kspl/lib`).
+
+fn libs_dir(): U8[] //< the `lib` folder beside std's folder: the libraries shipped with that std
+    return filepath.join(filepath.get_dir_name(fold_dots(std_dir())), LIBS_BESIDE_STD,
+        base_core.arena)
+
+priv struct Package_folder //< one package's name and the folder its lookup recorded
+    name: U8[]
+    root: U8[]
+    next: Package_folder$@
+
+// The packages whose folder is decided, and the path prefixed to each, **so the lookup is not
+// repeated per file** (package_root below). A list, not a map: they are too few for a key to pay.
+priv $package_bases: Package_folder$@ = null
+
+priv fn package_root(unit: U8[]): U8[] //<
+    //< The path to put before that package's files; empty for the current folder
+    //< **It is decided once per package**, as the first place that holds a folder of its name:
+    //< the current folder, `pkg_src_dir`, then `libs_dir` ("The source of a package other than
+    //< `std`" in `ksplc/docs/SPEC-tools.md`). Where none holds one, the current folder, so the
+    //< not-found diagnostic names the path the writer most likely meant.
+    if unit.len == 0
+        return ""
+    if root: = recorded_root(package_bases, unit)
+        return root
+    $root: = ""
+    // **A local copy wins**: the writer put it there.
+    if !fs.is_dir(unit)
+        for place in U8[][]::{ pkg_src_dir(), libs_dir() }
+            if place.len > 0 && fs.is_dir(filepath.join(place, unit, base_core.arena))
+                root = base_core.perm_arena.dup_str(place)
+                break
+    package_bases = base_core.perm_arena
+        .create(Package_folder::{ .name = base_core.perm_arena.dup_str(unit), .root = root,
+        .next = package_bases })
+    return root
+
+fn hidden_file(import_path: U8[]): U8[]? //<
+    //< The library file a folder here hides, for a note on a missing import; none for no such
+    //< file. **A folder here of a package's name wins** (`package_root` above). A package that
+    //< moved under `lib/` can leave its old folder behind, holding only files git ignores, and the
+    //< import then looks there.
+    unit: = package_of(import_path)
+    if unit.len == 0 || !fs.is_dir(unit) || recorded_root(declared_roots, unit).is_some()
+        return .none
+    for place in U8[][]::{ pkg_src_dir(), libs_dir() }
+        if place.len == 0 || !fs.is_dir(filepath.join(place, unit, base_core.arena))
+            continue
+        file: = base_core.arena.text()
+            .s(filepath.join(place, import_path, base_core.arena)).s(".kspl").take()
+        if fs.exists(file)
+            return .some(file)
+    return .none
+
+// The packages that named themselves in their folder's `ksplc.toml`, and each one's folder. **A
+// declared package is read from its own folder, whatever that folder is called** (the naming
+// belongs to `ksplc/base/package.kspl`).
+priv $declared_roots: Package_folder$@ = null
+
+fn declare_package(name: U8[], root: U8[]) //<
+    //< Records that the package `name` is read from `root` (empty: the current folder)
+    //< **The first call wins**, as `package_root` decides once: no package is half from each place.
+    if recorded_root(declared_roots, name).is_some()
+        return
+    declared_roots = base_core.perm_arena
+        .create(Package_folder::{ .name = base_core.perm_arena.dup_str(name),
+        .root = base_core.perm_arena.dup_str(root), .next = declared_roots })
+
+priv fn recorded_root($folder: Package_folder$@, name: U8[]): U8[]? //<
+    //< The folder recorded for that name; empty is the current folder, none is not recorded
+    for folder != null && name.len > 0
+        if folder.name.equals(name)
+            return .some(folder.root)
+        folder = folder.next
+    return .none
+
+fn recorded_name_to(logical: U8[], out: Str$@) //<
+    //< Writes the file name the generated code records for a source: a `#line`'s, a trace frame's
+    //< disk_name with `/` between folders, and the extension where the name has none.
+    //< **Both backends take it from here**, so a `!`'s trace names one file on either.
+    write_slashed(disk_name(logical).with_source_ext(), out)
+
+fn disk_name(logical: U8[]): U8[] //<
+    //< The path a package's file is read from; std's and any other logical name as it is
+    //< **A diagnostic and a `#line` use this name**, so they name the path that opens, from a
+    //< package's own folder or one under `pkg_src_dir` or `libs_dir`.
+    unit: = package_of(logical)
+    if unit.len == 0 || is_std_file(logical)
+        return logical
+    folder: = package_dir(unit)
+    // In a folder with its own name (the repository's root) the path is the logical name, and
+    // `#line` calls this once per line.
+    if folder.equals(unit)
+        return logical
+    rest: = logical.sub_from(unit.len + 1)
+    if folder.len == 0
+        return rest
+    out: = base_core.arena.text()
+    out.s(folder).c('/').s(rest)
+    return out.take()
+
+fn package_dir(unit: U8[]): U8[] //<
+    //< The folder a package's files are read from
+    //< Its own folder if declared, else the current folder, or one under `pkg_src_dir` or
+    //< `libs_dir` (`package_root` above).
+    if root: = recorded_root(declared_roots, unit)
+        return root
+    root: = package_root(unit)
+    if root.len == 0
+        return unit
+    out: = base_core.arena.text()
+    out.s(root).c('/').s(unit)
+    return out.take()
+
+priv const OS_PATH_BYTES: Sz = 4096 //<
+    //< The size of the temporary buffer a path the OS reports is copied into
+    //< That is the working directory and the executable. **Where it does not fit, the path is not
+    //< made relative** (see cwd below), **and no std is looked for beside the executable**.
+
+priv fn one_name(path: U8[]): U8[] //<
+    //< It normalizes a relative path into one logical name
+    //< Caution: **One file must not have two logical names.** Named `./hw` and `hw`, or
+    //< `sub/../lib/n` and `lib/n`, one file becomes two modules in two units, each with its own
+    //< globals. So separators become `/` (a command line's keep the OS's), and `.` levels are
+    //< dropped. Each `x/..` folds by spelling, as the walk up to a package reads it (`fold_dots`
+    //< below).
+    keep: = path.find_str("..").is_some() && placed_elsewhere(first_part(path))
+    return fold_dots(path, keep)
+
+fn fold_dots(path: U8[], keep_first: Bool = false): U8[] //<
+    //< The path with `.` dropped, each `x/..` folded by spelling only, and `/` as separators
+    //< **It does not consult the filesystem.** So `a/link/..` reads as `a` wherever `link` points,
+    //< the same trade-off Go's `filepath.Clean` makes. A leading `..` of a relative path stays (it
+    //< names the folder above). One at the root is dropped (the root's parent is itself).
+    //< With `keep_first`, a `..` that would fold away the first part stays too (`one_name` above).
+    // The root it keeps is std/sys's (`C:/` and `//srv/sh/` on Windows only). It also keeps at
+    // least the `//` a path opens with: POSIX leaves `//` to the system, so it stays unfolded.
+    $head: Sz = filepath.root_len(path) if filepath.is_absolute(path) else 0
+    if head < 2 && path.len >= 2 && filepath.is_path_sep(path[0]) &&
+        filepath.is_path_sep(path[1])
+        head = 2
+    defer $parts: = List<|U8[]|>(null)
+    $at: = head
+    for at < path.len
+        end: = filepath.segment_end(path, at)
+        part: = path.sub(at, end - at)
+        at = end + 1
+        if part.len == 0 || part.equals(".")
+            continue
+        folds: = parts.len > 0 && !parts.get(parts.len - 1).equals("..")
+        if part.equals("..") && folds && !(keep_first && parts.len == 1)
+            parts.pop()
+            continue
+        if part.equals("..") && head > 0
+            continue
+        parts.push(part)
+    defer $out: = Str()
+    write_slashed(path.sub(0, head), out)
+    for i in Range(parts.len)
+        out.s("/" if i > 0 else "").s(parts.get(i))
+    // **Where there is nothing to fold, do not copy.** A walk passes most folders on unchanged, and
+    // a logical name passes the same string through many times.
+    return path if out.slice().equals(path) else base_core.arena.dup_str(out.slice())
+
+priv fn first_part(path: U8[]): U8[] //< the first part of a relative path, skipping `.` levels
+    $at: Sz = 0
+    for at < path.len
+        end: = filepath.segment_end(path, at)
+        part: = path.sub(at, end - at)
+        if part.len > 0 && !part.equals(".")
+            return part
+        at = end + 1
+    return ""
+
+priv fn placed_elsewhere(unit: U8[]): Bool //<
+    //< Whether a name's first part is a package read from a folder of its own
+    //< That is std's folder, a package that named itself, or one under `pkg_src_dir` or
+    //< `libs_dir`, rather than a local folder with that name.
+    //<
+    //< A `..` that climbs out of such a package stays in the name (`one_name` above). The
+    //< package's folder need not be at its name, so `ksdb/../x` folded to `x` would name another
+    //< file. It is rejected where it is imported or embedded, for every package
+    //< (`refused_use` in `package.kspl`).
+    if unit.len == 0 || unit.equals("..")
+        return false
+    return unit.equals(STD_PREFIX.sub(0, STD_PREFIX.len - 1)) ||
+        !package_dir(unit).equals(unit)
+
+fn skip_build_output(name: U8[]): Bool //< a `skip_dir` for `fs.walk_files`: not `out`, not `.git`
+    //< A build's output and git's own folder hold no source anyone wrote. std leaves this choice to
+    //< its caller, since only this repository's layout says `out` holds a build's output.
+    return name.equals("out") || name.equals(".git")
+
+fn cwd(): U8[] //< the working directory with `/` separators; empty where it cannot be read
+    //< Caution: **Do not mix the separators.** The OS spells it with its own, so a plain join gives
+    //< `C:\a\b/c/d.kspl`; every one becomes `/`. **Do not use `one_name`**: dropping the `.`
+    //< levels also drops a rooted path's leading empty level, which makes it relative.
+    $buf: U8[OS_PATH_BYTES] = ::{}
+    root: = sys.cwd(U8$[]::{ .ptr = buf[0]@, .len = OS_PATH_BYTES }) catch
+        return ""
+    out: = base_core.arena.text()
+    write_slashed(root, out)
+    return out.take()
+
+fn to_absolute(path: U8[]): U8[] //<
+    //< The absolute path as seen from the working directory, for a diagnostic
+    //< **Not for a logical name** (see `to_project_relative` below). **Without a working directory,
+    //< it returns the path unchanged.**
+    if filepath.is_absolute(path)
+        return path
+    here: = cwd()
+    if here.len == 0
+        return path
+    sep: = "" if here.ends_with("/") else "/"
+    return base_core.arena.text().s(here).s(sep).s(path).take()
+
+fn canonical_path(path: U8[]): U8[] //<
+    //< The absolute path with `.` and `..` folded (`fold_dots`), for comparing where two files are
+    return fold_dots(to_absolute(path))
+
+fn to_project_relative(path: U8[]): U8[] //<
+    //< It turns a path into one relative to the project root (= the working directory)
+    //< A path outside the root is returned unchanged.
+    //< Caution: **An absolute path must not enter a file's logical name.** That name feeds the
+    //< mangling, the diagnostics and `#line`. With one in it, the mangled names differ from machine
+    //< to machine. **A relative path must not pass unnormalized either**: `./main.kspl` and
+    //< `main.kspl` are one file, so the logical name must be one too (`one_name` above).
+    if !filepath.is_absolute(path)
+        return one_name(path)
+    $buf: U8[OS_PATH_BYTES] = ::{}
+    root: = sys.cwd(U8$[]::{ .ptr = buf[0]@, .len = OS_PATH_BYTES }) catch
+        return path
+    rest: = rest_under(path, root)
+    // A logical name is written `/`-separated.
+    return path if rest.len == 0 else one_name(rest)
+
+fn rest_under(path: U8[], dir: U8[]): U8[] //<
+    //< What follows `dir` and a separator in `path`; empty where `path` is not under it
+    //< `/` and `\` match each other (Windows mixes them), and so does a drive letter in either
+    //< case on Windows. Nothing else is normalized, so write both from the same root.
+    return rest_under_drive(path, dir, sys.is_windows())
+
+fn rest_under_drive(path: U8[], dir: U8[], has_drive: Bool): U8[] //<
+    //< `rest_under`, where `has_drive` says whether a path can open with a drive (`C:`)
+    //< **A drive letter matches in either case**: Windows reads `c:` and `C:` as one drive, and an
+    //< editor writes it in lower case in a URI (`file:///c%3A/…`) while the working folder has it
+    //< in upper case. Read as two, a file in the workspace would be outside it. The parameter lets
+    //< a test on any OS check the Windows answer.
+    if dir.len == 0 || path.len <= dir.len + 1 ||
+        !filepath.is_path_sep((path.ptr + dir.len)$)
+        return ""
+    drive: = has_drive && dir.len >= 2 && dir[1] == ':'
+    for i in Range(dir.len)
+        a: = (path.ptr + i)$
+        b: = (dir.ptr + i)$
+        if a == b || (filepath.is_path_sep(a) && filepath.is_path_sep(b))
+            continue
+        if !(drive && i == 0 && a.to_lower() == b.to_lower())
+            return ""
+    return path.sub_from(dir.len + 1)
+
+priv fn ends_with_at_boundary(full: U8[], suffix: U8[]): Bool //<
+    //< Whether a path ends with suffix at a separator boundary
+    //< A plain ends_with would match `myfoo.kspl` to `foo.kspl`.
+    if !full.ends_with(suffix)
+        return false
+    if full.len == suffix.len
+        return true
+    return filepath.is_path_sep((full.ptr + (full.len - suffix.len - 1))$)
+
+const FILE_URI_SCHEME: U8[] = "file://" //< the scheme an LSP document URI carries
+    //< **Input and output share it**, so a document cannot come in under one spelling and go back
+    //< out under another.
+
+impl U8[]
+    fn strip_file_uri(r: U8[]): U8[] //<
+        //< A `file://` URI as a local path (the LSP's document URI; anything else unchanged)
+        //< Caution: **Decode it** (RFC 8089): an editor writes a space as `%20`, a Japanese letter
+        //< as its UTF-8 bytes in `%XX`, and a Windows drive as `/c%3A/`. Left as written, a file
+        //< under such a folder matches nothing on the disk. `spell_uri_path` writes the other way.
+        return r.strip_file_uri_on(sys.is_windows())
+
+    fn strip_file_uri_on(r: U8[], windows: Bool): U8[] //<
+        //< `strip_file_uri`, on Windows or elsewhere, so a test checks both answers on every OS
+        if !r.starts_with(FILE_URI_SCHEME)
+            return r
+        rest: = r.strip_prefix(FILE_URI_SCHEME)
+        path: = url.decode_component(rest, base_core.arena) catch
+            return rest
+        // A drive comes after a `/` (`/c:/x`); the path is `c:/x`.
+        if windows && path.len >= 3 && path[0] == '/' && path[2] == ':' && path[1].is_alpha()
+            return path.sub_from(1)
+        return path
+
+fn is_same_file(left: U8[], right: U8[]): Bool //< whether they point at the same file
+    //< **Equal names are not required**: a diagnostic says `std/tests/net_test`, the LSP
+    //< `file:///c:/…/net_test.kspl`. With the scheme and extension dropped, one must end the other
+    //< at a boundary.
+    a2: = left.strip_file_uri().strip_kspl_ext()
+    b2: = right.strip_file_uri().strip_kspl_ext()
+    return a2.equals(b2) || ends_with_at_boundary(a2, b2) || ends_with_at_boundary(b2, a2)
+
+struct Uri_style //< how one client writes a document URI, read from one it sent
+    //< Caution: **Answer in the form the request used.** A logical name is project-relative
+    //< (`to_project_relative` above). Any one fixed form breaks every client that writes it the
+    //< other way. An editor sends `file:///home/me/proj/std/lang.kspl`; the VS Code extension
+    //< sends `std/lang.kspl`.
+    has_scheme: Bool //< the `file://` was present
+    is_absolute: Bool //< the path started from the root
+    drive_slash: Bool //< a `/` stood before a drive (`file:///C:/x`), as an editor writes it
+
+fn uri_style_of(uri: U8[]): Uri_style //<
+    //< It keeps the client's form instead of choosing one, as clangd's `URIForFile` does
+    path: = uri.strip_file_uri()
+    has_scheme: = uri.starts_with(FILE_URI_SCHEME)
+    return Uri_style::{ .has_scheme = has_scheme, .is_absolute = filepath.is_absolute(path),
+        .drive_slash =
+        has_scheme && uri.strip_prefix(FILE_URI_SCHEME).starts_with("/") &&
+        !path.starts_with("/") }
+
+impl Uri_style
+    fn spell(r: Self, name: U8[]): U8[] //<
+        //< A file's logical name written as a document URI in this form
+        //< **It names the file where it is read from** (`append_file_path` below): from ksdb's own
+        //< folder, `ksdb/log` is the `log.kspl` there, and `std/lang` is the one in std's folder.
+        defer $named: = Str()
+        append_file_path(name, named@)
+        out: = base_core.arena.text()
+        path: = to_absolute(named.slice()) if r.is_absolute else named.slice()
+        if r.has_scheme
+            out.s(FILE_URI_SCHEME)
+            if r.drive_slash && !path.starts_with("/")
+                out.c('/')
+            spell_uri_path(path, out)
+        else
+            out.s(path)
+        return out.take()
+
+priv fn spell_uri_path(path: U8[], out: Arena_str$@) //< a path as a `file://` URI's path, escaped
+    //< Caution: **Escape only what a URI cannot hold bare**, which `strip_file_uri` (above)
+    //< decodes: a space, a Japanese letter, a control byte, `%`, `#` and `?`.
+    //< Anything else stays as the client wrote it, a drive's `:` and `/` included, so a client
+    //< comparing its own URI with the answer finds them equal.
+    for c in path
+        if c <= ' ' || c >= 0x7F || c == '%' || c == '#' || c == '?'
+            out.c('%').c((c >> 4).to_hex_upper()).c((c & 15U8).to_hex_upper())
+        else
+            out.c('/' if c == '\\' else c)
+
+fn append_file_path(import_path: U8[], out: Str$@) //<
+    //< It writes into out the file path to read for an import path (a file's logical name)
+    //< Caution: Do not mix a logical name (`std/io`) with the file's path. An absolute path in the
+    //< logical name makes mangled names differ per machine. That breaks seed.c's byte-for-byte
+    //< match ("The bootstrap, and keeping the seed in step" in ksplc/docs/DESIGN-compiler.md).
+    _top: = append_source_path(import_path, out)
+
+priv fn append_source_path(import_path: U8[], out: Str$@): Sz? //<
+    //< `append_disk_path` for a source, with the extension added where the name has none
+    top: = append_disk_path(import_path, out)
+    if !out.slice().has_kspl_ext()
+        out.s(base_core.SOURCE_EXT)
+    return top
+
+fn embed_disk_path(logical: U8[]): U8[] //< the path an embedded file is read from
+    //< **The same path as a source's** (`append_disk_path` below), with nothing added: an embedded
+    //< file's name includes its own extension.
+    defer $out: = Str()
+    _top: = append_disk_path(logical, out@)
+    return base_core.arena.dup_str(out.slice())
+
+fn link_on_the_way( //< the first step below a package's top folder that is a link; empty if none
+    //< Only a package read from a place of its own is checked: std's, one that names itself, and
+    //< one under `pkg_src_dir` or `libs_dir`. A link there can lead out of the package.
+    //< Caution: **Do not check the top folder itself**, or the steps above it. A top that is a
+    //< link is normal: macOS's `/tmp`, or a checkout linked into place. **Check the prefixes of
+    //< the path that is opened**, as std's `fs.stays_under` does, so the check and the read
+    //< cannot name two places.
+    logical: U8[], //< the logical name of a source or an embedded file
+    source: Bool, //< true for a source, whose path takes the extension `append_file_path` adds
+): U8[] //< the link's path as opened
+    defer $out: = Str()
+    top: =
+        append_source_path(logical, out@) if source else append_disk_path(logical, out@)
+    path: = out.slice()
+    $at: = top.unwrap_or(path.len)
+    for at < path.len
+        end: = filepath.segment_end(path, at)
+        if end > at && fs.is_link(path.sub(0, end))
+            return base_core.arena.dup_str(path.sub(0, end))
+        at = end + 1
+    return ""
+
+// The files besides the sources whose bytes reach the build, by path: an embedded file, whose
+// bytes go into the output, and a C file a `##compile` names. **They are sources too**, so
+// `--emit-deps` lists them. Kept per run, like `files_read` in `config_file.kspl`.
+priv $input_paths: List<|U8[]|>$@ = null
+
+fn note_input(path: U8[]) //< records an embedded file or a named C file as read, once
+    if input_paths == null
+        input_paths = List<|U8[]|>.create(base_core.perm_arena)
+    for p in input_paths.slice()
+        if p.equals(path)
+            return
+    input_paths.push(base_core.perm_arena.dup_str(path))
+
+fn inputs_read(): List<|U8[]|>$@ //< the embedded files and named C files this compilation read
+    if input_paths == null
+        input_paths = List<|U8[]|>.create(base_core.perm_arena)
+    return input_paths
+
+struct Spelt_otherwise //< a step of a path that the disk spells in another letter case
+    written: U8[] //< the step as the path spells it
+    on_disk: U8[] //< the same step as its folder's listing spells it
+
+fn spelling_in_listing(name: U8[], listing: U8[][]): U8[] //<
+    //< The entry of a folder's listing that is name in another ASCII letter case; empty where
+    //< the listing holds name as spelt, or nothing like it
+    //< **It reads no disk**, so a test on any OS checks the answers of every OS: Windows and macOS
+    //< open the other spelling, and Linux finds no file.
+    for entry in listing
+        if entry.equals(name)
+            return ""
+    for entry in listing
+        if entry.equals_ignore_case(name)
+            return entry
+    return ""
+
+fn written_names(written: U8[]): Sz //<
+    //< How many names end a written path: those after its last `..`, without a `.`
+    //< Only these steps are the writer's own; the steps before them come from elsewhere (the
+    //< importing file's folder, std's folder).
+    $n: Sz = 0
+    $at: Sz = 0
+    for at <= written.len
+        end: = filepath.segment_end(written, at)
+        step: = written.sub(at, end - at)
+        if step.equals("..")
+            n = 0
+        else if step.len > 0 && !step.equals(".")
+            n += 1
+        at = end + 1
+    return n
+
+fn spelt_otherwise_on_the_way( //<
+    //< The first step of the path opened for a file that its folder spells in another case
+    //< Only the steps the import wrote are checked (`written_names`), and never those of a
+    //< package's top folder or above (as `link_on_the_way`). Each step is compared with its
+    //< folder's listing (`spelling_in_listing`). **None where a folder cannot be listed**: the
+    //< open then says what is wrong.
+    logical: U8[], //< the logical name of a source or an embedded file
+    written: U8[], //< the path as the import or the `embed` wrote it
+    source: Bool, //< true for a source, whose path takes the extension `append_file_path` adds
+): Spelt_otherwise?
+    defer $out: = Str()
+    top: =
+        append_source_path(logical, out@) if source else append_disk_path(logical, out@)
+    path: = out.slice()
+    defer $starts: = List<|Sz|>(null)
+    defer $ends: = List<|Sz|>(null)
+    $at: = top.unwrap_or(0)
+    for at < path.len
+        end: = filepath.segment_end(path, at)
+        if end > at
+            starts.push(at)
+            ends.push(end)
+        at = end + 1
+    names: = written_names(written)
+    first: = starts.len - names if starts.len > names else 0
+    for i in Range.from(first, starts.len)
+        s: = starts.get(i)
+        dir: U8[] = path.sub(0, s) if s > 0 else "."
+        $listing: = fs.read_dir(dir, base_core.arena) catch
+            return .none
+        name: = path.sub(s, ends.get(i) - s)
+        other: = spelling_in_listing(name, listing.slice())
+        if other.len > 0
+            return .some(Spelt_otherwise::{ .written = base_core.arena.dup_str(name),
+                .on_disk = other })
+    return .none
+
+priv fn append_disk_path(import_path: U8[], out: Str$@): Sz? //<
+    //< Where a logical name's file is: under std's folder, in a package's own folder, or locally
+    //< It returns how much of what it wrote is the top folder of a package read from a place of
+    //< its own (`link_on_the_way` above); none for a local folder.
+    start: = out.len
+    if import_path.starts_with(STD_PREFIX)
+        out.s(std_dir())
+        top: = out.len - start
+        out.c('/').s(import_path.sub_from(STD_PREFIX.len))
+        return .some(top)
+    unit: = package_of(import_path)
+    if recorded_root(declared_roots, unit).is_some()
+        // **A package that named itself is read from its own folder** (`disk_name` above). That
+        // path ends with the rest of the name, after a `/` unless the folder is the current one.
+        disk: = disk_name(import_path)
+        out.s(disk)
+        rest: = import_path.len - unit.len - 1
+        return .some(0 if disk.len == rest else disk.len - rest - 1)
+    // **Another package is read from the current folder, the folder given (`--pkg-src-dir=`), or
+    // the `lib` beside std's folder** (`package_root` above). Empty is the current folder.
+    root: = package_root(unit)
+    if root.len == 0
+        out.s(import_path)
+        return .none
+    out.s(root).c('/').s(import_path)
+    return .some(root.len + 1 + unit.len)
+
+const LANG_FILE_PATH: U8[] = "std/lang" //< the file every file imports without an import line

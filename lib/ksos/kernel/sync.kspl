@@ -1,0 +1,312 @@
+//< All the blocking synchronization primitives
+//< Every one is built on the kernel core's block_and_rearm / wake and is safe under preemption.
+//< Each uses a critical section plus wake-and-recheck (it checks the condition again on waking).
+
+// ==========================================
+//   Sem   a counting semaphore
+//   Queue  a bounded message queue (it can block in both directions, on full and on empty)
+//   Mutex a priority-inheriting mutex (it prevents priority inversion)
+//   Event event flags (waiting on the AND/OR of several events)
+// ==========================================
+import "ksos/kernel/task" + { Task }
+
+// ============================ The counting semaphore ============================
+// Every primitive waits through one loop per direction, `*_until(…, deadline)`. The bare form
+// passes none (wait until woken), and `_for` passes a deadline. So a fix to the loop reaches
+// both. Each loop opens its critical section with `task.open_wait()`, so a call from an ISR, or
+// with interrupts already off, stops even where it would not have waited.
+pub struct Sem //< a counting semaphore; a zeroed one is set up by `init`
+    priv count: I32
+
+impl Sem
+    pub fn init(r: Self$@, initial: I32) //<
+        //< sets the count to initial; call it before any task uses it
+        r.count = initial
+    pub fn take(r: Self$@) //< takes one from the count if there is one, and blocks if not
+        //< Once woken it checks the condition again (wake-and-recheck).
+        r.take_until(.none)
+    pub fn give(r: Self$@) //<
+        //< Raises the count and wakes one waiting task if there is one
+        //< The woken task sees count>0 and takes it. It does not block, so it is safe from an ISR
+        //< (irq_save/irq_restore nest). An ISR always uses this, never take.
+        st: = task.irq_save()
+        defer task.irq_restore(st)
+        r.count += 1
+        task.wake(Void$@::r, false)
+    pub fn try_take(r: Self$@): Bool //< take's non-waiting version
+        //< true if it took one. It can be called from an ISR too.
+        st: = task.irq_save()
+        defer task.irq_restore(st)
+        if r.count > 0
+            r.count -= 1
+            return true
+        return false
+    pub fn take_for(r: Self$@, ticks: U64): Bool //< take with a timeout
+        //< true if it took one within ticks ticks, false on the timeout (the deadline is an
+        //< absolute time, so waiting again does not restart it).
+        assert(ticks > 0, "Sem.take_for: ticks must be greater than 0 (try_take waits for nothing)")
+        return r.take_until(.some(task.deadline_after(ticks)))
+    priv fn take_until(r: Self$@, deadline: U64?): Bool //< false once deadline passes
+        $st: = task.open_wait()
+        defer task.irq_restore(st)
+        for
+            if r.count > 0
+                r.count -= 1
+                return true
+            _cur: = task.require_current()
+            if task.deadline_passed(deadline)
+                return false
+            st = task.block_and_rearm(Void$@::r, deadline, st)
+
+// ============================ The bounded message queue ============================
+pub struct Queue<|T|> //<
+    //< A bounded queue of T that, unlike Sem, can also block when full
+    //< A field's address tells the waiters apart. Waiting for room waits on &cap, waiting for
+    //< data on &count (different addresses, so they do not collide). T is anything. A struct or a
+    //< pointer is copied as it is.
+    priv buf: T$@ //< the element buffer (the caller allocates a T[cap])
+    priv cap: Sz
+    priv head: Sz //< where to read next
+    priv count: Sz //< how many elements it holds now
+
+impl<|T|> Queue<|T|>
+    fn get_buf(r: Self$@): T$@ //<
+        //< buf is priv; this getter serves a caller freeing it (destroy in ksos/kernel/dynamic)
+        return r.buf
+
+    pub fn init(r: Self$@, buf: T$@, cap: Sz) //<
+        //< makes it empty over the caller's buffer of cap elements
+        // With cap==0 it is both full and empty, and send and recv block each other forever (a
+        // deadlock with no diagnostic). That is a configuration mistake, so it is caught here.
+        assert(cap > 0, "Queue.init: cap must be greater than 0")
+        r.buf = buf
+        r.cap = cap
+        r.head = 0
+        r.count = 0
+    priv fn push_locked(r: Self$@, value: T) //<
+        //< writes `value` after the last element, waking a receiver
+        //< Caution: **Call it with interrupts off and room checked** (each `send` does both).
+        tail: = (r.head + r.count) % r.cap
+        (r.buf + tail)$ = value
+        r.count += 1
+        task.wake(Void$@::r.count@, false) // wake a receiver waiting for data
+    priv fn pop_locked(r: Self$@): T //< takes the first element, waking a sender waiting for room
+        //< Caution: **Call it with interrupts off and an element there** (each `recv` does both).
+        v: = (r.buf + r.head)$
+        r.head = (r.head + 1) % r.cap
+        r.count -= 1
+        task.wake(Void$@::r.cap@, false) // wake a sender waiting for room
+        return v
+    pub fn send(r: Self$@, value: T) //< blocks while it is full, until there is room
+        //< Writes into the free slot and wakes a receiver waiting for data.
+        r.send_until(value, .none)
+    pub fn recv(r: Self$@): T //< blocks while it is empty, until data arrives
+        //< Takes the first element and wakes a sender waiting for room.
+        for // with no deadline recv_until never comes back empty; this only takes the value out
+            if v: = r.recv_until(.none)
+                return v
+    pub fn send_for(r: Self$@, value: T, ticks: U64): Bool //< send with a timeout
+        //< true if room appeared and it wrote, false if it stayed full until the timeout.
+        assert(ticks > 0,
+            "Queue.send_for: ticks must be greater than 0 (try_send waits for nothing)")
+        return r.send_until(value, .some(task.deadline_after(ticks)))
+    pub fn recv_for(r: Self$@, ticks: U64): T? //< recv with a timeout
+        //< some if something arrived, none if it stayed empty until the timeout.
+        assert(ticks > 0,
+            "Queue.recv_for: ticks must be greater than 0 (try_recv waits for nothing)")
+        return r.recv_until(.some(task.deadline_after(ticks)))
+    priv fn send_until(r: Self$@, value: T, deadline: U64?): Bool //< false once deadline passes
+        $st: = task.open_wait()
+        defer task.irq_restore(st)
+        for r.count >= r.cap
+            _cur: = task.require_current()
+            if task.deadline_passed(deadline)
+                return false
+            st = task.block_and_rearm(Void$@::r.cap@, deadline, st) // full -> waiting for room
+        r.push_locked(value)
+        return true
+    priv fn recv_until(r: Self$@, deadline: U64?): T? //< none once deadline passes
+        $st: = task.open_wait()
+        defer task.irq_restore(st)
+        for r.count == 0
+            _cur: = task.require_current()
+            if task.deadline_passed(deadline)
+                return .none
+            st = task.block_and_rearm(Void$@::r.count@, deadline, st) // empty -> waiting for data
+        return .some(r.pop_locked())
+    pub fn try_send(r: Self$@, value: T): Bool //< send's non-blocking version
+        //< If it is full it returns false at once. An ISR cannot block, so an ISR always sends with
+        //< this.
+        st: = task.irq_save()
+        defer task.irq_restore(st)
+        if r.count >= r.cap
+            return false
+        r.push_locked(value)
+        return true
+    pub fn try_recv(r: Self$@): T? //< recv's non-blocking version
+        //< If it is empty it returns none at once (safe from an ISR too).
+        st: = task.irq_save()
+        defer task.irq_restore(st)
+        if r.count == 0
+            return .none
+        return .some(r.pop_locked())
+
+// ============================ The priority-inheriting mutex ============================
+
+pub struct Mutex //<
+    //< A mutex with single-stage priority inheritance
+    //< A holder runs at the highest of its own priority and the priorities waiting on any mutex it
+    //< holds. Every release computes this again, so the holder can release them in any order. A
+    //< waiter lends only its own priority, so a nested inheritance chain (the holder itself waiting
+    //< on a mutex held by a third task) is not followed.
+    priv own: task.Holding //< the holder, kept by the kernel core; waiters wait on its address
+
+impl Mutex
+    pub fn init(r: Self$@) //< makes it free
+        r.own.init()
+    pub fn lock(r: Self$@) //< if it is free, takes it and adds it to the holder's held mutexes
+        //< On contention it raises the holder to the requester's priority (priority inheritance),
+        //< blocks, and tries again once woken.
+        r.lock_until(.none)
+    pub fn try_lock(r: Self$@): Bool //< lock's non-waiting version
+        //< true if it was free and is now taken; false if anyone holds it, the caller included.
+        //< From an ISR it panics like the other task-only calls.
+        st: = task.irq_save()
+        defer task.irq_restore(st)
+        me: = task.require_current()
+        if r.own.get_holder() != null
+            return false
+        r.own.take(me)
+        return true
+    pub fn lock_for(r: Self$@, ticks: U64): Bool //< lock with a timeout
+        //< true if it was taken, false if the holder did not release it before the timeout.
+        assert(ticks > 0,
+            "Mutex.lock_for: ticks must be greater than 0 (try_lock waits for nothing)")
+        return r.lock_until(.some(task.deadline_after(ticks)))
+    priv fn lock_until(r: Self$@, deadline: U64?): Bool //< false once deadline passes
+        //< Caution: **When giving up, return the lent priority**, or the holder keeps running at
+        //< the high priority with nobody left waiting.
+        $st: = task.open_wait()
+        defer task.irq_restore(st)
+        // Even the free path records the holder's priority, so the current task is checked first.
+        me: = task.require_current()
+        // Caution: **The holder locking it again is stopped here.** Waiting silently would wait for
+        // itself, a hang with no diagnostic. It is not reentrant: with a count, a miscounted unlock
+        // would silently delay the release. Keep the message a fixed string (no allocation on a
+        // panic's path).
+        if r.own.get_holder() == me
+            panic("ksos: Mutex.lock by the holder itself (the mutex is not reentrant)")
+        for
+            h: = r.own.get_holder()
+            if h == null
+                r.own.take(me)
+                return true
+            if task.deadline_passed(deadline)
+                h.prio = task.lent_prio(h) // me no longer waits, so what it lent goes back
+                return false
+            // Contention: lend the holder the requester's own priority, not one lent to it, as
+            // `task.lent_prio` counts it.
+            if h.prio < me.base_prio
+                h.prio = me.base_prio
+            st = task.block_and_rearm(Void$@::r.own@, deadline, st)
+    pub fn unlock(r: Self$@) //<
+        //< Wakes one waiter, and lowers the holder to what the mutexes it still holds lend it
+        //< That is its own priority once it holds none. A woken waiter, or any ready task, that
+        //< now outranks it runs at once. From an ISR it panics like lock (an ISR holds nothing).
+        //< Caution: **An unlock by a non-holder, or of a free mutex, is stopped.** If it were
+        //< ignored, the caller would believe it had released it. Mutual exclusion would then lapse
+        //< with no diagnostic. A return value could go unread, so it panics.
+        st: = task.irq_save()
+        defer task.irq_restore(st)
+        me: = task.require_current()
+        h: = r.own.get_holder()
+        if h == null
+            panic("ksos: Mutex.unlock on a mutex nobody holds")
+        if h != me
+            panic("ksos: Mutex.unlock by a task that is not the holder")
+        r.own.release()
+        task.wake(Void$@::r.own@, false) // wake one waiter (it tries to take it again)
+
+// ============================ Event flags ============================
+pub enum Event_mode //< how the bits a waiter names must be set for its wait to end
+    any //< holds when at least one of the named bits is set (OR)
+    all //< holds when every named bit is set (AND)
+
+priv struct Event_wait //< what one waiter asked for, and what `set` handed it
+    priv wanted: U32
+    priv mode: Event_mode
+    priv clear: Bool //< clear-on-exit
+    priv got: U32? //< the flags `set` found its condition holding on (none until then)
+
+priv fn holds(bits: U32, wanted: U32, mode: Event_mode): Bool
+    hit: = bits & wanted
+    return (hit == wanted) if (mode == .all) else (hit != 0)
+
+pub struct Event //< event flags: 32 bits that tasks wait on, set by a task or an ISR
+    priv bits: U32 //< the flags set now
+
+impl Event
+    pub fn init(r: Self$@) //< clears every bit
+        r.bits = 0
+    pub fn wait(r: Self$@, wanted: U32, mode: Event_mode, clear_on_exit: Bool): U32 //<
+        //< Blocks until wanted's bits meet mode's condition
+        //< Returns the flags when it held; clear_on_exit clears wanted's bits in the same step.
+        for // with no deadline wait_until never comes back empty; this only takes the value out
+            if bits: = r.wait_until(wanted, mode, clear_on_exit, .none)
+                return bits
+    pub fn wait_for(r: Self$@, wanted: U32, mode: Event_mode, clear_on_exit: Bool, ticks: U64):
+        U32? //<
+            //< wait with a timeout: some (the flags when it held), or none on the timeout
+            //< To check without waiting, use `get` (there is no `wait_for(…, 0)`).
+        assert(ticks > 0, "Event.wait_for: ticks must be greater than 0 (read get() to poll)")
+        return r.wait_until(wanted, mode, clear_on_exit, .some(task.deadline_after(ticks)))
+    priv fn wait_until(r: Self$@, wanted: U32, mode: Event_mode, clear_on_exit: Bool,
+        deadline: U64?): U32? //< none once deadline passes
+        // Caution: **Refuse no bits, in both modes.** With `.any` no bit of none is ever set, so it
+        // waits forever; with `.all` it holds at once. Neither is a wait.
+        assert(wanted != 0, "Event.wait / wait_for: wanted must name at least one bit")
+        $st: = task.open_wait()
+        defer task.irq_restore(st)
+        $w: = Event_wait::{ .wanted = wanted, .mode = mode, .clear = clear_on_exit, .got = .none }
+        for
+            if got: = w.got
+                return .some(got)
+            // Not handed anything: the first look, a timeout, or a resume after a set passed by.
+            cur: = r.bits
+            if holds(cur, wanted, mode)
+                if clear_on_exit
+                    r.bits &= ~wanted
+                return .some(cur)
+            me: = task.require_current()
+            if task.deadline_passed(deadline)
+                return .none
+            me.wait_note = Void$@::w@
+            st = task.block_and_rearm(Void$@::r, deadline, st)
+            me.wait_note = null
+    pub fn set(r: Self$@, set: U32) //<
+        //< Sets the named bits, and hands them to every blocked waiter whose condition they meet
+        //< **Every waiter is judged on the flags as set, before any is cleared**, then the bits of
+        //< those that asked for clear-on-exit are cleared together. Judged one by one as each ran,
+        //< the first would clear the bits the others wait on. A suspended waiter is passed by: it
+        //< looks for itself once resumed. It does not block, so it is safe from an ISR.
+        st: = task.irq_save()
+        defer task.irq_restore(st)
+        r.bits |= set
+        seen: = r.bits
+        $clear: U32 = 0
+        for i in Range(Task.count())
+            t: = Task.at(i)
+            if t == null || !t.waits_on(Void$@::r)
+                continue
+            w: = Event_wait$@::t.wait_note
+            if holds(seen, w.wanted, w.mode)
+                w.got = .some(seen)
+                if w.clear
+                    clear |= w.wanted
+        r.bits &= ~clear
+        task.wake(Void$@::r, true) // the ones handed nothing find so and wait again
+    pub fn get(r: Self@): U32 //<
+        //< Returns the flags set now (checks the state without blocking)
+        st: = task.irq_save()
+        defer task.irq_restore(st)
+        return r.bits

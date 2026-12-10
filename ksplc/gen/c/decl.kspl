@@ -1,0 +1,753 @@
+//< Generates C99 declarations
+//< It holds the output order of the forward declarations (prototypes, structs / composite types /
+//< extern / embed). It also holds the shared helpers for parameter lists and C declarators
+//< (function pointers included). root.kspl calls emit_forward_declarations /
+//< emit_function_prototypes; statements and expressions are in stmt.kspl / expr.kspl.
+import "ksplc/base/ast" { Ast_node }
+import "ksplc/base/ast_ext" as base_ast_ext
+import "ksplc/base/ast_spell" as base_ast_spell
+import "ksplc/base/core" as base_core
+import "ksplc/base/locate" as base_locate
+import "ksplc/gen/c/ctx" as gen_c_ctx + { Genc_ctx }
+import "ksplc/gen/c/literal" as gen_c_literal
+import "ksplc/gen/c/stmt" as _gen_c_stmt // `emit_fn_body`
+import "ksplc/gen/embed" as gen_embed
+import "ksplc/lower/prune" as lower_prune
+import "ksplc/sema/body/large_value" as _sema_body_large_value // `is_large_value`
+import "ksplc/sema/type/env" as sema_type_env
+import "ksplc/sema/type/naming" as sema_type_naming
+import "ksplc/sema/type/query" as sema_type_query
+import "ksplc/sema/type/scope" as sema_type_scope + { Sema_symbol }
+import "std/buf" { Buf_writer }
+import "std/chars"
+import "std/list" { List }
+import "std/map" { Map }
+import "std/mem" { dealloc }
+import "std/str" { Str }
+import "std/strfmt"
+
+priv const MAX_ALIAS_DEP_DEPTH: Sz = 64 //<
+    //< The depth limit for walking an alias's dependencies
+    //< The same idea as max_type_layout_depth in sema/decl/layout.kspl.
+
+priv fn extern_word(item: Ast_node@): U8[] //< the storage word of an item `extern` brings in
+    //< **std's `extern` declarations declare the runtime** (the reason a `kspl_*` function's body
+    //< is in `gen/runtime/`). `KSPL_LINK` sets the runtime's linkage: in a library it is `static`.
+    //< C refuses a `static` definition after an `extern` declaration. Any other declares C's.
+    if base_core.is_library() && base_locate.is_std_file(item.loc.file())
+        return "KSPL_LINK "
+    return "extern "
+
+impl Ast_node
+    priv fn has_file_local_c_symbol(r: Ast_node$@, cg: Genc_ctx@): Bool //<
+        //< Whether this declaration's C symbol can be local to its translation unit
+        //< That is whether `genc` adds `static` and emits the prototype only into the owning unit.
+        //<
+        //< Caution: **Do not decide by `get_visibility() == file_private` alone under `--split`.**
+        //< Make a program-wide name (`Sema_symbol.has_program_unique_c_name`) local and a
+        //< synthesized call from another unit fails to link. **In one unit everything but an
+        //< `extern` definition is local** (a library, or a program not split): only C reaches it
+        //< from outside, by the names `extern` publishes. The C compiler then drops what it
+        //< inlined.
+        if r == null || r.kind_id == .k_decl_fn_proto
+            return false
+        if base_core.is_library() || cg.split.part == .whole
+            return r.sym_ptr == null || !(Sema_symbol$@::r.sym_ptr).flags.is_export
+        if r.get_visibility() != sema_type_scope.Visibility.file_private
+            return false
+        if r.sym_ptr == null
+            return true
+        sym: = Sema_symbol$@::r.sym_ptr
+        // A trait's default body copied into another file's impl calls it from that file's unit.
+        if sym.flags.is_used_by_copied_body
+            return false
+        // **An instance of a function literal's lifted function is local too.** Its name is
+        // program-wide, yet only the place where the literal stands names it. That place and the
+        // instance carry one file's `loc`, so one unit holds both.
+        return !sym.has_program_unique_c_name() || sym.flags.is_lifted_literal
+    fn emit_attributes(r: Self$@, cg: Genc_ctx$@)
+        if r == null
+            return
+        // Each mark is a macro of `runtime/core.h`, plain C where the compiler lacks GNU C.
+        if r.has_attribute("noreturn")
+            cg.s("KSPL_NORETURN ")
+        if r.has_attribute("naked")
+            cg.s("KSPL_NAKED ")
+        // **A function with a `#section` needs this** (`ksplc/sema/decl/attrs.kspl` requires the
+        // pair). Inlined, nothing would remain in the named section.
+        if r.has_attribute("noinline")
+            cg.s("KSPL_NOINLINE ")
+        // Only a name sema let through (`section_name`), so it needs no escaping.
+        if section_attr: = r.get_attribute("section")
+            cg.s("KSPL_SECTION(\"").s(section_attr.section_name()).s("\") ")
+
+    fn open_section(r: Self$@, cg: Genc_ctx$@, kind: U8[], sym: U8[]): Bool //<
+        //< It writes `KSPL_SECTION_OPEN` on a line of its own before a definition with `#section`
+        //< It answers whether it wrote one; then the caller writes `close_section` after the
+        //< definition. The port defines the pair for a compiler without GNU C (`runtime/core.h`).
+        //< `kind` is the kind letter: P code, C constant, D data with a value, B data left zero.
+        //< Caution: **Write it before definitions only, not before a prototype or an `extern`.**
+        //< Such a compiler places what it defines while the pragma holds.
+        section_attr: = r.get_attribute("section") catch
+            return false
+        name: = section_attr.section_name()
+        cg.s("KSPL_SECTION_OPEN(").s(kind).s(", \"").s(name).s("\", ")
+        // The name as one identifier, for a pragma that takes a bare name (CC-RX): a leading `.`
+        // is dropped and every other `.` becomes `_`.
+        for i in Range(name.len)
+            if name[i] == '.'
+                if i > 0
+                    cg.c('_')
+            else
+                cg.c(name[i])
+        cg.s(", ")
+        // The symbol as its declaration spells it: a variable's through `nm`, as emit_c_decl does.
+        if r.kind_id == .k_decl_var || r.kind_id == .k_decl_const
+            cg.nm(sym)
+        else
+            cg.s(sym)
+        cg.s(")\n")
+        return true
+
+    fn close_section(_r: Self$@, cg: Genc_ctx$@, opened: Bool) //<
+        //< It writes `KSPL_SECTION_CLOSE()` on a line of its own where `open_section` wrote an open
+        if opened
+            cg.s("KSPL_SECTION_CLOSE()\n")
+
+    fn emit_resolved_type(r: Self$@, cg: Genc_ctx$@, is_return_type: Bool) //<
+        //< It emits the C spelling of this type node's resolved type
+        //< is_return_type is true for a function's or function pointer's return type. The const
+        //< qualifier is then left out through Ctx.t_ret (the reason is in Ctx.t_ret's comment).
+        if r == null
+            return
+        $t_id: = r.type_id
+        if t_id == 0
+            defer $extracted: = r.extract_type_name()
+            t_id = cg.env.get_or_add(extracted.slice())
+        if is_return_type
+            cg.t_ret(t_id)
+        else
+            cg.t(t_id)
+
+    fn emit_c_decl(r: Self$@, cg: Genc_ctx$@, name: U8[], is_const_binding: Bool) //<
+        //< It emits one declarator
+        //< `is_const_binding`: a KSPL `const` whose C `const` goes inside the declarator (decided
+        //< by Genc_ctx.const_goes_in_declarator). The caller writes a `const` before the type name
+        //< itself.
+        r.emit_c_declarator(cg, name, is_const_binding, false)
+
+    priv fn emit_c_declarator(r: Self$@, cg: Genc_ctx$@, name: U8[], is_const_binding: Bool,
+        is_private: Bool) //<
+            //< emit_c_decl's declarator, its name the private C name where `is_private` says so
+            //< That is a C variable `binds_by_asm_label` answers yes for.
+        if r.is_type_fn_ptr()
+            fn_sig: = r.get_type_fn_sig().unwrap_or(null)
+            ret_node: = fn_sig.find_child(.k_type_expr) if fn_sig != null else null
+            // A function value always holds a KSPL function, so a large result goes through a
+            // pointer (`call_returns_through_pointer` in sema/body/large_value.kspl).
+            out_id: =
+                (ret_node.type_id
+                if ret_node != null && cg.sema.is_large_value(ret_node.type_id) else 0)
+            if ret_node != null && out_id == 0
+                ret_node.emit_resolved_type(cg, true)
+            else
+                cg.s("void")
+            // The `const` goes between the `*` and the name; in front, it lands on the return type.
+            cg.s(" (*")
+            if is_const_binding
+                cg.s("const ")
+            r.emit_declarator_name(cg, name, is_private)
+            cg.s(")(")
+            if fn_sig != null
+                fn_sig.emit_param_list(cg, out_id)
+            cg.s(")")
+        else
+            r.emit_resolved_type(cg, false)
+            cg.s(" ")
+            r.emit_declarator_name(cg, name, is_private)
+
+    priv fn emit_declarator_name(_r: Self$@, cg: Genc_ctx$@, name: U8[], is_private: Bool) //<
+        //< A declarator's name: the private C name, or the name as `nm` writes it
+        if is_private
+            cg.extern_c_name(name)
+        else
+            cg.nm(name)
+
+    fn emit_param_list(r: Self$@, cg: Genc_ctx$@, out_id: I32 = 0) //<
+        //< It emits a function's parameter list in C, `void` where it takes none
+        //< A nonzero out_id is the type of a value returned through a pointer, which comes first.
+        //< Note: emit_trait_decl in gen/c/types.kspl has a similar walk (the reason they stay
+        //< apart is there).
+        //< Caution: **Write the `void`.** In C `f()` declares no prototype, so a call with
+        //< arguments compiles unchecked (`-Wstrict-prototypes`).
+        r.ice_assert(r != null, "emit_param_list: proto is null")
+        param_list: = r if r.kind_id == .k_param_list else r.get_fn_params()
+        $is_first: = true
+        if out_id != 0
+            cg.out_param(out_id, true)
+            is_first = false
+        if param_list != null
+            for item in param_list.children
+                if item.kind_id == .k_fn_param
+                    if !is_first
+                        cg.s(", ")
+                    p_name: = item.get_decl_id_text()
+                    t_node: = item.get_decl_type_node()
+                    if p_name.starts_with("_")
+                        cg.s("KSPL_UNUSED ")
+
+                    // **A `$` array parameter is written by the type its body sees**, whose
+                    // elements follow the `$` (declare_param in sema/body/infer.kspl). The written
+                    // type's C is `const`, and the same struct, so a prototype still matches.
+                    if item.has_mut_binding_marker() && cg.env.is_array(item.type_id)
+                        cg.t(item.type_id).s(" ").nm(p_name)
+                    else if t_node != null && t_node.kind_id != .k_empty &&
+                        !t_node.text.equals(base_core.UNKNOWN_TYPE_NAME)
+                        t_node.emit_c_decl(cg, p_name, false)
+                    else if !sema_type_env.is_unknown(item.type_id) &&
+                        !sema_type_env.is_void(item.type_id)
+                        cg.t(item.type_id).s(" ").nm(p_name)
+                    else
+                        cg.s("void* ").nm(p_name)
+                    is_first = false
+                else if item.kind_id == .k_literal && item.text.equals("...")
+                    if !is_first
+                        cg.s(", ")
+                    cg.s("...")
+                    is_first = false
+        if is_first
+            cg.s("void")
+
+    priv fn alias_target_node(r: Self$@): Ast_node$@ //<
+        //< the type node of an alias's right-hand side
+        //< A `typedef F = fn(I32): I32;` is a k_type_fn_sig and everything else a k_type_expr.
+        //< Caution: Keep this distinction in this one place (emission and dependency walk both use
+        //< it).
+        t_node: = r.find_child(.k_type_expr)
+        return t_node if t_node != null else r.find_child(.k_type_fn_sig)
+
+    fn emit_forward_declarations(r: Self$@, cg: Genc_ctx$@)
+        r.ice_assert(r != null, "emit_forward_declarations: node is null")
+        for raw in r.children
+            child: = raw.unwrap_top_level()
+            if !child.is_emittable()
+                continue
+            child.emit_struct_enum_fwd(cg)
+        emit_complex_types_fwd(cg)
+        r.emit_fwd_aliases(cg)
+        r.emit_fwd_extern_decls(cg)
+
+    priv fn proto_belongs_here(r: Ast_node$@, cg: Genc_ctx$@, owner_file: U8[]): Bool //<
+        //< Whether a prototype goes into this unit
+        //< Caution: **Decide it with the same predicate as `static`** (has_file_local_c_symbol),
+        //< with `owner_file` **the same name as for the body**. Otherwise some unit gets only the
+        //< `static` declaration.
+        if r.has_file_local_c_symbol(cg)
+            return cg.writes_bodies() && cg.owns_file(owner_file)
+        return cg.writes_decls()
+
+    fn emit_function_prototypes(r: Self$@, cg: Genc_ctx$@)
+        r.ice_assert(r != null, "emit_function_prototypes: node is null")
+        for raw in r.children
+            child: = raw.unwrap_top_level()
+            if !child.is_emittable()
+                continue
+
+            if child.kind_id == .k_decl_fn
+                if child.proto_belongs_here(cg, child.loc.file())
+                    child.emit_single_func_proto(cg)
+            else if child.kind_id == .k_decl_impl
+                for m in child.children
+                    if m.kind_id == .k_decl_fn && m.is_emittable() &&
+                        m.proto_belongs_here(cg, child.loc.file())
+                        m.emit_single_func_proto(cg)
+
+    priv fn emit_fwd_extern_decls(r: Ast_node@, cg: Genc_ctx$@)
+        for raw in r.children
+            child: = raw.unwrap_top_level()
+            if child.kind_id != .k_decl_extern || !child.is_alive_for_backend()
+                continue
+            for item in child.children
+                if item.is_alive_for_backend()
+                    item.emit_fwd_extern_item(cg)
+
+    priv fn emit_fwd_extern_item(r: Ast_node$@, cg: Genc_ctx$@) //<
+        //< The forward declaration of the item an `extern` declaration brings in
+        switch r.kind_id
+        case .k_decl_var
+            id: = r.get_decl_id_text()
+            type_node: = r.get_decl_type_node()
+            is_private: = gen_c_ctx.binds_by_asm_label(r)
+            cg.s(extern_word(r))
+            r.emit_attributes(cg)
+            if type_node != null
+                type_node.emit_c_declarator(cg, id, false, is_private)
+            else
+                cg.s("int32_t ")
+                r.emit_declarator_name(cg, id, is_private)
+            // The same label as a function's (emit_fn_head).
+            if is_private
+                cg.s(" KSPL_SYMBOL(\"").s(id).s("\")")
+            cg.s(";\n")
+        case .k_decl_extern_struct
+            id: = r.find_text(.k_identifier)
+            if id.len > 0
+                cg.s("typedef struct \{id\} \{id\};\n")
+        case .k_decl_fn_proto
+            // Under hosted, the standard headers already declare a std/libc function, so it is not
+            // emitted here (two declarations disagree over variadics and the like). Freestanding
+            // includes no standard header (gen/c/ctx.kspl). There, even an unused one is an
+            // "implicit declaration" error. So it is emitted to get the compile through, and
+            // --gc-sections drops it if uncalled.
+            if !r.loc.file().equals("std/libc") || base_core.config.is_freestanding
+                cg.s(extern_word(r))
+                r.emit_single_func_proto(cg)
+        default {}
+
+    fn emit_fn_def(r: Self$@, cg: Genc_ctx$@)
+        // Sema refuses a function without a body (collect_fn_def in sema/decl/collect.kspl).
+        block: = r.find_child(.k_stmt_block)
+        r.ice_assert(block != null, "emit_fn_def: a function without a body reached the backend")
+        if cg.writes_bodies()
+            r.name_string_literals(cg)
+        fn_name: = r.get_decl_id_text()
+        // The open line comes before the `#line`, so the directive names the definition's line.
+        in_section: = r.open_section(cg, "P", fn_name)
+        cg.emit_line_directive(r, in_section)
+        type_node: = r.get_decl_type_node()
+        is_priv_fn: = r.has_file_local_c_symbol(cg)
+
+        r.ice_assert(fn_name.len > 0, "emit_node: fn_def missing identifier")
+        if type_node != null
+            cg.current_ret_id = type_node.type_id
+            if cg.current_ret_id == 0
+                cg.current_ret_id = I32::sema_type_env.Builtin_type_id.void_type
+        else
+            cg.current_ret_id = I32::sema_type_env.Builtin_type_id.void_type
+
+        $is_inline: = false
+        $verbatim_name: = false
+        if r.sym_ptr != null
+            sym: = Sema_symbol$@::r.sym_ptr
+            is_inline = sym.flags.is_inline
+            verbatim_name = sym.uses_verbatim_c_name()
+
+        cg.returns_out = cg.sema.fn_returns_through_pointer(r)
+        if is_priv_fn
+            cg.s(gen_c_ctx.FILE_LOCAL_WORD)
+        if is_inline
+            cg.s("inline ")
+
+        r.emit_attributes(cg)
+        // **On wasm this mark is itself the list of exported functions.** Without it
+        // `--gc-sections` drops the function, and a forgotten `--export=` passes silently.
+        // Elsewhere it expands to nothing.
+        if verbatim_name && r.publishes_to_c()
+            cg.s("KSPL_EXPORT(").s(fn_name).s(") ")
+
+        if cg.returns_out
+            cg.s("void")
+        else
+            cg.t_ret(cg.current_ret_id)
+        r.emit_fn_head(cg)
+        cg.s(" ")
+        block.emit_fn_body(cg)
+        cg.returns_out = false
+        r.close_section(cg, in_section)
+        cg.s("\n\n")
+
+    priv fn reopen_embed_section(r: Self$@, cg: Genc_ctx$@, id: U8[], opened: Bool) //<
+        //< Between an embed's two definitions: it closes the bytes' section and opens the slice's
+        if !opened
+            return
+        r.close_section(cg, true)
+        _opened: = r.open_section(cg, "C", id)
+        cg.emit_line_directive(r, true)
+
+    priv fn embed_data_word(_r: Self$@, cg: Genc_ctx$@): U8[] //<
+        //< The storage word of an embed's bytes: unseen outside their unit, except in a split
+        //< program, where an initializer in another unit names them (`emit_embed_value`)
+        if cg.split.part == .unit && !base_core.is_library()
+            return ""
+        return "static "
+
+    fn emit_embed_decl(r: Self$@, cg: Genc_ctx$@)
+        path_node: = r.get_embed_path()
+        id_node: = r.get_embed_id()
+        r.ice_assert(path_node != null, "emit_node: embed_decl missing &U8[] path")
+        r.ice_assert(id_node != null, "emit_node: embed_decl missing Identifier")
+
+        id: = id_node.text
+        $file_data: U8[] = ""
+        switch gen_embed.read(r, cg.source_map)
+        case .some(d)
+            file_data = d
+        default
+            cg.had_error = true
+            return
+
+        is_text: = is_text_data(file_data)
+        // Each of the two definitions is a constant in the section, data and slice alike.
+        data_in_section: = r.open_section(cg, "C",
+            cg.clear_scratch().s("kspl_embed_data_").s(id).slice())
+        cg.emit_line_directive(r, data_in_section)
+
+        if is_text
+            cg.s(r.embed_data_word(cg)).s("const uint8_t kspl_embed_data_\{id\}[] ")
+            r.emit_attributes(cg)
+            cg.s("=\n    \"")
+            $col: Sz = 4
+            // Caution: **Do not copy the byte escaping here.** Its canonical source is
+            // `append_c_string_byte` in `literal.kspl` (a copy is left behind when that is fixed).
+            // The literal is split roughly every 100 columns, never before a UTF-8 continuation
+            // byte.
+            // A byte's longest C escape is a backslash and three octal digits.
+            $esc_buf: U8[4] = ::{}
+            $esc: = Buf_writer(U8$[]::esc_buf)
+            for bi in Range(file_data.len)
+                b: = (file_data.ptr + bi)$
+                if b == '\n'
+                    // It always breaks at a newline, so the generated C can be read line by line.
+                    cg.s("\\n\"\n    \"")
+                    col = 4
+                    continue
+                esc.clear()
+                gen_c_literal.append_c_string_byte(esc, b)
+                cg.s(esc.slice())
+                col += esc.len
+
+                if col >= 100 && bi + 1 < file_data.len
+                    next_b: = (file_data.ptr + bi + 1)$
+                    if (next_b & 0xC0) != 0x80
+                        cg.s("\"\n    \"")
+                        col = 4
+            cg.s("\";\n")
+            r.reopen_embed_section(cg, id, data_in_section)
+            cg.s(cg.global_word(true)).s("const ").t(r.type_id).s(" \{id\} ")
+            r.emit_attributes(cg)
+            cg
+                .s("= { .ptr = (uint8_t*)kspl_embed_data_\{id\}, .len = \
+                    sizeof(kspl_embed_data_\{id\}) - 1 };\n")
+            r.close_section(cg, data_in_section)
+            cg.s("\n")
+        else
+            cg.s(r.embed_data_word(cg)).s("const uint8_t kspl_embed_data_\{id\}[] ")
+            r.emit_attributes(cg)
+            cg.s("= {\n    ")
+            for bi in Range(file_data.len)
+                b: = (file_data.ptr + bi)$
+                cg.s("0x\{b:02X\}, ")
+                if (bi + 1) % 16 == 0
+                    cg.s("\n    ")
+            cg.s("\n};\n")
+            r.reopen_embed_section(cg, id, data_in_section)
+            cg.s(cg.global_word(true)).s("const ").t(r.type_id).s(" \{id\} ")
+            r.emit_attributes(cg)
+            cg
+                .s("= { .ptr = (uint8_t*)kspl_embed_data_\{id\}, .len = \
+                    sizeof(kspl_embed_data_\{id\}) };\n")
+            r.close_section(cg, data_in_section)
+            cg.s("\n")
+        if file_data.ptr != null
+            dealloc(Void$@::file_data.ptr)
+
+    priv fn is_type_fn_ptr(r: Ast_node$@): Bool
+        switch r.get_type_fn_sig()
+        case .some
+            return true
+        case .none
+            return false
+
+    fn const_goes_in_declarator(r: Ast_node$@): Bool //<
+        //< Whether C's `const` goes **inside** this type's declarator (`I32 (* const p)(I32)`)
+        //< It is asked for a KSPL `const` declaration.
+        //< Caution: **Decide it from the same input (this type node) as the shape emit_c_decl
+        //< really chooses.** By the resolved type ID, `typedef Op = fn(a: I32): I32` is a function
+        //< pointer, but emit_c_decl writes the typedef name, which has no inside to put it in.
+        return r != null && r.kind_id != .k_empty && r.is_type_fn_ptr()
+
+    fn const_goes_before_type(r: Ast_node$@, cg: Genc_ctx@, type_id: I32): Bool //<
+        //< Whether, for a KSPL `const` declaration, C's `const` goes before the type name
+        //< Where no type is written (`r == null`), the type ID alone decides it.
+        if cg.type_name_carries_const(type_id)
+            return false
+        return !r.const_goes_in_declarator()
+
+    priv fn emit_struct_enum_fwd(r: Ast_node$@, cg: Genc_ctx$@)
+        name: = r.get_decl_id_text()
+        if name.len == 0
+            return
+
+        switch r.kind_id
+        case .k_decl_struct
+            cg.s("typedef struct \{name\} \{name\};\n")
+        case .k_decl_enum
+            // A scalar enum is carried as its base type, as sema lays it out (`enum E: U8` is a
+            // byte).
+            if cg.env.is_scalar_enum(r.type_id)
+                cg.s("typedef ").t(cg.env.scalar_repr_id(r.type_id)).s(" \{name\};\n")
+            else
+                cg.s("typedef struct \{name\} \{name\};\n")
+        case .k_decl_trait
+            cg.s("typedef struct kspl_vtable_\{name\} kspl_vtable_\{name\};\n")
+            cg.s("typedef struct \{name\} \{name\};\n")
+        default {}
+
+    fn emit_fwd_externs_and_embeds(r: Ast_node@, cg: Genc_ctx$@) //<
+        //< It declares every top-level variable, constant and embed ahead of the definitions
+        //< A definition's initializer can name one written after it (a cycle through addresses).
+        //< Caution: **Call it after the types are complete.** In a library the declaration is a
+        //< `static` tentative definition, which C refuses on an incomplete type.
+        for raw in r.children
+            child: = raw.unwrap_top_level()
+            if !child.is_emittable()
+                continue
+
+            switch child.kind_id
+            case .k_decl_embed
+                id: = child.get_decl_id_text()
+                if id.len > 0
+                    cg.s(cg.global_word(false)).s("const ").t(child.type_id).s(" \{id\};\n")
+                    // Split, the bytes are named across the units too (`emit_embed_value`).
+                    if cg.split.part == .shared_decls && !base_core.is_library()
+                        cg.s("extern const uint8_t kspl_embed_data_\{id\}[];\n")
+            case .k_decl_var, .k_decl_const
+                id: = child.get_decl_id_text()
+                type_node: = child.get_decl_type_node()
+                cg.s(cg.global_word(false))
+
+                is_const_decl: = child.kind_id == .k_decl_const
+                $t_id: = child.type_id
+                if t_id == 0 && type_node != null
+                    t_id = type_node.type_id
+                // const_goes_* decides where C's `const` goes (shared with the definitions in
+                // gen/c/stmt.kspl).
+                in_declarator: = is_const_decl && type_node.const_goes_in_declarator()
+                if is_const_decl && type_node.const_goes_before_type(cg, t_id)
+                    cg.s("const ")
+                child.emit_attributes(cg)
+                if type_node != null
+                    type_node.emit_c_decl(cg, id, in_declarator)
+                else
+                    cg.s("int32_t \{id\}")
+                cg.s(";\n")
+            default {}
+
+    priv fn emit_fwd_aliases(r: Ast_node@, cg: Genc_ctx$@) //<
+        //< It emits every alias's `typedef`, each after the aliases it refers to
+        //< Caution: **Emit the aliases that are referred to first.** C's `typedef` requires the
+        //< right-hand side's type name to be defined earlier. Emitted in source order, a
+        //< `typedef A = B;` refers to a `B` defined after it and becomes `unknown type name`, with
+        //< no ksplc diagnostic (Principle 2). It uses the same work list as the top-level
+        //< definitions (emit_top_level_vars in gen/c/root.kspl).
+        defer $pending: = List<|Ast_node$@|>(null)
+        defer $emitted: = List<|Bool|>(null)
+        for raw in r.children
+            child: = raw.unwrap_top_level()
+            if child.kind_id == .k_decl_typedef && child.is_emittable() && child.type_id != 0 &&
+                child.alias_target_node() != null
+                pending.push(child)
+                emitted.push(false)
+
+        $left: = pending.len
+        for left > 0
+            defer $waiting: = Map<|I32, Bool|>(null)
+            for i in Range(pending.len)
+                if !emitted.get(i)
+                    waiting.set(pending.get(i).type_id, true)
+            $progress: = false
+            for i in Range(pending.len)
+                child: = pending.get(i)
+                t_node: = child.alias_target_node()
+                if emitted.get(i) || alias_refs_waiting(cg, t_node, waiting@)
+                    continue
+                alias_name: = cg.mangled_in_scratch(child.type_id)
+                cg.s("typedef ")
+                t_node.emit_c_decl(cg, alias_name, false)
+                cg.s(";\n")
+                emitted.set(i, true)
+                left -= 1
+                progress = true
+            if !progress
+                // A cycle: what is left is emitted as it is (sema reports it in resolve_alias_sym).
+                for i in Range(pending.len)
+                    if emitted.get(i)
+                        continue
+                    child: = pending.get(i)
+                    alias_name: = cg.mangled_in_scratch(child.type_id)
+                    cg.s("typedef ")
+                    child.alias_target_node().emit_c_decl(cg, alias_name, false)
+                    cg.s(";\n")
+                    emitted.set(i, true)
+                left = 0
+
+    priv fn emit_single_func_proto(r: Ast_node$@, cg: Genc_ctx$@)
+        r.ice_assert(r != null, "emit_single_func_proto: fn_node is null")
+        if r.has_file_local_c_symbol(cg)
+            cg.s("static ")
+        // Caution: **Mark the first declaration as the definition is** (emit_fn_def): clang refuses
+        // `dllexport` added on a redeclaration (`-Wdll-attribute-on-redeclaration`).
+        if r.kind_id == .k_decl_fn && r.publishes_to_c()
+            cg.s("KSPL_EXPORT(").s(r.get_decl_id_text()).s(") ")
+        // **Mark `#noreturn` here too.** Under `--split`, a caller in another unit sees only this
+        // prototype. Without the mark, a function that ends in the call warns it returns nothing.
+        if r.has_attribute("noreturn")
+            cg.s("KSPL_NORETURN ")
+
+        type_node: = r.get_decl_type_node()
+        if type_node != null && !cg.sema.fn_returns_through_pointer(r)
+            type_node.emit_resolved_type(cg, true)
+        else
+            cg.s("void")
+        r.emit_fn_head(cg)
+        cg.s(";\n")
+
+    priv fn emit_fn_head(r: Ast_node$@, cg: Genc_ctx$@) //<
+        //< A function's name and parameters, as both its definition and its prototype write them
+        //< The caller has written the return type. The name is the C one `lower/abi.kspl` gave, or
+        //< a private one bound to it where `binds_by_asm_label` says so.
+        name: = r.get_decl_id_text()
+        if gen_c_ctx.binds_by_asm_label(r)
+            cg.s(" ").extern_c_name(name).s("(")
+            r.emit_param_list(cg)
+            cg.s(") KSPL_SYMBOL(\"").s(name).s("\")")
+            return
+        type_node: = r.get_decl_type_node()
+        out_id: = type_node.type_id if cg.sema.fn_returns_through_pointer(r) else 0
+        cg.s(" ").s(name).s("(")
+        r.emit_param_list(cg, out_id)
+        cg.s(")")
+
+fn emit_single_complex_type(cg: Genc_ctx$@, type_id: I32)
+    info: = cg.env.get_info(type_id)
+    m_str: = cg.mangled_in_scratch(type_id)
+
+    switch info
+    case .array(base_id, size)
+        // The version with immutable elements has no definition. It is an alias sharing the struct
+        // tag with the plain type, already typedef'd in emit_complex_types_fwd.
+        if size != -1 && !cg.env.is_const(base_id)
+            // C does not allow a zero-length array (`data[0]` is a GNU extension). A zero-element
+            // array type comes only from an empty literal (`T[_]::{}`; sema rejects a written
+            // `T[0]`). So nothing can observe one element here (.len is 0, and no subscript passes
+            // the bounds check).
+            c_size: = 1 if size == 0 else size
+            cg.s("struct \{m_str\} {\n    ")
+            cg.t(base_id).s(" data[\{c_size\}];\n};\n")
+    case .fn_type(sig)
+        // A function pointer has a C name only through a typedef. A declarator alone cannot appear
+        // where a type is written by name (a generic's field, a return, an inferred local).
+        name: = base_core.arena.dup_str(m_str)
+        // A large result goes through a pointer, as `emit_c_declarator` writes it.
+        out: = cg.sema.is_large_value(sig.ret_id)
+        cg.s("typedef ")
+        if out
+            cg.s("void")
+        else
+            cg.t_ret(sig.ret_id)
+        cg.s(" (*").s(name).s(")(")
+        if out
+            cg.out_param(sig.ret_id, false)
+            if sig.params.len > 0
+                cg.s(", ")
+        else if sig.params.len == 0
+            cg.s("void")
+        for i in Range(sig.params.len)
+            if i > 0
+                cg.s(", ")
+            cg.t(sig.params.get(i))
+        cg.s(");\n")
+    default {}
+
+priv fn emit_complex_types_fwd(cg: Genc_ctx$@)
+    defer $seen: = sema_type_naming.Mangle_seen(cg.env)
+
+    // **A type is admitted only once it is to be emitted** (`Mangle_seen.admit`).
+    for type_id in cg.env.complex_types
+        switch cg.env.get_info(type_id)
+        case .array(_base_id, size)
+            if size != -1 && seen.admit(type_id)
+                emit_array_typedef_fwd(cg, type_id, cg.mangled_in_scratch(type_id))
+        default {}
+
+priv fn emit_array_typedef_fwd(cg: Genc_ctx$@, type_id: I32, m_slice: U8[]) //<
+    //< The forward typedef of a fixed-length array's struct, named `m_slice`
+    //< An array with immutable elements is emitted as an alias sharing **the same struct tag** as
+    //< the plain type (the same reason as a slice's). As a separate struct, it would be a different
+    //< type in C. A value copy (a return value, an assignment) would then fail with "the types
+    //< differ". The declaration's `const ` makes it read-only (map_c_type_to_impl in
+    //< gen/c/ctx.kspl). **Every level is stripped** (`strip_const_deep`).
+    plain_arr_id: = cg.env.strip_const_deep(type_id)
+    if plain_arr_id == type_id
+        cg.s("typedef struct \{m_slice\} \{m_slice\};\n")
+        return
+    defer $plain_arr_b: = Str()
+    cg.env.mangle_type_id_to(plain_arr_id, plain_arr_b)
+    cg.s("typedef struct \{plain_arr_b.slice()\} \{m_slice\};\n")
+
+priv fn is_text_data(data: U8[]): Bool //< whether this run can be printed as a C string literal
+    //< 1. no control characters, 2. valid UTF-8. **Without the second, the generated C gets an
+    //< `illegal character encoding` warning** for correct contents (Principle 2).
+    $i: Sz = 0
+    for i < data.len
+        b: = (data.ptr + i)$
+        if b < 32 && b != '\n' && b != '\r' && b != '\t'
+            return false
+        // The number of continuation bytes. A UTF-8 leading byte encodes it.
+        $follow: Sz = 0
+        if b >= 0xF0
+            follow = 3
+        else if b >= 0xE0
+            follow = 2
+        else if b >= 0xC0
+            follow = 1
+        else if b >= 0x80
+            return false // a continuation byte appeared on its own
+        if i + follow >= data.len
+            return false
+        for k in Range(follow)
+            if ((data.ptr + i + k + 1)$ & 0xC0) != 0x80
+                return false
+        i += follow + 1
+    return true
+priv fn alias_refs_waiting(cg: Genc_ctx$@, t_node: Ast_node$@, waiting: Map<|I32, Bool|>$@): Bool //<
+    //< Whether an alias's right-hand side refers by name to an alias not yet emitted
+    //< It walks the type emitted as that right-hand side.
+    //< It decides by the **type id**, as `emit_resolved_type` builds the name from it, not the
+    //< text.
+    if t_node == null
+        return false
+    defer $queue: = List<|Ast_node$@|>(null)
+    queue.push(t_node)
+    $q_idx: Sz = 0
+    for q_idx < queue.len
+        curr: = queue.get(q_idx)
+        q_idx += 1
+        if curr == null
+            continue
+        if type_mentions_waiting(cg, curr.type_id, waiting, 0)
+            return true
+        queue.push_all(curr.children.slice())
+    return false
+
+priv fn type_mentions_waiting(cg: Genc_ctx$@, type_id: I32, waiting: Map<|I32, Bool|>$@, depth: Sz):
+    Bool //<
+        //< Whether type_id leads to an alias in waiting, looking through the wrappers
+        //< It strips pointers, slices, arrays, immutability qualifiers and aliases (the
+        //< `B` of `typedef A = B@;` counts).
+
+    if type_id == 0 || depth > MAX_ALIAS_DEP_DEPTH
+        return false
+    if waiting.get(type_id).unwrap_or(false)
+        return true
+    switch cg.env.get_info(type_id)
+    case .pointer(base_id)
+        return type_mentions_waiting(cg, base_id, waiting, depth + 1)
+    case .array(base_id, _size)
+        return type_mentions_waiting(cg, base_id, waiting, depth + 1)
+    case .const_of(base_id)
+        return type_mentions_waiting(cg, base_id, waiting, depth + 1)
+    case .alias_type(base_id)
+        return type_mentions_waiting(cg, base_id, waiting, depth + 1)
+    default
+        return false

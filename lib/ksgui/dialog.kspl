@@ -1,0 +1,536 @@
+//< The questions a window asks in a dialog: a message with buttons, and a file to open or save
+//< **Each call returns at once, and the answer comes to a function later**: `Window.run` is the
+//< loop, so nothing waits inside a call. While a question stands, the person can use no other
+//< part. Questions asked meanwhile wait, and are shown one at a time, in the order asked.
+//< **The file dialog is the window's own.** The program reads the folders itself and shows
+//< their names, so the answer is a path, the same in every browser and on every system. On
+//< Windows, Up at a drive's root lists the drives. Its words are the program's (`set_words`).
+//< A program imports this file to ask: `win.dialog().ask(…)`.
+//< The reasons are "A dialog's answer comes to a handler" and "The file dialog is drawn by the
+//< page" in `lib/ksgui/docs/DESIGN-gui.md`.
+import "ksgui/gui" + { Window }
+import "ksgui/hub"
+import "ksgui/part"
+import "ksgui/wire"
+import "std/chars"
+import "std/filepath"
+import "std/fs"
+import "std/list" { List }
+import "std/mem" + { Arena }
+import "std/str" { Str }
+import "std/strfmt" as _strfmt
+import "std/sys"
+
+pub const MAX_NAMES: Sz = 2000 //< the most names a file dialog lists of one folder
+    //< Where a folder holds more, the dialog says so, and the person writes the name.
+pub const MAX_BUTTONS: Sz = 4 //< the most buttons a message has
+
+priv enum Ask_kind //< what a question asks for
+    message //< one of a few buttons
+    open //< a file that exists
+    save //< a file's name, new or to replace
+
+impl Ask_kind
+    priv fn name(r: Self): U8[] //< the word the page reads for this kind
+        switch r
+        case .message
+            return "message"
+        case .open
+            return "open"
+        case .save
+            return "save"
+
+pub struct File_words //< the file dialog's own words and lines, in the program's language
+    //< `english()` gives them all; a program changes the ones it needs and hands them to
+    //< `Dialog.set_words`.
+    pub folder: U8[] //< the folder field's label
+    pub up: U8[] //< the button to the folder above
+    pub list: U8[] //< the list's label, which a screen reader says
+    pub name: U8[] //< the name field's label
+    pub open: U8[] //< the button that opens the file
+    pub save: U8[] //< the button that saves under the name
+    pub cancel: U8[] //< the button that gives the question up
+    pub drives: U8[] //< what the folder field shows while the list holds the drives, on Windows
+    pub no_file: U8[] //< said where a file to open does not exist
+    pub no_folder: U8[] //< said where a name to save is in a folder that does not exist
+    pub replace: U8[] //< said where a name to save is an existing file's
+    pub cannot_read: U8[] //< said where a folder cannot be read
+    pub more: U8[] //< said where a folder holds more names than are listed
+
+pub fn english(): File_words //< the file dialog's words in English, as a window starts with
+    return File_words::{ .folder = "Folder", .up = "Up", .list = "Folders and files",
+        .name = "File name", .open = "Open", .save = "Save", .cancel = "Cancel", .drives = "Drives",
+        .no_file = "No file of that name is in this folder.",
+        .no_folder = "The folder for that name does not exist.",
+        .replace = "A file of that name exists. Choose it again to replace it.",
+        .cannot_read = "That folder cannot be read.",
+        .more = "This folder holds more names than are listed. Write the name you want." }
+
+impl File_words
+    priv fn listed(r: Self): U8[][13] //< every word, in the struct's order
+        return ::{ r.folder, r.up, r.list, r.name, r.open, r.save, r.cancel, r.drives, r.no_file,
+            r.no_folder, r.replace, r.cannot_read, r.more }
+
+    priv fn owned(r: Self): File_words //< a copy whose texts are the window's own (`hub.own`)
+        return File_words::{ .folder = hub.own(r.folder), .up = hub.own(r.up),
+            .list = hub.own(r.list), .name = hub.own(r.name), .open = hub.own(r.open),
+            .save = hub.own(r.save), .cancel = hub.own(r.cancel),
+            .drives = hub.own(r.drives), .no_file = hub.own(r.no_file),
+            .no_folder = hub.own(r.no_folder), .replace = hub.own(r.replace),
+            .cannot_read = hub.own(r.cannot_read), .more = hub.own(r.more) }
+
+    priv fn disown(r: Self) //< frees a copy made by `owned`
+        for text in r.listed()
+            hub.disown(text)
+
+priv enum Note //< what a file dialog says about the last name asked for
+    none
+    no_file
+    no_folder
+    replace
+    cannot_read
+
+priv struct Ask //< one question, standing or waiting
+    serial: Sz //< its number; an answer names it, so an answer that comes late answers nothing
+    kind: Ask_kind
+    title: Str
+    text: Str //< a message's text
+    buttons: List<|U8[]|> //< a message's buttons, each the question's own (`hub.own`)
+    on: part.Handler
+    folder: Str //< the folder a file dialog shows; empty while it lists the drives
+    name: Str //< the name a file dialog's field holds at first
+    named: Bool //< the page has that name
+    note: Note //< what a file dialog says about the last name asked for
+    replace: Str //< the existing file a save names, which the person must choose once more
+    folders: List<|U8[]|> //< the names in `folder`, each the question's own, in byte order
+    files: List<|U8[]|>
+    drives: List<|U8[]|> //< the drives' roots, each the question's own, while `folder` is empty
+    more: Bool //< `folder` holds more names than are listed
+
+priv struct State //< the window's questions, as the window keeps them
+    at: gui.Ref
+    asks: List<|Ask$@|> //< the first stands; the others wait
+    last: Sz //< the number of the last question asked
+    words: File_words //< the file dialog's words, the window's own (`File_words.owned`)
+
+priv fn via_path<|T|>(call: Void$@, state: Void$@, path: U8[]?) //< calls a file's handler
+    ((fn(state: T$@, path: U8[]?))::call)(T$@::state, path)
+
+fn asked_path(folder: U8[], name: U8[], windows: Bool, arena: Arena$@): U8[] //<
+    //< The path that a name asked for in a file dialog stands for, on Windows or on POSIX
+    //< **`..` is the folder above.** On POSIX the root is its own; on Windows above a root
+    //< stands the list of drives, an empty path. A name from a root is taken as it is. Any other
+    //< is in `folder`, and names nothing among the drives (an empty folder: empty again).
+    //< It takes the system, so one test checks both answers on every system.
+    if folder.len == 0 &&
+        (name.equals("..") || filepath.root_len_on(name, windows) == 0)
+        return ""
+    $at: = folder
+    for at.len > filepath.root_len_on(at, windows) && is_separator(at[at.len - 1], windows)
+        at = at.sub(0, at.len - 1)
+    // Caution: **A folder is never folded**, as `filepath.absolute` folds none: `a/link/..` is not
+    // `a` where `link` points elsewhere. So where the folder ends in `.` or `..`, the one above
+    // is written with one more `..`, and a separator at the end is dropped first.
+    if name.equals("..")
+        if windows && at.len <= filepath.root_len_on(at, true)
+            return ""
+        $from: = at.len
+        for from > 0 && !is_separator(at[from - 1], windows)
+            from -= 1
+        last: = at.sub_from(from)
+        if last.equals(".") || last.equals("..")
+            return arena.text().s(at).c('\\' if windows else '/').s("..").take()
+        return filepath.get_dir_name_on(at, windows)
+    // **On Windows a name the process would read against its own drive takes the folder's**:
+    // `\logs` is on the drive shown, and `D:logs` in the folder shown where that is on `D:`,
+    // else under `D:\`. A person reads them against the folder they see.
+    root: = filepath.root_len_on(name, windows)
+    if windows && root == 1 && !is_separator(name[1] if name.len > 1 else 'x', true)
+        drive: = at.sub(0, 2) if at.len >= 2 && at[1] == ':' else ""
+        return arena.text().s(drive).s(name).take()
+    if windows && root == 2 && name[1] == ':'
+        same: =
+            at.len >= 2 && at[1] == ':' && at[0].to_upper() == name[0].to_upper()
+        if same
+            return arena.text().s(at).c('\\').s(name.sub_from(2)).take()
+        return arena.text().s(name.sub(0, 2)).c('\\').s(name.sub_from(2)).take()
+    if root > 0
+        return name
+    // **Joined with the system's own separator**: on Windows the folder shown holds `\`, and a
+    // path that mixes the two reads to the person as two paths.
+    if is_separator(at[at.len - 1], windows)
+        return arena.text().s(at).s(name).take()
+    return arena.text().s(at).c('\\' if windows else '/').s(name).take()
+
+fn shown_path(path: U8[], windows: Bool, arena: Arena$@): U8[] //<
+    //< The path as the dialog shows it: on Windows with `\` alone, the system's own separator
+    //< `filepath.absolute` writes `/` throughout, as tools want. A person reads a path that mixes
+    //< the two as two paths, and the dialog joins a name with `\` (`asked_path`).
+    if !windows
+        return path
+    defer $out: = Str()
+    for byte in path
+        out.c('\\' if byte == '/' else byte)
+    return arena.dup_str(out.slice())
+
+priv fn is_separator(byte: U8, windows: Bool): Bool //< whether `byte` ends a step of a path there
+    return byte == '/' || windows && byte == '\\'
+
+priv fn disown_all(list: List<|U8[]|>$@) //< frees each text of a list, and empties it
+    for text in list.slice()
+        hub.disown(text)
+    list.clear()
+
+priv fn sort(names: List<|U8[]|>$@) //< puts the names in byte order
+    for i in Range(names.len)
+        $at: = i
+        for at > 0 && names[at - 1].compare(names[at]) > 0
+            held: = names[at]
+            names[at] = names[at - 1]
+            names[at - 1] = held
+            at -= 1
+
+impl Ask
+    priv fn release(r: Self$@) //< frees the question
+        r.title.free()
+        r.text.free()
+        disown_all(r.buttons@)
+        r.buttons.free()
+        r.folder.free()
+        r.name.free()
+        r.replace.free()
+        disown_all(r.folders@)
+        r.folders.free()
+        disown_all(r.files@)
+        r.files.free()
+        disown_all(r.drives@)
+        r.drives.free()
+        mem.dealloc(Void$@::r)
+
+    priv fn list(r: Self$@, folder: U8[]): Bool //<
+        //< shows a folder's names; false if it has none to give
+        //< **A name that starts with a dot is left out**, as a file dialog of the system does,
+        //< and so is what is neither a folder nor a file. The folder shown stays where the new
+        //< one cannot be read.
+        defer arena: = Arena(64 * 1024)
+        $names: = fs.read_dir(folder, arena) catch _e
+            return false
+        disown_all(r.folders@)
+        disown_all(r.files@)
+        disown_all(r.drives@)
+        r.more = false
+        mark: = arena.save()
+        for name in names.slice()
+            if name.starts_with(".")
+                continue
+            arena.restore(mark)
+            info: = fs.stat(filepath.join(folder, name, arena)) catch _e
+                continue
+            if info.kind == .other
+                continue
+            if r.folders.len + r.files.len == MAX_NAMES
+                r.more = true
+                break
+            if info.kind == .dir
+                r.folders.push(hub.own(name))
+            else
+                r.files.push(hub.own(name))
+        sort(r.folders@)
+        sort(r.files@)
+        // `folder` can be a view into the text it replaces, so it is copied first.
+        defer $kept: = Str()
+        kept.s(folder)
+        r.folder.clear()
+        r.folder.s(kept.slice())
+        return true
+
+    fn list_drives(r: Self$@, roots: U8[][]) //< shows the drives' roots in place of a folder
+        //< The folder becomes empty, which the page shows as the word for the drives.
+        disown_all(r.folders@)
+        disown_all(r.files@)
+        disown_all(r.drives@)
+        r.more = false
+        for root in roots
+            r.drives.push(hub.own(root))
+        r.folder.clear()
+        r.replace.clear()
+
+    priv fn held_back(r: Self$@, target: U8[]): Note //<
+        //< What the dialog says where it cannot give that file yet; `none` where it can
+        //< **An existing file is held back once on a save**, so the person chooses it twice.
+        if r.kind == .open
+            info: = fs.stat(target) catch _e
+                return .no_file
+            return .none if info.kind == .file else .no_file
+        if !fs.is_dir(filepath.get_dir_name(target))
+            return .no_folder
+        if !fs.exists(target) || r.replace.view().equals(target)
+            return .none
+        r.replace.clear()
+        r.replace.s(target)
+        return .replace
+
+    priv fn said(r: Self@, words: File_words): U8[] //< the line the dialog shows under its list
+        switch r.note
+        case .none
+            return words.more if r.more else ""
+        case .no_file
+            return words.no_file
+        case .no_folder
+            return words.no_folder
+        case .replace
+            return words.replace
+        case .cannot_read
+            return words.cannot_read
+
+    priv fn write(r: Self$@, out: Str$@, whole: Bool, words: File_words) //<
+        //< writes the question as a frame's `ask`
+        out.s(",\"ask\":{\"serial\":\{r.serial\}")
+        wire.json_text(out, "kind", r.kind.name())
+        wire.json_text(out, "title", r.title.view())
+        if r.kind == .message
+            wire.json_text(out, "text", r.text.view())
+            wire.json_texts(out, "buttons", r.buttons.slice())
+            out.c('}')
+            return
+        wire.json_text(out, "folder", r.folder.view())
+        wire.json_texts(out, "folders", r.folders.slice())
+        wire.json_texts(out, "files", r.files.slice())
+        wire.json_texts(out, "drives", r.drives.slice())
+        wire.json_text(out, "note", r.said(words))
+        // The name field is the person's once the page has it: it travels once to each page.
+        if whole || !r.named
+            wire.json_text(out, "name", r.name.view())
+        r.named = true
+        wire.json_texts(out, "words",
+            U8[][]::{ words.folder, words.up, words.list, words.name,
+            words.open if r.kind == .open else words.save, words.cancel, words.drives })
+        out.c('}')
+
+priv fn write(state: Void$@, out: Str$@, whole: Bool) //< writes the dialog's member of a frame
+    //< **The question that stands travels whole**, and `null` says that none stands.
+    r: = State$@::state
+    if r.asks.len > 0
+        r.asks[0].write(out, whole, r.words)
+    else if !whole
+        out.s(",\"ask\":null")
+
+impl State
+    priv fn push(r: Self$@, kind: Ask_kind, title: U8[], on: part.Handler, call: U8[]): Ask$@ //<
+        //< Adds a question at the end; it stands at once where none does
+        if title.len == 0
+            gui.stop(call, "a dialog needs a title; a screen reader says it first")
+        r.last += 1
+        ask: = mem
+            .new(Ask::{ .serial = r.last, .kind = kind, .title = Str(), .text = Str(),
+            .buttons = List<|U8[]|>(null), .on = on, .folder = Str(), .name = Str(), .named = false,
+            .note = .none, .replace = Str(), .folders = List<|U8[]|>(null),
+            .files = List<|U8[]|>(null), .drives = List<|U8[]|>(null), .more = false })
+        ask.title.s(title)
+        r.asks.push(ask)
+        r.at.win.modal = r.at.id
+        r.at.win.touch(r.at.id, part.D_VALUE)
+        return ask
+
+    priv fn pop(r: Self$@): Ask$@ //< takes the standing question out; the next one then stands
+        ask: = r.asks[0]
+        r.asks.remove_at(0)
+        if r.asks.len == 0
+            r.at.win.modal = 0
+        r.at.win.touch(r.at.id, part.D_VALUE)
+        return ask
+
+    priv fn name_asked(r: Self$@, ask: Ask$@, text: U8[]) //< acts on a name a file dialog is asked
+        //< **A folder's name shows that folder.** `..` names the folder above. Any other name
+        //< is the file: to open it, it must exist; to save, its folder must, and an existing
+        //< file is asked for twice before it is given.
+        defer arena: = Arena(8 * 1024)
+        windows: = sys.is_windows()
+        // **A name kept as written where it stands so**: a file may start or end with a space.
+        // Only a name that names nothing as written loses the spaces at its ends.
+        exact: = asked_path(ask.folder.view(), text, windows, arena)
+        name: = text if text.len > 0 && fs.exists(exact) else text.trim_spaces()
+        if name.len == 0
+            return
+        target: = asked_path(ask.folder.view(), name, windows, arena)
+        ask.note = .none
+        r.at.win.touch(r.at.id, part.D_VALUE)
+        // The one above a drive's root lists the drives. Among them, only a drive names a place.
+        if target.len == 0
+            if !name.equals("..")
+                ask.note = .no_file if ask.kind == .open else .no_folder
+            else if ask.folder.len > 0
+                $roots: = fs.drives(arena)
+                ask.list_drives(roots.slice())
+            return
+        if fs.is_dir(target)
+            ask.replace.clear()
+            if !ask.list(target)
+                ask.note = .cannot_read
+            return
+        ask.note = ask.held_back(target)
+        if ask.note != .none
+            return
+        // The question goes first: the function can ask the next one.
+        r.pop()
+        ((fn(call: Void$@, state: Void$@, path: U8[]?))::ask.on.via)(ask.on.call, ask.on.state,
+            .some(target))
+        ask.release()
+
+priv fn take(state: Void$@, change: wire.Change): Bool //< takes the person's answer
+    //< **Only the question that stands takes one**, by its number. A message takes one of its
+    //< buttons. A file dialog takes a name, or the button 0, which gives the question up.
+    r: = State$@::state
+    if r.asks.len == 0
+        return false
+    ask: = r.asks[0]
+    switch change
+    case .answer(serial, button)
+        if serial != ask.serial ||
+            button >= (ask.buttons.len if ask.kind == .message else 1)
+            return false
+        r.pop()
+        if ask.kind == .message
+            ((fn(call: Void$@, state: Void$@, index: Sz))::ask.on.via)(ask.on.call, ask.on.state,
+                button)
+        else
+            ((fn(call: Void$@, state: Void$@, path: U8[]?))::ask.on.via)(ask.on.call,
+                ask.on.state, .none)
+        ask.release()
+    case .name(serial, text)
+        if serial != ask.serial || ask.kind == .message
+            return false
+        r.name_asked(ask, text)
+    default
+        return false
+    return true
+
+priv fn free(state: Void$@) //< frees the questions nobody answered
+    r: = State$@::state
+    for ask in r.asks.slice()
+        ask.release()
+    r.asks.free()
+    r.words.disown()
+    mem.dealloc(state)
+
+pub struct Dialog //< the window's dialogs: what asks the person a question
+    priv ref: gui.Ref
+
+impl Window
+    pub fn dialog(r: Self$@): Dialog //< the window's dialogs, made at the first call
+        //< **A window shows one dialog at a time.** A question asked while another stands
+        //< waits for it.
+        at: = r.service(.dialog, "Window.dialog")
+        if r.parts[at.id - 1].extra.state == null
+            state: = mem
+                .new(State::{ .at = at, .asks = List<|Ask$@|>(null), .last = 0,
+                .words = english().owned() })
+            r.parts[at.id - 1].extra = part.Extra::{ .state = Void$@::state, .write = write,
+                .take = take, .free = free }
+        return Dialog::{ .ref = at }
+
+impl Dialog
+    priv fn state(r: Self, call: U8[]): State$@ //< the dialogs' values, on the window's thread
+        gui.require_ui(r.ref.win, call)
+        return State$@::r.ref.win.parts[r.ref.id - 1].extra.state
+
+    pub fn ask<|T|>( //< asks the person to press one of a few buttons
+        //< **It returns at once.** The function is called in a later turn of `run`, with the
+        //< place of the button pressed. **The last button is the one that changes nothing**:
+        //< it has the focus when the dialog opens, and Escape answers with it.
+        //< No button, more than `MAX_BUTTONS`, or an empty text among them stops the program.
+        r: Self,
+        title: U8[], //< the dialog's heading, such as the action it asks about
+        text: U8[], //< what it says under the heading; a line break starts a new line
+        buttons: U8[][], //< the buttons' texts, in the order shown; the texts are copied
+        state: T$@, //< what the function is called with; it lives as long as the window
+        call: fn(state: T$@, button: Sz), //< the function, given the pressed button's place
+    )
+        dialogs: = r.state("Dialog.ask")
+        if buttons.len < 1 || buttons.len > MAX_BUTTONS
+            gui.stop("Dialog.ask", "a message has 1 to 4 buttons")
+        via: fn(call: Void$@, state: Void$@, index: Sz) = part.via_choose<|T|>
+        ask: = dialogs.push(.message, title,
+            part.Handler::{ .via = Void$@::via, .call = Void$@::call, .state = Void$@::state },
+            "Dialog.ask")
+        ask.text.s(text)
+        for button in buttons
+            if button.len == 0
+                gui.stop("Dialog.ask", "every button needs a text")
+            ask.buttons.push(hub.own(button))
+
+    pub fn set_words(r: Self, words: File_words) //<
+        //< the file dialogs' words, in the program's language
+        //< **Every file dialog of the window takes them**, the one that stands at once. The
+        //< texts are copied. Start from `english()` and change what the program needs. An
+        //< empty word stops the program: a button or a field with no name cannot be found.
+        dialogs: = r.state("Dialog.set_words")
+        for text in words.listed()
+            if text.len == 0
+                gui.stop("Dialog.set_words", "every word needs a text")
+        dialogs.words.disown()
+        dialogs.words = words.owned()
+        if dialogs.asks.len > 0
+            r.ref.win.touch(r.ref.id, part.D_VALUE)
+
+    fn list_drives(r: Self, roots: U8[][]) //< shows the drives in the file dialog that stands
+        //< What Up at a drive's root does on Windows, with these roots; a test calls it on any
+        //< system.
+        dialogs: = r.state("Dialog.list_drives")
+        if dialogs.asks.len > 0 && dialogs.asks[0].kind != .message
+            dialogs.asks[0].list_drives(roots)
+            r.ref.win.touch(r.ref.id, part.D_VALUE)
+
+    pub fn open_file<|T|>( //< asks the person for a file that exists
+        //< **It returns at once.** The function is called in a later turn of `run`: with the
+        //< file's whole path, or with nothing where the person gave the question up. The path
+        //< is a view that ends when the function returns. The program opens the file itself.
+        r: Self,
+        title: U8[], //< the dialog's heading
+        folder: U8[], //< the folder shown at first; empty, or one that cannot be read, is
+            //< the program's working folder
+        state: T$@, //< what the function is called with; it lives as long as the window
+        call: fn(state: T$@, path: U8[]?), //< the function, given the path or nothing
+    )
+        via: fn(call: Void$@, state: Void$@, path: U8[]?) = via_path<|T|>
+        r.file(.open, title, folder,
+            part.Handler::{ .via = Void$@::via, .call = Void$@::call, .state = Void$@::state },
+            "Dialog.open_file")
+
+    pub fn save_file<|T|>( //< asks the person where to save a file, and under which name
+        //< **It returns at once.** The function is called in a later turn of `run`: with the
+        //< whole path, or with nothing where the person gave the question up. The path is a
+        //< view that ends when the function returns. **The dialog writes nothing**: the
+        //< program writes the file. Where the name is an existing file's, the person has
+        //< confirmed that it is to be replaced.
+        r: Self,
+        title: U8[], //< the dialog's heading
+        suggested: U8[], //< the name offered at first, with or without its folder; a name
+            //< alone is in the program's working folder
+        state: T$@, //< what the function is called with; it lives as long as the window
+        call: fn(state: T$@, path: U8[]?), //< the function, given the path or nothing
+    )
+        via: fn(call: Void$@, state: Void$@, path: U8[]?) = via_path<|T|>
+        r.file(.save, title, suggested,
+            part.Handler::{ .via = Void$@::via, .call = Void$@::call, .state = Void$@::state },
+            "Dialog.save_file")
+
+    priv fn file(r: Self, kind: Ask_kind, title: U8[], start: U8[], on: part.Handler, call: U8[]) //<
+        //< Adds a file dialog that starts at `start`: a folder, or a file's name in one
+        ask: = r.state(call).push(kind, title, on, call)
+        defer arena: = Arena(8 * 1024)
+        windows: = sys.is_windows()
+        $folder: = shown_path(filepath.absolute(start, arena) catch _e {
+            fallback start;
+        }, windows, arena)
+        if kind == .save && !fs.is_dir(folder)
+            ask.name.s(filepath.get_file_name(folder))
+            folder = filepath.get_dir_name(folder)
+        if ask.list(folder)
+            return
+        here: = shown_path(filepath.absolute("", arena) catch _e {
+            fallback ".";
+        }, windows, arena)
+        if !ask.list(here)
+            ask.folder.s(here)
+            ask.note = .cannot_read

@@ -1,0 +1,204 @@
+//< Matches a call's actual arguments against the formal parameters: their count and their types
+//< The default arguments are filled in before the types are matched, in the same form, by
+//< `call_defaults.kspl`. **On a generic call the arguments' expected type stays `unknown` up to
+//< here**; `check_args_against_instance` checks them once the instance is made.
+// ==========================================
+// **Only `Param_cursor` walks the formal parameters.**
+// Caution: **Check every argument, not just the traits.** While the expected type is `unknown`,
+// **the arguments' type check and conversion are skipped entirely**, so nothing is converted
+// twice.
+// ==========================================
+import "ksplc/base/ast" { Ast_node }
+import "ksplc/base/ast_ext" as base_ast_ext
+import "ksplc/base/ast_place" as _base_ast_place // `has_literal_child`
+import "ksplc/sema/body/call_defaults" as sema_body_call_defaults
+import "ksplc/sema/body/coerce" as sema_body_coerce
+import "ksplc/sema/body/expr" as sema_body_expr
+import "ksplc/sema/body/lint_stmt" as sema_body_lint_stmt
+import "ksplc/sema/body/literal" as sema_body_literal
+import "ksplc/sema/body/short_fn" as sema_body_short_fn
+import "ksplc/sema/decl/resolve" as sema_decl_resolve
+import "ksplc/sema/session/c_boundary" as sema_session_c_boundary
+import "ksplc/sema/session/ctx" { Sema_ctx, Sema_error }
+import "ksplc/sema/type/def" { Fn_sig }
+import "ksplc/sema/type/env" as sema_type_env
+import "ksplc/sema/type/query" as _sema_type_query // `is_integer`, `is_float`
+import "std/list"
+
+fn check_args_against_instance(ctx: Sema_ctx$@, args_node: Ast_node@, inst_node: Ast_node$@,
+    is_method_access: Bool)
+    if args_node == null || inst_node == null
+        return
+    param_list: = inst_node.get_fn_params()
+    if param_list == null
+        return
+    $cursor: = base_ast_ext.Param_cursor(param_list, is_method_access)
+    for arg_node in args_node.children
+        if arg_node.is_literal(",")
+            continue
+        param_node: Ast_node$@ = cursor.next() catch
+            return
+        p_type_node: = param_node.find_child(.k_type_expr)
+        if p_type_node == null
+            continue
+        p_id: = p_type_node.resolve_type(ctx) catch 0
+        if p_id == 0 || sema_type_env.is_unknown(p_id)
+            continue
+        // **An argument that takes its type from its place was not read before the instance**
+        // (infer_call_args): its type comes from this parameter's.
+        if sema_body_short_fn.waits_for_instance(ctx, arg_node)
+            sema_body_short_fn.note_waited(ctx, arg_node)
+            arg_node.infer_expr(ctx, p_id) catch {}
+        a_id: = arg_node.type_id
+        if a_id == 0 || sema_type_env.is_unknown(a_id)
+            continue
+        // **A bare number takes the parameter's type**, as in any call (`inferred_type_args` in
+        // `generic_infer.kspl` bound the type from the other arguments first), and its range is
+        // checked against that type. Its first reading was quiet (`infer_call_args`), so it is
+        // read again even where the type is the same.
+        if sema_body_literal.is_untyped_numeric_expr(arg_node) &&
+            (ctx.env.is_integer(p_id) || ctx.env.is_float(p_id))
+            arg_node.type_id = arg_node.infer_expr(ctx, p_id) catch a_id
+            continue
+        if a_id == p_id
+            continue
+        // A function's name got the type `generic_fn_value_type_id`, **a marker with no
+        // signature**. A generic call passes no expected type (value_of_fn in
+        // sema/body/resolve_path.kspl). Now the parameter's type is known, so the function is
+        // checked against it.
+        if a_id == ctx.env.generic_fn_value_type_id()
+            arg_node.type_id = arg_node.infer_expr(ctx, p_id) catch a_id
+            continue
+        // apply_type_coercion inserts the conversions it allows (widening, an upcast, a Result
+        // wrap) and anything else is reported, as on the non-generic route.
+        got_id: = arg_node.apply_type_coercion(ctx, a_id, p_id)
+        if sema_body_coerce.as_place_names(ctx, got_id, p_id) == p_id
+            continue
+        ctx.report_type_mismatch(arg_node, p_id, a_id)
+fn infer_value_call_args(ctx: Sema_ctx$@, call_node: Ast_node$@, args_node: Ast_node$@,
+    sig: Fn_sig@): Void!Sema_error //<
+        //< Matches the arguments of a call through a function value against its type's parameters
+        //< A function type holds no defaults and no variadic tail, so the count must be exact.
+    $a_count: Sz = 0
+    if args_node != null
+        for arg_node in args_node.children
+            if !arg_node.is_literal(",")
+                a_count += 1
+    if a_count != sig.params.len
+        ctx.clear_scratch()
+            .s("argument count mismatch. Expected \{sig.params.len\}, but got \{a_count\}")
+        ctx.err(args_node if args_node != null else call_node, ctx.scratch.slice())
+    if args_node == null
+        return
+    $pos: Sz = 0
+    for arg_node in args_node.children
+        if arg_node.is_literal(",")
+            continue
+        $expected_id: = I32::sema_type_env.Builtin_type_id.unknown
+        if pos < sig.params.len
+            expected_id = sig.params.get(pos)
+        arg_node.infer_expr(ctx, expected_id)!
+        sema_body_lint_stmt.lint_type_given(ctx, arg_node, expected_id,
+            "The parameter's type already gives it.")
+        pos += 1
+
+priv fn infer_arg(ctx: Sema_ctx$@, arg_node: Ast_node$@, expected_id: I32, quiet: Bool):
+    I32!Sema_error //<
+        //< An argument's type, read quietly where `quiet` (a generic call's bare number)
+        //< **The bare number is read again once its parameter's type is known**
+        //< (check_args_against_instance). Read aloud at its default `I32` now, `1 << 40` beside a
+        //< `U64` would be refused before the `U64` binds `T`. A quiet reading that fails is read
+        //< aloud, so its error is reported.
+    if !quiet
+        return arg_node.infer_expr(ctx, expected_id)!
+    prev_sup: = ctx.suppress_errors
+    ctx.suppress_errors = true
+    quiet_id: = arg_node.infer_expr(ctx, expected_id)
+    ctx.suppress_errors = prev_sup
+    return quiet_id catch arg_node.infer_expr(ctx, expected_id)!
+
+fn infer_call_args(ctx: Sema_ctx$@, args_node: Ast_node$@, def_node: Ast_node$@,
+    is_method_access: Bool, op_text: U8[], is_generic_call: Bool): Void!Sema_error
+    $fn_sig: Ast_node$@ = null
+    $param_list: Ast_node$@ = null
+    $is_variadic: = false
+    // What comes here is a named function's or method's declaration. A call through a function
+    // value is matched against the value's type instead (infer_value_call_args).
+    if def_node != null
+        fn_sig = def_node.find_child(.k_type_fn_sig)
+        if fn_sig != null
+            param_list = fn_sig.find_child(.k_param_list)
+
+    if fn_sig != null && !op_text.equals("enum_init") && !op_text.equals("enum_init_call")
+        p_count: = base_ast_ext.Param_cursor.count(param_list)
+        is_variadic = param_list != null && param_list.has_literal_child("...")
+        $a_count: Sz = 0
+        if args_node != null
+            for arg_child in args_node.children
+                if !arg_child.is_literal(",")
+                    a_count += 1
+        expected_args: = p_count
+        $actual_args: = a_count
+        if is_method_access
+            actual_args += 1
+
+        if is_variadic
+            if actual_args < expected_args
+                ctx.clear_scratch()
+                    .s("not enough arguments for a function call. Expected at least \
+                        \{expected_args\}, but got \{actual_args\}")
+                if args_node != null
+                    ctx.err(args_node, ctx.scratch.slice())
+                else
+                    ctx.err(def_node, ctx.scratch.slice())
+        else if args_node != null && actual_args < expected_args &&
+            expected_args - actual_args <= sema_body_call_defaults
+            .trailing_default_count(param_list)
+            // Fills the missing arguments with the declaration's defaults. **Once filled, the
+            // counts match, so a second analysis does not enter here** (a copied body gets no
+            // second copy).
+            sema_body_call_defaults.fill_default_args(ctx, args_node, param_list,
+                expected_args - actual_args)
+        else if actual_args != expected_args
+            ctx.clear_scratch()
+                .s("argument count mismatch. Expected \{expected_args\}, but got \{actual_args\}")
+            if args_node != null
+                ctx.err(args_node, ctx.scratch.slice())
+            else
+                ctx.err(def_node, ctx.scratch.slice())
+
+    $cursor: = base_ast_ext.Param_cursor(param_list, is_method_access)
+
+    for arg_node in args_node.children
+        if arg_node.is_literal(",")
+            continue
+
+        $expected_arg_id: = I32::sema_type_env.Builtin_type_id.unknown
+        $in_tail: = false
+        if param_node: = cursor.next()
+            param_type_node: = param_node.find_child(.k_type_expr)
+            // A generic call has no expected type yet (`T` / `U` are unbound); it is checked right
+            // after the instantiation (check_args_against_instance).
+            if param_type_node != null && !is_generic_call
+                expected_arg_id = param_type_node.resolve_type(ctx)!
+        else
+            in_tail = is_variadic
+        // An argument that takes its type from its place waits for the instance's parameter
+        // (check_args_against_instance).
+        if is_generic_call && sema_body_short_fn.waits_for_instance(ctx, arg_node)
+            continue
+
+        eval_id: =
+            infer_arg(ctx, arg_node, expected_arg_id,
+            is_generic_call && sema_body_literal.is_untyped_numeric_expr(arg_node))!
+        if in_tail
+            // C reads a `...` value as the type its format names, so 11.1 holds here too.
+            ctx.check_variadic_arg(eval_id, arg_node)
+        sema_body_lint_stmt.lint_type_given(ctx, arg_node, expected_arg_id,
+            "The parameter's type already gives it.")
+
+        if !sema_type_env.is_unknown(expected_arg_id) && !sema_type_env.is_unknown(eval_id) &&
+            expected_arg_id != eval_id
+            if op_text.len > 0 && !op_text.equals("postfix") && !op_text.equals("enum_init") &&
+                !op_text.equals("(")
+                ctx.report_type_mismatch(arg_node, expected_arg_id, eval_id)

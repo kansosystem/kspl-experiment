@@ -1,0 +1,815 @@
+//< Inserts `retain()` / `release()` for an ARC-managed type, in the Lower layer
+//< `Ref_counted` shares ownership by counting copies. The releases use the cleanup stack, whose
+//< exits also run `defer` statements. The contracts are in `docs/SPEC-programming-language.md`
+//< under "Memory management".
+
+// ==========================================
+//   - Every time an ARC-managed type's value is copied (a read of existing memory), a retain() is
+//     inserted.
+//   - Wherever an ARC-managed local binding leaves its scope, a release() is inserted. It is
+//     registered on the same cleanup_stack as defer's, so it covers every way out: the normal exit,
+//     return, throw, break and continue.
+// ==========================================
+import "ksplc/base/ast" as base_ast + { Ast_node }
+import "ksplc/base/ast_ext" as base_ast_ext
+import "ksplc/base/ast_spell" as base_ast_spell
+import "ksplc/base/core" as base_core
+import "ksplc/lower/ctx" as lower_ctx + { Lowering_ctx }
+import "ksplc/lower/expr" as lower_expr
+import "ksplc/lower/in_place" as _lower_in_place // `lower_built_local`
+import "ksplc/lower/order" { Operand_order }
+import "ksplc/lower/root" as lower_root
+import "ksplc/sema/decl/resolve" as sema_decl_resolve
+import "ksplc/sema/type/arc" as sema_type_arc
+import "ksplc/sema/type/def" as sema_type_def
+import "ksplc/sema/type/env" as sema_type_env
+import "ksplc/sema/type/naming" as sema_type_naming
+import "ksplc/sema/type/query" as sema_type_query
+import "std/list" { List }
+import "std/str" { Str }
+
+priv const MAX_ARC_EMIT_DEPTH: Sz = 1000 //<
+    //< The depth limit for emit_managed_op's walk over the owning positions
+    //< The owning positions are a struct's fields, an enum's payload and an array's elements.
+    //< Cycles are already rejected during resolution. This limit stops a non-cyclic but very deep
+    //< chain from overflowing the native stack (as max_type_layout_depth in sema/session/ctx.kspl
+    //< does).
+
+priv const MAX_ARC_PLACE_DEPTH: Sz = 1000 //<
+    //< The depth limit for the place-expression check's walk down pointers and fields
+    //< The same idea as max_extract_type_name_depth in ast_ext.kspl: it stops even on broken
+    //< input.
+
+priv const ARC_PAYLOAD_BIND_PREFIX: U8[] = "_arc_pay_" //<
+    //< The prefix of the name of a synthesized enum payload binding
+
+priv const ARC_HELPER_PARAM_NAME: U8[] = "_arc_self" //< the chain helper's parameter name
+    //< It lives only in the helper's own function scope, so it cannot collide with the user's code.
+
+priv struct Arc_helper_parts //< a partial result while generating the chain helper
+    //< It holds the param node so that the body can link a reference to the parameter.
+    helper_fn: Ast_node$@
+    param: Ast_node$@
+    ptr_id: I32
+
+impl Arc_helper_parts
+    priv fn arc_param_ref(r: Self, loc: base_ast.Loc): Ast_node$@ //<
+        //< It creates a new identifier node that refers to the helper's parameter
+        //< def_node must point at the parameter declaration. genllvm looks up a local variable's ID
+        //< by that identity; without it, the IR refers to an undefined SSA value.
+        ref_node: = Ast_node.build_ident(ARC_HELPER_PARAM_NAME, r.ptr_id, loc)
+        ref_node.def_node = r.param
+        return ref_node
+
+fn synth_arc_stmt(lctx: Lowering_ctx$@, recv: Ast_node$@, type_id: I32, method_name: U8[],
+    loc: base_ast.Loc): Ast_node$@? //<
+        //< It synthesizes the statement `recv.<method>()` for a `Ref_counted` retain or release
+        //< def_node holds the resolved declaration, so the ABI pass adds self and mangles the name.
+        //< It returns none when the method is not found (the caller ignores it).
+    real_id: = lctx.sema.env.get_real_type(type_id)
+    type_name: = lctx.sema.env.get_str(real_id)
+
+    defer $fqn_b: = Str()
+    fqn_b.s(type_name).s(".").s(method_name)
+    sym: = lctx.sema.resolve_type_method_fqn(fqn_b.slice()).unwrap_or(null)
+    if sym == null || sym.node == null
+        return .none
+
+    void_id: = I32::sema_type_env.Builtin_type_id.void_type
+    args: = Ast_node.build_args(loc)
+    call: = lower_expr.build_linked_method_call(recv, sym.node, args, void_id, loc)
+    stmt: = Ast_node(.k_stmt_expr, "expr", loc).add_child(call)
+    return .some(stmt)
+
+priv fn expand_place_index_ops(lctx: Lowering_ctx$@, node: Ast_node$@, depth: Sz) //<
+    //< It expands each place-returning subscript `l[i]` in a place expression's copy to `l.at(i)$`
+    //< A place-returning subscript is one through std/lang's Index_place.
+    //< **The ARC decision happens before lower_default, so a cloned subscript is not expanded
+    //< yet.** genc emits `[` only for a built-in slice or array, so an unexpanded receiver is an
+    //< `emit_postfix_array` ICE (reading, writing or `for x in` over a `List<|Rc<|T|>|>`).
+    if node == null || depth >= MAX_ARC_PLACE_DEPTH
+        return
+    if node.kind_id == .k_expr_postfix && lctx.sema.env.is_place_index_node(node)
+        defer $ops: = Operand_order()
+        node.order_index_operands(lctx, ops@)
+        node.lower_postfix_index_operator(lctx, ops@)
+        return
+    for child in node.children
+        expand_place_index_ops(lctx, child, depth + 1)
+
+// It adds to out the statements for the retain/release on recv (a value of type type_id).
+// Keep the owning positions it walks in step with what type_has_arc_content (sema/type/env.kspl)
+// counts as owning. They are a struct's fields, an enum's live variant's payload, an array's
+// elements, and a Result's success payload. Widen only one, and a managed value gets no operation
+// (a leak) or an operation is never inserted. See "The rules for implementing ARC" in
+// ksplc/docs/DESIGN-lower.md.
+fn emit_managed_op(lctx: Lowering_ctx$@, recv: Ast_node$@, type_id: I32, method_name: U8[],
+    out: List<|Ast_node$@|>$@, depth: Sz)
+    expand_place_index_ops(lctx, recv, 0)
+    if depth >= MAX_ARC_EMIT_DEPTH
+        if !lctx.sema.has_error()
+            lctx.sema.err(recv, "type nesting too deep for automatic retain/release")
+        return
+    if lctx.sema.env.is_arc_type(type_id)
+        if stmt: = synth_arc_stmt(lctx, recv, type_id, method_name, recv.loc)
+            out.push(stmt)
+        return
+    if !lctx.sema.env.type_is_managed(type_id)
+        return
+    if helper: = get_or_create_arc_helper(lctx, type_id, method_name, recv.loc, depth)
+        out.push(build_arc_helper_call(lctx, helper, recv, type_id))
+
+priv fn arc_helper_type(lctx: Lowering_ctx$@, type_id: I32): I32 //<
+    //< The type a chain helper is made for: one per type, whatever immutability the value carries
+    return lctx.sema.env.copy_value_type(lctx.sema.env.get_real_type(type_id))
+
+priv fn arc_helper_ptr_type(lctx: Lowering_ctx$@, real_id: I32): I32 //<
+    //< The type of the pointer the chain helper receives: a read-only one
+    //< Only an array becomes "a pointer to the element". `@` on an array gives a pointer to the
+    //< first element, so a `T[N]$@` parameter would disagree with the call's type.
+    //< Read-only, since `retain` / `release` take `Self@`: a read-only array copied by `for x in`
+    //< passes as it is, where a writable parameter discarded C's `const` (Principle 2).
+    switch lctx.sema.env.get_info(real_id)
+    case .array(elem_id, _size)
+        return lctx.sema.env.make_ptr(lctx.sema.env.make_const(elem_id))
+    default
+        return lctx.sema.env.make_ptr(lctx.sema.env.make_const(real_id))
+
+priv fn get_or_create_arc_helper(lctx: Lowering_ctx$@, type_id: I32, method_name: U8[],
+    loc: base_ast.Loc, depth: Sz): Ast_node$@? //<
+        //< The per-type chain helper `fn kspl_arc_<method>_<type>(p: T@)`, created once
+        //< Caution: The argument must be **a pointer**. By value, lowering a cleanup again for each
+        //< way out makes add_arc_call_args take the argument and retain it. Then it is counted
+        //< twice.
+    real_id: = arc_helper_type(lctx, type_id)
+    defer $key_b: = Str()
+    key_b.s(method_name).s(":")
+    lctx.sema.env.mangle_type_id_to(real_id, key_b)
+    key: = key_b.slice()
+    existing: = lctx.arc_helpers.get(key).unwrap_or(null)
+    if existing != null
+        return .some(existing)
+
+    defer $name_b: = Str()
+    name_b.s("kspl_arc_").s(method_name).s("_")
+    lctx.sema.env.mangle_type_id_to(real_id, name_b)
+    helper_name: = base_core.arena.dup_str(name_b.slice())
+    ptr_id: = arc_helper_ptr_type(lctx, real_id)
+
+    parts: = build_arc_helper_signature(lctx, helper_name, ptr_id, loc)
+    helper: = parts.helper_fn
+    // It registers **before** building the body, so a type that refers back to itself does not
+    // recurse forever (the language rejects that, but still).
+    lctx.arc_helpers.set(base_core.arena.dup_str(key), helper)
+    lctx.arc_helper_decls.push(helper)
+
+    body: = Ast_node.build_block(loc)
+    ops: = List<|Ast_node$@|>.create(base_core.arena)
+    emit_arc_owned_positions(lctx, parts, real_id, method_name, ops, depth)
+    for op in ops
+        body.add_child(op)
+    helper.add_child(body)
+    return .some(helper)
+
+priv fn build_arc_helper_signature(lctx: Lowering_ctx$@, helper_name: U8[], ptr_id: I32,
+    loc: base_ast.Loc): Arc_helper_parts //<
+        //< It builds the helper's signature `fn <name>(p: T@)`, returning the param node too
+    param: = Ast_node.build_synth_param(ARC_HELPER_PARAM_NAME,
+        lctx.sema.env.get_str(ptr_id), ptr_id, loc)
+    params: = Ast_node(.k_param_list, "params", loc).add_child(param)
+    void_id: = I32::sema_type_env.Builtin_type_id.void_type
+    helper_fn: = Ast_node.build_synth_fn(helper_name, params, "Void", void_id, loc)
+    lower_ctx.register_synth_symbol(helper_fn, .function(false), helper_name, void_id)
+    return Arc_helper_parts::{ .helper_fn = helper_fn, .param = param, .ptr_id = ptr_id }
+
+priv fn emit_arc_owned_positions(lctx: Lowering_ctx$@, parts: Arc_helper_parts, real_id: I32,
+    method_name: U8[], out: List<|Ast_node$@|>$@, depth: Sz) //<
+        //< The helper's body: it recurses into each owning position of the type, reached through p
+    loc: = parts.helper_fn.loc
+    switch lctx.sema.env.get_info(real_id)
+    case .struct_type(def)
+        for k in Range(def.fields_list.len)
+            f_idx: = def.fields_list.len - 1 - k if method_name.equals("release") else k
+            f: = def.fields_list.get(f_idx)
+            if !lctx.sema.env.type_is_managed(f.type_id)
+                continue
+            fa: = Ast_node.build_member_access(parts.arc_param_ref(loc), f.name, I32::f_idx,
+                f.type_id, loc)
+            emit_managed_op(lctx, fa, f.type_id, method_name, out, depth + 1)
+    case .enum_type(def)
+        emit_managed_enum_op(lctx, parts, def, method_name, out, depth)
+    case .array(elem_id, size)
+        // p is an element pointer (see arc_helper_ptr_type), so an element is `(p + k)$`.
+        for k in Range(size)
+            index: = size - 1 - k if method_name.equals("release") else k
+            elem: =
+                build_arc_elem_deref(lctx, parts.arc_param_ref(loc), I32::index, elem_id, loc)
+            emit_managed_op(lctx, elem, elem_id, method_name, out, depth + 1)
+    default {}
+
+priv fn build_arc_elem_deref(lctx: Lowering_ctx$@, ptr_expr: Ast_node$@, index: I32, elem_id: I32,
+    loc: base_ast.Loc): Ast_node$@ //<
+        //< It builds `(<ptr> + index)$` (the k-th element from the element pointer)
+    size_id: = I32::sema_type_env.Builtin_type_id.size_type
+    // The literal needs a type: Sema never sees it, and with type_id 0 genllvm emits invalid IR.
+    idx_lit: = Ast_node.build_int_literal(index, loc).with_type(size_id)
+    sum: = Ast_node(.k_expr, "+", loc).with_type(lctx.sema.env.make_ptr(elem_id))
+        .add_child(ptr_expr).add_child(Ast_node(.k_literal, "+", loc)).add_child(idx_lit)
+    return Ast_node(.k_expr_postfix, "$", loc).with_type(elem_id).add_child(sum)
+        .add_child(Ast_node(.k_literal, "$", loc))
+
+priv fn build_arc_helper_call(lctx: Lowering_ctx$@, helper: Ast_node$@, recv: Ast_node$@,
+    type_id: I32): Ast_node$@ //<
+        //< It builds the helper call `<helper>(<recv>@)` as one statement
+    loc: = recv.loc
+    void_id: = I32::sema_type_env.Builtin_type_id.void_type
+    addr_of: = Ast_node(.k_expr_postfix, "@", loc)
+        .with_type(arc_helper_ptr_type(lctx, arc_helper_type(lctx, type_id))).add_child(recv)
+        .add_child(Ast_node(.k_literal, "@", loc))
+    // def_node on the helper makes genllvm emit a global `@<name>` and the ABI pass keep the name.
+    callee: = Ast_node(.k_identifier, helper.get_decl_id_text(), loc).with_type(void_id)
+    callee.def_node = helper
+    call: = Ast_node(.k_expr_postfix, "(", loc).with_type(void_id).add_child(callee)
+        .add_child(Ast_node(.k_literal, "(", loc))
+        .add_child(Ast_node.build_args(loc).add_child(addr_of))
+    return Ast_node(.k_stmt_expr, "expr", loc).add_child(call)
+
+priv fn emit_managed_enum_op(lctx: Lowering_ctx$@, parts: Arc_helper_parts,
+    def: sema_type_def.Enum_def@, method_name: U8[], out: List<|Ast_node$@|>$@, depth: Sz) //<
+        //< An enum's chain retain/release, which operates on the live variant's payload only
+        //< Each variant has its own payload, and only one is live at run time. So a switch on the
+        //< tag is synthesized, and each case binds the payload before recursing into each element.
+        //< Caution: **Bind `p$` to a temporary here**, as lower_stmt_switch would. This body is
+        //< built after Lower's walk and never lowered, and a switch's subject has to be a plain
+        //< name.
+    loc: = parts.helper_fn.loc
+    enum_id: = lctx.sema.env.strip_ptr(parts.ptr_id)
+    switch_node: = Ast_node(.k_stmt_switch, "switch", loc).add_child(Ast_node.build_empty(loc))
+        .add_child(Ast_node.build_empty(loc))
+    $case_count: = 0
+    for v in def.variants_list
+        pat: = Ast_node(.k_case_pattern, "pattern", loc)
+            .add_child(Ast_node(.k_literal, ".", loc))
+            .add_child(Ast_node(.k_identifier, v.name, loc))
+        ops: = List<|Ast_node$@|>.create(base_core.arena)
+        // Bindings match the fields by position, so even a field that needs no operation is bound.
+        for f in v.payload_fields
+            bind_name: = lctx.gen_indexed_name(ARC_PAYLOAD_BIND_PREFIX)
+            bind_node: = Ast_node.build_ident(bind_name, f.type_id, loc)
+            pat.add_child(bind_node)
+        for k in Range(v.payload_fields.len)
+            index: = v.payload_fields.len - 1 - k if method_name.equals("release") else k
+            f: = v.payload_fields.get(index)
+            if !lctx.sema.env.type_is_managed(f.type_id)
+                continue
+            bind_node: = pat.get_child(index + 2)
+            ref_node: = Ast_node.build_ident(bind_node.text, f.type_id, loc)
+            ref_node.def_node = bind_node
+            emit_managed_op(lctx, ref_node, f.type_id, method_name, ops, depth + 1)
+        if ops.len == 0
+            continue
+        block: = Ast_node.build_block(loc)
+        for op in ops
+            block.add_child(op)
+        switch_node.add_child(Ast_node(.k_keyword, "case", loc)).add_child(pat).add_child(block)
+        case_count += 1
+    if case_count == 0
+        return
+    // The default covers the variants that need no operation; without it such a tag goes nowhere.
+    switch_node.add_child(Ast_node(.k_keyword, "default", loc))
+        .add_child(Ast_node.build_block(loc))
+    deref: = Ast_node(.k_expr_postfix, "$", loc).with_type(enum_id)
+        .add_child(parts.arc_param_ref(loc)).add_child(Ast_node(.k_literal, "$", loc))
+    subject: = lctx.gen_tmp_name()
+    out.push(lctx.build_let_decl(subject, enum_id, deref, loc))
+    switch_node.set_child(1, Ast_node.build_ident(subject, enum_id, loc))
+    switch_node.group_switch_arms(lctx)
+    out.push(switch_node)
+
+priv fn arc_binding_ref(bind: Ast_node$@): Ast_node$@ //< a reference to a pattern's binding
+    //< def_node ties it to the binding (genllvm's slot follows that identity, as in
+    //< emit_managed_enum_op). A clone of the binding itself would get a slot of its own.
+    ref_node: = Ast_node.build_ident(bind.text, bind.type_id, bind.loc)
+    ref_node.def_node = bind
+    return ref_node
+
+impl Lowering_ctx
+    // It registers a release on top of the current block's cleanup_stack (run in reverse when the
+    // scope exits, as defers are). id_node must be the declaration's own identifier node. Its clone
+    // keeps def_node / sym_ptr and so genllvm's local ID. A new identifier gets another ID, and the
+    // IR then refers to an undefined SSA value.
+    fn register_arc_release(r: Self$@, id_node: Ast_node$@, type_id: I32)
+        if r.cleanup_stack.len == 0
+            return
+        recv: = id_node.clone()
+        recv.type_id = type_id
+        cleanup: = r.cleanup_stack.get(r.cleanup_stack.len - 1)
+        emit_managed_op(r, recv, type_id, "release", cleanup, 0)
+
+    fn register_arc_arm_bindings(r: Self$@, pattern: Ast_node$@): List<|Ast_node$@|>$@ //<
+        //< The retains a `switch` arm's managed bindings owe; their releases wait for its block
+        //< A binding copies a payload its subject still owns, and the arm can let the subject go
+        //< (`s = .none`). So each binding holds a count of its own for the arm, as `for x in`
+        //< does. The arm's block releases it on every way out (arc_scope_pending).
+        out: = base_ast.new_ast_node_list()
+        if pattern == null
+            return out
+        switch pattern.extract_case_variant()
+        case .variant(_v, start)
+            for k in Range.from(start, pattern.children.len)
+                b: = pattern.get_child(k)
+                if b.kind_id != .k_identifier || !r.sema.env.type_is_managed(b.type_id)
+                    continue
+                emit_managed_op(r, arc_binding_ref(b), b.type_id, "retain", out, 0)
+                emit_managed_op(r, arc_binding_ref(b), b.type_id, "release", r.arc_scope_pending, 0)
+        default {}
+        return out
+
+    fn register_arc_params(r: Self$@, fn_node: Ast_node$@) //<
+        //< It creates a release for each managed value argument, pushing it onto arc_scope_pending
+        //< A managed value is an ARC-managed type, or a struct holding one. A pointer (a borrowed
+        //< argument) is excluded.
+        //< The body block flushes these into its cleanup scope, so they are released on every way
+        //< out.
+        params: = fn_node.get_fn_params()
+        if params == null
+            return
+        for p in base_ast_ext.Param_cursor(params, false)
+            pid: = p.param_type_id()
+            if !r.sema.env.type_is_managed(pid)
+                continue
+            // Cloned for register_arc_release's reason; the identifier has no type_id, so set one.
+            id_node: = p.find_child(.k_identifier)
+            p_name: = p.get_decl_id_text()
+            recv: =
+                (id_node.clone() if id_node != null
+                else Ast_node.build_ident(p_name, pid, p.loc))
+            recv.type_id = pid
+            emit_managed_op(r, recv, pid, "release", r.arc_scope_pending, 0)
+
+struct Arc_take //< the count a new owner of a managed value is owed, decided before lowering
+    //< A new value brings its own count. A place read is retained at its own type. A read that only
+    //< its lowered form can name (arc_read_once_lowered) is retained once lowered.
+    //< Caution: A missed retain passes on Linux (freed memory keeps the value) and crashes on
+    //< macOS. See "A retain goes wherever a copy happens" in ksplc/docs/DESIGN-lower.md. Decide it
+    //< here alone.
+    src: Ast_node$@ //< the place read, cloned; null when the value is not one
+    once_lowered: Bool //< whether the retain clones the lowered read instead
+
+impl Arc_take
+    fn decide(value: Ast_node$@, lctx: Lowering_ctx$@): Arc_take //< what taking value owes
+        $take: = Arc_take::{ .src = null, .once_lowered = false }
+        if value == null || value.kind_id == .k_empty ||
+            !lctx.sema.env.type_is_managed(value.type_id)
+            return take
+        if value.is_raw_value_read(lctx)
+            return take
+        if src: = value.arc_bare_copy_source(lctx)
+            take.src = src.clone()
+        else
+            take.once_lowered = value.arc_read_once_lowered(lctx)
+        return take
+
+    fn retain(r: Self, lowered: Ast_node$@, lctx: Lowering_ctx$@) //<
+        //< It puts the retain owed into pre_stmts; lowered is the value after its lowering
+        //< Emit it where the copy is made, after whatever runs before the copy. A retain emitted
+        //< ahead of a later `!` is never given back when that `!` leaves.
+        if r.src != null
+            emit_managed_op(lctx, r.src, r.src.type_id, "retain", lctx.pre_stmts, 0)
+        if r.once_lowered
+            arc_retain_lowered(lowered, lctx)
+
+struct Arc_assign //< what an assignment to a managed place owes once its right side is lowered
+    dst: Ast_node$@ //< the place whose old value is released, cloned; null when none is owed
+    type_id: I32 //< the place's type; 0 when the assignment owes nothing
+
+priv fn arc_retain_lowered(value: Ast_node$@, lctx: Lowering_ctx$@) //<
+    //< The retain for a read only its lowered form can name, once lowering made it a plain place
+    //< arc_read_once_lowered decided it before lowering. The lowered read now names a temporary
+    //< (lower_expr_postfix, lower_arc_part_of_fresh), so cloning it runs nothing twice.
+    if value == null
+        return
+    value.ice_assert(!value.arc_has_call(0),
+        "arc_retain_lowered: the lowered read still holds a call. Cloning the read would run the \
+            call twice")
+    emit_managed_op(lctx, value.clone(), value.type_id, "retain", lctx.pre_stmts, 0)
+
+struct Arc_held //< a managed value held in a flagged temporary until its taker takes it
+    tmp: Ast_node$@ //< the temporary, standing in for the value
+    live_name: U8[] //< the flag that says the temporary still holds the count
+
+fn arc_hold_until_taken(value: Ast_node$@, take: Arc_take, lctx: Lowering_ctx$@): Arc_held //<
+    //< It stores a lowered value that already carries its taker's count, released by any exit
+    //< An operand evaluated ahead of a later one that can leave (a `!`, a catch's `return`) holds
+    //< that count until its taker runs. arc_taken lowers the flag once nothing can leave any more.
+    //< Declared at the statement's level (`stmt_decls`), as arc_hoist_owned_relocated does.
+    type_id: = value.type_id
+    loc: = value.loc
+    bool_id: = I32::sema_type_env.Builtin_type_id.bool_type
+    tmp_name: = lctx.gen_tmp_name()
+    live_name: = lctx.gen_tmp_name()
+    slot_id: = lctx.sema.env.copy_value_type(type_id)
+    lctx.stmt_decls
+        .push(lctx.build_let_decl(tmp_name, slot_id, Ast_node.build_empty(loc), loc))
+    down: = Ast_node.build_bool_literal(false, loc)
+    lctx.stmt_decls.push(lctx.build_let_decl(live_name, bool_id, down, loc))
+    tmp_ref: = Ast_node.build_ident(tmp_name, type_id, loc)
+    lctx.pre_stmts.push(Ast_node.build_assign_stmt(tmp_ref, value, loc))
+    take.retain(Ast_node.build_ident(tmp_name, type_id, loc), lctx)
+    live_ref: = Ast_node.build_ident(live_name, bool_id, loc)
+    lctx.pre_stmts
+        .push(Ast_node.build_assign_stmt(live_ref, Ast_node.build_bool_literal(true, loc), loc))
+    cleanup: = lctx.cleanup_stack.get(lctx.cleanup_stack.len - 1)
+    cleanup.push(arc_release_if_live(lctx, tmp_name, live_name, type_id, loc))
+    return Arc_held::{ .tmp = Ast_node.build_ident(tmp_name, type_id, loc),
+        .live_name = live_name }
+
+fn arc_taken(live_name: U8[], lctx: Lowering_ctx$@, loc: base_ast.Loc) //<
+    //< The taker now owns the held count, so no exit releases it any more
+    bool_id: = I32::sema_type_env.Builtin_type_id.bool_type
+    live_ref: = Ast_node.build_ident(live_name, bool_id, loc)
+    lctx.pre_stmts
+        .push(Ast_node.build_assign_stmt(live_ref, Ast_node.build_bool_literal(false, loc), loc))
+
+fn arc_release_now(value: Ast_node$@, lctx: Lowering_ctx$@) //<
+    //< Releases a fresh managed value nothing takes, already lowered, right where it is computed
+    //< A statement made of a call (`mk(5)`), or a `fallback` whose catch gives no value. It goes
+    //< into a temporary first: the release's receiver is a clone, and a clone of a call runs twice.
+    tmp: = value.hoist_to_tmp(lctx, value.loc)
+    emit_managed_op(lctx, tmp, value.type_id, "release", lctx.pre_stmts, 0)
+
+priv fn arc_release_if_live(lctx: Lowering_ctx$@, tmp_name: U8[], live_name: U8[], type_id: I32,
+    loc: base_ast.Loc): Ast_node$@ //< `if live { tmp.release() }`
+    bool_id: = I32::sema_type_env.Builtin_type_id.bool_type
+    stmts: = base_ast.new_ast_node_list()
+    emit_managed_op(lctx, Ast_node.build_ident(tmp_name, type_id, loc), type_id, "release", stmts, 0)
+    block: = Ast_node.build_block(loc)
+    for s in stmts
+        block.add_child(s)
+    return Ast_node.build_if_stmt(Ast_node.build_ident(live_name, bool_id, loc), block, null, loc)
+
+impl Ast_node
+    fn is_arc_fresh(r: Self$@, lctx: Lowering_ctx$@): Bool //<
+        //< Whether it is a managed value no binding owns yet: a call's result, a literal, a branch
+        //< Such a value arrives counted once, and whoever takes it takes that count. One nothing
+        //< takes is owned by a temporary (arc_hoist_owned) or released on the spot
+        //< (arc_release_now). A ternary and a catch count as one: each branch hands over a count.
+        //< Caution: **Decide it before lowering**, which turns a catch or a `!` into a temporary.
+        if r == null || r.kind_id == .k_empty ||
+            !lctx.sema.env.type_is_managed(r.type_id)
+            return false
+        if r.is_raw_value_read(lctx)
+            return true
+        if _src: = r.arc_bare_copy_source(lctx)
+            return false
+        return !r.arc_read_once_lowered(lctx)
+
+    priv fn is_raw_value_read(r: Self$@, lctx: Lowering_ctx$@): Bool //< a transfer from raw storage
+        node: = r.arc_unwrapped()
+        return node != null && node.kind_id == .k_expr_postfix &&
+            node.postfix_op_text().equals(".") &&
+            node.get_postfix_member().text.equals("value") &&
+            lctx.sema.env.is_raw_value(node.get_postfix_receiver().type_id)
+
+    fn arc_hoist_owned(r: Self$@, lctx: Lowering_ctx$@): Ast_node$@ //<
+        //< Lowers a fresh managed value into a temporary the enclosing scope releases; refers to it
+        //< The temporary lives as a binding `x: = f();` written there would. So a field or a view
+        //< read from it stays valid to the end of the scope. Only where can_own_temporaries holds.
+        type_id: = r.type_id
+        if lctx.relocating == 0
+            tmp: = r.hoist_complex_expr(lctx, true)
+            lctx.register_arc_release(tmp, type_id)
+            return tmp
+        return r.arc_hoist_owned_relocated(lctx)
+
+    priv fn arc_hoist_owned_relocated(r: Self$@, lctx: Lowering_ctx$@): Ast_node$@ //<
+        //< arc_hoist_owned where the hoisted statements move into a block of their own
+        //< The temporary and a flag saying it holds a value are declared at the statement's own
+        //< level (`stmt_decls`), so the scope's exit can see them. A branch not taken leaves the
+        //< flag down.
+        //< Caution: **Release what it holds before storing again**: a loop's condition runs each
+        //< turn.
+        type_id: = r.type_id
+        loc: = r.loc
+        bool_id: = I32::sema_type_env.Builtin_type_id.bool_type
+        tmp_name: = lctx.gen_tmp_name()
+        live_name: = lctx.gen_tmp_name()
+        r.lower(lctx)
+        empty: = Ast_node.build_empty(loc)
+        slot_id: = lctx.sema.env.copy_value_type(type_id)
+        lctx.stmt_decls.push(lctx.build_let_decl(tmp_name, slot_id, empty, loc))
+        down: = Ast_node.build_bool_literal(false, loc)
+        lctx.stmt_decls.push(lctx.build_let_decl(live_name, bool_id, down, loc))
+        tmp_ref: = Ast_node.build_ident(tmp_name, type_id, loc)
+        lctx.pre_stmts.push(arc_release_if_live(lctx, tmp_name, live_name, type_id, loc))
+        lctx.pre_stmts.push(Ast_node.build_assign_stmt(tmp_ref, r, loc))
+        live_ref: = Ast_node.build_ident(live_name, bool_id, loc)
+        up: = Ast_node.build_bool_literal(true, loc)
+        lctx.pre_stmts.push(Ast_node.build_assign_stmt(live_ref, up, loc))
+        cleanup: = lctx.cleanup_stack.get(lctx.cleanup_stack.len - 1)
+        cleanup.push(arc_release_if_live(lctx, tmp_name, live_name, type_id, loc))
+        return Ast_node.build_ident(tmp_name, type_id, loc)
+
+    fn lower_arc_part_of_fresh(r: Self$@, lctx: Lowering_ctx$@): Bool //<
+        //< A part read off a fresh value (`mk(8).id`, `arr()[1]`); whether it lowered r
+        //< The value goes into a temporary released at the scope's exit, else it is never released.
+        //< The part is then a place in that temporary: only a taker retains it (arc_part_of_fresh),
+        //< and a read alone borrows it.
+        if !r.arc_reads_part(lctx) || !lctx.can_own_temporaries() ||
+            !r.get_postfix_receiver().is_arc_fresh(lctx)
+            return false
+        r.set_child(0, r.get_postfix_receiver().arc_hoist_owned(lctx))
+        r.lower_default(lctx)
+        return true
+
+    priv fn arc_reads_part(r: Self$@, lctx: Lowering_ctx@): Bool //<
+        //< Whether it is `.` on a value, or a built-in `[` on an array value: no pointer between
+        if r == null || r.kind_id != .k_expr_postfix || r.get_postfix_op() == null ||
+            r.def_node.is_fn_decl()
+            return false
+        op: = r.get_postfix_op().text
+        recv: = r.get_postfix_receiver()
+        if recv == null
+            return false
+        if op.equals(".")
+            return !lctx.sema.env.is_pointer(recv.type_id)
+        return op.equals("[") && lctx.sema.env.is_array(recv.type_id)
+
+    priv fn arc_part_of_fresh(r: Self$@, lctx: Lowering_ctx$@, depth: Sz): Bool //<
+        //< Whether a chain of such reads ends at a fresh value, which lower_arc_part_of_fresh holds
+        if depth >= MAX_ARC_PLACE_DEPTH || !lctx.can_own_temporaries()
+            return false
+        node: = r.arc_unwrapped()
+        if !node.arc_reads_part(lctx)
+            return false
+        recv: = node.get_postfix_receiver()
+        return recv.is_arc_fresh(lctx) || recv.arc_part_of_fresh(lctx, depth + 1)
+
+    priv fn arc_bare_copy_source(r: Self$@, lctx: Lowering_ctx$@): Ast_node$@? //<
+        //< It returns the expression itself where it reads existing memory (a place expression)
+        //< That expression can be cloned as the retain's receiver, at its own type.
+        //< A newly built value (a call, a compound literal) is already +1 and returns none.
+        //< Caution: **Look through a Result built or unwrapped around a place.** `return e.value`
+        //< in a `V!E` function and `r!` copy what `e.value` or `r` still owns. The place's retain
+        //< is that copy's count. Missed, both are released and the value is freed early.
+        //< A catch is not looked through: its success and its substitute each count themselves.
+        $curr: = r.arc_unwrapped()
+        if curr != null && curr.kind_id == .k_result_wrap
+            curr = curr.get_result_wrap_inner().arc_unwrapped()
+        else if curr != null && curr.kind_id == .k_expr_postfix && curr.get_postfix_op() != null &&
+            curr.get_postfix_op().text.equals("!")
+            curr = curr.get_postfix_receiver().arc_unwrapped()
+        if curr != null && curr.is_arc_place_expr(lctx, 0)
+            return .some(curr)
+        return .none
+
+    priv fn arc_read_once_lowered(r: Self$@, lctx: Lowering_ctx$@): Bool //<
+        //< Whether it copies existing memory that only its lowered form names: `b.get().v`, `f().v`
+        //< **Such a copy reads existing memory, so it needs a retain** like any place's. It reads
+        //< where a call's pointer leads, or a temporary holding a fresh value read in part.
+        //< The retain's receiver cannot be a clone, since the call would run twice. So lowering
+        //< first moves the pointer or the fresh value into a temporary (`lower_expr_postfix`). The
+        //< retain clones the lowered read. Decide it before lowering, as arc_bare_copy_source is.
+        // Both callers have already excluded unmanaged values and ordinary place copies.
+        return r.arc_pointer_read(lctx, 0) || r.arc_part_of_fresh(lctx, 0)
+
+    priv fn arc_pointer_read(r: Self$@, lctx: Lowering_ctx$@, depth: Sz): Bool //<
+        //< Whether a chain of `.` / `[` / `$` reaches its memory through a pointer a call yields
+        if r == null || depth >= MAX_ARC_PLACE_DEPTH
+            return false
+        if r.kind_id == .k_expr_primary && r.children.len > 0
+            return r.get_primary_inner_expr().arc_pointer_read(lctx, depth + 1)
+        if r.kind_id != .k_expr_postfix || r.get_postfix_op() == null ||
+            r.def_node.is_fn_decl()
+            return false
+        op: = r.get_postfix_op().text
+        recv: = r.get_postfix_receiver()
+        if recv == null
+            return false
+        through: =
+            lctx.sema.env.is_pointer(recv.type_id) ||
+            (op.equals("[") && lctx.sema.env.is_slice(recv.type_id))
+        if op.equals("$")
+            return through && recv.arc_has_call(depth + 1)
+        if !op.equals(".") && !op.equals("[")
+            return false
+        if through
+            return recv.arc_has_call(depth + 1)
+        return recv.arc_pointer_read(lctx, depth + 1)
+
+    fn arc_needs_pointer_hoist(r: Self$@, lctx: Lowering_ctx$@): Bool //<
+        //< Whether this `.` / `$` reads a managed value through a pointer a call yields
+        //< lower_expr_postfix moves that pointer into a temporary, so the lowered read holds no
+        //< call and a retain can clone it. The order of the operands around it is already fixed by
+        //< then (`Operand_order`), and a short-circuit operand keeps its hoists in its own block.
+        if !lctx.in_fn_body || !lctx.sema.env.type_is_managed(r.type_id) ||
+            r.kind_id != .k_expr_postfix || r.get_postfix_op() == null
+            return false
+        op: = r.get_postfix_op().text
+        recv: = r.get_postfix_receiver()
+        return (op.equals(".") || op.equals("$")) && recv != null &&
+            lctx.sema.env.is_pointer(recv.type_id) && recv.arc_has_call(0)
+
+    priv fn arc_unwrapped(r: Self$@): Ast_node$@ //< the expression a parenthesis holds, or itself
+        if r != null && r.kind_id == .k_expr_primary && r.children.len > 0
+            return r.get_primary_inner_expr()
+        return r
+
+    priv fn arc_has_call(r: Self$@, depth: Sz): Bool //<
+        //< Whether there is a call anywhere in the subexpressions
+        //< A retain/release receiver is a **clone** of the expression, so a call in it would run
+        //< twice.
+        if r == null || depth >= MAX_ARC_PLACE_DEPTH
+            return true // when unsure, assume "there is a call" (so no clone is made)
+        if r.kind_id == .k_expr_postfix
+            op: = r.get_postfix_op()
+            if op != null && op.text.equals("(")
+                return true
+        for child in r.children
+            if child.arc_has_call(depth + 1)
+                return true
+        return false
+
+    priv fn is_arc_place_expr(r: Self$@, lctx: Lowering_ctx$@, depth: Sz): Bool //<
+        //< Whether it is a place expression, one pointing at existing memory
+        //< The reference there remains when it is read.
+        //< An identifier, a path, `s.f`, `a[i]` and `p$` are all place expressions.
+        //< Caution: Identifiers and paths alone are not enough: `y: = s.f;` would get no retain,
+        //< and freeing y frees a live `s.f` (a use after free). One that contains a call (`f().x`)
+        //< reads a +1 temporary and must not count (a double retain).
+        if r == null || depth >= MAX_ARC_PLACE_DEPTH
+            return false
+        k: = r.kind_id
+        if k == .k_identifier || k == .k_expr_path || k == .k_type_path
+            return true
+        if k == .k_expr_primary && r.children.len > 0
+            return r.get_primary_inner_expr().is_arc_place_expr(lctx, depth + 1)
+        if k == .k_expr_postfix
+            op: = r.get_postfix_op()
+            if op == null
+                return false
+            if op.text.equals("$")
+                return !r.get_postfix_receiver().arc_has_call(depth + 1)
+            if !op.text.equals(".") && !op.text.equals("[") && !op.text.equals("[]")
+                return false
+            // A subscript through `Index.get` is that call's new value, not memory in its receiver.
+            // Taken for a place, `x: = bag[1]` cloned the subscript into a retain that nothing
+            // lowered (an ICE in the backend), and its value was never released.
+            if r.def_node.is_fn_decl() && !lctx.sema.env.is_place_index_node(r)
+                return false
+            return r.get_postfix_receiver().is_arc_place_expr(lctx, depth + 1)
+        return false
+
+    fn lower_arc_aggregate_literal(r: Ast_node@, lctx: Lowering_ctx$@) //<
+        //< Each element of a compound literal `S::{ .f = x }` / `::{ x, y }`
+        //< A struct and an array are both represented as a list of k_expr_field_init (see
+        //< gen/llvm/expr_agg.kspl). Each managed element is taken with a count of its own.
+        defer $ops: = Operand_order()
+        for child in r.children
+            if child.kind_id == .k_expr_field_init
+                ops.add_value(child, child.children.len - 1,
+                    lctx.sema.env.type_is_managed(child.get_field_init_expr().type_id), lctx)
+        ops.apply(lctx)
+        r.lower_default(lctx)
+        ops.finish(lctx)
+
+    fn lower_arc_enum_init_call(r: Ast_node$@, lctx: Lowering_ctx$@) //<
+        //< An enum's payload construction `E.variant(x)`, each managed payload taken with its count
+        defer $ops: = Operand_order()
+        args: = r.find_child(.k_expr_args)
+        if args != null
+            for i in Range(args.children.len)
+                arg: = args.get_child(i)
+                if !arg.is_literal(",")
+                    ops.add_value(args, i, lctx.sema.env.type_is_managed(arg.type_id), lctx)
+        ops.apply(lctx)
+        r.lower_default(lctx)
+        ops.finish(lctx)
+
+    fn lower_arc_assign(r: Ast_node$@, lctx: Lowering_ctx$@): Arc_assign //<
+        //< What an assignment to an existing binding (`dst = src;`) owes, decided before lowering
+        //< It releases dst's overwritten value (else it leaks); src's retain is the assignment's
+        //< `Operand_order`'s. **The release waits until src is lowered and held**
+        //< (finish_arc_assign). Released first, `head = Rc<|Node|>(Node::{ .next = head })` freed
+        //< `head` before retaining it, and `head = head.get().next` read a node already freed.
+        $owed: = Arc_assign::{ .dst = null, .type_id = 0 }
+        op: = r.get_assign_op()
+        if op == null || !op.text.equals("=")
+            return owed
+        left: = r.get_assign_left()
+        right: = r.get_assign_right()
+        if left == null || right == null || !lctx.sema.env.type_is_managed(left.type_id)
+            return owed
+        owed.type_id = left.type_id
+        switch left.arc_bare_copy_source(lctx)
+        case .some(dst)
+            owed.dst = dst.clone()
+        case .none
+            // Caution: **Never omit the release silently.** Here the left side contains a call
+            // (`rc.get().f = x`): a cloned receiver runs the call twice, and no release leaks
+            // silently, so this form is rejected.
+            if !lctx.sema.has_error()
+                lctx.sema
+                    .err(left,
+                    "cannot assign to an ARC-managed location whose left side contains a call. The \
+                        overwritten value could not be released. Take the location into a binding \
+                        first (for example 'p: = rc.get(); p.field = ...')")
+        return owed
+
+    fn finish_arc_assign(r: Ast_node$@, lctx: Lowering_ctx$@, owed: Arc_assign) //<
+        //< What lower_arc_assign decided, once the right side is lowered and retained
+        //< The right side is held in a temporary before the old value goes. So neither its retain
+        //< nor its reads come after the release: `retain; tmp = src; release(dst); dst = tmp`, the
+        //< order Swift uses.
+        if owed.dst == null
+            return
+        r.set_child(2, r.get_assign_right().hoist_to_tmp(lctx, r.loc))
+        emit_managed_op(lctx, owed.dst, owed.type_id, "release", lctx.pre_stmts, 0)
+
+    fn arc_receiver_takes(r: Self$@, lctx: Lowering_ctx$@): Bool //<
+        //< Whether the method call `r` passes its receiver by value to a parameter taking a count
+        //< Caution: **Retain such a receiver as an argument is retained.** The callee releases
+        //< every managed parameter it takes by value, the receiver included (register_arc_params).
+        //< Without the count, `key.hash()` on a struct holding an `Rc` frees what the caller holds.
+        recv: = r.safe_get_child(0)
+        if recv == null || recv.kind_id != .k_method_access
+            return false
+        return recv.def_node.arc_param_takes(0, lctx)
+
+    fn arc_param_takes(r: Self$@, pos: Sz, lctx: Lowering_ctx$@): Bool //<
+        //< Whether the declared function r's parameter at pos takes a count; a receiver is at 0
+        //< A managed value passed by value takes one, which the callee releases
+        //< (register_arc_params). An operator and a subscript build their call by hand, so they ask
+        //< here for each operand, as a written call does through add_arc_call_args.
+        if r == null
+            return false
+        $at: Sz = 0
+        for p in base_ast_ext.Param_cursor(r.get_fn_params(), false)
+            if at == pos
+                return lctx.sema.env.type_is_managed(p.param_type_id())
+            at += 1
+        return false
+
+    fn add_arc_call_args(r: Self$@, lctx: Lowering_ctx$@, ops: Operand_order$@) //<
+        //< It adds each argument of the call `r` to ops, as taken where it passes a managed value
+        //< A parameter that is a borrowed pointer takes nothing. The count taken pairs with the
+        //< callee's release (register_arc_params), balancing it across the call (Swift's +1
+        //< transfer). On a method call parameter[0] is the receiver, which the caller adds.
+        args: = r.safe_get_child(2)
+        if args == null || args.kind_id != .k_expr_args
+            return
+        recv: = r.safe_get_child(0)
+        $callee: Ast_node$@ = recv.def_node if recv != null else null
+        if callee == null
+            callee = r.def_node
+        // Caution: **A function value has no declaration to read: read its type.** Its node is a
+        // variable, a field or a parameter, which lists no parameters, so every argument went
+        // without its count while the callee still released it (`f: = keep; f(t)`).
+        if !callee.is_fn_decl() && recv != null
+            if sig: = lctx.sema.env.fn_sig_of(recv.type_id)
+                $at: Sz = 0
+                for i in Range(args.children.len)
+                    if args.get_child(i).is_literal(",")
+                        continue
+                    takes: =
+                        at < sig.params.len &&
+                        lctx.sema.env.type_is_managed(sig.params.get(at))
+                    ops.add_value(args, i, takes, lctx)
+                    at += 1
+                return
+        $params: = base_ast_ext.Param_cursor(callee.get_fn_params() if callee != null else null,
+            recv != null && recv.kind_id == .k_method_access)
+        for i in Range(args.children.len)
+            if args.get_child(i).is_literal(",")
+                continue
+            $takes: = false
+            if p: = params.next()
+                takes = lctx.sema.env.type_is_managed(p.param_type_id())
+            ops.add_value(args, i, takes, lctx)
+
+    fn lower_arc_var_decl(r: Self$@, lctx: Lowering_ctx$@) //<
+        //< It lowers the decl_var, adding retain and release where its type is ARC-managed
+        //< The retain goes in at the copy, and the release where the scope exits.
+        expr_node: = r.get_var_decl_expr()
+        id_node: = r.get_var_decl_id()
+
+        // The type and what the copy owes are decided before lower_default. lower_default turns a
+        // catch and the like into an if / fallback and loses both (the release would go
+        // unregistered: a leak).
+        has_expr: = expr_node != null && expr_node.kind_id != .k_empty
+        type_id: = expr_node.type_id if has_expr else 0
+        take: = Arc_take.decide(expr_node if has_expr else null, lctx)
+
+        // A block's own local takes its value fresh: a literal is written field by field, and a
+        // call returning through a pointer is given the local's address (`lower/in_place.kspl`).
+        if has_expr && lctx.block_stmt == r
+            if !r.lower_built_local(lctx)
+                lctx.building = expr_node
+        r.lower_default(lctx)
+
+        if !has_expr || !lctx.sema.env.type_is_managed(type_id)
+            return
+        // A copy gets a retain (chained per ARC field for a struct); a call's result is already +1.
+        take.retain(r.get_var_decl_expr(), lctx)
+        if id_node != null
+            lctx.register_arc_release(id_node, type_id)

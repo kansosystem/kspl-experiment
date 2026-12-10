@@ -1,0 +1,814 @@
+//< Navigation: which declaration a name stands for, the jump to it, and what it says of itself
+//< `get_definition_node` answers "which declaration does this name stand for" for the hover,
+//< references and renaming alike. **Only the jump (`handle_definition`) goes on from a declared
+//< name to its type**. `declared_run` and `linked_doc` read a declaration's description for every
+//< editor feature, and `write_full_name` gives the name the whole program knows it by.
+import "ksplc/base/ast" { Ast_node }
+import "ksplc/base/ast_doc" as base_ast_doc
+import "ksplc/base/ast_ext" as base_ast_ext
+import "ksplc/base/ast_spell" as base_ast_spell
+import "ksplc/base/core" as base_core
+import "ksplc/base/lines" as base_lines
+import "ksplc/base/locate" as base_locate
+import "ksplc/lsp/msg" as lsp_msg
+import "ksplc/lsp/position" as lsp_position
+import "ksplc/lsp/state" { Doc_state }
+import "ksplc/sema/decl/name" as _sema_decl_name
+import "ksplc/sema/decl/resolve" as sema_decl_resolve
+import "ksplc/sema/session/ctx" { Sema_ctx }
+import "ksplc/sema/session/import_table" as sema_session_import_table
+import "ksplc/sema/session/pointer" as sema_session_pointer
+import "ksplc/sema/type/def" as sema_type_def
+import "ksplc/sema/type/display" as sema_type_display
+import "ksplc/sema/type/env" as sema_type_env
+import "ksplc/sema/type/naming" as sema_type_naming
+import "ksplc/sema/type/query" as sema_type_query
+import "ksplc/sema/type/scope" { Sema_symbol }
+import "std/chars"
+import "std/json" + { Json_builder }
+import "std/list" { List }
+import "std/mem" { Arena }
+import "std/str" { Str }
+
+priv struct Enum_resolve_result
+    variant_node: Ast_node$@
+    enum_node: Ast_node$@
+
+fn write_full_name(name: U8[], file: U8[], out: Str$@) //<
+    //< A declaration's name as the whole program knows it (its key in `symtab.by_fqn`)
+    //< A bare name gets the module of `file`, the declaring file (an empty `file` leaves it bare).
+    //< Caution: **Prefix only a bare name.** A method is named by its owner's path
+    //< (`collect_impl_decl` in `../sema/decl/collect.kspl`), and the owner need not be in the
+    //< `impl`'s file: `impl pipeline.Compile_error` in `main.kspl` holds
+    //< `ksplc.pipeline.Compile_error.report_and_exit`, which prefixed reads `ksplc.main.ksplc.…`.
+    if name.get_generic_base_name().find_char('.').is_none()
+        module: = file.strip_kspl_ext()
+        if module.len > 0
+            out.s_path_as_dots(module).c('.')
+    out.s(name)
+
+priv fn get_base_type_id(env: sema_type_env.Env$@, id: I32): I32 //<
+    //< The type a value's members follow: pointers, immutability and a result's error side removed
+    //< **Immutability can wrap any layer** (`Cup@` is a pointer to an immutable `Cup`, a `for` item
+    //< may be immutable outside), so each step sees through it.
+    $curr: = id
+    for _d in Range(100)
+        switch env.get_info(curr)
+        case .pointer(b)
+            curr = b
+        case .const_of(b)
+            curr = b
+        default
+            if !env.is_result(curr)
+                break
+            curr = env.strip_result(curr)
+    return curr
+
+fn handle_definition(state: Doc_state$@, params: json.Value, id_val: json.Value, arena: Arena$@) //<
+    //< It answers a jump to the definition: the place the name under the cursor is declared
+    defer path: = lsp_position.find_path_at_params(state, params, arena)
+    if state.sema != null
+        if file: = imported_file_at(state.sema, path)
+            $b: = Json_builder(arena)
+            style: = base_locate.uri_style_of(state.uri_perm)
+            lsp_msg.send_response(id_val, b.location(style.spell(file), 0, 0, 0, 0), arena)
+            return
+    $def_node: Ast_node$@ = null
+    if path.len > 0
+        def_node = resolve_def_node(state.sema, path, path.get(path.len - 1)).def_node
+    // **Only the jump goes on to the type** from where a name is declared; elsewhere the name
+    // stands for its declaration (`get_definition_node`).
+    if path.len > 0 && state.sema != null
+        if type_def: = resolve_decl_type_def(state.sema, path, path.get(path.len - 1))
+            def_node = type_def
+    if def_node == null
+        lsp_msg.send_null_response(id_val, arena)
+        return
+    // The declared name's own span, else the declaration's head.
+    id_node: = def_node.find_child(.k_identifier)
+    $t_offset: Sz = def_node.loc.offset
+    $text_len: Sz = def_node.text.len
+    if id_node != null
+        t_offset = id_node.loc.offset
+        text_len = id_node.text.len
+    if text_len == 0
+        text_len = 1
+    def_file: = def_node.loc.file()
+    def_src: = base_core.source_of(state.sema.source_map, def_file)
+    $line: Sz = 0
+    $col: Sz = 0
+    if def_src.len > 0
+        pos: = def_src.get_line_char(def_src.clamp_offset(t_offset),
+            state.sema.line_starts_for(def_file, def_src))
+        line = pos.line
+        col = pos.character
+    $b: = Json_builder(arena)
+    style: = base_locate.uri_style_of(state.uri_perm)
+    lsp_msg.send_response(id_val,
+        b.location(style.spell(def_file), line, col, line, col + text_len), arena)
+
+priv fn imported_file_at(ctx: Sema_ctx$@, path: List<|Ast_node$@|>$@): U8[]? //<
+    //< The logical name of the file an import's path names, where the path ends on that string
+    //< **It is the name the compiler read**, resolved as the loader resolves it
+    //< (`resolve_import_path`), so a jump never guesses among files of the same name. None where
+    //< that file was not read (an import that failed has its own diagnostic).
+    for $i: = path.len; i > 1; i -= 1
+        decl: = path.get(i - 2)
+        if decl.kind_id != .k_decl_import
+            continue
+        if path.get(i - 1) != decl.get_import_path()
+            return .none
+        written: = decl.get_import_path_text() catch
+            return .none
+        defer $logical: = decl.loc.file().resolve_import_path(written)
+        if base_core.source_of(ctx.source_map, logical.slice()).len == 0
+            return .none
+        return .some(base_core.arena.dup_str(logical.slice()))
+    return .none
+
+priv fn resolve_decl_type_def(ctx: Sema_ctx$@, path: List<|Ast_node$@|>$@,
+    target_node: Ast_node$@): Ast_node$@? //<
+        //< It resolves a click on a declaration's 'const' keyword or name to the type's definition
+    $p: Ast_node$@ = null
+    if target_node.kind_id == .k_keyword && target_node.text.equals("const") && path.len >= 2
+        parent: = path.get(path.len - 2)
+        p = parent if parent.kind_id == .k_decl_const else null
+    else if target_node.kind_id == .k_identifier && path.len >= 2
+        parent: = path.get(path.len - 2)
+        if (parent.kind_id == .k_decl_var || parent.kind_id == .k_decl_const) &&
+            parent.get_var_decl_id() == target_node
+            p = parent
+    if p == null
+        return .none
+
+    type_id: = p.type_id
+    if type_id > 10
+        base_id: = get_base_type_id(ctx.env, type_id)
+        if base_id > 10
+            clean_name: = ctx.env.base_type_name(base_id)
+
+            t_sym: = ctx.symtab.resolve(clean_name).unwrap_or(null)
+            if t_sym != null
+                return .some(t_sym.node)
+            gen_st: = ctx.generics.templates.get(clean_name).unwrap_or(null)
+            if gen_st != null
+                return .some(gen_st)
+    return .none
+
+struct Dot_receiver //< the receiver of a `<receiver>.<name>`, and that type's name
+    //< **The type's name is sometimes empty.** Where a module alias (the `io` of `import "std/io"
+    //< as io`) is the receiver there is no type, so the caller looks up by the receiver's name.
+    node: Ast_node$@
+    type_name: U8[]
+
+fn dot_receiver_of(ctx: Sema_ctx$@, path: List<|Ast_node$@|>$@, target_node: Ast_node@):
+    Dot_receiver //<
+        //< The receiver of a `<receiver>.<target_node>` on the path, and its type's name
+        //< Caution: **Do not write it twice, once to look up and once to list.** Jump-to-definition
+        //< looks up one member by name and completion lists every member, but **both start from the
+        //< same "receiver's type"** (Principle 4).
+    $recv_node: Ast_node$@ = null
+
+    for $i: = path.len; i > 0; i -= 1
+        p: = path.get(i - 1)
+        if p.kind_id == .k_method_access
+            if p.get_postfix_member() == target_node
+                recv_node = p.get_postfix_receiver()
+                break
+        else if p.kind_id == .k_expr_postfix
+            op: = p.get_postfix_op()
+            if op != null && op.text.equals(".") && p.get_postfix_member() == target_node
+                recv_node = p.get_postfix_receiver()
+                break
+    if recv_node == null
+        return Dot_receiver::{ .node = null, .type_name = "" }
+    // **A body nothing analysed keeps a lone name as a one-part path** (`xs` of `xs.get`). Sema
+    // flattens it to the name when it analyses the body (a generic's, nothing instantiated).
+    if recv_node.type_id == 0 && recv_node.kind_id == .k_expr_path &&
+        recv_node.children.len == 1 && recv_node.get_child(0).kind_id == .k_identifier
+        recv_node = recv_node.get_child(0)
+
+    return Dot_receiver::{ .node = recv_node,
+        .type_name = type_name_of(ctx, path, recv_node, 0) }
+
+priv fn type_name_of(ctx: Sema_ctx$@, path: List<|Ast_node$@|>$@, node: Ast_node$@, depth: Sz):
+    U8[] //<
+        //< The registered type name of a receiver, or "" where it cannot be determined
+        //< In a body sema analysed, the node carries its type. **In a generic's body nothing
+        //< instantiated it carries none.** So the type is read from the declarations: a local's,
+        //< then each field's along a chain (`r.wo.weights`). A field's type comes from the
+        //< generic's own declaration. Nothing specializes one, so its instances all hold what it
+        //< declares.
+    if node == null || depth > lsp_position.MAX_WALK_DEPTH
+        return ""
+    if node.type_id != 0
+        return ctx.env.get_str(get_base_type_id(ctx.env, node.type_id))
+    switch node.kind_id
+    case .k_identifier
+        return local_type_name(ctx, path, node, depth)
+    case .k_expr_path
+        // A body nothing analysed keeps a name, and a name with its fields, as a path (`r.inner`).
+        return path_type_name(ctx, path, node, node.children.len, depth)
+    case .k_expr_postfix
+        op: = node.get_postfix_op()
+        if op != null && op.text.equals("(")
+            return call_type_name(ctx, path, node.get_postfix_receiver(), depth + 1)
+        if op == null || !op.text.equals(".")
+            return ""
+        owner: = type_name_of(ctx, path, node.get_postfix_receiver(), depth + 1)
+        return field_type_name(ctx, owner, node.get_postfix_member()) if owner.len > 0 else ""
+    case .k_expr_catch_chain
+        // `catch` passes on the success value. A type read here already has its error side
+        // removed (`get_base_type_id`), since only the success value has members to follow a dot.
+        return type_name_of(ctx, path, node.get_catch_chain_expr(), depth + 1)
+    default
+        return ""
+
+priv fn call_type_name(ctx: Sema_ctx$@, path: List<|Ast_node$@|>$@, callee: Ast_node$@, depth: Sz):
+    U8[] //<
+        //< The registered type name of what a call returns, or "" where it cannot be determined
+        //< **The name decides which function.** There is no overloading and no inheritance. So a
+        //< method's name on a known type and a function's bare name each name one declaration. Its
+        //< return type is used where it is `Self` (the receiver's) or one sema resolved. Written
+        //< text alone belongs to the declaring file. That file is not in scope here, so it stops
+        //< the walk.
+    if callee == null || depth > lsp_position.MAX_WALK_DEPTH
+        return ""
+    $fn_node: Ast_node$@ = null
+    $self_name: U8[] = ""
+    op: = callee.get_postfix_op()
+    if op != null && op.text.equals(".")
+        self_name = type_name_of(ctx, path, callee.get_postfix_receiver(), depth + 1)
+        member: = callee.get_postfix_member()
+        if self_name.len > 0 && member != null
+            switch member_of(ctx, self_name, member.text)
+            case .some(m)
+                fn_node = m
+            case .none {}
+    else
+        $name: = callee
+        if callee.kind_id == .k_expr_path && callee.children.len == 1
+            name = callee.get_child(0)
+        switch function_of(ctx, path, name)
+        case .some(f)
+            fn_node = f
+        case .none {}
+    if !fn_node.is_fn_decl()
+        return ""
+    ret: = fn_node.get_decl_type_node()
+    if ret == null
+        return ""
+    if ret.names_self_type()
+        return self_name
+    return declared_type_name(ctx, ret) if ret.type_id != 0 else ""
+
+priv fn function_of(ctx: Sema_ctx$@, path: List<|Ast_node$@|>$@, name: Ast_node$@): Ast_node$@? //<
+    //< The function a bare name calls, or none where the name is a value's (a local shadows it)
+    if name == null || name.kind_id != .k_identifier
+        return .none
+    switch local_decl_of(path, name)
+    case .some(d)
+        if d.is_fn_decl()
+            return .some(d)
+        return .none
+    case .none {}
+    named: = ctx.read_written_name(name)
+    $f: = named.template
+    if f == null && named.sym != null
+        f = named.sym.node
+    if f.is_fn_decl()
+        return .some(f)
+    return .none
+
+priv fn path_type_name(ctx: Sema_ctx$@, path: List<|Ast_node$@|>$@, node: Ast_node$@, end: Sz,
+    depth: Sz): U8[] //<
+        //< The type of a path's first `end` names: the head's, then each field's in turn
+    $owner: = type_name_of(ctx, path, node.safe_get_child(0), depth + 1)
+    for $i: Sz = 1; i < end && owner.len > 0; i += 1
+        owner = field_type_name(ctx, owner, node.get_child(i))
+    return owner
+
+fn folded_receiver_type(ctx: Sema_ctx$@, path: List<|Ast_node$@|>$@, mark: Ast_node@): U8[] //<
+    //< The type of the names before `mark` in a path kept whole (`cc` of `cc.<mark>`), or ""
+    //< **A body nothing analysed keeps `cc.x` as one path**, never the postfix `dot_receiver_of`
+    //< finds, so completion asks here. Only a value's name is typed: a module alias and a type's
+    //< name (`io.`, `P.`) take their own path.
+    if path.len < 2
+        return ""
+    p: = path.get(path.len - 2)
+    if p.kind_id != .k_expr_path
+        return ""
+    $at: Sz = 0
+    for at < p.children.len && p.get_child(at) != mark
+        at += 1
+    if at == 0 || at >= p.children.len
+        return ""
+    decl: = local_decl_of(path, p.get_child(0)) catch
+        return ""
+    if decl.kind_id != .k_fn_param && decl.kind_id != .k_decl_var &&
+        decl.kind_id != .k_decl_const
+        return ""
+    return path_type_name(ctx, path, p, at, 0)
+
+fn named_type_name(ctx: Sema_ctx$@, path: List<|Ast_node$@|>@, head: U8[]): U8[] //<
+    //< The registered name of the type a head written in the file names (`Cup`, `io.File_stream`)
+    //< **The head is spelled as the file names it**, through its imports, and a type's members are
+    //< registered under its full name (`app.Cup`), so it is resolved as a jump resolves it
+    //< (`get_definition_node`). `Self` is the type of the enclosing `impl`, and nothing outside
+    //< one.
+    if head.equals("Self")
+        for $i: = path.len; i > 0; i -= 1
+            if path.get(i - 1).kind_id == .k_decl_impl
+                return declared_type_name(ctx, path.get(i - 1).get_decl_type_node())
+        return ""
+    return ctx.resolve_fqn_for_type(head)
+
+priv fn local_decl_of(path: List<|Ast_node$@|>$@, name: Ast_node$@): Ast_node$@? //<
+    //< What a name on the path is declared by, found the way the hover finds a local
+    if name == null || name.kind_id != .k_identifier
+        return .none
+    if name.def_node != null
+        return .some(name.def_node)
+    return resolve_fallback_parent_def(path, name, name.text)
+
+priv fn local_type_name(ctx: Sema_ctx$@, path: List<|Ast_node$@|>$@, name: Ast_node$@, depth: Sz):
+    U8[] //<
+        //< The type a local's declaration names, or with none written, its initializer's
+        //< Caution: **`Self` is the enclosing impl's type**, not a type of that name; so is an `r`
+        //< written with no type at all.
+    local: Ast_node$@ = local_decl_of(path, name) catch
+        return ""
+    if local.kind_id == .k_decl_import
+        return name.text
+    t_node: = local.get_decl_type_node()
+    if t_node != null && !t_node.names_self_type()
+        return declared_type_name(ctx, t_node)
+    if t_node == null && (local.kind_id == .k_decl_var || local.kind_id == .k_decl_const)
+        init: = local.get_var_decl_expr()
+        // A name inside its own initializer is an outer one, never this declaration.
+        if init == null ||
+            (name.loc.offset >= init.loc.offset &&
+            name.loc.offset < init.loc.offset + init.get_span_length())
+            return ""
+        return type_name_of(ctx, path, init, depth + 1)
+    if t_node != null || (local.kind_id == .k_fn_param && name.text.equals("r"))
+        for $i: = path.len; i > 0; i -= 1
+            if path.get(i - 1).kind_id == .k_decl_impl
+                return declared_type_name(ctx, path.get(i - 1).get_decl_type_node())
+    return ""
+
+priv fn declared_type_name(ctx: Sema_ctx$@, t_node: Ast_node$@): U8[] //<
+    //< The registered name of the type a declaration's type node names, or its spelling
+    //< Caution: **Prefer the resolved type over the spelling.** The spelling is the file's own
+    //< (`lora.Lora<|T|>` through the import's alias), and no member is registered under it. An
+    //< instance is identified by its registration key (`std.list.List<|T|>`), not its internal name
+    //< (`std_list_List_T`), with a `@` view unwrapped.
+    if t_node == null
+        return ""
+    if t_node.type_id == 0
+        return t_node.get_path_name()
+    clean_id: = ctx.env.get_clean_real_type(get_base_type_id(ctx.env, t_node.type_id))
+    key: = ctx.env.instance_key(clean_id)
+    return key if key.len > 0 else ctx.env.get_str(clean_id)
+
+priv fn field_type_name(ctx: Sema_ctx$@, owner: U8[], field: Ast_node$@): U8[] //<
+    //< The type a field of `owner`'s declaration names, or "" where it has no such field
+    if field == null || field.kind_id != .k_identifier
+        return ""
+    f: = field_of(ctx, owner, field.text) catch
+        return ""
+    return declared_type_name(ctx, f.get_decl_type_node())
+
+fn struct_decl_of(ctx: Sema_ctx$@, owner: U8[]): Ast_node$@? //<
+    //< The declaration of the struct a type's name stands for, a generic's own where it is one
+    //< **A generic nothing instantiated has no struct entry**, so its fields are read here, by the
+    //< hover (`field_of`) and by completion alike.
+    base: = ctx.env.original_generic_name(owner).get_generic_base_name()
+    $decl: Ast_node$@ = ctx.generics.templates.get(base).unwrap_or(null)
+    if decl == null
+        sym: = ctx.symtab.resolve(base).unwrap_or(null)
+        if sym != null
+            decl = sym.node
+    if decl == null || decl.kind_id != .k_decl_struct
+        return .none
+    return .some(decl)
+
+priv fn field_named(decl: Ast_node$@, name: U8[]): Ast_node$@? //<
+    //< The field called name among a struct declaration's children
+    for f in decl.children
+        if f.kind_id == .k_struct_field
+            id_n: = f.find_child(.k_identifier)
+            if id_n != null && id_n.text.equals(name)
+                return .some(f)
+    return .none
+
+priv fn field_of(ctx: Sema_ctx$@, owner: U8[], name: U8[]): Ast_node$@? //<
+    //< The field of that name in the struct a type's name stands for
+    decl: = struct_decl_of(ctx, owner) catch
+        return .none
+    return field_named(decl, name)
+
+priv fn declared_field(ctx: Sema_ctx$@, struct_name: U8[], name: U8[]): Ast_node$@? //<
+    //< The field called name in the declaration of the struct struct_name names
+    struct_sym: = ctx.symtab.resolve(struct_name).unwrap_or(null)
+    if struct_sym == null || struct_sym.node == null
+        return .none
+    return field_named(struct_sym.node, name)
+
+priv fn member_of(ctx: Sema_ctx$@, raw_type: U8[], name: U8[]): Ast_node$@? //<
+    //< What a `.name` names on a type: a method on its table, a field, or a `<type>.<name>` method
+    //< **The hover and a call's type both ask here**, so the two cannot disagree on which
+    //< declaration a name on a type means.
+    orig_type: = ctx.env.original_generic_name(raw_type)
+    base_type_only: = orig_type.get_generic_base_name()
+
+    // Caution: **Ask the type table for the method by name** (`methods_of` in
+    // `../sema/type/env.kspl`). It handles both absences: no table before the type's first
+    // method, and no row for an unregistered name. Reading the field directly, a type with no
+    // method crashes the worker, and the editor silently shows nothing for `slice.len`.
+    if methods: = ctx.env.methods_of(raw_type)
+        method_sym: = methods.get(name).unwrap_or(null)
+        if method_sym != null
+            return .some(method_sym.node)
+
+    $struct_def: sema_type_def.Struct_def$@ = null
+    $resolved_struct_name: = raw_type
+    switch ctx.env.get_struct_def(raw_type)
+    case .some(sd)
+        struct_def = sd
+    case .none
+        if sd2: = ctx.env.get_struct_def(base_type_only)
+            struct_def = sd2
+            resolved_struct_name = base_type_only
+
+    if struct_def != null
+        if field: = declared_field(ctx, resolved_struct_name, name)
+            return .some(field)
+    // A generic nothing instantiated has no struct entry of its own: its fields are those its
+    // declaration holds.
+    switch field_of(ctx, raw_type, name)
+    case .some(f)
+        return .some(f)
+    case .none {}
+    defer $method_prefix: = Str()
+    method_prefix.s(base_type_only).s(".").s(name)
+    full_m_name: = method_prefix.slice()
+
+    gen_m: = ctx.generics.templates.get(full_m_name).unwrap_or(null)
+    if gen_m != null
+        return .some(gen_m)
+
+    method_sym: = ctx.symtab.resolve(full_m_name).unwrap_or(null)
+    if method_sym != null && method_sym.node != null
+        return .some(method_sym.node)
+    return .none
+
+priv fn resolve_dot_access_def(ctx: Sema_ctx$@, path: List<|Ast_node$@|>$@,
+    target_node: Ast_node$@, target_text: U8[]): Ast_node$@?!I32
+    got: = dot_receiver_of(ctx, path, target_node)
+    recv_node: = got.node
+    if recv_node == null
+        throw 1
+    raw_type: = got.type_name
+    if raw_type.len > 0
+        switch member_of(ctx, raw_type, target_text)
+        case .some(m)
+            return .some(m)
+        case .none {}
+    if recv_node.kind_id == .k_identifier
+        defer $mod_m_name: = Str()
+        mod_m_name.s(recv_node.text).s(".").s(target_text)
+        mod_sym: = ctx.symtab.resolve(mod_m_name.slice()).unwrap_or(null)
+        if mod_sym != null && mod_sym.node != null
+            return .some(mod_sym.node)
+    return .none
+
+fn resolve_fallback_parent_def(path: List<|Ast_node$@|>$@, target_node: Ast_node$@,
+    target_text: U8[]): Ast_node$@? //<
+        //< The nearest declaration on the path that binds target_text, seen from target_node
+        //< It is the scope rule for a name sema did not link, as in a template's body.
+    for $i: = path.len; i > 0; i -= 1
+        toward: = path.get(i) if i < path.len else target_node
+        if found: = binding_in(path.get(i - 1), toward, target_node, target_text)
+            return .some(found)
+    return .none
+
+priv fn binding_in(node: Ast_node$@, toward: Ast_node$@, target_node: Ast_node$@, name: U8[]):
+    Ast_node$@? //<
+        //< What `node` binds as name, seen from target_node through its child `toward`
+        //< A declaration binds its type parameters (a function its parameters too). A block binds
+        //< the locals declared before target_node. A `for` binds its variable in its body, `catch`
+        //< its error in its block, and a `switch` an arm's pattern names in that arm's block.
+    switch node.kind_id
+    case .k_decl_fn, .k_decl_fn_proto
+        if type_param: = type_param_named(node, name)
+            return .some(type_param)
+        return fn_param_named(node, name)
+    case .k_decl_struct, .k_decl_enum, .k_decl_impl, .k_decl_trait, .k_decl_typedef
+        return type_param_named(node, name)
+    case .k_stmt_block
+        for stmt in node.children
+            if stmt.loc.offset > target_node.loc.offset
+                break
+            if stmt.kind_id == .k_decl_var || stmt.kind_id == .k_decl_const
+                id_n: = stmt.get_var_decl_id()
+                if id_n != null && id_n.text.equals(name)
+                    return .some(stmt)
+    case .k_stmt_for
+        // The variable of `for x in xs` is the identifier written before the collection. That of
+        // `for $i: = 0; ...` is a local declared before the condition.
+        for c in node.children
+            if c.kind_id == .k_decl_var
+                id_n: = c.get_var_decl_id()
+                if id_n != null && id_n.text.equals(name)
+                    return .some(c)
+            if c == toward
+                break
+            if c.kind_id == .k_identifier && c.text.equals(name) && toward == node.last_child()
+                return .some(c)
+    case .k_expr_catch
+        // `catch e` binds the error in its block.
+        if toward == node.last_child()
+            for c in node.children
+                if c.kind_id == .k_identifier && c.text.equals(name)
+                    return .some(c)
+    case .k_stmt_switch
+        return arm_binding(node, toward, name)
+    case .k_case_pattern
+        return pattern_binding(node, name)
+    default {}
+    return .none
+
+priv fn arm_binding(switch_node: Ast_node$@, arm: Ast_node$@, name: U8[]): Ast_node$@? //<
+    //< The name the patterns of `arm`, one block of a `switch`, bind
+    //< An arm's patterns are the children between the block before it and the block itself.
+    if arm.kind_id != .k_stmt_block
+        return .none
+    $found: Ast_node$@? = .none
+    for c in switch_node.children
+        if c == arm
+            return found
+        if c.kind_id == .k_stmt_block
+            found = .none
+        else if c.kind_id == .k_case_pattern && found.is_none()
+            found = pattern_binding(c, name)
+    return .none
+
+priv fn pattern_binding(pattern: Ast_node$@, name: U8[]): Ast_node$@? //<
+    //< The name a case pattern binds, as `w` of `.some(w)`
+    //< Caution: **Skip the variant's own name**, the first identifier after the `.`.
+    if pattern.children.len == 0 || !pattern.get_child(0).is_literal(".")
+        return .none
+    $seen_variant: = false
+    for c in pattern.children
+        if c.kind_id != .k_identifier
+            continue
+        if seen_variant && c.text.equals(name)
+            return .some(c)
+        seen_variant = true
+    return .none
+
+priv fn type_param_named(decl: Ast_node$@, name: U8[]): Ast_node$@? //<
+    //< The declaration's type parameter called name
+    gen_params: = decl.find_child(.k_type_gen_params)
+    if gen_params == null
+        return .none
+    for param in gen_params.children
+        if param.kind_id == .k_type_gen_param
+            id_n: = param.find_child(.k_identifier)
+            if id_n != null && id_n.text.equals(name)
+                return .some(param)
+        else if param.kind_id == .k_identifier && param.text.equals(name)
+            return .some(param)
+    return .none
+
+priv fn fn_param_named(decl: Ast_node$@, name: U8[]): Ast_node$@? //<
+    //< The function's parameter called name
+    for param in base_ast_ext.Param_cursor(decl.get_fn_params(), false)
+        id_n: = param.find_child(.k_identifier)
+        if (id_n != null && id_n.text.equals(name)) || param.text.equals(name)
+            return .some(param)
+    return .none
+
+fn get_definition_node(ctx: Sema_ctx$@, path: List<|Ast_node$@|>$@): Ast_node$@? //<
+    //< The declaration the path's last node stands for; on a declared name, that declaration
+    //< Caution: **Not the declared type's.** The hover, references and renaming all start here, so
+    //< on `$words: = List<|U8[]|>(arena)` they showed, listed and renamed `List`.
+    if ctx == null || path.len == 0
+        return .none
+    target_node: = path.get(path.len - 1)
+
+    if target_node.def_node != null
+        return .some(target_node.def_node)
+    switch target_node.kind_id
+    case .k_keyword, .k_literal, .k_empty, .k_string, .k_char, .k_integer, .k_float, .k_bool,
+        .k_null
+        return .none
+    default {}
+
+    if path.len >= 2
+        p: = path.get(path.len - 2)
+        // **A function's own name means its declaration**, recognized by its position. A method is
+        // in the table only as `Owner.name`, and a generic one not at all until instantiated. So a
+        // lookup by the bare name would find a same-named function elsewhere (a method `put` read
+        // as the prelude's `std.lang.put`).
+        if p.is_fn_decl() && p.find_child(.k_identifier) == target_node
+            return .some(p)
+        if p.kind_id == .k_decl_import || p.kind_id == .k_decl_embed
+            id_n: = p.find_child(.k_identifier)
+            if id_n != null && id_n == target_node
+                return .some(p)
+
+        if p.def_node != null
+            switch p.kind_id
+            case .k_expr_path, .k_type_path, .k_generic_path, .k_method_access, .k_expr_postfix
+                return .some(p.def_node)
+            default {}
+
+    target_text: = target_node.text.get_generic_base_name()
+
+    if path.len >= 2
+        p: = path.get(path.len - 2)
+        if p.kind_id == .k_type_path || p.kind_id == .k_expr_path
+            defer $sb: = Str()
+            p.get_full_path_str_to(sb)
+            full_str: = sb.slice().get_generic_base_name()
+            if full_str.len > 0 && !full_str.equals(target_text)
+                fqn: = ctx.resolve_fqn_for_type(full_str)
+                sym: = ctx.symtab.resolve(fqn).unwrap_or(null)
+                if sym != null
+                    return .some(sym.node)
+                gen: = ctx.generics.templates.get(fqn).unwrap_or(null)
+                if gen != null
+                    return .some(gen)
+
+    $was_dot_access: = true
+    dot_def: = resolve_dot_access_def(ctx, path, target_node, target_text) catch
+        was_dot_access = false
+        fallback .none
+    if was_dot_access
+        return dot_def
+
+    alias: = ctx.peek_file_alias(ctx.file_name, target_text)
+    if alias != null && alias.decl_node != null
+        return .some(alias.decl_node)
+
+    sym: = ctx.symtab.resolve(target_text).unwrap_or(null)
+    if sym != null
+        return .some(sym.node)
+
+    // A template is keyed by its FQN alone (register_template in sema/decl/declare.kspl).
+    gen_st: = ctx.generics.templates.get(ctx.resolve_fqn_for_type(target_text)).unwrap_or(null)
+    if gen_st != null
+        return .some(gen_st)
+
+    type_id: = ctx.env.type_to_id.get(target_text).unwrap_or(0)
+    if type_id > 10
+        base_id: = get_base_type_id(ctx.env, type_id)
+        t_name: = ctx.env.get_str(base_id)
+        t_sym: = ctx.symtab.resolve(t_name).unwrap_or(null)
+        if t_sym != null
+            return .some(t_sym.node)
+
+    return resolve_fallback_parent_def(path, target_node, target_text)
+
+fn find_parent_enum(node: Ast_node$@, target: Ast_node$@, depth: Sz = 0): Ast_node$@?
+    if node == null || depth > lsp_position.MAX_WALK_DEPTH
+        return .none
+    if node.kind_id == .k_decl_enum
+        for child in node.children
+            if child == target
+                return .some(node)
+    for child in node.children
+        if res: = find_parent_enum(child, target, depth + 1)
+            return .some(res)
+    return .none
+
+priv fn declared_run(ctx: Sema_ctx$@, def_node: Ast_node$@): base_ast_doc.Doc_run //<
+    //< The documentation a declaration carries, read from the source it was declared in
+    //< **One place answers this for every editor feature.** The hover and the completion list read
+    //< the same comment run that the record and the declaration file read
+    //< (`../base/ast_doc.kspl`). So no two of them can say different things about one declaration
+    //< (Principle 6 in `../../docs/DESIGN-principles.md`).
+    none: = base_ast_doc.Doc_run::{ .summary = "", .detail = "" }
+    if ctx == null || def_node == null
+        return none
+    // The source is the declaration's own file, often not the document being edited.
+    src: = base_core.source_of(ctx.source_map, def_node.loc.file())
+    if src.len == 0 || def_node.loc.offset >= src.len
+        return none
+    return base_ast_doc.doc_run(src, def_node.loc.offset,
+        base_ast_doc.body_brace(src, def_node))
+
+priv fn place_of(ctx: Sema_ctx$@, node: Ast_node$@): U8[] //<
+    //< Where a declaration is, as a link an editor opens (`file:///…#L12`), or empty
+    //< **An absolute `file://` URI, whatever URI style the client used.** The editor's Markdown
+    //< renderer opens it, and a relative name resolves against nothing there.
+    file: = node.loc.file()
+    src: = base_core.source_of(ctx.source_map, file)
+    if src.len == 0
+        return ""
+    $at: = node.loc.offset
+    id: = node.find_child(.k_identifier)
+    if id != null
+        at = id.loc.offset
+    if at >= src.len
+        return ""
+    line: = base_lines.line_for_offset(ctx.line_starts_for(file, src), at)
+    // A Markdown link has no client URI to copy. Always use an absolute file URI,
+    // including the slash before a Windows drive.
+    style: = base_locate.Uri_style::{ .has_scheme = true, .is_absolute = true,
+        .drive_slash = true }
+    b: = base_core.arena.text()
+    b.s(style.spell(file)).s("#L").s("\{line\}")
+    return b.take()
+
+fn linked_doc(ctx: Sema_ctx$@, root: Ast_node$@, def_node: Ast_node$@): U8[] //<
+    //< The documentation a declaration carries, each name in it linked to where it is declared
+    //< **What is linked is what `[W0211]` checks.** The same reader resolves it
+    //< (`../sema/session/pointer.kspl`) through the scope of the file the description is written
+    //< in. So a link and a warning never disagree about one name. The position given is the
+    //< declaration's own: a function's description is read in that function's scope.
+    run: = declared_run(ctx, def_node)
+    // **The names are read in the run's joined text**, as `[W0211]` reads them. A writer may
+    // break a name's backticks, or the "Python's" before one, across the summary's end.
+    text: = base_ast_doc.joined(run.summary, run.detail)
+    if text.len == 0
+        return text
+    file: = def_node.loc.file()
+    got: = sema_session_pointer.link_names_marked(text, sema_session_pointer.next_pointer, "",
+        fn(name; ctx, root, file, def_node) {
+            switch sema_session_pointer.pointed_at(ctx, root, file, def_node.loc.offset, name)
+            case .found(node) {
+                return place_of(ctx, node);
+            } default {
+                return "";
+            }
+        }, run.summary.len)
+    if run.summary.len == 0 || run.detail.len == 0
+        return got.text
+    // A link across the summary's end keeps the two in one paragraph.
+    at: = got.mark catch
+        return got.text
+    return base_ast_doc.parted(got.text.sub(0, at), got.text.sub_from(at + 1))
+
+priv fn scan_enum_variant(sym: Sema_symbol$@, target_node: Ast_node@, res: Enum_resolve_result$@)
+    if sym == null || sym.node == null || sym.node.kind_id != .k_decl_enum
+        return
+    enum_node: = sym.node
+    for variant in enum_node.children
+        if variant.kind_id == .k_enum_variant
+            v_id: = variant.find_child(.k_identifier)
+            if v_id != null && v_id.text.equals(target_node.text)
+                res.enum_node = enum_node
+                res.variant_node = variant
+                return
+
+struct Def_resolve_result
+    def_node: Ast_node$@
+    enum_node: Ast_node$@
+
+fn resolve_def_node(ctx: Sema_ctx$@, path: List<|Ast_node$@|>$@, target_node: Ast_node$@):
+    Def_resolve_result //<
+        //< The definition of a target node, an enum variant first, else the ordinary resolution
+    enum_res: = resolve_enum_variant_def(ctx, path, target_node)
+    return Def_resolve_result::{ .def_node =
+        (enum_res.variant_node if enum_res.variant_node != null
+        else get_definition_node(ctx, path).unwrap_or(null)), .enum_node = enum_res.enum_node }
+
+priv fn written_type_name(node: Ast_node$@): U8[] //<
+    //< The type's own name as a variant's head writes it (`Kind` of `m.Kind.small`), or ""
+    if node.kind_id == .k_identifier
+        return node.text
+    if (node.kind_id == .k_type_path || node.kind_id == .k_expr_path) && node.children.len > 0 &&
+        node.last_child().kind_id == .k_identifier
+        return node.last_child().text
+    return ""
+
+priv fn resolve_enum_variant_def(ctx: Sema_ctx$@, path: List<|Ast_node$@|>@,
+    target_node: Ast_node$@): Enum_resolve_result
+    $res: = Enum_resolve_result::{ .variant_node = null, .enum_node = null }
+    if ctx == null || path.len < 2
+        return res
+    parent: = path.get(path.len - 2)
+    k: = parent.kind_id
+    if k != .k_enum_init && k != .k_enum_init_call && k != .k_expr_postfix
+        return res
+    $is_child: = false
+    for child in parent.children
+        is_child = is_child || child == target_node
+    if !is_child
+        return res
+    type_name: = written_type_name(parent.get_child(0))
+    $type_id: I32 = 0
+    if type_name.len > 0
+        type_id = ctx.env.type_to_id.get(type_name).unwrap_or(0)
+    if type_id == 0 && parent.type_id != 0
+        type_id = parent.type_id
+    // Through an alias (`Form.dot`), the variants are on the enum the alias names.
+    $enum_name: = type_name
+    if type_id != 0
+        enum_name = ctx.env.get_str(ctx.env.get_real_type(type_id))
+    if enum_name.len > 0
+        scan_enum_variant(ctx.symtab.resolve(enum_name).unwrap_or(null), target_node, res@)
+    return res

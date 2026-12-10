@@ -1,0 +1,690 @@
+#!/usr/bin/env -S ksplc run
+//< The property checks run against both back ends at once
+//< Each builds one program, runs it through genc and genllvm, and compares the two answers with
+//< the value computed here.
+
+// ==========================================
+// The three:
+//   1. expression evaluation, in one program: the 8 integer kinds' expressions, all 8×8 explicit
+//      casts, the 2 floating kinds' expressions and casts, and comparisons. genc == genllvm ==
+//      the expected value computed here.
+//   2. a string round trip: random bytes including control bytes are embedded in a literal and
+//      read back at run time.
+//   3. an overflow's answer does not change under optimisation (`-O0` and `-O2`).
+// ==========================================
+import "ksplc/tests/support/harness"
+import "ksplc/tests/support/harness_build"
+import "ksplc/tests/support/property_float" { paren, wrapped, Fexpr, Float_kind, FLOAT_KINDS, flit,
+    gen_float, pow2_chain, round_to, float_bytes }
+import "std/argparse"
+import "std/filepath"
+import "std/io"
+import "std/list" { List }
+import "std/mem" { Arena }
+import "std/prng" { Prng }
+import "std/str" { Str }
+import "std/verdict"
+
+priv const DEFAULT_SEED: U64 = 20260720U64
+priv const DEFAULT_N: Sz = 200
+
+priv const WRAP_TIMEOUT_MS: I32 = 30000 //< the timeout for the cases that check it does not hang
+    //< Under the default 10 minutes a failure looks like a hang of unknown cause.
+
+// ==========================================
+// The integer model
+// ==========================================
+
+priv struct Int_kind //<
+    //< One integer type's model, built out of bit operations
+    //< **Build the model yourself**, or the expected value is the same compiler answering twice.
+    //< The value is held as a 64-bit sequence, and norm applies the type's width and sign.
+    //< Caution: **Do not include `Sz`.** Its width changes per target
+    //< (`ksplc/tests/const_fold_width_test.kspl` pins down its rule).
+    name: U8[]
+    bits: Sz
+    signed: Bool
+
+priv const INT_KINDS: Int_kind[8] = ::{ Int_kind::{ .name = "I8", .bits = 8, .signed = true },
+    Int_kind::{ .name = "I16", .bits = 16, .signed = true },
+    Int_kind::{ .name = "I32", .bits = 32, .signed = true },
+    Int_kind::{ .name = "I64", .bits = 64, .signed = true },
+    Int_kind::{ .name = "U8", .bits = 8, .signed = false },
+    Int_kind::{ .name = "U16", .bits = 16, .signed = false },
+    Int_kind::{ .name = "U32", .bits = 32, .signed = false },
+    Int_kind::{ .name = "U64", .bits = 64, .signed = false } }
+
+priv fn norm(value: I64, kind: Int_kind@): I64 //< it wraps at that type's width
+    //< Signed types wrap as `mod 2^N` too (the same rule as an explicit cast).
+    if kind.bits >= 64
+        return value
+    mask: U64 = (1U64 << U64::kind.bits) - 1U64
+    m: U64 = U64::value & mask
+    if kind.signed && (m >> U64::(kind.bits - 1)) != 0U64
+        return I64::(m - mask - 1U64)
+    return I64::m
+
+priv fn lo_of(kind: Int_kind@): I64
+    return 0I64 if !kind.signed else norm(I64::(1U64 << U64::(kind.bits - 1)), kind)
+
+priv fn hi_of(kind: Int_kind@): I64
+    if !kind.signed
+        return norm(-1I64, kind)
+    return I64::((1U64 << U64::(kind.bits - 1)) - 1U64)
+
+priv fn num_text(value: I64, kind: Int_kind@, arena: Arena$@): U8[] //< the string
+    //< Caution: An unsigned one must read the bit sequence as unsigned (the top end looks like -1).
+    b: = arena.text()
+    if kind.signed
+        b.s("\{value\}")
+    else
+        b.s("\{U64::value\}")
+    return b.take()
+
+priv struct Expr //< one expression
+    //< Caution: **Always keep the text and the value together**, or fixing only one of them passes.
+    text: U8[]
+    v: I64
+
+priv fn div_of(left: I64, right: I64, kind: Int_kind@): I64 //<
+    //< division and remainder truncating toward zero
+    //< Only the minimum / -1 overflows in I64, so it is handled first.
+    if !kind.signed
+        return norm(I64::(U64::left / U64::right), kind)
+    return norm(-left, kind) if right == -1I64 else norm(left / right, kind)
+
+priv fn mod_of(left: I64, right: I64, kind: Int_kind@): I64
+    if !kind.signed
+        return norm(I64::(U64::left % U64::right), kind)
+    return 0I64 if right == -1I64 else norm(left % right, kind)
+
+priv fn less(left: I64, right: I64, kind: Int_kind@): Bool
+    return left < right if kind.signed else U64::left < U64::right
+
+// ==========================================
+priv fn leaf(random: Prng$@, kind: Int_kind@, arena: Arena$@): Expr //< random integer expressions
+    //< Caution: **Make unsigned ones too.** Division, remainder, right shift and comparison differ
+    //< by sign (`sdiv`/`udiv`, `ashr`/`lshr`). **Make overflows regardless of sign.**
+    // The signed minimum cannot be written: `-128I8` negates `128I8`, an out-of-range literal.
+    lo: = lo_of(kind) + (1I64 if kind.signed else 0I64)
+    hi: = hi_of(kind)
+    // Caution: **Always include the maximum**, or neither the wrap nor a sign mix-up shows. Small
+    // values too, or multiplication always wraps.
+    $v: I64 = 0
+    if random.chance(65)
+        small: I64 = 1000I64 if kind.bits > 20 else I64::(1U64 << U64::(kind.bits / 2))
+        v = random.between(-small if kind.signed else 0I64, small)
+    else
+        v = random.between(lo, hi)
+    v = norm(v, kind)
+    return Expr::{ .text = wrapped(num_text(v, kind, arena), kind.name, "", arena), .v = v }
+
+priv fn wrap2(op: U8[], left: Expr@, right: Expr@, value: I64, arena: Arena$@): Expr
+    return Expr::{ .text = paren(left.text, op, right.text, arena), .v = value }
+
+priv fn gen_int(random: Prng$@, depth: Sz, kind: Int_kind@, arena: Arena$@): Expr
+    if depth == 0 || random.chance(35)
+        return leaf(random, kind, arena)
+    // Arithmetic is weighted heavily, unary lightly.
+    pick: = random.below(11)
+    if pick < 3
+        a: = gen_int(random, depth - 1, kind, arena)
+        b: = gen_int(random, depth - 1, kind, arena)
+        which: = random.below(3)
+        op: = "+" if which == 0 else ("-" if which == 1 else "*")
+        v: = a.v + b.v if which == 0 else (a.v - b.v if which == 1 else a.v * b.v)
+        return wrap2(op, a@, b@, norm(v, kind), arena)
+    if pick < 5
+        a: = gen_int(random, depth - 1, kind, arena)
+        b: = gen_int(random, depth - 1, kind, arena)
+        which: = random.below(3)
+        op: = "&" if which == 0 else ("|" if which == 1 else "^")
+        v: = a.v & b.v if which == 0 else (a.v | b.v if which == 1 else a.v ^ b.v)
+        return wrap2(op, a@, b@, norm(v, kind), arena)
+    if pick == 5
+        a: = gen_int(random, depth - 1, kind, arena)
+        return Expr::{ .text = wrapped("(~(", a.text, "))", arena), .v = norm(~a.v, kind) }
+    if pick == 6 && kind.signed
+        // Caution: **Always include a unary minus.** Doubled (`-(-x)`) and written bare into C, it
+        // becomes the pre-decrement `--x`: valid C, so no warning even under `-Wall -Wextra`.
+        a: = gen_int(random, depth - 1, kind, arena)
+        return Expr::{ .text = wrapped("(-(", a.text, "))", arena), .v = norm(-a.v, kind) }
+    if pick < 9
+        // A left shift wraps at `mod 2^N` even when signed; a signed right shift is arithmetic.
+        a: = gen_int(random, depth - 1, kind, arena)
+        sh: = random.below(kind.bits)
+        n: = arena.text().s("\{sh\}").take()
+        right: = random.chance(50)
+        $v: I64 = 0
+        if right
+            v = a.v >> I64::sh if kind.signed else I64::(U64::a.v >> U64::sh)
+        else
+            v = norm(I64::(U64::a.v << U64::sh), kind)
+        return Expr::{ .text = paren(a.text, ">>" if right else "<<", n, arena), .v = v }
+    return gen_divmod(random, depth, kind, arena)
+
+priv fn gen_divmod(random: Prng$@, depth: Sz, kind: Int_kind@, arena: Arena$@): Expr //<
+    //< Division and remainder
+    //< A divisor of 0 halts at run time, so a known constant replaces it. **The minimum / -1 is not
+    //< avoided.** The specification defines it (the dividend back, remainder 0). Only this
+    //< shape checks that the generated code sends it to the run-time helper.
+    op: = "/" if random.chance(50) else "%"
+    a: = gen_int(random, depth - 1, kind, arena)
+    $b: = gen_int(random, depth - 1, kind, arena)
+    if random.chance(30)
+        // Left to random numbers, a divisor of `-1` comes once in 2^32.
+        minus_one: = arena.text().s("(0").s(kind.name).s(" - 1").s(kind.name).s(")").take()
+        b = Expr::{ .text = minus_one, .v = norm(-1I64, kind) }
+    if b.v == 0I64
+        one: = arena.text().s("1").s(kind.name).take()
+        b = Expr::{ .text = paren(b.text, "+", one, arena), .v = 1I64 }
+    v: = div_of(a.v, b.v, kind) if op.equals("/") else mod_of(a.v, b.v, kind)
+    return wrap2(op, a@, b@, v, arena)
+
+priv struct Item //< the items printed
+    //< The type, the text, and the one line expected.
+    ty: U8[]
+    text: U8[]
+    want: U8[]
+
+priv const CMP_OPS: U8[][6] = ::{ "<", "<=", ">", ">=", "==", "!=" }
+
+priv fn gen_cmp(random: Prng$@, kind: Int_kind@, arena: Arena$@): Item
+    op: = CMP_OPS[random.below(6)]
+    a: = gen_int(random, 3, kind, arena)
+    b: = gen_int(random, 3, kind, arena)
+    lt: = less(a.v, b.v, kind)
+    gt: = less(b.v, a.v, kind)
+    $yes: = false
+    if op.equals("<")
+        yes = lt
+    else if op.equals("<=")
+        yes = !gt
+    else if op.equals(">")
+        yes = gt
+    else if op.equals(">=")
+        yes = !lt
+    else if op.equals("==")
+        yes = !lt && !gt
+    else
+        yes = lt || gt
+    return Item::{ .ty = "Bool", .text = paren(a.text, op, b.text, arena),
+        .want = "true" if yes else "false" }
+
+// ==========================================
+priv fn src_values(random: Prng$@, kind: Int_kind@, out: List<|I64|>$@) //<
+    //< It puts the source values for the integer explicit cast `Dst::src` into out
+    //< The specification defines `::` as "truncation, bit pattern" (`U8::300` is 44).
+    //< Caution: **Always include a value with the top bit set and one without**, or neither the
+    //< extension nor the truncation's wrap shows. With 64 pairs, few values are taken per type.
+    lo: = lo_of(kind)
+    hi: = hi_of(kind)
+    out.push(lo)
+    out.push(hi)
+    out.push(norm(-1I64 if kind.signed else 1I64, kind))
+    out.push(norm(random.between(lo, hi), kind))
+
+priv const F32_EDGES: I64[3] = ::{ 127, -126, -149 } //<
+    //< The exponent's ends per type
+    //< In order: a power above this is inf, the smallest normal, the smallest subnormal.
+    //< Caution: **Write them as powers of 2.** A decimal literal (`5e-324`) tests the
+    //< decimal-to-binary conversion instead.
+priv const F64_EDGES: I64[3] = ::{ 1023, -1022, -1074 }
+
+priv fn float_edge_items(out: List<|Item|>$@, arena: Arena$@) //<
+    //< It adds the exponent-end shapes as a fixed choice
+    //< Caution: **Do not leave it to random numbers** — landing at an end is rare, and it goes
+    //< green untested. Always include gradual underflow (`the smallest normal - the smallest
+    //< subnormal`): a target that flushes it to 0 passes unnoticed.
+    for ki in Range(2)
+        k: = FLOAT_KINDS[ki]@
+        edges: = F32_EDGES if k.bytes == 4 else F64_EDGES
+        big: = pow2_chain(edges[0], k, arena)
+        tiny: = pow2_chain(edges[1], k, arena)
+        sub: = pow2_chain(edges[2], k, arena)
+        one: = flit(1I64, k, arena)
+        two: = flit(2I64, k, arena)
+        half: = paren(one, "/", two, arena)
+        $forms: = List<|Fexpr|>(arena)
+        forms.push(big)
+        forms.push(tiny)
+        forms.push(sub)
+        // The rounding just below inf. 1.5 times a power of 2 still fits the type.
+        scaled: = paren(big.text, "*", half, arena)
+        near_inf: = paren(big.text, "+", scaled, arena)
+        near_inf_v: = round_to(big.v + round_to(big.v * 0.5, k), k)
+        forms.push(Fexpr::{ .text = near_inf, .v = near_inf_v })
+        // Gradual underflow. The answer is a subnormal.
+        gradual: = paren(tiny.text, "-", sub.text, arena)
+        forms.push(Fexpr::{ .text = gradual, .v = round_to(tiny.v - sub.v, k) })
+        // The addition of two subnormals.
+        sub_sum: = paren(sub.text, "+", sub.text, arena)
+        forms.push(Fexpr::{ .text = sub_sum, .v = round_to(sub.v + sub.v, k) })
+        // Half the smallest subnormal rounds to 0 (round to even), sign included.
+        sub_half: = paren(sub.text, "/", two, arena)
+        forms.push(Fexpr::{ .text = sub_half, .v = round_to(sub.v / 2.0, k) })
+        // Caution: **Use a shape whose answer does not fit exactly only on `F64`.** The powers of 2
+        // above never round. On `F32` the model would round twice (F64, then F32) and disagree with
+        // the single-precision operation, a false failure.
+        if k.bytes == 8
+            three: = flit(3I64, k, arena)
+            inexact: = paren(tiny.text, "/", three, arena)
+            forms.push(Fexpr::{ .text = inexact, .v = tiny.v / 3.0 })
+        for f in forms
+            out
+                .push(Item::{ .ty = k.name, .text = f.text,
+                .want = float_bytes(f.v, k, arena) })
+
+priv const FIXED_MANTISSAS: I64[6] = ::{ 0, 0, 1, -1, 1, -4095 } //< only fixed shapes
+    //< It pins down the casts between `F32` and `F64`, the signed zeros, and the exponent's ends.
+priv const FIXED_SHIFTS: Sz[6] = ::{ 0, 0, 0, 0, 1, 4 }
+priv const FIXED_NEGATE_ZERO: Bool[6] = ::{ false, true, false, false, false, false }
+
+priv fn float_items(out: List<|Item|>$@, arena: Arena$@)
+    for ki in Range(2)
+        k: = FLOAT_KINDS[ki]@
+        other: = FLOAT_KINDS[1 - ki]@
+        for i in Range(6)
+            d: = 1I64 << I64::FIXED_SHIFTS[i]
+            $text: = flit(FIXED_MANTISSAS[i], k, arena)
+            $v: = round_to(F64::FIXED_MANTISSAS[i], k)
+            if FIXED_SHIFTS[i] > 0
+                text = arena.text().s("(\{text\} / \{flit(d, k, arena)\})").take()
+                v = round_to(v / F64::d, k)
+            if FIXED_NEGATE_ZERO[i]
+                text = arena.text().s("(-(\{text\}))").take()
+                v = -v
+            out
+                .push(Item::{ .ty = k.name, .text = text, .want = float_bytes(v, k, arena) })
+            // Caution: Test both widening (`fpext`) and narrowing (`fptrunc`), or only half of the
+            // sign and rounding handling is exercised.
+            cast_text: = arena.text().s(other.name).s("::(").s(text).s(")").take()
+            cast_want: = float_bytes(round_to(v, other), other, arena)
+            out.push(Item::{ .ty = other.name, .text = cast_text, .want = cast_want })
+    float_edge_items(out, arena)
+
+priv const F2I_MANTISSAS: I64[4] = ::{ 0, -1, 201, -128 } //<
+    //< The integers converted to floating point, and the floating point converted to integers
+    //< **From integer to floating point, rounding happens** (`U64`'s maximum rounds up to 2^64); a
+    //< sign mix-up (`sitofp` / `uitofp`) makes `I64`'s minimum huge. **The reverse direction uses
+    //< only values whose truncation fits**: the rest, and NaN, are undefined.
+priv const F2I_SHIFTS: Sz[4] = ::{ 0, 1, 1, 0 }
+
+priv fn cast_items(random: Prng$@, decls: List<|U8[]|>$@, out: List<|Item|>$@, arena: Arena$@)
+    for si in Range(8)
+        k: = INT_KINDS[si]@
+        $vals: = List<|I64|>(arena)
+        src_values(random, k, vals@)
+        for j in Range(vals.len)
+            v: = vals.get(j)
+            src: = arena.text().s("s_").s(k.name).s("_\{j\}").take()
+            vt: = num_text(v, k, arena)
+            decl: = arena.text().s("  ").s(src).s(": ").s(k.name).s(" = ").s(vt).take()
+            decls.push(decl)
+            for di in Range(8)
+                d: = INT_KINDS[di]@
+                cast: = wrapped(d.name, "::", src, arena)
+                want: = num_text(norm(v, d), d, arena)
+                out.push(Item::{ .ty = d.name, .text = cast, .want = want })
+            for fi in Range(2)
+                f: = FLOAT_KINDS[fi]@
+                // An unsigned maximum looks negative in I64, so reread it with its own sign.
+                $as_f: = F64::v
+                if !k.signed
+                    as_f = F64::(U64::v)
+                f_want: = float_bytes(round_to(as_f, f), f, arena)
+                cast: = wrapped(f.name, "::", src, arena)
+                out.push(Item::{ .ty = f.name, .text = cast, .want = f_want })
+    for fi in Range(2)
+        f: = FLOAT_KINDS[fi]@
+        for j in Range(4)
+            d: = 1I64 << I64::F2I_SHIFTS[j]
+            v: = round_to(F64::F2I_MANTISSAS[j] / F64::d, f)
+            src: = arena.text().s("s_").s(f.name).s("_\{j\}").take()
+            $text: = flit(F2I_MANTISSAS[j], f, arena)
+            if F2I_SHIFTS[j] > 0
+                text = arena.text().s("(\{text\} / \{flit(d, f, arena)\})").take()
+            decl: = arena.text().s("  ").s(src).s(": ").s(f.name).s(" = ").s(text).take()
+            decls.push(decl)
+            trunc: = I64::v
+            for di in Range(8)
+                dk: = INT_KINDS[di]@
+                if trunc >= lo_of(dk) &&
+                    (dk.signed && trunc <= hi_of(dk) || !dk.signed && trunc >= 0I64)
+                    cast: = wrapped(dk.name, "::", src, arena)
+                    want: = num_text(trunc, dk, arena)
+                    out.push(Item::{ .ty = dk.name, .text = cast, .want = want })
+
+priv fn gen_item(random: Prng$@, arena: Arena$@): Item
+    if random.chance(25)
+        k: = FLOAT_KINDS[random.below(2)]@
+        if random.chance(75)
+            e: = gen_float(random, 3, k, arena)
+            return Item::{ .ty = k.name, .text = e.text,
+                .want = float_bytes(e.v, k, arena) }
+        op: = CMP_OPS[random.below(6)]
+        a: = gen_float(random, 2, k, arena)
+        b: = gen_float(random, 2, k, arena)
+        $yes: = false
+        if op.equals("<")
+            yes = a.v < b.v
+        else if op.equals("<=")
+            yes = a.v <= b.v
+        else if op.equals(">")
+            yes = a.v > b.v
+        else if op.equals(">=")
+            yes = a.v >= b.v
+        else if op.equals("==")
+            yes = a.v == b.v
+        else
+            yes = a.v != b.v
+        return Item::{ .ty = "Bool", .text = paren(a.text, op, b.text, arena),
+            .want = "true" if yes else "false" }
+    k: = INT_KINDS[random.below(8)]@
+    if random.chance(75)
+        e: = gen_int(random, 4, k, arena)
+        return Item::{ .ty = k.name, .text = e.text, .want = num_text(e.v, k, arena) }
+    return gen_cmp(random, k, arena)
+
+// ==========================================
+// Building the program and running it on both backends
+// ==========================================
+
+priv fn append_show(out: Str$@, kind: Float_kind@) //< it prints the bit sequence
+    //< Caution: Go by way of `U8@` (`U64::v` is a value conversion and the bits do not remain).
+    out.s("priv fn show_").s(kind.name).s("(v: ").s(kind.name).s(")\n")
+    out.s("  p: U8@ = U8@::(v@)\n  for i in Range(\{kind.bytes\})\n")
+    out.s("    io.out().s(\"\\{(p + i)$\\} \")\n  io.out().s(\"\\n\")\n\n")
+
+priv fn build_arith_program(decls: List<|U8[]|>@, items: List<|Item|>@, arena: Arena$@): U8[] //<
+    //< It builds the program that binds each item to a typed local and prints it
+    //< Caution: **Do not pass an expression straight to the output call.** Its expected type
+    //< propagates into the literals, evaluating at another width; go through a typed local
+    //< variable. Integers and Bool are printed by string interpolation, which prints even a top-bit
+    //< `U64` correctly, so no cast is needed.
+    defer $b: = Str()
+    b.s("import \"std/io\" as io\n\n")
+    for ki in Range(2)
+        append_show(b@, FLOAT_KINDS[ki]@)
+    b.s("fn main()\n")
+    for d in decls
+        b.s(d).s("\n")
+    for i in Range(items.len)
+        it: = items.get(i)
+        b.s("  v\{i\}: ").s(it.ty).s(" = ").s(it.text).s("\n")
+        if it.ty.equals("F32") || it.ty.equals("F64")
+            b.s("  show_").s(it.ty).s("(v\{i\})\n")
+        else
+            b.s("  io.out().s(\"\\{v\{i\}\\}\\n\")\n")
+    return arena.dup_str(b.slice())
+
+priv struct Side //< the result of building and running on one of the backends
+    ok: Bool
+    why: U8[]
+    out: U8[]
+    code: I32? //< the exit code; none where it did not build, or did not end
+
+priv fn build_side(src: U8[], llvm: Bool, work: U8[], tag: U8[], opt: U8[], arena: Arena$@): Side //<
+    //< It builds and runs src on one backend: genllvm where llvm, genc otherwise
+    //< Caution: **Report each stage's failure with that stage's name and output.** Generated C / IR
+    //< **not compiling** is a finding too (`-(-x)` as `--x` can be a C error, not a wrong value).
+    label: = "genllvm" if llvm else "genc"
+    gen_name: = wrapped(tag, ".ll" if llvm else ".c", "", arena)
+    exe_name: = wrapped(tag, ".exe", "", arena)
+    gen: = filepath.join(work, gen_name, arena)
+    exe: = filepath.join(work, exe_name, arena)
+    $args: = List<|U8[]|>(arena)
+    if llvm
+        args.push("--to=llvm")
+    args.push(src)
+    args.push(gen)
+    g: = harness.ksplc(args.slice())
+    if !g.exited_with(0)
+        return Side::{ .ok = false,
+            .why = arena.text().s("\{label\} failed at generation\n\{g.out\}").take(), .out = "",
+            .code = .none }
+    cflags: =
+        U8[][]::harness_build.LLVM_CFLAGS if llvm else U8[][]::{ "-std=c99", opt }
+    b: =
+        (harness_build.build_llvm_exe(U8[][]::{ gen }, exe, cflags) if llvm
+        else harness_build.build_exe(U8[][]::{ gen }, exe, cflags))
+    if !b.exited_with(0)
+        return Side::{ .ok = false,
+            .why = arena.text().s("\{label\}'s artefact does not pass the C compiler\n\{b.out\}")
+            .take(), .out = "", .code = .none }
+    r: = harness.run_capped(U8[][]::{ exe }, harness.tmp_dir(), WRAP_TIMEOUT_MS)
+    if r.code.is_none()
+        return Side::{ .ok = false,
+            .why = arena.text().s("\{label\} does not end\n\{r.out\}").take(), .out = "",
+            .code = .none }
+    return Side::{ .ok = true, .why = "", .out = r.out, .code = r.code }
+
+priv fn line_at(lines: List<|U8[]|>@, i: Sz): U8[] //< line n (empty if there is none)
+    return "" if i >= lines.len else lines.get(i)
+
+priv const MAX_SHOWN: Sz = 10 //<
+    //< It checks that the three agree and lists only the first disagreements
+
+priv fn compare(items: List<|Item|>@, c_text: U8[], llvm_text: U8[], arena: Arena$@): U8[]
+    $cl: = c_text.lines(arena)
+    $ll: = llvm_text.lines(arena)
+    $bad: Sz = 0
+    detail: = arena.text()
+    for i in Range(items.len)
+        it: = items.get(i)
+        cv: = line_at(cl@, i)
+        lv: = line_at(ll@, i)
+        if cv.equals(it.want) && lv.equals(it.want)
+            continue
+        bad += 1
+        if bad <= MAX_SHOWN
+            detail.s("\n    ").s(it.ty).s(" = ").s(it.text).s("\n      expected ").s(it.want)
+                .s(" / genc ").s(cv).s(" / genllvm ").s(lv)
+    if bad == 0
+        return ""
+    return arena.text().s("\{bad\} disagree").s(detail.take()).take()
+
+// ==========================================
+priv const ESCAPE_BYTES: U8[6] = ::{ 10U8, 13U8, 9U8, 0U8, 92U8, 34U8 } //<
+    //< The escaped bytes the strings use, all from the canonical escape set
+    //< The set is the one `eval_char` (`ksplc/sema/decl/eval.kspl`) defines. Besides these, only
+    //< bare printable ASCII is used (not the backslash or the double quote).
+    //< Other escapes are checked elsewhere, against the specification.
+priv const ESCAPE_TEXTS: U8[][6] = ::{ "\\n", "\\r", "\\t", "\\0", "\\\\", "\\\"" }
+
+priv fn escape_of(byte: U8): U8[]
+    for i in Range(6)
+        if ESCAPE_BYTES[i] == byte
+            return ESCAPE_TEXTS[i]
+    return ""
+
+priv fn gen_bytes(random: Prng$@, count: Sz, arena: Arena$@): U8[] //< one random byte sequence
+    //< `\` and `"` are never placed bare (the escape set has them).
+    b: = arena.text()
+    for _i in Range(count)
+        if random.chance(30)
+            b.c(ESCAPE_BYTES[random.below(6)])
+            continue
+        $c: = U8::random.between(32I64, 126I64)
+        for c == 92U8 || c == 34U8
+            c = U8::random.between(32I64, 126I64)
+        b.c(c)
+    return b.take()
+
+priv fn build_string_program(strings: List<|U8[]|>@, arena: Arena$@): U8[]
+    b: = arena.text()
+    b.s("import \"std/io\" as io\n\nfn main()\n")
+    for i in Range(strings.len)
+        b.s("  s\{i\}: U8[] = \"")
+        for byte in strings.get(i)
+            esc: = escape_of(byte)
+            if esc.len > 0
+                b.s(esc)
+            else
+                b.c(byte)
+        b.s("\"\n  for $j: = 0; j < s\{i\}.len; j += 1\n")
+        b.s("    v: = I32::(s\{i\}.ptr + j)$\n    io.out().s(\"\\{v\\} \")\n")
+        b.s("  io.out().s(\"\\n\")\n")
+    return b.take()
+
+priv fn bytes_want(text: U8[], arena: Arena$@): U8[] //<
+    //< A space always follows each byte (including the last one, before a newline)
+    b: = arena.text()
+    for byte in text
+        b.s("\{byte\} ")
+    return b.take()
+
+// ==========================================
+// Property 3: raising the optimisation does not change an overflow's answer
+// ==========================================
+
+// **This property cannot be checked at `-O0`.**
+// Caution: **Make it a loop.** The C compiler folds a straight-line expression, so both levels
+// answer alike.
+// Doubling `1` 31 times reaches the sign bit, and from `2147483640` to the maximum is 7 steps.
+// **Each is written twice, once with `*=` `+=`**: a compound assignment is emitted on its own path.
+// **The answer is returned as the exit code**: `std/io` would enlarge the C and slow `-O2`.
+priv const WRAP_PROBE: U8[] =
+    """priv fn doubling(start: I32): I32
+  $n: I32 = 0
+  $i: I32 = start
+  for i > 0
+    n = n + 1
+    i = i * 2
+
+  return n
+
+
+priv fn adding(start: I32): I32
+  $n: I32 = 0
+  $i: I32 = start
+  for i + 1 > i
+    n = n + 1
+    i = i + 1
+
+  return n
+
+
+priv fn doubling_in_place(start: I32): I32
+  $n: I32 = 0
+  $i: I32 = start
+  for i > 0
+    n += 1
+    i *= 2
+
+  return n
+
+
+priv fn adding_in_place(start: I32): I32
+  $n: I32 = 0
+  for $i: I32 = start; i > 0; i += 1
+    n += 1
+
+  return n
+
+
+fn main(): I32
+  $bad: I32 = 0
+  if doubling(1) != 31
+    bad = bad + 1
+
+  if adding(2147483640) != 7
+    bad = bad + 2
+
+  if doubling_in_place(1) != 31
+    bad = bad + 4
+
+  if adding_in_place(2147483640) != 8
+    bad = bad + 8
+
+  return bad
+
+"""
+
+priv const WRAP_NAMES: U8[][4] = ::{ "doubling", "adding", "`*=` doubling", "`+=` adding" } //<
+    //< What each bit of the probe's exit code names, from the lowest
+
+fn main(): I32
+    arena: = harness.begin(512 * 1024 * 1024)
+    // The arguments after the two paths every suite is given.
+    $n_arg: = I64::DEFAULT_N
+    $seed_arg: = I64::DEFAULT_SEED
+    p: = argparse.Parser.create("property_test", "expressions agree across the backends", arena)
+    p.int_opt("--n", n_arg@, "how many expressions to draw")
+    p.int_opt("--seed", seed_arg@, "where the generator starts; the same seed gives the same draw")
+    $more: = List<|U8[]|>(arena)
+    more.push_all(harness.more_args())
+    p.parse_list(more@) catch e
+        return harness.fatal(arena.text().s("\{e\}").take())
+    n: = Sz::n_arg
+    seed: = U64::seed_arg
+    dir: = harness.sandbox("property")
+    work: = dir
+    $r: = Prng(seed)
+    io.out().s("# the property-based check (count \{n\}, seed \{seed\})\n")
+    // Caution: **Put the exhaustive casts and the random arithmetic into one program.** The time is
+    // the number of compiles and links, so splitting doubles it.
+    $decls: = List<|U8[]|>(arena)
+    $items: = List<|Item|>(arena)
+    cast_items(r@, decls@, items@, arena)
+    float_items(items@, arena)
+    for _i in Range(n)
+        items.push(gen_item(r@, arena))
+    arith_src: = filepath.join(work, "arith.kspl", arena)
+    io.write_file(arith_src, build_arith_program(decls@, items@, arena)) catch
+        return harness.fatal("cannot write the material")
+    c: = build_side(arith_src, false, work, "arith_c", "-O0", arena)
+    l: = build_side(arith_src, true, work, "arith_l", "-O0", arena)
+    if !c.ok || !l.ok
+        verdict.check("an expression's value agrees across genc, genllvm and the expected value",
+            false, c.why if !c.ok else l.why)
+    else
+        diff: = compare(items@, c.out, l.out, arena)
+        name: = arena.text()
+            .s("expression values agree across genc, genllvm and the expected value (\{items.len\})")
+            .take()
+        verdict.check(name, diff.len == 0, diff)
+    // The string round trip.
+    // Caution: Randomise the length too, or the handling of the end is not exercised.
+    $strings: = List<|U8[]|>(arena)
+    for _i in Range(n)
+        strings.push(gen_bytes(r@, 1 + r.below(12), arena))
+    str_src: = filepath.join(work, "strescape.kspl", arena)
+    io.write_file(str_src, build_string_program(strings@, arena)) catch
+        return harness.fatal("cannot write the material")
+    sc: = build_side(str_src, false, work, "str_c", "-O0", arena)
+    sl: = build_side(str_src, true, work, "str_l", "-O0", arena)
+    if !sc.ok || !sl.ok
+        verdict.check("a string literal's byte sequence round-trips", false,
+            sc.why if !sc.ok else sl.why)
+    else
+        $want: = List<|Item|>(arena)
+        for s in strings
+            w: = bytes_want(s, arena)
+            want.push(Item::{ .ty = "U8[]", .text = "a string literal", .want = w })
+        diff: = compare(want@, sc.out, sl.out, arena)
+        name: = arena.text().s("a string literal's byte sequence round-trips (\{strings.len\})")
+            .take()
+        verdict.check(name, diff.len == 0, diff)
+    // Overflow and optimisation.
+    // Caution: Include `-O0` too, as the baseline: a failure then points at the optimisation alone.
+    // `-O3` is not needed; transformations that assume no overflow start at `-O2`.
+    wrap_src: = filepath.join(work, "wrap.kspl", arena)
+    io.write_file(wrap_src, WRAP_PROBE) catch
+        return harness.fatal("cannot write the material")
+    for opt in U8[][]::{ "-O0", "-O2" }
+        tag: = arena.text().s("wrap\{opt\}").take()
+        w: = build_side(wrap_src, false, work, tag, opt, arena)
+        name: = arena.text().s("the overflow's answer does not change at \{opt\} either").take()
+        if !w.ok
+            verdict.check(name, false, w.why)
+            continue
+        // A non-zero exit code points at the functions that disagreed, one bit each.
+        code: = w.code.unwrap_or(-1)
+        why: = arena.text().s("what disagreed:")
+        for bit in Range(WRAP_NAMES.len)
+            if ((code >> I32::bit) & 1) != 0
+                why.s(" ").s(WRAP_NAMES[bit])
+        why.s(" (code=\{code\})")
+        verdict.check(name, code == 0, why.take())
+    return harness.finish()

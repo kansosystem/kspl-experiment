@@ -1,0 +1,986 @@
+//< The implementation of `ksplc run <script.kspl> [args...]`, and of a compile to an executable
+//< It runs a script in one command, calling ksplc itself as a child process to compile, with a
+//< cache in two tiers. A compile whose output names an executable makes one the same way, with no
+//< cache. A program with no
+//< file (`ksplc run -`, `--eval=`) goes to that child on its standard input.
+
+// ==========================================
+//   tier 1: every input file's hash matches the last run -> neither ksplc nor the C compiler runs.
+//   tier 2: otherwise the generated C is split into units, and **a unit whose contents match the
+//           last run keeps its object**. If every object is reused, the link is skipped too.
+// ==========================================
+import "ksplc/base/cache" as base_cache + { Hash_hex }
+import "ksplc/base/config_file" as base_config_file
+import "ksplc/base/core" as base_core
+import "ksplc/base/locate" as base_locate
+import "ksplc/base/package" as base_package
+import "ksplc/tools/libs" as tools_libs
+import "ksplc/tools/run_start" as tools_run_start
+import "std/chars"
+import "std/filepath"
+import "std/fs"
+import "std/io"
+import "std/list" { List }
+import "std/math"
+import "std/mem" { Arena, dealloc }
+import "std/str" { Str }
+import "std/subproc"
+import "std/sys"
+
+priv const FEED_IDLE_MS: I32 = 60000 //<
+    //< how long the child compile may go without reading the program
+    //< It reads standard input to the end before anything else, so only a stalled child reaches it.
+
+priv const MAX_RUN_SLOTS: Sz = 64 //< how many slots the cache keeps, besides those in use
+    //< One slot is one script's executable, shared header and objects. **ksplc's own identity is in
+    //< the key, so rebuilding ksplc creates every slot anew**; the sweep removes the old ones.
+
+priv const RUN_SLOT_SPARE_SECS: I64 = 3600 //< a slot used within this many seconds is never swept
+    //< Caution: **Do not rely on the count alone.** One gate run creates more new slots than the
+    //< cap while a single build is still writing its own. A count alone would remove that slot
+    //< from under it (`failed to write file: …/prog.new.h`). The cache stays over the cap for that
+    //< long.
+
+priv const RUN_CFLAGS: U8[] = "-std=c99" //< the flags used to compile the generated C
+    //< For scripts, build speed comes first.
+priv const RUN_OPT_FLAG: U8[] = "-O0"
+
+priv const NO_STRICT_ALIASING: U8[] = "-fno-strict-aliasing" //<
+    //< The flag that lets two pointer types reach one address, as KSPL allows
+    //< Without it, C's optimizer may read a value from before a store through the other type
+    //< (`-fno-strict-aliasing` in ksplc/docs/SPEC-tools.md says why). The LLVM backend assumes
+    //< nothing of the kind, so with it both backends give one answer at every level.
+    //< Caution: **Pass it on every compile of the generated C**, at `-O0` too: a `--cflags=-O2`
+    //< would otherwise part from it.
+
+priv const RUN_SECTION_FLAGS: U8[][2] = ::{ "-ffunction-sections", "-fdata-sections" } //<
+    //< The compiler flags that let the link-time removal (append_dead_strip_flag) work
+    //< Caution: **Always pass them together with the removal.** It drops whole sections, and
+    //< without these one `.c` is one section and nothing is dropped. Each element is one argv word:
+    //< no whitespace inside.
+
+priv fn strips_unused_sections(): Bool //<
+    //< Whether the removal of unreferenced sections takes effect on this target
+    //< **They are not passed on Windows (PE).** That linker does not drop unreferenced sections, so
+    //< splitting them only makes the executable bigger. The Makefile's CFLAGS make the same
+    //< decision, and no check compares the two. **The target decides, not the OS ksplc runs on**
+    //< (`Target_kind`), so a build for Windows from Linux gets none either.
+    defer scratch: = Arena(64 * 1024)
+    return !target_kind(scratch).windows
+
+priv fn append_section_flags(list: List<|U8[]|>$@) //< run_section_flags, where the removal works
+    if strips_unused_sections()
+        list.push_all(U8[][]::RUN_SECTION_FLAGS)
+
+priv fn append_compile_flags(list: List<|U8[]|>$@) //< the flags every unit is compiled with
+    //< Caution: **The cache keys read them from here as well** (append_flags_key). A flag given to
+    //< the command alone would reuse objects compiled without it.
+    list.push(RUN_CFLAGS)
+    list.push(RUN_OPT_FLAG)
+    list.push(NO_STRICT_ALIASING)
+    append_section_flags(list)
+
+priv fn append_flags_key(key: Str$@) //< the compile flags as the cache keys spell them
+    //< One space between flags: another separator would name every cached slot and object anew.
+    defer $flags: = List<|U8[]|>(null)
+    append_compile_flags(flags@)
+    for i in Range(flags.len)
+        key.s(" " if i > 0 else "").s(flags.get(i))
+
+// ==========================================
+// Choosing the C compiler and the libraries to link
+// **The same rules** as the Makefile's LDLIBS, which links ksplc itself and so cannot ask it.
+// `make test-link-rules` compares the two, asking both as each Windows target.
+// ==========================================
+priv fn cc_name(): U8[]
+    return sys.get_env("CC").unwrap_or("clang")
+
+priv fn target_triple(arena: Arena$@): U8$[] //< `CC -dumpmachine`'s output (the target triple)
+    //< The same "clang" needs different libraries for the MSVC and the GNU target, so the choice is
+    //< made from the triple rather than the OS.
+    argv: = U8[][]::{ cc_name(), "-dumpmachine" }
+    return subproc.run(argv, "", 10000, 4096, arena) catch ""
+
+priv struct Target_kind //< the properties read from the triple that change the flags passed
+    //< Caution: **Decide it only here.** The libraries, the section removal and the stack size
+    //< share it, and a copy would let one of them answer differently.
+    msvc: Bool
+    darwin: Bool
+    windows: Bool
+
+// The answer, cached after the first query. Uncached, **`CC -dumpmachine` runs for each of the
+// three callers**: only slower, so no gate but `tests/suite/run_test.kspl` notices.
+priv $target_answer: Target_kind? = .none
+
+priv fn target_kind(arena: Arena$@): Target_kind
+    if answer: = target_answer
+        return answer
+    triple: = target_triple(arena)
+    // Where the triple could not be read (empty), it falls back to the OS check.
+    answer: = Target_kind::{ .msvc = triple.find_str("msvc").is_some(),
+        .darwin =
+        triple.find_str("darwin").is_some() || triple.find_str("apple").is_some(),
+        .windows =
+        triple.find_str("windows").is_some() || triple.find_str("mingw").is_some() ||
+        triple.find_str("cygwin").is_some() || (triple.len == 0 && sys.is_windows()) }
+    target_answer = .some(answer)
+    return answer
+
+fn append_link_libs(list: List<|U8[]|>$@, arena: Arena$@) //<
+    //< It appends to list the libraries passed when linking the artifact
+    //< * Windows: -lws2_32 always (hosted.c's whole preamble, winsock2 included, always goes in).
+    //< * MSVC: libm is part of the CRT; -lm is a link error. * macOS: pthread is in libSystem;
+    //< -lpthread is an error. * Linux: below glibc 2.34 the pthread_* need -lpthread.
+    k: = target_kind(arena)
+    if !k.msvc
+        list.push("-lm")
+    if !k.windows && !k.msvc && !k.darwin
+        list.push("-lpthread")
+    if k.windows || k.msvc
+        list.push("-lws2_32")
+        // `CommandLineToArgvW` lives here (the generated main rebuilds argv from UTF-16;
+        // `kspl_os_argv` in `gen/runtime/hosted.c`).
+        // Caution: mingw resolves it from the default import library and so builds even without it,
+        // but **MSVC needs it named**, so it stays.
+        list.push("-lshell32")
+
+priv fn append_dead_strip_flag(list: List<|U8[]|>$@, arena: Arena$@) //<
+    //< It appends to list the flags that drop unreferenced functions and data at link time
+    //< Caution: **Do not mix them with the libraries (append_link_libs).** Those are what the link
+    //< cannot do without, and what `info link-libs` shows; this is an optimization, and mixed in it
+    //< would change what is shown. ld64 (macOS) calls it `-dead_strip`, GNU ld / lld
+    //< `--gc-sections`.
+    if !strips_unused_sections()
+        return
+    if target_kind(arena).darwin
+        list.push("-Wl,-dead_strip")
+    else
+        list.push("-Wl,--gc-sections")
+
+priv const EXE_STACK_MSVC: U8[] = "-Wl,/STACK:8388608" //<
+    //< The stack size requested of the executable
+    //< **The Windows linker's default reserves only 1MB**, so only there does a recursion die of
+    //< real stack exhaustion before the depth limit ("Implementation limits" in
+    //< `docs/SPEC-programming-language.md`). The Makefile's LDLIBS uses the same size.
+priv const EXE_STACK_GNU: U8[] = "-Wl,--stack,8388608"
+
+priv fn append_stack_flag(list: List<|U8[]|>$@, arena: Arena$@)
+    k: = target_kind(arena)
+    if k.msvc
+        list.push(EXE_STACK_MSVC)
+    else if k.windows
+        list.push(EXE_STACK_GNU)
+
+fn append_exe_flags(list: List<|U8[]|>$@, arena: Arena$@) //<
+    //< It appends to list the options passed when building an executable from the artifact
+    //< Caution: **Do not mix them with the libraries (append_link_libs)**, without which the link
+    //< fails. Without these it still builds, but grows and dies of stack exhaustion on Windows.
+    //< This is the list `info exe-flags` shows (so the build does not copy the decision). It holds
+    //< NO_STRICT_ALIASING too, so a build that compiles with this list reads pointers as KSPL does.
+    list.push(NO_STRICT_ALIASING)
+    append_section_flags(list)
+    append_dead_strip_flag(list, arena)
+    append_stack_flag(list, arena)
+
+// ==========================================
+// The input's identity (tier 1's cache check)
+// ==========================================
+
+priv fn file_hash(path: U8[]): Hash_hex!io.Io_error //< the file's digest
+    data: = io.read_file(path, null)!
+    defer dealloc(Void$@::data.ptr)
+    return base_cache.hash_hex(data)
+
+priv fn shadowed_now(path: U8[]): Bool //<
+    //< Whether a path found under a package folder elsewhere is now hidden by a local copy
+    //< **Comparing contents alone is not enough.** When a copy is placed locally, **the file the
+    //< cache names is still there, unchanged**, so the comparison passes. A copy that is removed is
+    //< caught by the comparison, since a named file disappears.
+    for base in U8[][]::{ base_locate.pkg_src_dir(), base_locate.libs_dir() }
+        if base.len == 0 || !path.starts_with(base)
+            continue
+        rest: = path.sub_from(base.len)
+        if rest.len == 0 || rest[0] != '/'
+            continue
+        unit: = base_locate.package_of(rest.sub_from(1))
+        if unit.len > 0 && fs.is_dir(unit)
+            return true
+    return false
+
+priv fn is_absent_mark(digest: U8[]): Bool //< whether a deps line says "looked for, not there"
+    for c in digest
+        if c != '-'
+            return false
+    return true
+
+priv fn deps_are_fresh(deps_path: U8[], arena: Arena$@): Bool //<
+    //< Whether every line of the deps file (one line = `<64 hex digits> <path>`) still matches
+    //< One unreadable or changed line makes it "stale" (when in doubt, rebuild). A line whose
+    //< digits are dashes names a settings file that was looked for and not found. It matches as
+    //< long as the file stays absent.
+    text: = io.read_file(deps_path, null) catch
+        return false
+    defer dealloc(Void$@::text.ptr)
+    $seen: Sz = 0
+    for line in text.lines(arena)
+        if line.len < base_cache.HASH_HEX_LEN + 2
+            return false
+        want: = line.sub(0, base_cache.HASH_HEX_LEN)
+        path: = line.sub_from(base_cache.HASH_HEX_LEN + 1)
+        if is_absent_mark(want)
+            if fs.exists(path)
+                return false
+            continue
+        got: = file_hash(path) catch
+            return false
+        if !want.equals(U8[]::got)
+            return false
+        if shadowed_now(path)
+            return false
+        seen += 1
+    return seen > 0
+
+fn deps_text(loaded_files: List<|U8$[]|>@): U8[]? //<
+    //< The list of the files read, as the deps file holds it (`--emit-deps=`), or none
+    //< None where a file has no digest: an incomplete list is a lie, so no deps file is written.
+    //< The reader is deps_are_fresh above; change both when changing the format. The compile
+    //< writes it with its other outputs, and **a write that fails fails the compile**, as the libs
+    //< file's does ("2.9.3" in ksplc/docs/SPEC-tools.md).
+    defer $out: = Str()
+    for import_path in loaded_files
+        // **A program with no file has no line**: it has no digest to check, and its run's slot is
+        // keyed by its text (`append_slot_key`).
+        if import_path.equals(base_core.STDIN_NAME)
+            continue
+        // A name in `loaded_files` is a logical name, so each has one path
+        // (`append_file_path` in `../base/locate.kspl`).
+        defer $file_path: = Str()
+        base_locate.append_file_path(import_path, file_path@)
+        if !append_dep_line(file_path.slice(), out@)
+            return .none
+    // **So are the embedded files and the C files `##compile` names**: their bytes reach the
+    // program (`note_input` in `../base/locate.kspl`).
+    for input in base_locate.inputs_read()
+        if !append_dep_line(input, out@)
+            return .none
+    // **The settings files read are inputs too.** A `[package]` decides where the sources above
+    // were read from, so editing one must make the result stale (`files_read` in
+    // `../base/config_file.kspl`).
+    for cfg in base_config_file.files_read()
+        if !append_dep_line(cfg, out@)
+            return .none
+    // **So is a settings file looked for and not found.** One placed there later is read instead of
+    // the one further up, so its appearance makes the result stale. Its line has dashes for a
+    // digest.
+    for cfg in base_config_file.files_missed()
+        for _i in Range(base_cache.HASH_HEX_LEN)
+            out.c('-')
+        out.c(' ').s(cfg).c('\n')
+    return .some(base_core.arena.dup_str(out.slice()))
+
+priv fn append_dep_line(path: U8[], out: Str$@): Bool //<
+    //< It adds the deps line for path (`<64 hex digits> <path>`); false where it has no digest
+    //< Caution: **Write the digest taken when the file was read** (`base_cache.note_read`), never
+    //< read the file again. Saved during the build, it would give the new bytes' digest, and the
+    //< old build would pass as theirs.
+    digest: = base_cache.read_digest(path)
+    if digest.len == 0
+        return false
+    out.s(digest).c(' ').s(path).c('\n')
+    return true
+
+priv fn exit_mkdir_failed(what: U8[], path: U8[], error: fs.Fs_error) //<
+    //< It reports and exits where the directory could not be created
+    //< It names the one level that could not be created (`fs.Fs_error.mkdir_failed`); the whole
+    //< path alone does not tell a name problem from a permission problem.
+    defer $at: = Str()
+    switch error
+    case .mkdir_failed(part)
+        at.s("\n  failed at: ").s(part)
+    default {}
+    io.err().s("ksplc run: cannot create the \{what\}: \{path\}\{at.slice()\}\n")
+    sys.exit(1)
+
+priv fn append_slot_key(script: U8[], given: U8[]?, out: Str$@): Bool //<
+    //< The key that selects the cache slot
+    //< The script's path, the compile settings and ksplc's own identity. Where ksplc cannot be
+    //< identified (argv[0] cannot be stat'd) it returns cacheable=false: slower beats an old
+    //< binary. **A program with no file adds its text**: its path (`-` in the current folder) is
+    //< the same for every program.
+    defer $h: = Str()
+    // Caution: **Key the script by its absolute path, not as it was typed.** `tests/main.kspl`
+    // names a different file in every folder it is run from. Keyed by the text, two packages' tests
+    // would share one slot. Two such runs at once would sweep away each other's objects before
+    // the link ("no such file or directory: obj/…").
+    h.s(base_locate.canonical_path(script)).c(0U8)
+    if text: = given
+        h.s(text).c(0U8)
+    h.s(base_locate.std_dir()).c(0U8)
+    // Caution: **Put both directories into the key.** With one, a run that changed only
+    // `--pkg-src-dir=` reuses the last build, and **a program built with another package** runs.
+    h.s(base_locate.pkg_src_dir()).c(0U8)
+    append_flags_key(h@)
+    h.c(0U8)
+    h.s(cc_name()).c(0U8)
+    for d in base_core.config.defines
+        h.s(d).c(0U8)
+    cacheable: = base_cache.append_self_identity(h@)
+    digest: = base_cache.hash_hex(h.slice())
+    out.s(U8[]::digest)
+    return cacheable
+
+// ==========================================
+// The split build: one object per unit, and nothing unchanged is rebuilt.
+// The generated C is split into translation units **so that it can be compiled in parallel**.
+// **The splitting itself is not where the speed comes from.**
+// ==========================================
+priv fn pick_unit_count(): Sz
+    n: = sys.cpu_count()
+    return math.min(MAX_RUN_UNITS, n)
+
+priv const MAX_RUN_UNITS: Sz = 16 //< the split count's upper bound
+    //< Splitting far past the core count is no faster (see above); this caps many-core machines.
+
+priv struct Unit //< one unit and its object
+    src: U8[] //< the unit's `.c`
+    obj: U8[] //< the object's path (a name derived from the contents)
+    child: subproc.Child? //< the compiler child, absent for a cached object or a failed start
+    cached: Bool //< whether the object stands with the size the last link recorded, so is reused
+    named: Bool //< whether it is a C file a `##compile` names, not a unit of the generated C
+    failed: Bool //< whether its compile failed, or did not start
+
+priv fn has_obj(units: List<|Unit|>@, obj: U8[]): Bool //<
+    //< Whether that object is already in the list
+    //< Caution: **Do not list the same object twice.** A small input split many ways gives units
+    //< with the same (empty) contents. A name hashed from the contents makes them **one file**.
+    //< Then `compile_units` would start several cc writing the same output. There are at most
+    //< `MAX_RUN_UNITS`, so a linear search is enough.
+    for u in units
+        if u.obj.equals(obj)
+            return true
+    return false
+
+priv fn append_unit_path(stem: U8[], index: Sz, out: Str$@) //<
+    //< It builds the names `<stem>.h` and `<stem>.<i>.c`
+    out.s(stem).c('.').s("\{index\}.c")
+
+priv fn object_key(unit_src: U8[], header: U8[]): Hash_hex!io.Io_error //<
+    //< The key that decides an object's name
+    //< It includes **everything that could change this unit's compile result**. header is empty for
+    //< an unsplit build, whose one `.c` holds everything and which writes no header.
+    //< Caution: Always include the shared header where there is one: a changed type or prototype
+    //< changes the code with the `.c` unchanged. Include the C compiler's name and flags too, or
+    //< switching CC links the previous compiler's objects.
+    defer $h: = Str()
+    h.s(cc_name()).c(0U8)
+    append_flags_key(h@)
+    h.c(0U8)
+    src_data: = io.read_file(unit_src, null)!
+    defer dealloc(Void$@::src_data.ptr)
+    h.s(src_data).c(0U8)
+    if header.len > 0
+        hdr_data: = io.read_file(header, null)!
+        defer dealloc(Void$@::hdr_data.ptr)
+        h.s(hdr_data)
+    return base_cache.hash_hex(h.slice())
+
+priv fn source_key(path: U8[]): Hash_hex!io.Io_error //<
+    //< The key that decides the object of a C file a `##compile` names
+    //< As object_key's, with **the file's path in it too**: a `#include "x.h"` is found beside
+    //< the file, so one text in two folders can compile to two objects. A header it includes is
+    //< not in the key (the limit is in "Running as a script" in ksplc/docs/SPEC-tools.md).
+    defer $h: = Str()
+    h.s(cc_name()).c(0U8)
+    append_flags_key(h@)
+    h.c(0U8).s(path).c(0U8)
+    data: = io.read_file(path, null)!
+    defer dealloc(Void$@::data.ptr)
+    h.s(data)
+    return base_cache.hash_hex(h.slice())
+
+priv fn sweep_objects(obj_dir: U8[], units: List<|Unit|>@, arena: Arena$@) //<
+    //< It removes from the directory every object this build does not use
+    //< Caution: **Call it before starting the compile.** Called afterwards, it can remove an object
+    //< another process running the same script is about to link. It removes only names matching
+    //< `<64 hex digits>.o`.
+    names: = fs.read_dir(obj_dir, arena) catch
+        return
+    for name in names
+        if name.len != base_cache.HASH_HEX_LEN + 2 || !name.ends_with(".o")
+            continue
+        $keep: = false
+        for u in units
+            if u.obj.ends_with(name)
+                keep = true
+        if keep
+            continue
+        fs.remove_path(filepath.join(obj_dir, name, arena)) catch {}
+
+priv fn under_slot(path: U8[], slot: U8[]): U8[] //<
+    //< It turns an absolute path under the slot into one relative to the slot
+    //< Caution: **Pass every name given to the C compiler through this.** An absolute path holding
+    //< non-ASCII breaks in the compiler (the reason is "Paths are UTF-8, converted to the wide API
+    //< on Windows" in std/docs/DESIGN-system.md). Each cc starts with the slot as its cwd,
+    //< so a relative path works. It strips only **a name the caller built from the slot**.
+    if !path.starts_with(slot) || path.len <= slot.len + 1
+        return path
+    return path.sub_from(slot.len + 1)
+
+priv fn compile_units(units: List<|Unit|>$@, slot: U8[], arena: Arena$@): Bool //<
+    //< It compiles the missing objects in parallel
+    //< It returns true once they all exist.
+    //< Caution: Always reap as many as were started (see spawn_async), even on failure partway.
+    //< **Start cc with the slot as its cwd** (see under_slot).
+    // Caution: **A cc that did not start fails the build**, as one that failed does. Its object
+    // is missing, so reporting success would send the link after a file that is not there.
+    $ok: = true
+    for i in Range(units.len)
+        u: = units.get(i)
+        if u.cached
+            continue // the same contents as the last run, whole; it is not rebuilt
+        $argv: = List<|U8[]|>(arena)
+        argv.push(cc_name())
+        if !u.src.ends_with(".s") // assembly without the preprocessor reads no C flag; clang warns
+            append_compile_flags(argv@)
+        argv.push("-c")
+        argv.push(under_slot(u.src, slot))
+        argv.push("-o")
+        argv.push(under_slot(u.obj, slot))
+        child: = subproc.spawn_async(argv.slice(), slot) catch
+            io.err().s("ksplc run: failed to start \{cc_name()\}\n")
+            units[i].failed = true
+            ok = false
+            continue
+        units[i].child = .some(child)
+    // **Each child leaves its unit as it is reaped**: a copy of the unit would keep a handle the
+    // wait gives back (`subproc.Child` is `Move_only`).
+    for i in Range(units.len)
+        taken: = units[i].child
+        units[i].child = .none
+        if c: = taken
+            $child: = c
+            if child.wait().unwrap_or(-1) != 0
+                units[i].failed = true
+                ok = false
+                if units[i].named
+                    io.err().s("ksplc run: the C compiler failed on \{units[i].src\}\n")
+    return ok
+
+// ==========================================
+// The body
+// ==========================================
+
+priv fn append_child_ksplc(list: List<|U8[]|>$@, arena: Arena$@) //<
+    //< This ksplc as a child, with the options it needs to read the program as this one does
+    //< `--program` makes a missing `main` its diagnostic, not the linker's; values join with `=`.
+    //< **The std directory is always passed**: the child inherits no `--std-dir=`. The package
+    //< source directory likewise, **but not where none was given**: an empty one reads as "a
+    //< directory was set", and the child fails with `--pkg-src-dir: expected a directory path`.
+    // **Report a missing std here, and stop**: the child's note would name its `--std-dir=` as the
+    // place taken, even where nobody wrote one.
+    if !base_locate.std_found()
+        io.err().s(base_locate.std_missing_note())
+        sys.exit(1)
+    list.push(sys.args()[0])
+    list.push("--program")
+    for d in base_core.config.defines
+        list.push(arena.text().s("--define=").s(d).take())
+    list.push(arena.text().s("--std-dir=").s(base_locate.std_dir()).take())
+    if base_locate.pkg_src_dir().len > 0
+        list
+            .push(arena.text().s("--pkg-src-dir=").s(base_locate.pkg_src_dir()).take())
+
+priv fn exec_program(script: U8[], exe: U8[], script_args: List<|U8[]|>$@, arena: Arena$@): I32 //<
+    //< It starts the already-built program, passing the script's arguments unchanged
+    //< The script's own path goes in an environment variable (script_env_name in std/sys.kspl;
+    //< Python's `__file__`), so the arguments the script receives stay unchanged.
+    //< Caution: **Write the path of the executable being started alongside it** in the value.
+    defer $env_val: = Str()
+    env_val.s(exe).c('\n').s(script)
+    sys.set_env(sys.SCRIPT_ENV_NAME, env_val.slice()) catch
+        io.err()
+            .s("ksplc run: cannot set \{sys.SCRIPT_ENV_NAME\}. script_path() will report none\n")
+    $argv: = List<|U8[]|>(arena)
+    argv.push(exe)
+    argv.push_all(script_args.slice())
+    return tools_run_start.spawn_or_exit(argv@, exe, "")
+
+priv fn commit_path(from: U8[], to: U8[]): Bool //<
+    //< It moves the cache's working file onto the final name
+    //< **Rename over it, never remove it first.** The name exists at every moment, so a run
+    //< starting the program in between finds no gap. Windows refuses to replace a running program
+    //< (another run of this script). So that one is renamed aside (`aside_name`), which a running
+    //< program allows. It keeps running while the new one takes the name.
+    fs.rename_path(from, to) catch
+        if !fs.exists(to)
+            return false
+        defer $aside: = Str()
+        fs.rename_path(to, aside_name(to, aside@)) catch
+            return false
+        fs.rename_path(from, to) catch
+            return false
+    return true
+
+priv fn sync_to_disk(path: U8[]): Bool //< whether the file the linker wrote is on the disk now
+    //< Opened to read and write, so nothing is changed: Windows flushes only a file opened for
+    //< writing. **Not to append**: an append-only handle may not carry the right a flush needs.
+    defer $file: = io.open(path, "r+b") catch
+        return false
+    file.sync_to_disk() catch
+        return false
+    return true
+
+priv fn aside_name(path: U8[], out: Str$@): U8[] //< a name no file in the slot has
+    //< The slot's lock is held, so no other run is choosing one at the same moment.
+    $n: Sz = 0
+    out.clear().s(path).s(".old.0")
+    for fs.exists(out.slice())
+        n += 1
+        out.clear().s(path).s(".old.\{n\}")
+    return out.slice()
+
+priv fn sweep_aside(exe_path: U8[], arena: Arena$@) //< removes the programs renamed aside
+    //< One still running cannot be removed and waits for the next build.
+    dir: = filepath.get_dir_name(exe_path)
+    stem: = arena.text().s(filepath.get_file_name(exe_path)).s(".old.").take()
+    names: = fs.read_dir(dir, arena) catch
+        return
+    for name in names
+        if name.starts_with(stem)
+            fs.remove_path(filepath.join(dir, name, arena)) catch {}
+
+priv fn hold_slot(path: U8[]): fs.File_lock //<
+    //< The slot's lock; it reports when another run of this script holds it
+    //< **One build at a time per slot.** The working names (`prog.new.*`, the objects swept) are
+    //< the slot's, so two builds at once would take each other's files. The OS releases it if ksplc
+    //< dies.
+    lock: = fs.File_lock.try_take(path) catch e
+        switch e
+        case .held_elsewhere
+            io.err().s("ksplc run: waiting for another run of this script to finish building it\n")
+        default
+            exit_lock_failed(path)
+        fallback fs.File_lock.take(path) catch exit_lock_failed(path)
+    return lock
+
+#noreturn
+priv fn exit_lock_failed(path: U8[]) //< it reports and exits where the slot cannot be locked
+    io.err().s("ksplc run: cannot lock the cache: \{path\}\n")
+    sys.exit(1)
+
+fn run_script(script: U8[], script_args: List<|U8[]|>$@) //<
+    //< It builds the script (where needed) and runs it
+    //< **This function does not return**: at the end it exits with the script's exit code. A script
+    //< of `-` is read from standard input, and runs as `run_source` runs a text.
+    if script.equals(base_core.STDIN_NAME)
+        text: = io.read_stdin(base_core.arena) catch
+            io.err().s("ksplc run: the program could not be read from standard input\n")
+            sys.exit(1)
+        run_program(script, .some(text), script_args)
+    if !fs.exists(script)
+        io.err().s("ksplc run: no such file: \{script\}\n")
+        sys.exit(1)
+    exit_if_refused("ksplc run", script)
+    run_program(script, .none, script_args)
+
+priv fn exit_if_refused(command: U8[], script: U8[]) //<
+    //< It stops on a file in another folder named `std` (`refused_entry` in ../base/package.kspl)
+    //< `command` names the command in the message (`ksplc run`).
+    //< Caution: **Refuse it here, not in the child.** The child is handed `--std-dir=`, so its
+    //< message would name that as where std was taken, even where nobody wrote one.
+    refused: = base_package.refused_entry(script)
+    if refused.len > 0
+        io.err().s("\{command\}: ").s(refused).c('\n')
+        sys.exit(1)
+
+fn run_source(source: U8[], script_args: List<|U8[]|>$@) //<
+    //< It builds a program given as text (`--eval=`) and runs it
+    //< It is read as a file named `-` in the current folder. **This function does not return**, as
+    //< `run_script` does not.
+    run_program(base_core.STDIN_NAME, .some(source), script_args)
+
+#noreturn
+priv fn run_program(script: U8[], given: U8[]?, script_args: List<|U8[]|>$@) //<
+    //< It builds the program (where needed) and runs it, exiting with its exit code
+    //< `given` is the program's text where it has no file. Runs of one program share its slot. The
+    //< build is one at a time (`hold_slot`). The program runs outside the lock, so a long run
+    //< blocks no other.
+    defer arena: = Arena(64 * 1024)
+    slot: = open_run_slot(script, given, arena)
+    // The lock covers the check below and the build; a run waiting here finds the build done.
+    $lock: = hold_slot(filepath.join(slot.dir, "lock", arena))
+    // --- tier 1: where every input is the same as in the last run, the build is skipped entirely ---
+    if !(slot.cacheable && exe_is_recorded(slot@, arena) && deps_are_fresh(slot.deps, arena))
+        rebuild_in_slot(slot@, script, given, arena)
+    lock.free()
+    sys.exit(exec_program(script, slot.exe, script_args, arena))
+
+priv struct Run_slot //< a script's place in the run cache, and the paths a build writes there
+    dir: U8[]
+    cacheable: Bool //< whether the script's slot key could be computed, so a hit may be trusted
+    exe: U8[]
+    deps: U8[]
+    objs: U8[] //<
+        //< The record of the last link: prog.exe's size, then what it was linked from (each
+        //< object with its size, then the libraries)
+        //< All objects existing does not mean the executable was built from them (a compile passed
+        //< and a link failed). Skipping the link then **runs the previous binary as a
+        //< success**. The sizes catch a program or an object a crash left empty or cut
+        //< (`exe_is_recorded`, `obj_is_recorded`).
+    new_exe: U8[] //<
+        //< The executable before the commit, renamed onto `exe` once the build succeeds
+        //< Caution: Keep the extension at the end (not `prog.c.new`). The C compiler picks the
+        //< language by it and takes a `.new` for a linker script.
+    new_c: U8[]
+    new_deps: U8[]
+    libs: U8[] //< the libraries the program names; read by the link alone, recorded in `objs`
+
+priv fn open_run_slot(script: U8[], given: U8[]?, arena: Arena$@): Run_slot //<
+    //< The script's slot in the run cache, made where it is new and marked used
+    defer $root: = Str()
+    if !base_cache.append_cache_root(root@)
+        base_cache.exit_unlocated("ksplc run")
+    refusal: = base_cache.refused_root(root.slice(), arena)
+    if refusal.len > 0
+        base_cache.exit_refused("ksplc run", refusal)
+    runs_dir: = filepath.join(root.slice(), base_cache.RUN_KIND, arena)
+    defer $slot_key: = Str()
+    cacheable: = append_slot_key(script, given, slot_key@)
+    dir: = filepath.join(runs_dir, slot_key.slice(), arena)
+    is_new_slot: = !fs.is_dir(dir)
+    fs.mkdir_all(dir) catch e
+        exit_mkdir_failed("cache directory", dir, e)
+    // **The slot holds the program run next**, so it and the folder above it are judged as the
+    // root is (`refused_inside` in `../base/cache.kspl`).
+    for inside in U8[][]::{ runs_dir, dir }
+        why: = base_cache.refused_inside(inside, arena)
+        if why.len > 0
+            base_cache.exit_refused("ksplc run", why)
+    // Caution: **Mark it used every time.** The sweep removes the least recently used, so if a hit
+    // left no mark, the most-used slot would go first.
+    base_cache.touch_dir(dir, arena)
+    if is_new_slot
+        base_cache.prune_dirs(runs_dir, base_cache.HASH_HEX_LEN, MAX_RUN_SLOTS, RUN_SLOT_SPARE_SECS,
+            dir, arena)
+    deps: = filepath.join(dir, "deps", arena)
+    return Run_slot::{ .dir = dir, .cacheable = cacheable,
+        .exe = filepath.join(dir, "prog.exe", arena), .deps = deps,
+        .objs = filepath.join(dir, "prog.objs", arena),
+        .new_exe = filepath.join(dir, "prog.new.exe", arena),
+        .new_c = filepath.join(dir, "prog.new.c", arena),
+        .new_deps = arena.text().s(deps).s(".new").take(),
+        .libs = filepath.join(dir, "prog.libs", arena) }
+
+priv fn rebuild_in_slot(slot: Run_slot@, script: U8[], given: U8[]?, arena: Arena$@) //<
+    //< It builds the script into its slot: C, then the objects that changed, then the link
+    //< Each step that fails exits with its code, leaving the previous build in place.
+    sweep_aside(slot.exe, arena)
+    units_n: = generate_c(slot, script, given, arena)
+    $named: = List<|U8[]|>(arena)
+    if !tools_libs.append_named_libs(slot.libs, named@, arena)
+        io.err().s("ksplc run: the compile left no list of libraries (\{slot.libs\})\n")
+        fs.remove_path(slot.new_deps) catch {}
+        sys.exit(1)
+    if tools_libs.report_own_assembler("ksplc run", named@)
+        fs.remove_path(slot.new_deps) catch {}
+        sys.exit(1)
+    // The C files `##compile` names become objects beside the generated units'; the rest are
+    // libraries, which go to the link.
+    $named_libs: = List<|U8[]|>(arena)
+    $sources: = List<|U8[]|>(arena)
+    for word in named
+        if tools_libs.names_c_file(word)
+            sources.push(word)
+        else
+            named_libs.push(word)
+    // --- tier 2: per unit, an object whose contents match the last run is not rebuilt ---
+    $units: = List<|Unit|>(arena)
+    $all_cached: = plan_units(slot, units_n, units@, arena)
+    all_cached = plan_sources(slot, sources@, units@, arena) && all_cached
+    // All objects stand whole and the executable was built from exactly this set: no link either.
+    $linked_from_same: = false
+    if all_cached
+        defer $want_record: = Str()
+        if append_link_record(slot.exe, units@, named_libs@, want_record@)
+            have_objs: = io.read_file(slot.objs, null) catch ""
+            linked_from_same = have_objs.len > 0 && have_objs.equals(want_record.slice())
+            if have_objs.len > 0
+                dealloc(Void$@::have_objs.ptr)
+    if !linked_from_same
+        build_and_link(slot, units@, named_libs@, arena)
+    // The exe now matches this run's input, so the deps are updated. Without them (deps_text gives
+    // none where a file cannot be read) the old deps are removed, and tier 1 simply misses.
+    if !commit_path(slot.new_deps, slot.deps)
+        fs.remove_path(slot.deps) catch {}
+
+priv fn generate_c(slot: Run_slot@, script: U8[], given: U8[]?, arena: Arena$@): Sz //<
+    //< It calls ksplc itself to translate the script to C, and returns how many units it split into
+    //< Calling itself avoids copying the pipeline. **A program with no file goes to it on standard
+    //< input**, under the input `-`, so it is not limited by a command line's length.
+    $ksplc_argv: = List<|U8[]|>(arena)
+    append_child_ksplc(ksplc_argv@, arena)
+    ksplc_argv.push(arena.text().s("--emit-deps=").s(slot.new_deps).take())
+    ksplc_argv.push(arena.text().s("--emit-libs=").s(slot.libs).take())
+    // It splits the generated C into translation units so that it can be compiled in parallel.
+    // **The split count is not part of the cache key.** Which unit a declaration goes to depends on
+    // the split count (ksplc/gen/c/ctx.unit_for). So sharing one cache across machines with
+    // different core counts changes the contents. An object's name comes from the unit's contents,
+    // so even then it is rebuilt correctly.
+    units_n: = pick_unit_count()
+    if units_n > 1
+        ksplc_argv.push(arena.text().s("--split=\{units_n\}").take())
+    ksplc_argv.push(script)
+    ksplc_argv.push(slot.new_c)
+    $code: I32 = 0
+    if text: = given
+        code = subproc.spawn_feed(ksplc_argv.slice(), "", text, FEED_IDLE_MS) catch e
+            switch e
+            case .spawn_failed
+                io.err().s("ksplc: failed to start ksplc\n")
+            case .input_not_taken
+                io.err().s("ksplc: the compiling ksplc stopped reading the program part way\n")
+            sys.exit(1)
+    else
+        code = tools_run_start.spawn_or_exit(ksplc_argv@, "ksplc", "")
+    if code != 0
+        fs.remove_path(slot.new_c) catch {}
+        fs.remove_path(slot.new_deps) catch {}
+        sys.exit(code)
+    return units_n
+
+priv fn plan_units(slot: Run_slot@, units_n: Sz, units: List<|Unit|>$@, arena: Arena$@): Bool //<
+    //< It lists each generated unit with the object it compiles to; true where every one exists
+    //< An object's name is hashed from its `.c`, the shared header and the C compiler with its
+    //< flags, so if it exists it needs no rebuilding.
+    obj_dir: = filepath.join(slot.dir, "obj", arena)
+    fs.mkdir_all(obj_dir) catch e
+        exit_mkdir_failed("object directory", obj_dir, e)
+    stem: = filepath.strip_last_ext(slot.new_c)
+    defer $header_path: = Str()
+    if units_n > 1
+        header_path.s(stem).s(".h")
+    // **The record is read once**, to tell each object that stands whole from one a crash cut.
+    record: = io.read_file(slot.objs, arena) catch ""
+    $all_cached: = true
+    for i in Range(units_n)
+        defer $src: = Str()
+        if units_n > 1
+            append_unit_path(stem, i, src@)
+        else
+            src.s(slot.new_c) // unsplit, there is just one
+        key: = object_key(src.slice(), header_path.slice()) catch
+            io.err().s("ksplc run: cannot read the generated C (\{src.slice()\})\n")
+            sys.exit(1)
+        obj: = filepath.join(obj_dir, arena.text().s(U8[]::key).s(".o").take(), arena)
+        if has_obj(units, obj)
+            continue
+        cached: = obj_is_recorded(obj, record, arena)
+        all_cached = all_cached && cached
+        units
+            .push(Unit::{ .src = arena.dup_str(src.slice()), .obj = obj, .child = .none,
+            .cached = cached, .named = false, .failed = false })
+    return all_cached
+
+priv fn plan_sources(slot: Run_slot@, sources: List<|U8[]|>@, units: List<|Unit|>$@,
+    arena: Arena$@): Bool //<
+        //< It lists each C file a `##compile` names with its object; true where every one exists
+        //< **A file is named by its absolute path**, since its compiler starts in the slot.
+    obj_dir: = filepath.join(slot.dir, "obj", arena)
+    record: = io.read_file(slot.objs, arena) catch ""
+    $all_cached: = true
+    for source in sources
+        path: = filepath.absolute(source, arena) catch
+            io.err().s("ksplc run: the working directory cannot be read\n")
+            sys.exit(1)
+        key: = source_key(path) catch
+            io.err().s("ksplc run: cannot read the C file \{source\}\n")
+            sys.exit(1)
+        obj: = filepath.join(obj_dir, arena.text().s(U8[]::key).s(".o").take(), arena)
+        if has_obj(units, obj)
+            continue
+        cached: = obj_is_recorded(obj, record, arena)
+        all_cached = all_cached && cached
+        units
+            .push(Unit::{ .src = path, .obj = obj, .child = .none, .cached = cached, .named = true,
+            .failed = false })
+    return all_cached
+
+priv fn build_and_link(slot: Run_slot@, units: List<|Unit|>$@, named_libs: List<|U8[]|>$@,
+    arena: Arena$@) //<
+        //< It compiles the units whose objects are missing, links them, and commits the executable
+    // The sweep runs **before** the compile (see sweep_objects).
+    sweep_objects(filepath.join(slot.dir, "obj", arena), units, arena)
+    if !compile_units(units, slot.dir, arena)
+        // The C that failed is kept as the user's only clue. The previous set (prog.exe / deps) is
+        // left untouched, so the next run comes here again. A named C file's failure is named.
+        for u in units
+            if u.failed && !u.named
+                io.err()
+                    .s("ksplc run: the C compiler failed on the generated code \
+                        (\{filepath.strip_last_ext(slot.new_c)\}*.c)\n")
+                break
+        fs.remove_path(slot.new_deps) catch {}
+        sys.exit(1)
+    $link_argv: = List<|U8[]|>(arena)
+    link_argv.push(cc_name())
+    for u in units
+        link_argv.push(under_slot(u.obj, slot.dir))
+    link_argv.push("-o")
+    link_argv.push(under_slot(slot.new_exe, slot.dir))
+    // Libraries go after the objects, the program's own before the common ones (they may need
+    // `-lm`): GNU ld resolves from the left only.
+    link_argv.push_all(named_libs.slice())
+    append_link_libs(link_argv@, arena)
+    append_dead_strip_flag(link_argv@, arena)
+    append_stack_flag(link_argv@, arena)
+    link_code: = tools_run_start.spawn_or_exit(link_argv@, cc_name(), slot.dir)
+    if link_code != 0
+        io.err().s("ksplc run: linking failed\n")
+        fs.remove_path(slot.new_exe) catch {}
+        fs.remove_path(slot.new_deps) catch {}
+        sys.exit(link_code)
+    // Caution: **Put the program on the disk before the rename.** Renamed first, a power cut can
+    // leave prog.exe empty or cut on some file systems, with the rename kept.
+    if !sync_to_disk(slot.new_exe) || !commit_path(slot.new_exe, slot.exe)
+        io.err().s("ksplc run: cannot update the cache: \{slot.exe\}\n")
+        sys.exit(1)
+    // Caution: **Write it after swapping the executable.** Written first, a failed swap leaves a
+    // false record "built from this set", so the next run skips the link and runs the old one.
+    defer $record: = Str()
+    if !append_link_record(slot.exe, units, named_libs, record@)
+        fs.remove_path(slot.objs) catch {}
+        return
+    io.write_file(slot.objs, record.slice()) catch
+        fs.remove_path(slot.objs) catch {}
+
+priv const EXE_SIZE_HEAD: U8[] = "size " //< what opens the first line of the link's record
+
+priv fn append_exe_size(exe: U8[], out: Str$@): Bool //<
+    //< It appends the record's first line, `size <bytes>`, for the program now at `exe`
+    //< False where no regular file stands there.
+    info: = fs.stat(exe) catch _e
+        return false
+    if info.kind != fs.File_kind.file
+        return false
+    out.s(EXE_SIZE_HEAD).s("\{info.size\}\n")
+    return true
+
+priv fn append_link_record(exe: U8[], units: List<|Unit|>@, named_libs: List<|U8[]|>@, out: Str$@):
+    Bool //<
+        //< It appends the link's record: the program's size, a line `<name> <size>` per object,
+        //< then the libraries
+        //< False where the program or an object has no regular file to measure.
+        //< Caution: **The libraries go into the record too.** Adding only a `##link` leaves every
+        //< object unchanged, so the link would be skipped and the executable would lack the
+        //< library.
+    if !append_exe_size(exe, out)
+        return false
+    for u in units
+        info: = fs.stat(u.obj) catch _e
+            return false
+        if info.kind != fs.File_kind.file
+            return false
+        out.s(filepath.get_file_name(u.obj)).c(' ').s("\{info.size\}\n")
+    for lib in named_libs
+        out.s(lib).c('\n')
+    return true
+
+priv fn obj_is_recorded(obj: U8[], record: U8[], arena: Arena$@): Bool //<
+    //< Whether the object stands with the size the last link's record gives it
+    //< **A crash can leave an object empty or cut** while its name stays, as for the program
+    //< (exe_is_recorded). Linked as it is, it fails every run until the cache is deleted by hand.
+    //< One whose size differs, or that the record does not name, is compiled again.
+    info: = fs.stat(obj) catch _e
+        return false
+    if info.kind != fs.File_kind.file
+        return false
+    // Every object line follows the record's first line, so it starts after a line break.
+    line: = arena.text().c('\n').s(filepath.get_file_name(obj)).c(' ').s("\{info.size\}\n").take()
+    return record.find_str(line).is_some()
+
+priv fn exe_is_recorded(slot: Run_slot@, arena: Arena$@): Bool //<
+    //< Whether prog.exe has the size the last link recorded
+    //< **A crash can leave the program empty or cut** after its rename. Run as it is, an empty one
+    //< exits 0 having done nothing, every time. A program whose size differs is built again.
+    defer $want: = Str()
+    if !append_exe_size(slot.exe, want@)
+        return false
+    have: = io.read_file(slot.objs, arena) catch
+        return false
+    return have.starts_with(want.slice())
+
+// ==========================================
+// Building one executable (`ksplc <input.kspl> <output>`, an output ending in neither .c nor .ll)
+// **No cache**: the caller, a Makefile, decides when to build. The C and the libraries the program
+// names stay beside the executable (`<output's stem>.c` / `.libs`), the C as a failed compile's
+// only clue.
+// ==========================================
+
+priv const BUILD_OPT_FLAGS: U8[][3] = ::{ "-O2", "-g", "-fno-eliminate-unused-debug-types" } //<
+    //< The defaults, as a program ships: optimised, and `-g`, without which no crash is located
+    //< `--cflags` goes after them, so its `-O0` wins (the C compiler takes the last).
+    //< **The debug types stay, used or not**: a KSPL enum's case names sit in a C enum no variable
+    //< has as its type, so without the flag a debugger shows a case as its bare number.
+
+fn build_program(input: U8[], output: U8[], cflags: U8[]) //<
+    //< It translates input to C beside output, then compiles and links output
+    //< **This function does not return**: it exits with 0, or with the failing step's code. The
+    //< output's name was checked to name an executable (`kind_by_name` in `../cli.kspl`), so the C
+    //< beside it is never the output itself.
+    defer arena: = Arena(64 * 1024)
+    if !fs.exists(input)
+        io.err().s("ksplc: no such file: \{input\}\n")
+        sys.exit(1)
+    exit_if_refused("ksplc", input)
+    stem: = filepath.strip_last_ext(output)
+    c_path: = arena.text().s(stem).s(".c").take()
+    libs_path: = arena.text().s(stem).s(".libs").take()
+    dir: = filepath.get_dir_name(output)
+    if dir.len > 0
+        fs.mkdir_all(dir) catch e
+            io.err().s("ksplc: cannot make the folder \{dir\}: \{e\}\n")
+            sys.exit(1)
+    $gen: = List<|U8[]|>(arena)
+    append_child_ksplc(gen@, arena)
+    gen.push(arena.text().s("--emit-libs=").s(libs_path).take())
+    gen.push(input)
+    gen.push(c_path)
+    code: = tools_run_start.spawn_or_exit(gen@, "ksplc", "")
+    if code != 0
+        sys.exit(code)
+    $named_libs: = List<|U8[]|>(arena)
+    if !tools_libs.append_named_libs(libs_path, named_libs@, arena)
+        io.err().s("ksplc: the compile left no list of libraries (\{libs_path\})\n")
+        sys.exit(1)
+    if tools_libs.report_own_assembler("ksplc", named_libs@)
+        sys.exit(1)
+    // The order the link needs: the C first, then the C files `##compile` names, compiled in this
+    // same step with the same flags. The program's libraries go before the common ones (they can
+    // need `-lm`), as `ksplc run` links. GNU ld resolves from the left only.
+    $cc: = List<|U8[]|>(arena)
+    cc.push(cc_name())
+    cc.push(RUN_CFLAGS)
+    cc.push_all(U8[][]::BUILD_OPT_FLAGS)
+    // **`--sanitize` is the one way to ask**: `-fsanitize=` in `--cflags` is refused
+    // (`check_sanitize` in `../cli.kspl`).
+    if base_core.config.sanitize.len > 0
+        cc
+            .push(arena.text().s("-fsanitize=").s(base_core.config.sanitize).take())
+    for w in cflags.split(' ', arena)
+        if w.len > 0
+            cc.push(w)
+    cc.push(c_path)
+    cc.push_all(named_libs.slice())
+    append_link_libs(cc@, arena)
+    append_exe_flags(cc@, arena)
+    cc.push("-o")
+    cc.push(output)
+    cc_code: = tools_run_start.spawn_or_exit(cc@, cc_name(), "")
+    if cc_code != 0
+        io.err().s("ksplc: the C compiler failed on \{c_path\}")
+        for word in named_libs
+            if tools_libs.names_c_file(word)
+                io.err().s(" or on the C files a ##compile names")
+                break
+        io.err().c('\n')
+    sys.exit(cc_code)

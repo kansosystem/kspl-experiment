@@ -1,0 +1,443 @@
+//< `ksplc`'s entry point: it starts the subcommand the command line asked for
+//< **Reading the command line is `cli.kspl`'s**: it gives a `Mode`, and `dispatch` does what the
+//< mode asks. The usage and the help text are `usage.kspl`'s. A run that ends with heap still in
+//< use reports the leak and fails.
+import "kspeg/engine" as kspeg
+import "kspeg/notation" as kspeg_notation
+import "ksplc/base/ast_kinds" as base_ast_kinds
+import "ksplc/base/cache" as base_cache
+import "ksplc/base/core" as base_core
+import "ksplc/base/diag" as base_diag
+import "ksplc/base/locate" as base_locate
+import "ksplc/base/package" as base_package
+import "ksplc/base/setup" as base_setup
+import "ksplc/base/stats" as base_stats
+import "ksplc/cli"
+import "ksplc/compile/pipeline"
+import "ksplc/fmt/file" as fmt_file
+import "ksplc/fmt/printer" as fmt_printer
+import "ksplc/lsp/server" as lsp_server
+import "ksplc/lsp/worker" as lsp_worker
+import "ksplc/tools/doc" as tools_doc
+import "ksplc/tools/explain" as tools_explain
+import "ksplc/tools/folders" as tools_folders
+import "ksplc/tools/interface" as tools_interface
+import "ksplc/tools/libs" as tools_libs
+import "ksplc/tools/run" as tools_run
+import "ksplc/usage"
+import "std/chars" // `compare`
+import "std/io"
+import "std/list" { List }
+import "std/mem" + { Arena }
+import "std/str" { Str }
+import "std/strfmt"
+import "std/sys"
+
+embed "ksplc/kspl.kspeg" as kspl_grammar
+
+impl cli.Mode
+    priv fn needs_grammar(r: Self): Bool //< whether the mode parses; a new mode must answer here
+        switch r
+        case .doc, .lint
+            return true
+        case .fmt
+            return true
+        case .compile
+            return true
+        case .lsp, .lsp_worker
+            return true
+        case .run(_s, _a), .run_source(_s, _a)
+            return false
+        case .executable
+            return false
+        case .info
+            return false
+        case .explain(_c), .emit_runtime(_c)
+            return false
+        case .clean
+            return false
+
+    priv fn dispatch(r: Self): Void!pipeline.Compile_error //<
+        //< it dispatches to the handling for each mode
+        //< **Only a mode that parses builds the grammar** (`kspl_parser`): a query an editor or
+        //< build script makes at every start-up need not pay for it. run neither: on a cache hit,
+        //< start-up alone is enough (a build calls ksplc again as a child, which parses).
+        $parser: kspeg.Target$@ = null
+        if r.needs_grammar()
+            parser = kspl_parser()!
+        defer
+            if parser != null
+                parser.free_memo()
+        switch r
+        case .info(topic)
+            answer_info(topic)!
+        case .clean
+            defer arena: = Arena(8 * 1024)
+            defer $dir: = Str()
+            if !base_cache.clear_all(dir@, arena)
+                base_cache.exit_unlocated("ksplc")
+            io.err().s("ksplc: cleared ").s(dir.slice()).c('\n')
+        case .emit_runtime(out_path)
+            pipeline.emit_runtime(out_path)!
+        case .explain(code)
+            refused: = tools_explain.answer(code, base_core.arena)
+            if refused.len > 0
+                usage.error_exit(refused)
+        case .doc(target)
+            if !tools_doc.print_doc(target, parser)
+                sys.exit(1)
+        case .run(script, script_args)
+            tools_run.run_script(script, script_args) // it does not return (it exits on the script's code)
+        case .run_source(source, script_args)
+            tools_run.run_source(source, script_args) // it does not return either
+        case .executable(in_path, out_path, flags)
+            tools_run.build_program(in_path, out_path, flags) // it does not return
+        case .fmt(fmt_files, in_place, config)
+            // Caution: **Format the rest even where one fails.** A `!` here leaves every later file
+            // unformatted, the tree formatted partway without anyone seeing it, and a retry
+            // stopping at the same place. format_file has printed each file's diagnostics; the
+            // failed names go last.
+            defer $failed: = List<|U8[]|>(null)
+            $fixed: = fmt_file.Fixed_points.open()
+            for f_path in fmt_files
+                fmt_file.format_file(f_path, parser, config, in_place, fixed@) catch _e
+                    failed.push(f_path)
+            fixed.print_stats()
+            if failed.len > 0
+                io.err().s("\nfmt failed on \{failed.len\} file(s):\n")
+                for f in failed
+                    io.err().s("  -> ").s(f).c('\n')
+                throw .fmt_failed
+        case .lsp
+            base_core.append_defines_from_env()
+            lsp_server.run_lsp_supervisor(parser)
+        case .lsp_worker
+            // Caution: **Set the defines on both the supervisor and the worker.** The worker
+            // analyses, and the supervisor only relays. With only one, code under a `#cfg` goes
+            // unanalysed and both the diagnostics and hover come back empty.
+            base_core.append_defines_from_env()
+            lsp_worker.run_lsp_worker(parser)
+        case .lint(in_path, fail_on)
+            run_compiler(in_path, "", "", "", parser, true)!
+            failure: = lint_failure(fail_on)
+            end_compile(failure)
+            if failure.len > 0
+                sys.exit(1)
+        case .compile(in_path, out_path, deps_path, libs_path)
+            if deps_path.len > 0
+                base_cache.keep_read_digests()
+            run_compiler(in_path, out_path, deps_path, libs_path, parser, false)!
+            end_compile("")
+
+priv fn kspl_parser(): kspeg.Target$@!pipeline.Compile_error //<
+    //< The parser the embedded grammar builds; the caller frees its memo (`free_memo`)
+    $meta: = kspeg_notation.Meta(kspl_grammar, base_core.arena)
+    return meta.parse_grammar() catch e
+        throw .parse(.kspeg(e))
+
+priv fn answer_info(topic: usage.Info_topic): Void!pipeline.Compile_error //< it answers a query
+    switch topic
+    case .std_dir
+        io.out().s(base_locate.std_dir()).c('\n')
+    case .link_libs
+        print_flag_words(tools_run.append_link_libs)
+    case .exe_flags
+        print_flag_words(tools_run.append_exe_flags)
+    case .cache_dir
+        defer $dir: = Str()
+        if !base_cache.append_cache_root(dir@)
+            base_cache.exit_unlocated("ksplc")
+        io.out().s(dir.slice()).c('\n')
+    case .keywords
+        // The only subject that needs the grammar.
+        parser: = kspl_parser()!
+        defer parser.free_memo()
+        run_keyword_dump(parser)
+    case .package
+        decl: = base_package.here()
+        io.out().s(decl.name).c('\n')
+        usage.print_words(decl.uses)
+    case .folders
+        tools_folders.print_folders()
+
+priv fn run_keyword_dump(parser: kspeg.Target$@) //<
+    //< `ksplc info keywords`: the grammar's keywords on standard output, one per line, sorted
+    //< **The list is read from `kspl.kspeg`, never kept by hand**, so it cannot drift from what the
+    //< parser accepts. Each keyword is printed once.
+    //< Caution: Do not read the synthesized `_Keyword` for the list; its shape is the engine's
+    //< choice. Each rule's own keywords are its canonical form.
+    every_name: = List<|U8[]|>.create(base_core.arena)
+    for entry in parser.keywords_by_rule()
+        every_name.push_all(entry.keywords.slice())
+    uniq: = every_name.distinct(fn(left, right; ) { return left.equals(right$) }, base_core.arena)
+    sorted: = uniq.order_by(fn(left, right; ) { return left.compare(right$) }, base_core.arena)
+    for kw in sorted
+        io.out().s(kw).c('\n')
+
+priv fn print_flag_words(append: fn(list: List<|U8[]|>$@, arena: Arena$@)) //<
+    //< The words `append` gives (`tools_run.append_link_libs` and its like), as a query answers
+    defer arena: = Arena(8 * 1024)
+    $words: = List<|U8[]|>(arena)
+    defer words.free()
+    append(words@, arena)
+    usage.print_words(words@)
+
+priv fn print_diag_summary(compiler: pipeline.Compiler$@, is_lint: Bool) //<
+    //< The summary of the diagnostics' counts, on standard error with them
+    //< With neither an error nor a warning it prints nothing, and under json nothing either (the
+    //< closing object counts, `end_compile`). **It is printed only after every stage has
+    //< finished** (the one `defer` in run_compiler); earlier, later stages' counts miss it.
+    //< Caution: **Count what was written** (`base_diag.written_counts`), not sema's tally. A syntax
+    //< error and a format spec the desugaring refuses are in no tally. Read from it, such a failed
+    //< compile ended with no summary.
+    if base_core.config.diag_json
+        return
+    n: = base_diag.written_counts()
+    if !is_lint && n.errors == 0 && n.warnings == 0
+        return
+    io.err().s("Finished with \{n.errors\} error(s), \{n.warnings\} warning(s)")
+    if is_lint
+        io.err().s(", \{n.informations\} information(s), and \{n.hints\} hint(s)")
+    io.err().s(".\n")
+    if compiler == null || compiler.sema == null
+        return
+    // Caution: **Name the command where the codes are.** An explanation nobody is told about goes
+    // unread; the lint gate reads only the line above, and a clean run names no code.
+    codes: = compiler.sema.diags.counts.codes
+    if codes.len > 0
+        io.err().s("The codes above are explained by `ksplc explain <code>`: ")
+        for i in Range(codes.len)
+            io.err().s(", " if i > 0 else "").s(codes.get(i))
+        io.err().s(".\n")
+
+priv fn lint_failure(fail_on: base_diag.Diagnostic_severity?): U8[] //<
+    //< The closing line of a lint that `--fail-on=` fails; empty where the lint passes
+    //< The lint met no error, or it would have stopped before this. **It counts what was written**
+    //< (`base_diag.written_counts`), as the summary line above it does.
+    switch fail_on
+    case .some(lightest)
+        n: = base_diag.written_counts()
+        $count: = n.warnings
+        if lightest != .warning
+            count += n.informations
+        if lightest == .hint
+            count += n.hints
+        if count > 0
+            word: = lightest.name()
+            return base_core.arena.text()
+                .s("Lint failed: --fail-on=\{word\} counts the \{count\} diagnostic(s) above at the \
+                    weight '\{word\}' or heavier.\n").take()
+    case .none {}
+    return ""
+
+priv fn end_compile(closing: U8[]) //<
+    //< It ends a compile or a lint that reached its verdict; `closing` is empty where it succeeded
+    //< **Every line about the run goes to standard error**, so standard output holds only what was
+    //< asked for (the program's own under `ksplc run`). Text gives the closing line, and success
+    //< nothing; json gives the closing object instead, its stream's last line.
+    if base_core.config.diag_json
+        base_diag.print_json_closing(closing.len == 0)
+    else
+        io.err().s(closing)
+
+priv fn read_supplied(name: U8[]): U8[]? //<
+    //< The program on standard input where the input is `-`, mended as a file's; none for a file
+    //< **It is mended here**, as the loader mends what it opens: a supplied source is not converted
+    //< again (the caution in `load_and_parse_file`).
+    if !name.equals(base_core.STDIN_NAME)
+        return .none
+    raw: = io.read_stdin(base_core.arena) catch
+        usage.error_exit("Error: the program could not be read from standard input\n")
+        fallback ""
+    return .some(pipeline.mend_supplied(raw, name))
+
+priv fn run_compiler(in_path: U8[], out_path: U8[], deps_path: U8[], libs_path: U8[],
+    parser: kspeg.Target$@, is_lint: Bool): Void!pipeline.Compile_error
+    start_time: = sys.mono_us()
+    mod_name: = in_path.strip_kspl_ext()
+
+    t0: = sys.mono_us()
+    base_stats.reset_bytes()
+    defer compiler: = pipeline.Compiler(parser)
+    // Caution: **Print the summary only once, after every stage has finished.** Printed after sema,
+    // it misses what Lower and the code generation added, and fails while saying "0 error(s)".
+    // As a defer, it is printed through any throw below, a syntax error's included, but not on the
+    // depth limit's `sys.exit`. A count after a cut-off that skipped the counting would be a lie.
+    defer print_diag_summary(compiler, is_lint)
+    compiler.parse_file(mod_name, read_supplied(mod_name), false)!
+
+    expected_max: = I32::base_ast_kinds.Ast_kind.k_max
+    current_size: = base_core.pools.get_kind_pool_size()
+    if current_size > expected_max
+        unknown_name: = base_core.pools.get_kind_str(expected_max, "Unknown")
+        defer $err_msg: = Str()
+        err_msg
+            .s("Grammar sync error: Rule '\{unknown_name\}' is defined in kspl.kspeg but missing \
+                from Ast_kind enum.")
+        base_diag.ice_panic(err_msg.slice())
+
+    t1: = sys.mono_us()
+    // **It does not print here.** The stage numbers are read as one block, printed once by
+    // `pipeline.print_stats_report` after every stage (base/stats.kspl collects them).
+    base_stats.stages.parse = base_stats.end_stage(t0, t1)
+
+    compiler.run_semantic_analysis(mod_name, is_lint, false, .everywhere) catch {}
+
+    $errs: = 0
+    if compiler.sema != null
+        errs = compiler.sema.diags.counts.errors
+
+    if !compiler.is_valid || errs > 0
+        throw .sema(.analysis_failed)
+    if is_lint
+        return
+
+    // Caution: **Write the interfaces before lower**, which rewrites the names they read. **Stop
+    // at the first refused**: the next form would report the same refusal again.
+    $interface_texts: = List<|U8[]|>(base_core.arena)
+    for path in base_core.config.interface_paths
+        text: = tools_interface.render(compiler.root_file, compiler.sema,
+            tools_interface.form_of(path), path, compiler.base_parser)
+        interface_texts.push(text)
+        if compiler.sema.diags.counts.errors > errs
+            throw .sema(.analysis_failed)
+    // **Every output is committed once, after the last is written**, so a compile that fails or
+    // is killed partway leaves each older file whole (`Staged_outputs` in `compile/pipeline.kspl`).
+    defer $staged: = pipeline.Staged_outputs()
+    compiler.run_lower_and_codegen(out_path, staged@)!
+    // Lower and the code generation also report diagnostics with sema.err() (the retain/release
+    // insertion reaching its depth limit, and the like). The errs check above comes before that. So
+    // without checking the error count again here, it would exit with code 0 while printing errors.
+    // The caller could then not detect that the build failed.
+    if compiler.sema.diags.counts.errors > errs
+        throw .sema(.analysis_failed)
+    // It writes only after success. A failed compilation's dependency list would look like "the
+    // latest" next time (`ksplc run`'s cache would reuse a broken build).
+    // Caution: **A deps file that fails to write fails the compile**, as the libs file does. A
+    // build tool reading an older one would take a changed import for unchanged.
+    if deps_path.len > 0
+        if deps: = tools_run.deps_text(compiler.loaded_files)
+            staged.write_whole(deps_path, deps)!
+    // Caution: **A libs file that fails to write fails the compile.** A build reading it would link
+    // without the library and fail on undefined names, far from the cause.
+    if libs_path.len > 0
+        staged.write_whole(libs_path, tools_libs.libs_text(compiler.root_file))!
+    // Caution: **An interface that fails to write fails the compile**, as a libs file does.
+    // Otherwise a caller would build against an interface left from an earlier run.
+    for i in Range(interface_texts.len)
+        staged.write_whole(base_core.config.interface_paths.get(i), interface_texts.get(i))!
+    staged.commit()!
+
+    end_time: = sys.mono_us()
+
+    pipeline.print_stats_report(end_time - start_time, base_core.arena.get_total_used(),
+        base_core.arena.get_total_allocated(), base_core.arena.headroom(),
+        mem.heap_peak_used_bytes())
+
+impl io.Io_error
+    priv fn report_and_exit(r: Self, kind: U8[]) //<
+        //< It reports an io.Io_error as one line, `<kind>/<variant>: <details>`, and exits
+        //< The parse phase's io errors and the top-level io errors that belong to no phase share
+        //< it.
+        usage.error_exit(base_diag.io_line(r, kind))
+
+priv const COMPILE_STOPPED: U8[] =
+    "Compilation stopped. Fix the errors above, then run the command again.\n" //<
+        //< The line closing a compile that failed on the diagnostics printed above it
+        //< **No internal name**: the reader acts on the diagnostics, not on the stage that found
+        //< them.
+
+impl pipeline.Compile_error
+    priv fn report_and_exit(r: Self@) //<
+        //< It reports a propagated error as one line, `<category>/<variant>: <details>`, and exits
+        //< The part before the colon (`parse/circular_import`) is the error's identifier unchanged.
+        //< Every line goes to standard error. **A compile whose diagnostics are printed** closes
+        //< with `COMPILE_STOPPED`, or with the closing object under json (`end_compile`).
+        defer $msg: = Str()
+        $closes: = false
+        switch r$
+        case .parse(p_err)
+            switch p_err
+            case .syntax_error
+                closes = true
+                msg.s(COMPILE_STOPPED)
+            case .circular_import(path)
+                msg
+                    .s("parse/circular_import: circular import across directory boundaries is \
+                        forbidden: \{path\}\n")
+            case .kspeg(kspeg_err)
+                switch kspeg_err
+                case .fatal(e_msg)
+                    msg.s("parse/kspeg: \{e_msg\}\n")
+                default
+                    msg.s("parse/kspeg: failed to parse kspl.kspeg grammar itself\n")
+            case .io(io_err)
+                io_err.report_and_exit("parse/io") // the helper reports and exits
+        case .sema(s_err)
+            switch s_err
+            case .analysis_failed
+                closes = true
+                msg.s(COMPILE_STOPPED)
+            case .not_constant
+                msg.s("sema/not_constant: expression is not a compile-time constant\n")
+            case .division_by_zero
+                msg.s("sema/division_by_zero: division or modulo by zero\n")
+            case .invalid_argument
+                msg.s("sema/invalid_argument: invalid argument\n")
+            case .nesting_too_deep
+                closes = true
+                msg.s(COMPILE_STOPPED)
+        case .io(io_err)
+            io_err.report_and_exit("io") // the helper reports and exits
+        case .codegen
+            closes = true
+            msg.s(COMPILE_STOPPED)
+        case .fmt_failed
+            // Not `closes`: fmt ends no compile, so it has no closing object either.
+            msg.s("fmt/failed: some files could not be formatted (listed above)\n")
+        // The io case has already exited inside the helper. The rest are reported here, the same
+        // way.
+        if msg.len == 0
+            msg.s("unknown: unrecognized error\n")
+        if !closes
+            usage.error_exit(msg.slice())
+        end_compile(msg.slice())
+        sys.exit(1)
+
+const INTERNAL_TRACE_ENV_NAME: U8[] = "KSPLC_INTERNAL_TRACE" //<
+    //< The environment variable that decides whether ksplc prints its own `!` propagation trace
+    //< `print_trace` (std/lang) prints the trace.
+
+priv fn print_internal_trace() //<
+    //< It prints the propagation trace when exiting on a `Compile_error`, and only when asked
+    //< Caution: **Never print it by default.** Every `Compile_error` branch is a failure whose
+    //< diagnostic is already printed (a syntax error, a sema failure, an io failure). The trace
+    //< describes **ksplc's own control flow, not the user's program**. One missing semicolon would
+    //< give 13 internal frames of 18, the parser engine's own among them. Principle 2 hides the raw
+    //< C errors for the same reason.
+    if v: = sys.get_env(INTERNAL_TRACE_ENV_NAME)
+        if v.len > 0
+            print_trace()
+
+fn main(): Void!I32
+    with_setup:
+        base_setup.init()
+        defer base_setup.fin()
+
+        pipeline.open_stages()
+        defer pipeline.close_stages()
+
+        fmt_printer.init()
+
+        mode: = cli.Mode()
+        mode.dispatch() catch e
+            print_internal_trace()
+            e.report_and_exit()
+
+    heap_used: = mem.heap_used_bytes()
+    if heap_used != 0
+        defer $final_msg: = Str()
+        final_msg
+            .s("Final Global Heap : \{heap_used:,\} bytes (Expected 0. A nonzero value indicates a \
+                memory leak)\n")
+        usage.error_exit(final_msg.slice())

@@ -1,0 +1,269 @@
+//< Tests of the client session: one loop drives it and a server session, and neither waits
+//< **No call here waits on a socket**, the client's TCP connect included, and no thread runs
+//< beside the loop: each call returns at once, as in a single event loop on a small board. Each
+//< loop ends at the caller's deadline, so a session that hung would show as that deadline passing.
+import "kscrypt/kem" { Kem_kind }
+import "kscrypt/session" { Tls_client_session, Tls_session_error }
+import "kscrypt/tests/cert" + { Test_ca, VALID_NOW }
+import "kscrypt/tests/kem_test" { same }
+import "kscrypt/tls"
+import "kscrypt/tls_server" { Tls_server, Tls_session }
+import "std/mem" { Arena }
+import "std/net"
+import "std/str" // `from_cstr`
+import "std/sys"
+import "std/verdict"
+
+priv const LOOP_MS: I32 = 120000 //< the caller's deadline for one loop, far past any run
+    //< **No check here is about the time**, as in `tls_server_test.kspl`.
+priv const SILENT_MS: I32 = 300 //< how long the client waits for a peer that never answers
+priv const BYTES: Sz = 40000 //< how much goes each way: more than two records of 16 KiB
+
+priv struct Pair //< a client session and a server session, each on its end of one connection
+    client_tcp: net.Tcp_stream$@
+    server_tcp: net.Tcp_stream$@
+    client: Tls_client_session$@
+    server: Tls_session$@
+    server_error: Tls_session_error? //< the server session's first error other than `would_block`
+
+priv fn connect_without_wait(port: I32): net.Tcp_stream$@ //<
+    //< Connects to the loopback as the session's caller does, with calls that return at once
+    //< **The caller connects the socket**, as the session asks; the loopback's backlog takes it.
+    //< The stream that `start_connect` returns is already non-blocking.
+    c: = net.Tcp_stream.start_connect("127.0.0.1", port) catch panic("a connect should start")
+    deadline: = sys.deadline_after_ms(LOOP_MS)
+    for sys.mono_us() < deadline
+        $done: = true
+        c.finish_connect() catch e
+            if e != net.Net_error.would_block
+                panic("a connect to a listening port should finish")
+            done = false
+        if done
+            return c
+    panic("the connect should finish before the loop's deadline")
+
+priv fn pair_on(server: Tls_server$@, host: U8[]): Pair //<
+    //< Connects over the loopback and starts both sessions on non-blocking sockets
+    defer listener: = net.Tcp_listener.bind("127.0.0.1", 0) catch panic("bind should succeed")
+    port: = listener.port() catch panic("a bound socket knows its port")
+    c: = connect_without_wait(port)
+    s: = listener.accept() catch panic("accept should succeed once the client connected")
+    s.set_nonblocking() catch panic("the server's socket should become non-blocking")
+    client: = Tls_client_session.start(host) catch panic("the client session should start")
+    session: = Tls_session.start(server) catch panic("the server session should start")
+    return Pair::{ .client_tcp = c, .server_tcp = s, .client = client, .server = session,
+        .server_error = .none }
+
+priv fn free_pair(pair: Pair) //< frees both sessions, then both sockets
+    pair.client.free()
+    pair.server.free()
+    pair.client_tcp.free()
+    pair.server_tcp.free()
+
+priv fn serve(pair: Pair$@, got: U8$[]): Sz //<
+    //< One turn of the server: reads what came, into `got`; how much it read
+    $n: Sz = 0
+    if pair.server_error.is_some()
+        return 0
+    for
+        k: =
+            pair.server.read(pair.server_tcp, got.sub_mut(n, got.len - n)) catch e
+                if e != Tls_session_error.would_block
+                    pair.server_error = .some(e)
+                return n
+        n += k
+        if k == 0 || n == got.len || !pair.server.buffered()
+            return n
+
+priv fn shake(pair: Pair$@): Tls_session_error? //<
+    //< Takes turns between the two sessions until the client's handshake ends; its error, if any
+    deadline: = sys.deadline_after_ms(LOOP_MS)
+    $got: U8[16] = ::{}
+    for sys.mono_us() < deadline
+        $done: = true
+        pair.client.step(pair.client_tcp) catch e
+            if e != Tls_session_error.would_block
+                return .some(e)
+            done = false
+        if done
+            return .none
+        _n: = serve(pair, U8$[]::got)
+        pair.server.flush(pair.server_tcp) catch {}
+    panic("the handshake should end before the loop's deadline")
+
+priv fn byte_at(i: Sz, seed: Sz): U8 //< the `i`th byte one side sends, so each side's differ
+    return U8::((i * seed + i / 251) % 256)
+
+fn test_session_client_and_server_in_one_loop()
+    verdict.start("[Tls_client_session] a handshake, data both ways and a close in one loop...")
+    defer arena: = Arena(256 * 1024)
+    ca: = Test_ca.trusted(arena)
+    defer ca.free()
+    c: = ca.issue("localhost", VALID_NOW, false, arena)
+    defer server: = Tls_server.load(c.cert_pem, c.key_pem, arena)
+        catch panic("a certificate and its own key should load")
+    $pair: = pair_on(server, "localhost")
+    verdict.check("the client is not ready before its first step", !pair.client.ready(), "")
+    shaken: = shake(pair@)
+    verdict.check("the client's handshake finished, verifying the server",
+        shaken.is_none() && pair.client.ready(), "")
+    // **Both sides send at once**, each more than two records, in turns of the one loop.
+    $to_server: Sz = 0
+    $to_client: Sz = 0
+    $at_server: Sz = 0
+    $at_client: Sz = 0
+    $good: = true
+    $out: U8[4096] = ::{}
+    $got: U8[4096] = ::{}
+    deadline: = sys.deadline_after_ms(LOOP_MS)
+    for (at_server < BYTES || at_client < BYTES) && sys.mono_us() < deadline
+        if to_server < BYTES
+            k: = fill(U8$[]::out, to_server, BYTES, 7)
+            to_server += pair.client.write(pair.client_tcp, (U8[]::out).sub(0, k)) catch 0
+        else
+            pair.client.flush(pair.client_tcp) catch {}
+        if to_client < BYTES
+            k: = fill(U8$[]::out, to_client, BYTES, 13)
+            to_client += pair.server.write(pair.server_tcp, (U8[]::out).sub(0, k)) catch 0
+        else
+            pair.server.flush(pair.server_tcp) catch {}
+        n: = serve(pair@, U8$[]::got)
+        good = good && matches((U8[]::got).sub(0, n), at_server, 7)
+        at_server += n
+        for
+            m: = pair.client.read(pair.client_tcp, U8$[]::got) catch
+                break
+            good = good && matches((U8[]::got).sub(0, m), at_client, 13)
+            at_client += m
+            if m == 0 || !pair.client.buffered()
+                break
+    verdict.check("the server read every byte the client sent, in order", at_server == BYTES && good,
+        "")
+    verdict.check("the client read every byte the server sent, in order", at_client == BYTES && good,
+        "")
+    verdict.check("the server session saw no error", pair.server_error.is_none(), "")
+    // **The close**: the client's close_notify ends the server's reads, then the server's ends
+    // the client's, which takes nothing else as an end.
+    pair.client.close(pair.client_tcp)
+    $server_end: = false
+    $client_end: = false
+    for !client_end && sys.mono_us() < deadline
+        pair.client.flush(pair.client_tcp) catch {}
+        if !server_end
+            $tail: U8[64] = ::{}
+            n: = pair.server.read(pair.server_tcp, U8$[]::tail) catch
+                continue
+            if n == 0
+                server_end = true
+                pair.server.close(pair.server_tcp)
+            continue
+        pair.server.flush(pair.server_tcp) catch {}
+        $tail: U8[64] = ::{}
+        m: = pair.client.read(pair.client_tcp, U8$[]::tail) catch
+            continue
+        client_end = m == 0
+    verdict.check("the server read the end at the client's close_notify", server_end, "")
+    verdict.check("the client read the end at the server's close_notify", client_end, "")
+    free_pair(pair)
+    verdict.pass("Both sessions shake hands, trade many records and close, and neither waits.")
+
+priv fn fill(out: U8$[], from: Sz, total: Sz, seed: Sz): Sz //<
+    //< Writes the bytes from `from` on into `out`, up to `total`; how many it wrote
+    $k: Sz = 0
+    for k < out.len && from + k < total
+        out[k] = byte_at(from + k, seed)
+        k += 1
+    return k
+
+priv fn matches(bytes: U8[], from: Sz, seed: Sz): Bool //< whether `bytes` are those from `from` on
+    for i in Range(bytes.len)
+        if bytes[i] != byte_at(from + i, seed)
+            return false
+    return true
+
+priv fn refusal_for(host: U8[], cert_host: U8[], own_ca: Bool, arena: Arena$@): Tls_session_error? //<
+    //< The client's error where the server holds a certificate for `cert_host`
+    //< `own_ca` makes it the trusted CA's; otherwise it signs itself, so no CA vouches for it.
+    ca: = Test_ca.trusted(arena)
+    defer ca.free()
+    $c: = cert.self_signed(cert_host, arena)
+    if own_ca
+        c = ca.issue(cert_host, VALID_NOW, false, arena)
+    defer server: = Tls_server.load(c.cert_pem, c.key_pem, arena)
+        catch panic("a certificate and its own key should load")
+    $pair: = pair_on(server, host)
+    shaken: = shake(pair@)
+    free_pair(pair)
+    return shaken
+
+fn test_session_client_refuses_a_certificate()
+    verdict.start("[Tls_client_session] a certificate that does not verify, in one loop test...")
+    defer arena: = Arena(256 * 1024)
+    untrusted: = refusal_for("localhost", "localhost", false, arena)
+    verdict.check("a self-signed certificate fails the step as cert_untrusted",
+        untrusted.unwrap_or(.would_block) == .cert_untrusted, "")
+    elsewhere: = refusal_for("localhost", "other.test", true, arena)
+    verdict.check("a certificate for another host fails the step as cert_wrong_host",
+        elsewhere.unwrap_or(.would_block) == .cert_wrong_host, "")
+    verdict.pass("The client's step refuses a certificate and says why, as Tls_stream does.")
+
+fn test_session_client_meets_a_silent_peer()
+    verdict.start("[Tls_client_session] a peer that never answers, ended by the deadline test...")
+    // **The peer connects and then says nothing**: the backlog takes the connection, and no one
+    // accepts it.
+    defer listener: = net.Tcp_listener.bind("127.0.0.1", 0) catch panic("bind should succeed")
+    port: = listener.port() catch panic("a bound socket knows its port")
+    tcp: = connect_without_wait(port)
+    defer arena: = Arena(64 * 1024)
+    ca: = Test_ca.trusted(arena)
+    client: = Tls_client_session.start("localhost") catch panic("the client session should start")
+    deadline: = sys.deadline_after_ms(SILENT_MS)
+    $steps: Sz = 0
+    $blocked: Sz = 0
+    for sys.mono_us() < deadline
+        steps += 1
+        client.step(tcp) catch e
+            if e == Tls_session_error.would_block
+                blocked += 1
+    sent: = !client.pending()
+    client.free()
+    tcp.free()
+    ca.free()
+    verdict.check("every step gave would_block", steps > 0 && blocked == steps, "")
+    verdict.check("the client's hello went out on the first step", sent, "")
+    verdict.check("the loop ended at the caller's deadline", sys.mono_us() >= deadline, "")
+    verdict.pass("A silent peer holds no step: the caller's deadline ends the handshake.")
+
+##link("ssl", "crypto")
+extern fn SSL_group_to_name(ssl: tls.SSL$@, id: I32): U8$@
+
+priv const SSL_CTRL_GET_NEGOTIATED_GROUP: I32 = 134 //< SSL_CTRL_GET_NEGOTIATED_GROUP
+
+priv fn group_of(ssl: tls.SSL$@): U8[] //< the key exchange group the handshake agreed on
+    //< `SSL_get_negotiated_group` is a macro over `SSL_ctrl`, reached as `tls.kspl` reaches others.
+    id: = tls.SSL_ctrl(ssl, SSL_CTRL_GET_NEGOTIATED_GROUP, 0, null)
+    name: = SSL_group_to_name(ssl, id)
+    return "" if name == null else str.from_cstr(name)
+
+fn test_session_agrees_on_the_hybrid_group()
+    verdict.start("[Tls_client_session] both halves agree on X25519MLKEM768 by default...")
+    if !Kem_kind.x25519_ml_kem_768.supported()
+        verdict.skip("this OpenSSL holds no X25519MLKEM768: it needs OpenSSL 3.5 or later")
+        return
+    defer arena: = Arena(256 * 1024)
+    ca: = Test_ca.trusted(arena)
+    defer ca.free()
+    c: = ca.issue("localhost", VALID_NOW, false, arena)
+    defer server: = Tls_server.load(c.cert_pem, c.key_pem, arena)
+        catch panic("a certificate and its own key should load")
+    $pair: = pair_on(server, "localhost")
+    shaken: = shake(pair@)
+    verdict.check("the client's handshake finished", shaken.is_none(), "")
+    client_group: = group_of(pair.client.core.ssl)
+    server_group: = group_of(pair.server.core.ssl)
+    verdict.check("the client agreed on X25519MLKEM768", same(client_group, "X25519MLKEM768"),
+        client_group)
+    verdict.check("the server agreed on X25519MLKEM768", same(server_group, "X25519MLKEM768"),
+        server_group)
+    free_pair(pair)
+    verdict.pass("")

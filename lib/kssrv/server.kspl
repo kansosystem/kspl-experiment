@@ -1,0 +1,861 @@
+//< The server's loop: an HTTP server that returns static files, and JSON under `/api/`
+//< It returns the files under `<root>` for GET/HEAD, multiplexing the connections on one thread
+//< with `std/reactor` and keeping them alive (HTTP/1.1's default). **Every socket is
+//< non-blocking.**
+//< **A program serves through three calls**: `offer` adds the shared options to its command line,
+//< `check` reads and checks them, and `run` serves. Local use (`Options.local`) makes a token and
+//< opens the file endpoints; `--page` names the file for `/` and `/index.html`. A program adds its
+//< own endpoints (`conn.Endpoints`), or HTTPS from `kssrv/https.kspl` (`conn.Secure`).
+//< Its example is `kssrv/examples/serve_folder/main.kspl`.
+
+import "kssrv/api"
+import "kssrv/conn"
+import "kssrv/guard"
+import "kssrv/link"
+import "kssrv/static"
+import "std/argparse"
+import "std/chars" // single-character tests and slicing
+import "std/fs"
+import "std/http"
+import "std/io"
+import "std/list"
+import "std/log" { Log }
+import "std/math"
+import "std/net"
+import "std/reactor"
+import "std/strnum" // `to_i64` / `to_f64` / `parse_size`
+import "std/sys"
+import "std/url"
+
+// The product's name, the logger's tag before the separator's `:`.
+// Caution: **Do not write it into a message as literal text.** Do not use
+// `sys.program_name()` in its place: that is the name the program was started as.
+priv const NAME: U8[] = "kssrv"
+
+// The one logger a run speaks through. **The level, the destination and the tag are set here**
+// (`log_new`), so no caller chooses any of them ("One buffered logger" in
+// `lib/kssrv/docs/DESIGN-server.md`).
+// Caution: **Do not hold it as a file-level variable.** It could only be a null pointer filled in
+// later: a server that is up but cannot always speak. The program's `main` makes it once.
+
+priv const LISTENER_TOKEN: Sz = conn.MAX_CONNS //< the token given to the listening socket
+    //< It cannot collide with a slot number (0..MAX_CONNS-1).
+
+priv const MAX_REQUEST_BODY: Sz = 64 * 1024 //< the cap allowed on one request's body
+    //< **Only local use accepts a large one**, for writing a document back. The outward-facing cap
+    //< stays small because each connection holds its partial read.
+priv const MAX_LOCAL_BODY: Sz = 8 * 1024 * 1024 //< the cap on a body in local use
+    //< It is the protocol's ceiling on a written file ("Files" in `docs/SPEC-local-server.md`), so
+    //< a page writes back any file up to 8 MiB.
+    //< Caution: **Keep it a bound.** A connection holds its body in memory until it is whole.
+
+priv fn body_limit(ctx: conn.Ctx@): Sz //< the body cap for this mode
+    return MAX_LOCAL_BODY if ctx.is_local() else MAX_REQUEST_BODY
+
+priv const IO_CHUNK: Sz = 16 * 1024 //< how many bytes one read/write moves
+
+priv const MAX_READ_ROUNDS: Sz = 8 //< the cap on repeats per notification
+    //< It limits both repeated reads and how many requests are handled in a row.
+
+priv const LINGER_US: I64 = 5000000I64 //<
+    //< How long a connection whose last answer went out keeps reading what its peer still sends
+    //< Long enough for a client to finish sending a body it started (nginx's `lingering_timeout` is
+    //< the same 5 seconds). Short enough that a client that never stops cannot hold a slot.
+
+priv const IDLE_CONN_US: I64 = 30000000I64 //<
+    //< How long a connection may pass no byte either way before it is dropped
+    //< Without it a client that connects and goes quiet holds one of the `MAX_CONNS` slots for
+    //< good, and that many such clients shut everyone out. A page's hold (`GET /api/here`) is quiet
+    //< by design and is not dropped.
+
+priv const REQUEST_TIME_US: I64 = 30000000I64 //<
+    //< How long one request may take to arrive whole, from its first byte to its last
+    //< Caution: **The idle timer alone does not bound it.** It restarts on every byte. So a client
+    //< sending one byte every few seconds holds its slot for good. `MAX_CONNS` such clients
+    //< shut everyone out (Slowloris). The bodies taken are small (`MAX_REQUEST_BODY`), so a client
+    //< that can send at all sends one well within it.
+
+priv const POLL_TIMEOUT_MS: I32 = 1000 //< `wait()`'s wait time
+    //< It returns even with no connection, so a request to stop is noticed.
+
+priv const POLL_PAUSE_MS: I32 = 10 //< the pause after a first failed wait, doubled at each failure
+    //< Caution: **Pause before trying again.** The wait failing again at once would turn the loop
+    //< into one that takes a whole core and writes a log line each turn.
+
+priv const MAX_POLL_PAUSE_MS: I32 = 1000 //< the longest pause between two failed waits
+
+priv const MAX_POLL_FAILURES: I32 = 10 //< failed waits in a row after which the server stops
+    //< About three seconds of pauses. A failure that passes (memory short for a moment) clears in
+    //< that time. One that stays (a limit of the OS) never clears, and a server that cannot wait
+    //< answers nobody while it still holds the port, so it stops with an error instead.
+
+priv const US_PER_S: I64 = 1000000I64 //< what `--idle`'s seconds are measured against
+priv const MAX_IDLE_S: I64 = 604800I64 //< the longest `--idle` taken: one week [s]
+    //< **A bound keeps `idle_s * US_PER_S` in range**: past it the product wraps, and the server
+    //< would stop at once. A week is longer than any page stays away and still comes back.
+
+priv const FLUSH_GAP_US: I64 = 200000I64 //<
+    //< The interval (microseconds) at which the buffered log is flushed
+    //< **It goes out at this interval rather than per line** (the reason is in the loop below).
+    //< Caution: **Keep it short enough for a person to wait out**, or an idle server's log lags.
+
+// ==========================================
+// How one connection is driven
+// ==========================================
+
+priv fn reject_parse(connection: conn.Conn$@, error: http.Http_error) //<
+    //< one response for a malformed request
+    switch error
+    case .incomplete {}
+    case .head_too_large
+        conn.queue_error(connection, 431)
+    case .body_too_large
+        conn.queue_error(connection, 413)
+    case .chunked_request
+        // **Asked for a length, not refused outright**: curl and Python resend with one, and a
+        // person reading the answer learns what to change.
+        conn.queue_error(connection, 411, "", false, CHUNKED_WHY)
+    default
+        conn.queue_error(connection, 400)
+
+// Why a chunked request gets a 411, in its body. **A request is read by its length alone**
+// ("Chunks are read in a response only" in `std/docs/DESIGN-system.md`): a chunked one is the
+// usual way to smuggle a second request in.
+priv const CHUNKED_WHY: U8[] =
+    "Send the body with a Content-Length: this server does not read a request body sent in chunks."
+
+priv fn accept_head(connection: conn.Conn$@, req: http.Request$@, ctx: conn.Ctx@): Bool //<
+    //< checks before buffering a body
+    if !ctx.is_local()
+        return true
+    target: = conn.split_target(req.target)
+    is_api: = target.path.starts_with(api.API_PREFIX)
+    $status: I32 = 0
+    if !guard.names_this_server(req, target.authority)
+        status = 403
+    else if !guard.authorized(req, ctx.token)
+        decoded: = url.decode_component(target.path, connection.arena) catch target.path
+        page: =
+            !is_api && (req.method.equals("GET") || req.method.equals("HEAD")) &&
+            static.asks_for_page(decoded) && req.body_length == 0
+        if !page
+            status = 401
+    if status == 0
+        return true
+    if is_api
+        api.queue_json_error(connection, status)
+    else
+        conn.queue_error(connection, status)
+    return false
+
+priv fn conn_build(connection: conn.Conn$@, ctx: conn.Ctx$@) //<
+    //< Builds the response to the next complete request in `inbuf`
+    //< Caution: Do not move on to the next request until `outbuf` is empty, or two responses mix.
+    if connection.outbuf.len > 0 || connection.inbuf.len == 0
+        return
+    if connection.need == 0 && !skip_blank_lines(connection)
+        return
+    // Caution: **Parse only once there is something new to decide.** Parsed from the start on
+    // every read, a request trickling in a byte at a time costs its length squared.
+    if connection.inbuf.len < connection.need ||
+        (connection.need == 0 && !head_decided(connection))
+        return
+    base: = connection.arena.save()
+    connection.answers_head = false
+    if connection.need == 0
+        head: =
+            http.parse_request_head(connection.inbuf.slice(), body_limit(ctx), connection.arena)
+            catch e
+                reject_parse(connection, e)
+                connection.arena.restore(base)
+                return
+        connection.answers_head = head.method.equals("HEAD")
+        // **Only HTTP/1.x is spoken here.** A request naming 2.0 or 3.0 in its line is not
+        // read as 1.1, which it is not (RFC 9110 §15.6.6).
+        if head.version[5] != '1'
+            conn.queue_error(connection, 505)
+            connection.arena.restore(base)
+            return
+        if !accept_head(connection, head, ctx)
+            connection.arena.restore(base)
+            return
+        connection.need = head.consumed + head.body_length
+        if connection.inbuf.len < connection.need && waits_for_continue(head)
+            // Caution: **Ask for a body only where it would be taken.** Asked for, a body a 405
+            // or a 404 then refuses comes in full, up to the cap, for nothing.
+            if !static.takes_method(conn.split_target(head.target), head.method, ctx)
+                refuse_early(connection, head, ctx)
+                connection.arena.restore(base)
+                return
+            connection.outbuf.s(CONTINUE)
+        connection.arena.restore(base)
+        if connection.inbuf.len < connection.need
+            return
+    req: =
+        http.parse_request(connection.inbuf.slice(), body_limit(ctx), connection.arena) catch e
+            reject_parse(connection, e)
+            connection.arena.restore(base)
+            return
+    connection.answers_head = req.method.equals("HEAD")
+    static.queue_for_request(connection, req, ctx, true)
+    // Caution: Drop only what the finished parse used. Emptied completely, the start of the next
+    // request that came in the same read is lost.
+    connection.inbuf.drop_prefix(req.consumed)
+    // What is left is the next request, already arriving.
+    connection.need = 0
+    connection.head_from = 0
+    connection.request_since_us = sys.mono_us() if connection.inbuf.len > 0 else 0I64
+    // The response is in `outbuf` (on the heap) by now. Without the rewind, a keep-alive
+    // connection's arena grows with every request.
+    connection.arena.restore(base)
+
+priv fn skip_blank_lines(connection: conn.Conn$@): Bool //<
+    //< Drops the empty lines before a request line; whether anything is left to read
+    //< RFC 9112 §2.2 asks a server to ignore at least one: a client may end a body with an extra
+    //< CRLF, which then stands before the next request. **Every one is dropped**, as nginx does.
+    s: = connection.inbuf.slice()
+    $lead: Sz = 0
+    for lead + 1 < s.len && s[lead] == '\r' && s[lead + 1] == '\n'
+        lead += 2
+    if lead > 0
+        connection.inbuf.drop_prefix(lead)
+        connection.head_from = 0
+    return connection.inbuf.len > 0
+
+priv fn refuse_early(connection: conn.Conn$@, head: http.Request$@, ctx: conn.Ctx$@) //<
+    //< Answers a request waiting to send its body with the refusal it would get, then closes
+    //< Its body never comes, so where the next request starts is not known: the connection closes,
+    //< and what still arrives is read and thrown away (`conn.Conn.lingering_since_us`).
+    static.queue_for_request(connection, head, ctx, false)
+    connection.inbuf.clear()
+    connection.need = 0
+    connection.head_from = 0
+    connection.request_since_us = 0I64
+
+priv const CONTINUE: U8[] = "HTTP/1.1 100 Continue\r\n\r\n" //<
+    //< The interim answer that lets a client waiting on `Expect: 100-continue` send its body
+
+priv fn waits_for_continue(head: http.Request@): Bool //<
+    //< Whether the client holds back the body until it reads `CONTINUE` (RFC 9110 §10.1.1)
+    //< Without that answer, curl waits a second before each upload. A 1.0 client's `Expect` is
+    //< ignored, as the RFC requires. The answer goes only after `accept_head` took the head, and
+    //< only for a method its path takes (`static.takes_method`), so a refused upload is never
+    //< asked for.
+    if !http.is_1_1_or_later(head.version)
+        return false
+    for h in head.headers.each()
+        if h.name.equals_ignore_case("Expect") && http.lists_token(h.value, "100-continue")
+            return true
+    return false
+
+priv fn head_decided(connection: conn.Conn$@): Bool //<
+    //< Whether `inbuf` holds what decides its head: its end, a line break it refuses, or its cap
+    //< The search resumes where the last one stopped (`head_from`), so a head arriving a byte at a
+    //< time is searched once. `http.parse_request` refuses a bare LF or CR, so it decides
+    //< too. Waited past, it would hold the client until its time is up rather than answer 400.
+    s: = connection.inbuf.slice()
+    if s.len > http.MAX_HEAD_BYTES
+        return true
+    $i: = connection.head_from
+    for i < s.len
+        if s[i] == '\n' && (i == 0 || s[i - 1] != '\r')
+            return true
+        if s[i] == '\r' && i + 1 < s.len && s[i + 1] != '\n'
+            return true
+        if s[i] == '\n' && i >= 3 && s[i - 1] == '\r' && s[i - 2] == '\n' && s[i - 3] == '\r'
+            return true
+        i += 1
+    // The last byte is looked at again: a CR there is decided by what follows it.
+    connection.head_from = s.len - 1
+    return false
+
+priv fn conn_send(connection: conn.Conn$@, lg: Log$@): Bool //<
+    //< sends as much of `outbuf` as can be sent
+    //< False means close.
+    // Caution: **Send a file's head with the start of its body, in one write.** Written alone, the
+    // head waits for its ACK before the body may go (Nagle's rule), and the client delays that ACK
+    // by about 40 ms: every file on a kept connection then took 40 ms.
+    if connection.sent == 0 && connection.file_left > 0 && connection.outbuf.len < IO_CHUNK
+        if !refill_from_file(connection, IO_CHUNK - connection.outbuf.len)
+            return false
+    $refills: Sz = 0
+    for
+        for connection.sent < connection.outbuf.len
+            rest: = connection.outbuf.slice()
+                .sub(connection.sent, connection.outbuf.len - connection.sent)
+            n: =
+                link.write_some(connection,
+                rest.sub(0, IO_CHUNK) if rest.len > IO_CHUNK else rest, lg) catch e
+                    return e == conn.Io_end.wait // wait for writable, or close
+            connection.sent += n
+            conn.stats.writes += 1I64
+            connection.moved_us = sys.mono_us()
+        connection.outbuf.clear()
+        connection.sent = 0
+        if connection.file_left == 0
+            break
+        if !refill_from_file(connection, IO_CHUNK)
+            return false
+        // Caution: **Cap the chunks per notification**, or one fast download makes everyone else
+        // wait. **Stop with a chunk queued**: an empty `outbuf` is not watched for writable, so
+        // the rest would never go.
+        refills += 1
+        if refills >= MAX_READ_ROUNDS
+            return true
+    if !connection.close_after_send
+        return true
+    // **TLS ends with its close_notify**, sent before the sending side closes. A peer that
+    // half-closed gets it too: it is still reading the answer. Close once it has gone.
+    if link.close_notify(connection)
+        return true
+    // A peer that closed its sending side has nothing left to drain.
+    if connection.peer_done
+        return false
+    // Close the sending side and read on until the peer closes (`conn.Conn.lingering_since_us`).
+    connection.stream.shut_write() catch
+        return false
+    connection.lingering_since_us = sys.mono_us()
+    connection.inbuf.clear()
+    return true
+
+priv fn refill_from_file(connection: conn.Conn$@, room: Sz): Bool //<
+    //< Moves the file's next chunk, at most `room` bytes, into `outbuf`
+    //< False means close: the read failed, or the file ended before the length the head named (it
+    //< shrank since the stat). **The client then sees the connection close short**, which tells it
+    //< the body is cut. Padding it out would hand over bytes that are not the file.
+    $chunk: U8[IO_CHUNK] = ::{}
+    want: = math.min(connection.file_left, math.min(room, IO_CHUNK))
+    n: = connection.file.read(U8$[]::{ .ptr = chunk[0]@, .len = want }) catch _e
+        return false
+    if n == 0
+        return false
+    connection.outbuf.s(U8[]::{ .ptr = chunk[0]@, .len = n })
+    connection.file_left -= n
+    if connection.file_left == 0
+        connection.file.free()
+    return true
+
+priv fn conn_read(connection: conn.Conn$@, ctx: conn.Ctx$@): Bool //< reads from the socket
+    //< False means close.
+    //< Caution: **Cap the reads per notification**, or one client that keeps sending makes everyone
+    //< else wait. The rest comes back as readable at the next `wait()`, or, where TLS holds it,
+    //< `drive_backlog` reads it.
+    $chunk: U8[IO_CHUNK] = ::{}
+    for _round in Range(MAX_READ_ROUNDS)
+        n: = link.read_some(connection, U8$[]::chunk, ctx.lg) catch e
+            switch e
+            case .wait
+                return true
+            case .plain_http
+                link.answer_plain(connection)
+                return true
+            default
+                return false
+        if n == 0
+            // Before lingering, EOF closes only the peer's sending side: its answer may still
+            // be waiting. During lingering the answer is out, so EOF completes the close.
+            connection.peer_done = true
+            return connection.lingering_since_us == 0I64
+        if connection.lingering_since_us != 0I64
+            continue // a lingering connection drains the peer's remaining bytes
+        if connection.inbuf.len == 0
+            connection.request_since_us = sys.mono_us()
+        connection.inbuf.s(U8$[]::{ .ptr = chunk@, .len = n })
+        connection.moved_us = sys.mono_us()
+        // **Once the request is whole, read no further**: what follows is the next request's.
+        // Counted with this one, it once passed the cap below and refused an 8 MiB upload.
+        if connection.need != 0 && connection.inbuf.len >= connection.need
+            return true
+        // **Without a cap, one client that never ends its request uses up the memory.**
+        if connection.inbuf.len > http.MAX_HEAD_BYTES + body_limit(ctx)
+            conn.queue_error(connection, 431)
+            connection.inbuf.clear()
+            return true
+        // Check the head before collecting further body chunks. **A short read ends the socket's
+        // bytes, but not TLS's**: one TLS read gives one record, and the next may wait inside it.
+        if connection.need == 0 || (n < IO_CHUNK && !link.buffered(connection))
+            return true
+    return true
+
+priv fn conn_pump(connection: conn.Conn$@, ctx: conn.Ctx$@, can_read: Bool): Bool //<
+    //< Drives read -> build -> send as far as it will go
+    //< False means close.
+    //< The table owns the connection for the whole pass; the caller drops its slot afterwards.
+    connection.backlog = false
+    // **What TLS holds goes out first**, a handshake's reply or the end of an answer: no
+    // notification but writable comes for it.
+    if link.pending(connection)
+        link.flush(connection, ctx.lg) catch e
+            return e == conn.Io_end.wait
+        connection.moved_us = sys.mono_us()
+        // Caution: **Finish a close that waited for those bytes**: no answer is left to send, so
+        // nothing else would close the sending side.
+        if connection.outbuf.len == 0 && connection.close_after_send &&
+            connection.lingering_since_us == 0I64
+            return conn_send(connection, ctx.lg)
+    if connection.lingering_since_us != 0I64
+        return !can_read || conn_read(connection, ctx)
+    // **Do not read once `peer_done` is set.** EOF stays readable, so reading would spin.
+    if can_read && !connection.peer_done && connection.outbuf.len == 0 &&
+        !conn_read(connection, ctx)
+        return false
+    // The requests per notification are capped too (the reason is at `conn_read`).
+    for _round in Range(MAX_READ_ROUNDS)
+        conn_build(connection, ctx)
+        if connection.outbuf.len == 0
+            return true // nothing to build (the request has not arrived)
+        if !conn_send(connection, ctx.lg)
+            return false
+        if connection.outbuf.len > 0
+            return true // not all sent; wait for writable
+        if connection.inbuf.len == 0
+            return true
+    // Caution: **Mark what the cap left.** The requests are already read, so no notification comes
+    // for them: unmarked, the client waits forever, or is swept away unanswered once it
+    // half-closes.
+    connection.backlog = true
+    return true
+
+priv fn reads_held(connection: conn.Conn$@): Bool //<
+    //< whether it would read now what TLS holds received
+    //< **Only while nothing waits to go**: otherwise `conn_pump` does not read, and the loop would
+    //< not sleep for nothing. A read that finds a record cut short empties what TLS holds.
+    return link.buffered(connection) && !connection.backlog && !connection.peer_done &&
+        connection.outbuf.len == 0 && !link.pending(connection)
+
+priv fn drive_backlog(table: conn.Conn_table$@, ctx: conn.Ctx$@): Bool //<
+    //< Drives each connection with work no notification brings
+    //< That is requests already read, left by the cap (`conn.Conn.backlog`), or bytes TLS took in
+    //< from the socket and holds (`reads_held`). True means one still has some, so the next
+    //< `wait()` must not sleep.
+    $left: = false
+    for i in Range(conn.MAX_CONNS)
+        if table.slots[i].is_empty()
+            continue
+        c: = table.slots[i].get()
+        held: = reads_held(c)
+        if !c.backlog && !held
+            continue
+        if !conn_pump(c, ctx, held)
+            conn.table_drop(table, i, ctx.lg)
+            continue
+        left = left || c.backlog || reads_held(c)
+    return left
+
+// ==========================================
+// Accepting
+// ==========================================
+priv $refused_said: I64 = 0I64 //< the refusals already told of when a slot came free again
+
+priv fn say_refused(lg: Log$@, per_peer: Bool) //<
+    //< Counts one refused connection, and says why only for the first of a stretch
+    //< **Not per refusal**: a flood would bury the log. The next accepted connection closes the
+    //< stretch (`accept_all`). `per_peer` is the cap on one address, else the table is full.
+    if conn.stats.connections_refused == refused_said
+        if ln: = lg.at(.warning)
+            if per_peer
+                ln
+                    .s("a peer holds \{conn.MAX_CONNS_PER_PEER\} connections already; more from it \
+                        are refused until one closes")
+            else
+                ln
+                    .s("every one of the \{conn.MAX_CONNS\} connection slots is taken; new \
+                        connections are refused until one closes")
+    conn.stats.connections_refused += 1I64
+
+priv fn accept_all(listener: net.Tcp_listener$@, table: conn.Conn_table$@, lg: Log$@, outward: Bool,
+    tls: conn.Secure?) //<
+        //< Accepts every pending connection into a free slot, or refuses it
+        //< Facing outward, one address may hold at most `conn.MAX_CONNS_PER_PEER` of the slots.
+        //< With `tls`, each starts its TLS; none serves plain HTTP.
+    for
+        stream: = listener.accept() catch e
+            switch e
+            case .would_block { // every pending connection is accepted.
+            } default
+                if ln: = lg.at(.error)
+                    ln.s("accept failed: \{e\}")
+            return
+        stream.set_nonblocking() catch
+            lg.say(.error, "cannot set the accepted socket nonblocking")
+            stream.free()
+            continue
+        $host: U8[net.ADDR_TEXT_MAX] = ::{}
+        p: = stream.peer(U8$[]::host) catch net.Peer_addr::{ .host_len = 0, .port = 0 }
+        peer: = U8[]::{ .ptr = host[0]@, .len = p.host_len }
+        // Caution: **Count by address before taking a slot.** Otherwise one machine holding them
+        // all shuts everyone else out, however short the time it can hold each.
+        if outward && conn.peer_count(table, peer) >= conn.MAX_CONNS_PER_PEER &&
+            !make_room(table, .some(peer), lg)
+            say_refused(lg, true)
+            stream.free()
+            continue
+        $slot: = conn.table_find_free(table)
+        if slot < 0 && make_room(table, .none, lg)
+            slot = conn.table_find_free(table)
+        if slot < 0
+            // The cap is reached. Refusing holds less state than waiting for a free slot.
+            say_refused(lg, false)
+            stream.free()
+            continue
+        if conn.stats.connections_refused > refused_said
+            meanwhile: = conn.stats.connections_refused - refused_said
+            if ln: = lg.at(.information)
+                ln.s("a connection slot is free again (\{meanwhile\} refused meanwhile)")
+            refused_said = conn.stats.connections_refused
+        conn.stats.connections_total += 1I64
+        conn.stats.connections_open += 1I64
+        // The address is logged at accept, not after the request: spotting "it connected, yet no
+        // request comes" needs the connection line alone.
+        who: = peer if p.host_len > 0 else "(unknown)"
+        if ln: = lg.at(.information)
+            ln
+                .s("conn #\{conn.stats.connections_total\} from \{who\}:\{p.port\} (open \
+                    \{conn.stats.connections_open\})")
+        table.slots[slot] = conn.conn_new(stream, conn.stats.connections_total, !outward)
+        fresh: = table.slots[slot].get()
+        fresh.peer = host
+        fresh.peer_len = p.host_len
+        if secure: = tls
+            started: = secure.start(lg) catch
+                conn.table_drop(table, slot, lg)
+                continue
+            fresh.tls = .some(started)
+
+priv fn make_room(table: conn.Conn_table$@, peer: U8[]?, lg: Log$@): Bool //<
+    //< Closes the connection idle the longest, from `peer`, or from anyone for none
+    //< **A browser keeps up to six connections to a host open, idle, for the next request.** Held
+    //< against the caps, they shut out a newcomer, or a second browser behind the same address (a
+    //< NAT), for as long as the idle timer runs. nginx closes its idle kept connections the same
+    //< way when it runs out. False where none is idle: then the newcomer is refused.
+    $oldest: Sz = -1
+    for i in Range(conn.MAX_CONNS)
+        if table.slots[i].is_empty()
+            continue
+        c: = table.slots[i].get()
+        if !idle_kept(c)
+            continue
+        if from: = peer
+            if !conn.from_peer(c, from)
+                continue
+        if oldest < 0 || c.moved_us < table.slots[oldest].get().moved_us
+            oldest = i
+    if oldest < 0
+        return false
+    if ln: = lg.at(.information)
+        ln.s("conn #\{table.slots[oldest].get().serial\} was idle; closed to take a new one")
+    conn.table_drop(table, oldest, lg)
+    return true
+
+priv fn idle_kept(connection: conn.Conn$@): Bool //<
+    //< Whether a connection waits for its client's next request with nothing in hand
+    //< Caution: **Close none that is in the middle of something**: a request partly read, an answer
+    //< or a file still going out, a page's hold, a close under way, or TLS still at work. Each
+    //< would be cut short. A client whose idle connection closes sends its next request on a new
+    //< one (RFC 9112 §9.3.1).
+    return connection.inbuf.len == 0 && connection.outbuf.len == 0 && connection.file_left == 0 &&
+        !connection.holding && !connection.backlog && !connection.peer_done &&
+        !connection.close_after_send && connection.lingering_since_us == 0I64 &&
+        link.idle(connection)
+
+priv fn rebuild_interests(events: reactor.Reactor$@, listener: net.Tcp_listener@,
+    table: conn.Conn_table@) //<
+        //< Rebuilds the watch set and the interests from the table, every time it is called
+        //< Caution: **Rebuild them from scratch.** Updated incrementally, a closed peer's
+        //< registration stays and an interest is not switched back from partly sent to partly read.
+    events.clear()
+    events.register(listener.raw_handle(), reactor.READABLE, LISTENER_TOKEN)
+    for i in Range(conn.MAX_CONNS)
+        if table.slots[i].is_empty()
+            continue
+        c: = table.slots[i].get()
+        // Caution: **Do not watch a connection whose peer closed its sending side while there is
+        // nothing to send.** EOF is always readable, so `wait()` returns at once and burns the CPU.
+        if c.peer_done && c.outbuf.len == 0 && !link.pending(c)
+            continue
+        // **Do not read more while requests already read wait** (`drive_backlog` drives them): TCP
+        // then holds the client back, rather than its requests piling up here.
+        if c.backlog
+            continue
+        // **Watch for writable only while partly sent.** An empty send buffer is always writable,
+        // so `wait()` would return at once and burn the CPU.
+        sending: = c.outbuf.len > 0 || link.pending(c)
+        interest: = reactor.WRITABLE if sending else reactor.READABLE
+        events.register(c.stream.raw_handle(), interest, i)
+
+priv fn sweep_done(table: conn.Conn_table$@, ctx: conn.Ctx$@) //<
+    //< Clears away the connections that are done: nothing left to send, or lingered their time
+    //< A connection is done in three cases. Its peer stopped sending and nothing is left to send or
+    //< answer. It lingered its full time (`LINGER_US`). Or it passed nothing for `IDLE_CONN_US`.
+    //< **This is needed because such a connection is not watched for reading** (the reason is at
+    //< `rebuild_interests`).
+    for i in Range(conn.MAX_CONNS)
+        if table.slots[i].is_empty()
+            continue
+        c: = table.slots[i].get()
+        // Caution: **Drop it even with a partial read left**, once no whole request waits there
+        // (`backlog`). No notification comes after EOF, so what is left is a request cut off
+        // partway, which cannot be answered.
+        // **A lingering connection is dropped once its time is up**, whatever its peer still sends.
+        now: = sys.mono_us()
+        lingered: = c.lingering_since_us != 0I64 && now - c.lingering_since_us >= LINGER_US
+        idle: =
+            !c.holding && c.lingering_since_us == 0I64 && now - c.moved_us >= IDLE_CONN_US
+        // A request still arriving, with nothing to answer yet, past its time.
+        slow: =
+            c.request_since_us != 0I64 && c.inbuf.len > 0 && c.outbuf.len == 0 && !c.backlog &&
+            c.lingering_since_us == 0I64 && now - c.request_since_us >= REQUEST_TIME_US
+        late: = link.handshake_late(c, now)
+        if late
+            if ln: = ctx.lg.at(.information)
+                ln
+                    .s("conn #\{c.serial\} did not finish the TLS handshake in \
+                        \{link.HANDSHAKE_TIME_US / US_PER_S\} s; closed")
+        else if idle
+            if ln: = ctx.lg.at(.information)
+                ln.s("conn #\{c.serial\} passed nothing for \{IDLE_CONN_US / US_PER_S\} s; closed")
+        else if slow
+            if ln: = ctx.lg.at(.information)
+                ln
+                    .s("conn #\{c.serial\} did not send a whole request in \
+                        \{REQUEST_TIME_US / US_PER_S\} s; closed")
+        else if !lingered &&
+            (!c.peer_done || c.outbuf.len > 0 || c.backlog || link.pending(c))
+            continue
+        conn.table_drop(table, i, ctx.lg)
+
+priv const ANY_HOST: U8[] = "0.0.0.0" //< the address listened on
+    //< **Local use listens on the loopback only.** It is built so that it cannot be reached from
+    //< outside ("Where it listens" in `docs/SPEC-local-server.md`).
+
+pub struct Options //< what a run serves, and how: the command line, read and checked
+    pub port: I32 //< the port to listen on; 0 lets the system choose
+    pub root: U8[] //< the folder served
+    pub page: U8[] //< the file `/` and `/index.html` answer with, or empty
+    pub local: Bool //< whether it serves this machine alone, with a token and the file endpoints
+    pub idle_s: I64 //< how long no page may hold it before it stops; 0 keeps it up
+
+pub fn offer(cli: argparse.Parser$@, options: Options$@) //<
+    //< Adds the options every server takes to a program's command line
+    //< `<port> <root>`, `--page` and `--idle`. The values land in `options` once the program has
+    //< parsed, and `check` reads the two positional ones.
+    cli.positional("<port> <root>")
+    cli.str_opt("--page", options.page@,
+        "answer / and /index.html with this file (it may sit outside <root>)")
+    // **Absent means it stays up.** Facing outward, there is no page to hold it. So a server given
+    // no option must not stop itself ("Keeping the server alive while a page is open" in
+    // `../../docs/SPEC-local-server.md`).
+    cli.int_opt("--idle", options.idle_s@,
+        "stop once no page has held it this many seconds (absent: stay up)")
+
+pub fn check(cli: argparse.Parser$@, options: Options$@, lg: Log$@): I32 //<
+    //< Reads the port and the root, and checks every option `offer` added; the exit code of a
+    //< failure, or 0
+    //< The strings in `options` point into the parser's arena, so it must live as long as the
+    //< server.
+    if cli.rest.len != 2
+        cli.print_usage(io.err())
+        return 2
+    port_text: = cli.rest.get(0)
+    root: = cli.rest.get(1)
+    page: = options.page
+    idle_s: = options.idle_s
+    // Caution: **Refuse a wait that cannot mean what was written.** 0 or less would read as
+    // "stay up", the opposite of asking it to stop; too large would wrap and stop it at once.
+    if cli.saw("--idle") && (idle_s < 1I64 || idle_s > MAX_IDLE_S)
+        if ln: = lg.at(.error)
+            ln.s("--idle must be 1 to \{MAX_IDLE_S\} seconds; leave it out to stay up: \{idle_s\}")
+        return 1
+    // Caution: **Do not start at all unless the named page is a file it can serve.** A 404 later
+    // leaves "the page is blank" with no visible reason, and a folder would be a second root (the
+    // same section of the agreement). Serving asks `conn.regular_file_size` too, so the two agree.
+    if page.len > 0 && conn.regular_file_size(page).is_none()
+        if ln: = lg.at(.error)
+            if fs.is_dir(page)
+                ln.s("the page must be a file, not a folder: \{page\}")
+            else if fs.exists(page)
+                ln.s("the page must be a regular file, not a pipe or a device: \{page\}")
+            else
+                ln.s("no such page: \{page\}")
+        return 1
+    port64: = port_text.to_i64() catch _e
+        if ln: = lg.at(.error)
+            ln.s("port must be a number: \{port_text\}")
+        return 1
+    // **0 asks the system for a free port**, so two runs on one machine never ask for the same one.
+    if port64 < 0I64 || port64 > 65535I64
+        if ln: = lg.at(.error)
+            ln.s("port out of range (0-65535, 0 for a free one): \{port_text\}")
+        return 1
+    if !fs.is_dir(root)
+        if ln: = lg.at(.error)
+            ln.s("not a directory: \{root\}")
+        return 1
+    // Caution: **Do not serve a local page from the root.** Its URL carries the token, so any HTML
+    // file standing at the root's `index.html` would get the token and every file endpoint.
+    if options.local && page.len == 0
+        lg.say(.error,
+            "local use needs --page: the root's own index.html would receive the token. Name the \
+                page file with --page=<file>")
+        return 1
+    options.port = I32::port64
+    options.root = root
+    return 0
+
+priv fn listen(host: U8[], port: I32, lg: Log$@): net.Tcp_listener$@!net.Net_error //<
+    //< Listens on the port, without blocking; a failure is logged before it is thrown
+    listener: = net.Tcp_listener.bind(host, port) catch e
+        if ln: = lg.at(.error)
+            ln.s("cannot listen on port \{port\}: \{e\}")
+        throw e
+    listener.set_nonblocking() catch e2
+        lg.say(.error, "cannot set the listening socket nonblocking")
+        listener.free()
+        throw e2
+    return listener
+
+priv fn announce(options: Options@, host: U8[], port: I32, token: U8[], lg: Log$@) //<
+    //< Says that it listens, and where, then flushes those lines
+    //< `port` is the one it got, not the one asked for: for a 0 the system chose it.
+    if ln: = lg.at(.information)
+        ln.s("listening on \{host\}:\{port\}, root=\{options.root\}")
+    // Caution: **Log the named page on one line**, or nobody can confirm which file `/` returns.
+    if options.page.len > 0
+        if ln: = lg.at(.information)
+            ln.s("page=\{options.page\}")
+    if options.local
+        // **The token goes in the fragment (`#`)**, which is not sent to the server. So another
+        // process's `GET /` cannot get it. In the query (`?`), it would stay in the log. **It is
+        // printed only once**: an endpoint returning it would give it to anyone who does not know
+        // it.
+        if ln: = lg.at(.information)
+            ln.s("open http://\{host\}:\{port\}/#t=\{token\}")
+    // Caution: **Do not enter the loop with the lines the waiters read still buffered.** The
+    // waiters for `kssrv: I: listening on` (`kssrv/tests/start.kspl`) and for `kssrv: I: open `
+    // (an opener that starts the server) would both fail, never seeing them.
+    lg.done()
+
+pub fn log_new(): Log //< makes the run's logger: the standard output, down to information
+    //< **Every server speaks as kssrv**, whichever program it is in: the waiters for its first
+    //< lines (`kssrv/tests/start.kspl`, the launchers in `tools/`) read that tag.
+    return Log(io.out(), .information, NAME)
+
+pub fn run( //< serves until asked to stop, or until no page holds it for `idle_s`; the exit code
+    options: Options@, //< read and checked by `check`
+    lg: Log$@,
+    own: conn.Endpoints?, //< the program's own endpoints under `/api/`, for local use
+    tls: conn.Secure?, //< what HTTPS serves with (`kssrv/https.kspl`); none serves plain HTTP
+): I32
+    // **The token lives in this frame**, not in an arena that is rewound per request.
+    $token_buf: U8[guard.TOKEN_BYTES*2] = ::{}
+    $token: U8[] = ""
+    if options.local
+        if !guard.make_token(U8$[]::token_buf)
+            lg.say(.error, "cannot generate a token from the OS random source")
+            return 1
+        token = U8[]::{ .ptr = token_buf@, .len = guard.TOKEN_BYTES * 2 }
+    // **The loopback needs no TLS** ("HTTPS faces outward only" in
+    // `lib/kssrv/docs/DESIGN-server.md`).
+    if options.local && tls.is_some()
+        lg.say(.error, "local use serves this machine alone, where HTTPS adds nothing")
+        return 1
+
+    host: = guard.LOCAL_HOST if options.local else ANY_HOST
+    defer listener: = listen(host, options.port, lg) catch
+        return 1
+    // **Ask the listener for its port**: for a 0, only it knows the one the system chose.
+    port: = listener.port() catch e
+        if ln: = lg.at(.error)
+            ln.s("cannot read the port it listens on: \{e\}")
+        return 1
+
+    defer $r: = reactor.Reactor()
+    // Zero-initialized: a free slot is an ARC handle's zero value, which the release at scope exit
+    // treats as owning nothing.
+    $table: conn.Conn_table = ::{}
+    defer
+        for i in Range(conn.MAX_CONNS)
+            conn.table_drop(table@, i, lg)
+
+    // The "listening on" line `announce` prints names the port, which `kssrv/tests/start.kspl`
+    // waits for. If you change the line, fix that file too.
+    $ctx: conn.Ctx = ::{ .root = options.root, .lg = lg, .token = token, .page = options.page,
+        .own = own }
+
+    conn.stats.started_s = sys.wall_seconds()
+    announce(options, host, port, token, lg)
+    return serve(listener, r@, table@, ctx@, options.idle_s, tls)
+
+priv fn serve( //< answers until asked to stop, or until no page holds it for `idle_s`
+    listener: net.Tcp_listener$@,
+    events: reactor.Reactor$@,
+    table: conn.Conn_table$@,
+    ctx: conn.Ctx$@,
+    idle_s: I64, //< 0 keeps it up
+    tls: conn.Secure?, //< what HTTPS serves with; none for plain HTTP
+): I32 //< the exit code
+    lg: = ctx.lg
+    // Caution: **Flush in this one place, not per line.** A flush blocks the accepting thread, and
+    // it **would happen twice per connection** (a line at accept and at close). `FLUSH_GAP_US` is
+    // checked **before entering the wait**, so when idle a line just written goes out in that pass.
+    $flushed_us: = sys.mono_us()
+    // Stamped at start-up too, so the wait for the first page is like any other.
+    conn.used_us = flushed_us
+    $poll_failures: I32 = 0
+    $poll_pause_ms: = POLL_PAUSE_MS
+    for
+        backlogged: = drive_backlog(table, ctx)
+        rebuild_interests(events, listener, table)
+        now_us: = sys.mono_us()
+        if now_us - flushed_us >= FLUSH_GAP_US
+            if secure: = tls
+                secure.watch_expiry(lg)
+            lg.done()
+            flushed_us = now_us
+        // **Asked to stop, it stops once the answer has gone out** (`api.queue_api_stop`), whoever
+        // holds it: the person asked.
+        if conn.stop_asked_by != 0I64 && !conn.open_serial(table, conn.stop_asked_by)
+            lg.say(.information, "asked to stop: stopping")
+            return 0
+        // **No holder means "nobody is using me".** The wait counts from the last request or the
+        // last page letting go, whichever came later (`conn.used_us`).
+        if idle_s > 0I64 && !conn.any_holding(table) && now_us - conn.used_us >= idle_s * US_PER_S
+            if ln: = lg.at(.information)
+                ln.s("no page has held it for \{idle_s\} seconds: stopping")
+            return 0
+        $ready: = events.wait(0 if backlogged else POLL_TIMEOUT_MS) catch e
+            poll_failures += 1
+            if poll_failures >= MAX_POLL_FAILURES
+                if ln: = lg.at(.error)
+                    ln.s("poll failed \{poll_failures\} times in a row (\{e\}): stopping")
+                return 1
+            if ln: = lg.at(.error)
+                ln.s("poll failed: \{e\}; trying again in \{poll_pause_ms\} ms")
+            sys.sleep_ms(poll_pause_ms)
+            poll_pause_ms = math.min(poll_pause_ms * 2, MAX_POLL_PAUSE_MS)
+            continue
+        poll_failures = 0
+        poll_pause_ms = POLL_PAUSE_MS
+        // Caution: **Accept last**, after this wakeup's closes and the sweep: accepted first, a
+        // connection already gone still counts against its address and the table's cap.
+        $accepting: = false
+        for ev in ready
+            if ev.token == LISTENER_TOKEN
+                accepting = true
+                continue
+            if table.slots[ev.token].is_empty()
+                continue
+            // Caution: **Keep "it became unusable" apart from "the peer closed its sending side".**
+            // The latter is `read` returning 0, and dropping it loses an answer still to come (see
+            // `conn_read`). Which flag it arrives under differs by environment, so `conn_read`
+            // decides.
+            $keep: = (ev.revents & reactor.ERR_OR_CLOSED) == 0
+            if keep
+                woke: = ev.revents & (reactor.READABLE | reactor.HANGUP)
+                keep = conn_pump(table.slots[ev.token].get(), ctx, woke != 0)
+            if !keep
+                conn.table_drop(table, ev.token, lg)
+        ready.free()
+        sweep_done(table, ctx)
+        if accepting
+            accept_all(listener, table, lg, !ctx.is_local(), tls)

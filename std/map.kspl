@@ -1,0 +1,246 @@
+//< `Map<|K, V|>`, keys to values in an open-addressed table, keyed by anything `Hashable`
+//< It allocates from an `Arena` or from the heap, so a map built inside an arena is freed all at
+//< once when that arena is reset. `Hashable`, the built-in types' conformances and the shared
+//< growth rules are `std/list`'s.
+//< **`map` never imports `std/io`** (the reason is at `grow_cap` in `std/list`).
+import "std/list" { Hashable, alloc_zeroed, checked_cap_bytes, grow_cap }
+import "std/mem" + { Arena }
+
+// ==========================================
+// Map<|K, V|> (the unified general-purpose hash map)
+// ==========================================
+pub struct Map_entry<|K, V|> //< one slot of a `Map`, live, empty or a tombstone
+    pub key: K //< the key as it was passed in
+    pub value: V //< the value stored for the key
+    pub hash: U32 //< the key's hash, kept so a resize need not compute it again
+    pub is_active: Bool //< whether this slot holds a live pair
+    pub is_tombstone: Bool //< whether a removal left a mark here, which a lookup skips
+        //< An insertion reuses it. **Without it, a removal hides the keys after it.** A colliding
+        //< key sits one slot further on, and a plain empty slot before it ends the lookup.
+
+impl<|K, V|> Map_entry<|K, V|>
+    fn drop_pair(r: Self$@) //< ends the key's and value's lifetimes, leaving both slots empty
+        //< Caution: **Empty the key too.** A key holding an `Rc` is counted as a value is, and
+        //< `mem.zero` or a freed slot runs no release.
+        mem.drop_at(r.value@)
+        mem.drop_at(r.key@)
+
+pub struct Map<|K: Hashable<|K|>, V|> //< keys to values, held in an open-addressed table
+    pub entries: Map_entry<|K, V|>$@ //< the slots, `cap` of them
+    pub cap: Sz //< how many slots there are, always a power of two
+    pub len: Sz //< how many live pairs it holds
+    pub used: Sz //< live slots and tombstones together, which decide a resize
+        //< **Growth is decided by this, not by len.** With len, repeated set and remove fill the
+        //< table with tombstones until no insertion point can be found.
+    pub arena: Arena$@ //< where the slots go; null means the global heap
+
+impl<|K: Hashable<|K|>, V|> Map<|K, V|>
+    pub fn new( //< an empty map, which has allocated no memory yet
+        //< **`arena` is "where the elements go"** (as with `List.new` in `std/list`).
+        arena: Arena$@, //< where the slots go; null means the global heap and a `free()`
+    ): Map<|K, V|>
+        return Map<|K, V|>::{ .entries = null, .cap = 0, .len = 0, .used = 0, .arena = arena }
+
+    pub fn new_with_cap( //< an empty map with its slots already allocated
+        //< Caution: **It counts slots, not pairs**: it resizes once half the slots are used.
+        initial_cap: Sz, //< how many slots, rounded up to a power of two; 1 gives two
+        arena: Arena$@, //< where the slots go; null means the global heap and a `free()`
+    ): Map<|K, V|>
+        entry_size: = sizeof(Map_entry<|K, V|>)
+        // Caution: **Round up, never take the count as it is.** The bucket is `hash & (cap - 1)`,
+        // so another count leaves slots no probe reaches, and a probe that meets no empty slot
+        // never ends. The count is checked first, so the growth to it cannot overflow.
+        // **Start at two slots, never one.** One pair fills a table of one slot, and the growth
+        // from it to two gives a full table again. `drop_tombstones` then finds no empty slot to
+        // start from and reads past the table.
+        _fits: = checked_cap_bytes(initial_cap, entry_size)
+        $cap: Sz = 0
+        for cap < initial_cap
+            cap = grow_cap(cap, 2)
+        // No slot is no block, for the reason at `List.new_with_cap` in `std/list`.
+        if cap == 0
+            return Map<|K, V|>(arena)
+        entries: =
+            Map_entry<|K, V|>$@::alloc_zeroed(checked_cap_bytes(cap, entry_size), arena)
+        return Map<|K, V|>::{ .entries = entries, .cap = cap, .len = 0, .used = 0, .arena = arena }
+
+    priv fn find_entry(r: Self@, key: K): Map_entry<|K, V|>$@? //< the active slot holding key
+        if r.cap == 0
+            return .none
+        h: = key.hash()
+        $idx: Sz = Sz::h & (r.cap - 1)
+        start_idx: Sz = idx
+
+        for
+            entry: Map_entry<|K, V|>$@ = r.entries + idx
+            // Caution: Do not stop at a tombstone, or a key that collided and sits after it is
+            // lost.
+            if !entry.is_active && !entry.is_tombstone
+                return .none
+            if entry.is_active && entry.hash == h && entry.key.equals(key)
+                return .some(entry)
+            idx = (idx + 1) & (r.cap - 1)
+            if idx == start_idx
+                break
+        return .none
+
+    #ends_views
+    pub fn remove( //< removes a pair, leaving a tombstone; false if there was none
+        r: Self$@,
+        key: K, //< the key to look for
+    ): Bool
+        if entry: = r.find_entry(key)
+            // Caution: Release the ownership of the pair being removed, its key too (as List.free
+            // does).
+            entry.drop_pair()
+            entry.is_active = false
+            entry.is_tombstone = true
+            r.len -= 1
+            return true
+        return false
+
+    priv fn resize(r: Self$@) //<
+        //< Makes room once half the slots are used: drops the tombstones in place, or doubles
+        //< **Where at most a quarter of the slots hold live pairs, the capacity stays.** Doubling
+        //< there would grow a map that holds a few pairs at a time without end, as different keys
+        //< are set and removed. The rehash leaves the table at most a quarter full. So a quarter
+        //< of its slots go before the next one, and each insertion pays O(1) for it.
+        if r.cap > 0 && r.len * 4 <= r.cap
+            r.drop_tombstones()
+            return
+        old_cap: = r.cap
+        old_entries: = r.entries
+        new_cap: Sz = grow_cap(old_cap, 32)
+        bytes: = checked_cap_bytes(new_cap, sizeof(Map_entry<|K, V|>))
+        new_entries: = Map_entry<|K, V|>$@::alloc_zeroed(bytes, r.arena)
+
+        r$ = ::{ .entries = new_entries, .cap = new_cap, .len = 0, .used = 0, .arena = r.arena }
+
+        // Each old pair transfers into a new slot. Raw initialization neither retains an ARC
+        // value nor destroys the uninitialized destination.
+        for j in Range(old_cap)
+            old_e: = old_entries + j
+            if old_e.is_active
+                key: = mem.take_at(old_e.key@)
+                value: = mem.take_at(old_e.value@)
+                r.set_with_hash(key, value, old_e.hash)
+
+        if old_cap > 0
+            r.arena.retire(Void$@::old_entries, old_cap * sizeof(Map_entry<|K, V|>))
+
+    priv fn drop_tombstones(r: Self$@) //<
+        //< Rehashes the pairs within the slots they are in, leaving no tombstone
+        //< The walk starts after a slot that was empty, so no pair's probe crosses where it starts.
+        //< Each live pair moves to the first free slot from its bucket, which is never past where
+        //< it stands. A pair already placed stays reachable while later ones move.
+        mask: = r.cap - 1
+        $start: Sz = 0
+        for
+            first: = r.entries + start
+            if !first.is_active && !first.is_tombstone
+                break
+            start += 1
+        for j in Range(r.cap)
+            (r.entries + j).is_tombstone = false
+        // Caution: Release the ownership of the slot moved from, as resize does.
+        for k in Range(r.cap)
+            at: = (start + 1 + k) & mask
+            e: = r.entries + at
+            if !e.is_active
+                continue
+            $to: Sz = Sz::e.hash & mask
+            for to != at && (r.entries + to).is_active
+                to = (to + 1) & mask
+            if to != at
+                dest: = r.entries + to
+                mem.init_at(dest.key@, mem.take_at(e.key@))
+                mem.init_at(dest.value@, mem.take_at(e.value@))
+                dest.hash = e.hash
+                dest.is_active = true
+                e.is_active = false
+        r.used = r.len
+
+    priv fn set_with_hash(r: Self$@, key: K, value: V, hash: U32) //<
+        //< Takes the hash already known, so resize() does not hash each key again
+        // A 50% load factor keeps clustering low under open addressing.
+        // Caution: Count the tombstones too (see used). A resize drops the tombstones, so used
+        // returns to len.
+        if r.used * 2 >= r.cap
+            r.resize()
+        $idx: Sz = Sz::hash & (r.cap - 1)
+        // Caution: **Look ahead for the same key until a plain empty slot is reached.** Writing
+        // into the first tombstone at once duplicates a key stored after it. The insertion point is
+        // the first free slot passed, a tombstone included.
+        $free_idx: Sz = -1
+        for
+            entry: = r.entries + idx
+            if entry.is_active
+                if entry.hash == hash && entry.key.equals(key)
+                    entry.value = value
+                    entry.hash = hash
+                    return
+            else
+                if free_idx < 0
+                    free_idx = idx
+                if !entry.is_tombstone
+                    break
+            idx = (idx + 1) & (r.cap - 1)
+        slot: = r.entries + free_idx
+        if !slot.is_tombstone
+            r.used += 1
+        r.len += 1
+        mem.init_at(slot.key@, key)
+        mem.init_at(slot.value@, value)
+        slot.hash = hash
+        slot.is_active = true
+        slot.is_tombstone = false
+
+    #gives_view
+    pub fn items(r: Self$@): Map_items<|K, V|> //<
+        //< a chain over the live pairs (`for e in m.items()`)
+        //< Caution: **Do not return a list.** It would instantiate **all of `List` for the nested
+        //< element type** for every `Map`. That increases translation time and peak memory
+        //< ("Returning every entry builds no nested generic" in `std/docs/DESIGN-core.md`).
+        return Map_items<|K, V|>::{ .m = r, .i = 0 }
+
+pub struct Map_items<|K: Hashable<|K|>, V|> //< walks a `Map` one live pair at a time
+    //< It is the chain step that walks a `Map`. **It does not allocate** (see `items`).
+    priv m: Map<|K, V|>$@
+    priv i: Sz
+
+impl<|K: Hashable<|K|>, V|> Map_items<|K, V|>: Iter<|Map_entry<|K, V|>$@|> //< so a `for` drives it
+    #gives_view
+    pub fn next(r: Self$@): Map_entry<|K, V|>$@? //< the next live pair, or nothing
+        //< Caution: **Skip the empty slots** (their content is undefined); a tombstone is not
+        //< active.
+        $out: Map_entry<|K, V|>$@? = .none
+        for r.i < r.m.cap
+            entry: = r.m.entries + r.i
+            r.i += 1
+            if entry.is_active
+                out = .some(entry)
+                break
+        return out
+
+impl<|K: Hashable<|K|>, V|> Map<|K, V|>: Index_mut<|K, V|> //< so `m[k] = v` writes a pair
+    #ends_views
+    pub fn set(r: Self$@, key: K, value: V) //< stores a pair, replacing any old value for the key
+        r.set_with_hash(key, value, key.hash())
+
+impl<|K: Hashable<|K|>, V|> Map<|K, V|>: Index<|K, V?|> //< so `m[k]` reads a pair
+    pub fn get(r: Self@, key: K): V? //< the value for the key, or none if it is absent
+        if entry: = r.find_entry(key)
+            return .some(entry.value)
+        return .none
+impl<|K: Hashable<|K|>, V|> Map<|K, V|>: Manual_free //< explicit cleanup
+    pub fn free(r: Self$@) //< frees the pairs and the memory
+        //< As in `List.free` (`std/list`), the live slots' ownership is released before the memory
+        //< is freed.
+        for i in Range(r.cap)
+            e: = r.entries + i
+            if e.is_active
+                e.drop_pair()
+        if r.cap > 0
+            r.arena.retire(Void$@::r.entries, r.cap * sizeof(Map_entry<|K, V|>))
+        r.len = 0
+        r.cap = 0

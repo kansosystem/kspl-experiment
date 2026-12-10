@@ -1,0 +1,961 @@
+//< Starts a real kssrv (Kanso Server) and pins down the behaviour visible from outside
+//< **No other test checks the serving path's safety.**
+//< It uses the socket directly (no dependence on curl).
+//< `make test` runs it and passes the server it built and a working directory.
+//< **On Windows the firewall prompt appears every time, and that is normal.** kssrv listens on
+//< 0.0.0.0, so Windows Defender asks permission for incoming connections.
+import "kssrv/tests/answers"
+import "kssrv/tests/claims"
+import "kssrv/tests/client"
+import "kssrv/tests/guard"
+import "kssrv/tests/https"
+import "kssrv/tests/kept"
+import "kssrv/tests/local"
+import "kssrv/tests/memory"
+import "kssrv/tests/paths"
+import "kssrv/tests/start" { Running, bring_up, refused, token_from }
+import "std/argparse"
+import "std/chars"
+import "std/filepath"
+import "std/fs"
+import "std/fuzz"
+import "std/io"
+import "std/list" { List }
+import "std/mem" { Arena }
+import "std/str"
+import "std/strfmt" as _strfmt
+import "std/subproc"
+import "std/sys"
+import "std/tests/scratch"
+import "std/verdict"
+
+priv const RUN_AS: U8[] = "ksplc run tests/main.kspl" //< how this file is started
+priv const USAGE: U8[] =
+    "usage: ksplc run tests/main.kspl <kssrv> <work_dir> [<run>] [--spec=<file>] [--example=<exe>] \
+        | --runs" //<
+            //< the arguments, in order (`make test` in `kssrv/Makefile` passes them)
+            //< With a run's name, only that run goes, to reproduce one by hand. `--RUNS` prints the
+            //< names, one a line. So whoever picks one does not have to read them out of this file.
+            //< `--spec=` names a specification with tables of requests for the run `SPEC_RUN`.
+            //< `--example=` names the built `serve_folder`, for the run `EXAMPLE_RUN`.
+            //< `--seed=N` and `--trials=N` set the run `paths` (`fuzz.declare`). `--build=`,
+            //< `--ksplc=` and `--require-asan` build the server first (`fuzz.declare_asan`).
+
+priv const RUNS: U8[][9] = ::{ "outward", "https", "local", "linked", "page", "idle", "stop",
+    "memory", "paths" } //<
+        //< The server runs, each a process of its own on a free port the system chose
+
+priv const EXAMPLE_RUN: U8[] = "example" //< the run that holds `examples/serve_folder` to its word
+    //< **It goes only with `--example=`**, after the others: `make test` builds the example and
+    //< passes it. The sanitizer's build starts the tests' server alone.
+
+priv const SPEC_RUN: U8[] = "claims" //< the run that holds the server to its specification
+    //< **It goes only when named, with `--spec=`**: the local server's specification stands outside
+    //< this folder, so a copy of the folder alone has none (`kssrv/tests/claims.kspl`).
+priv const PAGE_REL: U8[] = "ui/app.html" //< the page placed outside the root
+    //< **Not under the root** (that is the case being tested).
+priv const PAGE_BODY: U8[] = "<title>outside page</title>\n"
+
+// The files served. `console.js` is the file that could not be served if the device-name check
+// used a partial match.
+priv const DOC_RELS: U8[][8] = ::{ "index.html", "style.css", "sub/one.txt", "sub/index.html",
+    "a+b c.txt", "console.js", "LOUD.HTML", "mod.mjs" }
+priv const DOC_BODIES: U8[][8] = ::{ "root index\n", "body{}\n", "one\n", "sub index\n",
+    "plus and space\n", "// console\n", "loud\n", "// module\n" }
+priv const LINK_ESCAPES: U8[][4] = ::{ "/link.txt", "/dlink/secret.txt", "/dlink/",
+    "/bk%5Csl/secret.txt" } //<
+        //< The paths that reach outside the root through a link inside it
+        //< What they reach is placed **outside** the root, so reaching it is an escape.
+        //< Caution: **Try a link mid-path too**: an implementation that checks only the last step
+        //< misses a folder link. **And one whose name holds a backslash**, an ordinary byte on
+        //< POSIX, where a path holding one is refused before any link is looked at.
+
+priv const OUTSIDE_RELS: U8[][1] = ::{ "secret.txt" }
+priv const OUTSIDE_BODIES: U8[][1] = ::{ "secret\n" }
+
+// **Decode first, check after**, or `%2e%2e` passes the check and becomes `..`; testing a bare
+// `..` alone would not notice.
+priv const ESCAPES: U8[][6] = ::{ "/../secret.txt", "/%2e%2e/secret.txt", "/%2E%2E/secret.txt",
+    "/..%2Fsecret.txt", "/%2e%2e%2Fsecret.txt", "/sub/../../secret.txt" }
+
+// A name spelled differently that opens the same file slips past every check by name. Windows
+// drops a trailing `.`/` `, reads past a `:` as an NTFS stream, and opens `CON`/`COM1` as a device
+// in any folder (`COM1` never returns, stopping this one-loop server). Every OS must answer alike.
+priv const REINTERPRETED: U8[][8] = ::{ "/index.html%00.txt", // what follows a NUL is not passed on
+    "/index.html.", "/index.html%20", "/index.html::$DATA", "/CON", "/con.txt", "/sub/COM1",
+        "/./index.html", // a `.` step is removed, like `..`
+}
+
+priv const OVER_OUTWARD_BODY: Sz = 70 * 1024 //< a length over the outward-facing body cap
+    //< This one hits the cap on the request's body itself.
+
+fn main(): I32
+    verdict.begin("kssrv")
+    defer arena: = Arena(256 * 1024 * 1024)
+    argv: = sys.args()
+    if argv.len == 2 && argv.get(1).equals("--runs")
+        for r in RUNS
+            io.out().s(r).c('\n')
+        return 0
+    $o: = fuzz.Options::{ .trials = paths.TRIALS, .seed = paths.SEED }
+    p: = argparse.Parser.create(RUN_AS, "starts kssrv and checks it from outside", arena)
+    p.positional("<kssrv> <work_dir> [<run>]")
+    fuzz.declare(p, o@)
+    $a: = fuzz.unsanitized()
+    fuzz.declare_asan(p, a@)
+    $spec: U8[] = ""
+    p.str_opt("--spec", spec@, "a specification with tables of requests, for the run `claims`")
+    $example: U8[] = ""
+    p.str_opt("--example", example@, "the built serve_folder, for the run `example`")
+    p.parse() catch e
+        panic(arena.dup_str(arena.text().s("\{e\}\n").s(USAGE).take()))
+    if p.rest.len != 2 && p.rest.len != 3
+        panic(arena.dup_str(USAGE))
+    only: = arena.dup_str(p.rest.get(2)) if p.rest.len == 3 else ""
+    if only.len > 0 && !known_run(only)
+        panic(arena
+            .dup_str(arena.text().s("no run is named '").s(only).s("'\n").s(USAGE).take()))
+    if only.equals(SPEC_RUN) != (spec.len > 0)
+        said: = arena.text().s("the run '\{SPEC_RUN\}' goes with --spec=, and only it\n").s(USAGE)
+            .take()
+        panic(arena.dup_str(said))
+    exe: = arena.dup_str(p.rest.get(0))
+    fuzz.build(a@, exe, "the server", arena) catch why
+        panic(why)
+    // **Whether the server is sanitized is told where the run `paths` goes alone**, as `make
+    // test-fuzz` runs it. The other runs take the server `make test` builds, plain.
+    if only.equals("paths")
+        fuzz.report_asan(a)
+    tmp: = arena.dup_str(p.rest.get(1))
+    root: = filepath.join(tmp, "www", arena)
+    fs.mkdir_all(root) catch
+        panic("the place for the distributed files cannot be made")
+    fs.write_tree(root, U8[][]::DOC_RELS, U8[][]::DOC_BODIES, arena) catch
+        panic("the distributed files cannot be placed")
+    fs.write_tree(tmp, U8[][]::OUTSIDE_RELS, U8[][]::OUTSIDE_BODIES, arena) catch
+        panic("the file outside the root cannot be placed")
+    at: = Placed::{ .exe = exe, .root = root, .tmp = tmp, .cases = o }
+    if only.equals(SPEC_RUN)
+        serve_claims_and_check(at, arena.dup_str(spec), arena)
+        return verdict.finish()
+    for r in RUNS
+        if only.len == 0 || only.equals(r)
+            serve_run(r, at, arena)
+    if example.len > 0 && (only.len == 0 || only.equals(EXAMPLE_RUN))
+        serve_example_and_check(arena.dup_str(example), at, arena)
+    return verdict.finish()
+
+priv fn known_run(name: U8[]): Bool //<
+    //< whether `RUNS` holds the name, or it is `SPEC_RUN` or `EXAMPLE_RUN`
+    if name.equals(SPEC_RUN) || name.equals(EXAMPLE_RUN)
+        return true
+    for r in RUNS
+        if r.equals(name)
+            return true
+    return false
+
+priv struct Placed //< what the runs start, and where they work
+    exe: U8[]
+    root: U8[]
+    tmp: U8[]
+    cases: fuzz.Options //< the seed and the count of the run `paths`
+
+priv fn link_cases(port: I32, root: U8[], arena: Arena$@): Void!client.Http_end //<
+    //< Checks that a link from inside the root to outside it cannot be followed
+    //< **It needs the root, so `serve_cases` (HTTP only) cannot call it.**
+    // The check that blocks it is `join_under` in `std/fs`. **Static serving needs no token, so
+    // this is the only defence.**
+    if scratch.made_link("../secret.txt", filepath.join(root, "link.txt", arena), arena) &&
+        scratch.made_link("..", filepath.join(root, "dlink", arena), arena) &&
+        scratch.made_link("..", filepath.join(root, "bk\\sl", arena), arena)
+        for target in LINK_ESCAPES
+            r: = client.get(port, target, "", arena)!
+            nm_l: = arena.text().s("a link inside the root cannot get outside: \{target\}").take()
+            ok_l: = r.status == 403 && r.body.find_str("secret").is_none()
+            d_l: = client.shown(r, arena)
+            verdict.check(nm_l, ok_l, d_l)
+        // **A folder's index is checked as the name served.** Checked before the index was added, a
+        // link at `ix/index.html` passed for `/ix`, though `/ix/index.html` itself was refused.
+        fs.mkdir(filepath.join(root, "ix", arena)) catch {}
+        if scratch.made_link("../../secret.txt", filepath.join(root, "ix/index.html", arena), arena)
+            for target in U8[][]::{ "/ix", "/ix/", "/ix/index.html" }
+                r: = client.get(port, target, "", arena)!
+                nm_i: = arena.text().s("a link at a folder's index cannot get outside: \{target\}")
+                    .take()
+                verdict.check(nm_i,
+                    r.status == 403 && r.body.find_str("secret").is_none(),
+                    client.shown(r, arena))
+        // Caution: **Check that a legitimate file still passes**, or refusing everything would
+        // pass.
+        fine: = client.get(port, "/index.html", "", arena)!
+        client.expect_status("an ordinary file passes even with links turned away", fine, 200, arena)
+    else
+        verdict.skip_check("a link inside the root cannot get outside",
+            "a link cannot be made with `ln -s` in this environment")
+
+priv fn make_fifo(at: U8[], arena: Arena$@): Bool //< a FIFO at `at`; false where none can be made
+    //< Windows has no `mkfifo`, so the cases using one become a `skip` there.
+    r: =
+        subproc.run_capture(U8[][]::{ "mkfifo", at }, "", 10000, 4096, arena) catch
+            return false
+    return r.exited_with(0) && fs.exists(at)
+
+priv fn fifo_cases(port: I32, root: U8[], arena: Arena$@): Void!client.Http_end //<
+    //< Checks that a FIFO in the root is answered 404, not read
+    //< **Its read waits for a writer that never comes**, so a server that opens it stops answering.
+    name: = "a FIFO in the root is answered 404, not read"
+    fifo: = filepath.join(root, "pipe.txt", arena)
+    if !make_fifo(fifo, arena)
+        verdict.skip_check(name, "a FIFO cannot be made with `mkfifo` in this environment")
+        return
+    r: = client.get(port, "/pipe.txt", "", arena)!
+    fs.remove_path(fifo) catch {}
+    client.expect_status(name, r, 404, arena)
+
+priv fn fifo_save_case(port: I32, token: U8[], root: U8[], arena: Arena$@): Void!client.Http_end //<
+    //< Checks that a save checked against a FIFO is refused (409), not read
+    //< **Comparing the file's bytes reads it**, so a server that opens a FIFO stops answering.
+    name: = "a save checked against a FIFO is refused, not read"
+    fifo: = filepath.join(root, "pipe.ksmd", arena)
+    if !make_fifo(fifo, arena)
+        verdict.skip_check(name, "a FIFO cannot be made with `mkfifo` in this environment")
+        return
+    heads: = arena.text().s(client.bearer_head(token, arena)).s("X-Kanso-If-Content: ")
+        .s("0000000000000000000000000000000000000000000000000000000000000000").s("\r\n").take()
+    r: = client.put_file(port, "/api/file?path=pipe.ksmd", heads, "new", arena)!
+    fs.remove_path(fifo) catch {}
+    client.expect_status(name, r, 409, arena)
+    alive: = client.get(port, "/api/status", client.bearer_head(token, arena), arena)!
+    client.expect_status("the server answers after refusing the FIFO", alive, 200, arena)
+
+priv fn serve_run(name: U8[], at: Placed, arena: Arena$@) //< runs the server run `name` (`RUNS`)
+    //< Caution: **Each mode is a server of its own.** The mode is fixed at start. Each run
+    //< listens on the free port the system gave it, so a leftover from one cannot answer another.
+    if name.equals("outward")
+        serve_outward_and_check(at, arena)
+    else if name.equals("https")
+        https.run(at.exe, at.root, at.tmp, arena)
+    else if name.equals("local")
+        serve_local_and_check(at, arena)
+    else if name.equals("linked")
+        serve_linked_and_check(at, arena)
+    else if name.equals("page")
+        serve_page_and_check(at.exe, at.root, at.tmp, arena)
+    else if name.equals("idle")
+        serve_idle_and_check(at, arena)
+    else if name.equals("stop")
+        serve_stop_and_check(at, arena)
+    else if name.equals("memory")
+        serve_memory_and_check(at, arena)
+    else if name.equals("paths")
+        serve_paths_and_check(at, arena)
+
+priv fn serve_paths_and_check(at: Placed, arena: Arena$@) //<
+    //< Throws generated paths at the door alone, then at a server for local use on a root of their
+    //< own (`kssrv/tests/paths.kspl`)
+    sc: paths.Scratch = paths.place(at.tmp, arena) catch
+        verdict.check("the scratch root for generated paths is placed", false, at.tmp)
+        return
+    if sc.links.len == 0
+        verdict.skip_check("generated paths meet a link inside the root",
+            "a link cannot be made with `ln -s` in this environment")
+    again: = arena.text().s(RUN_AS).s(" \"").s(at.exe).s("\" \"").s(at.tmp).s("\" paths").take()
+    paths.door_cases(sc, at.cases, again, arena)
+    through: = Placed::{ .exe = at.exe, .root = sc.root, .tmp = at.tmp, .cases = at.cases }
+    started: =
+        bring_up_local(through, "kssrv-paths", U8[][]::{},
+        "it comes into a state where it can answer generated paths",
+        "the server for generated paths puts the token out", arena)
+    if got: = started
+        $srv: = got.srv
+        paths.server_cases(srv.port, got.token, sc, at.cases, again, arena) catch e
+            srv.failed("it goes on answering generated paths", e.reason(), arena)
+        srv.stop()
+    paths.after_cases(sc, arena)
+
+priv fn serve_claims_and_check(at: Placed, spec_path: U8[], arena: Arena$@) //<
+    //< Holds a server to the specification's rows and sentences (`kssrv/tests/claims.kspl`)
+    //< **In the mode its rows start from, on a root of its own** that holds only what they start
+    //< from.
+    if spec: = claims.read(spec_path, arena)
+        if mode: = claims.mode_of(spec@, arena)
+            dir: = filepath.join(at.tmp, "claims", arena)
+            if !verdict.check("the root the specification's rows start from is placed",
+                claims.place(dir, mode, arena), dir)
+                return
+            through: = Placed::{ .exe = at.exe, .root = filepath.join(dir, "www", arena),
+                .tmp = at.tmp, .cases = at.cases }
+            if mode == .outward
+                claims_outward(through, spec, arena)
+            else
+                claims_local(through, spec, arena)
+        return
+    verdict.check("the specification can be read", false, spec_path)
+
+priv fn claims_outward(through: Placed, spec: claims.Spec, arena: Arena$@) //<
+    //< The rows, and who reaches it, on a server facing outward
+    started: =
+        bring_up(through.exe, through.root, through.tmp, "kssrv-claims", U8[][]::{},
+        "it comes into a state where it can answer the specification's rows", arena)
+    if got: = started
+        $srv: = got
+        claims.wide_case(spec@, srv.port, arena)
+        claims.row_cases(spec@, srv.port, "", arena)
+        srv.stop()
+
+priv fn claims_local(through: Placed, spec: claims.Spec, arena: Arena$@) //<
+    //< The rows, the printed line, the token and the address, on a server for local use
+    started: =
+        bring_up_local(through, "kssrv-claims", U8[][]::{},
+        "it comes into a state where it can answer the specification's rows",
+        "the server for the specification's rows puts the token out", arena)
+    if got: = started
+        $srv: = got.srv
+        printed: = io.read_file(srv.out_log, arena) catch ""
+        claims.token_cases(spec@, printed, srv.port, got.token, arena)
+        claims.listen_case(spec@, srv.port, arena)
+        claims.row_cases(spec@, srv.port, got.token, arena)
+        srv.stop()
+    // The listen check's failure case: the same root, served to every address.
+    wide: =
+        bring_up(through.exe, through.root, through.tmp, "kssrv-claims-wide", U8[][]::{},
+        "a server for every address comes up, for the listen check's failure case", arena)
+    if w: = wide
+        $srv_w: = w
+        claims.probe_case(srv_w.port, arena)
+        srv_w.stop()
+
+priv fn serve_memory_and_check(at: Placed, arena: Arena$@) //<
+    //< Checks that the server's heap comes back to the same figure after clients that misbehave
+    //< It runs for local use, as the waves need nothing that only an outward-facing server has.
+    if !verdict.check("the large file the waves ask for is placed",
+        memory.place(at.root, arena), at.root)
+        return
+    started: =
+        bring_up_local(at, "kssrv-memory", U8[][]::{},
+        "it comes into a state where it can answer before the waves",
+        "the server the waves go to puts the token out", arena)
+    if got: = started
+        $srv: = got.srv
+        memory.cases(srv.port, got.token, arena) catch e
+            srv.failed("it goes on answering through the waves", e.reason(), arena)
+        srv.stop()
+
+priv struct Local_run //< a server started with `--local`, and the token it put out
+    srv: Running
+    token: U8[]
+
+priv fn bring_up_local( //< starts kssrv with `--local`, and checks that it put the token out
+    //< Caution: **Every `--local` run starts here**, so each one fails the same way when the token
+    //< is missing: the check fails and the server is stopped.
+    at: Placed, //< the server, its root and where the logs go
+    name: U8[], //< the logs' name, one per run
+    flags: U8[][], //< the options after `--local`
+    what: U8[], //< the check that it came up, as the line names it
+    said: U8[], //< the check that it put the token out
+    arena: Arena$@,
+): Local_run? //< the server and its token, or none once a check has failed
+    // **A local server serves a named page**, never the root's own index (`--page`).
+    page: = filepath.join(at.tmp, "local-page.html", arena)
+    io.write_file(page, local.PAGE_BODY) catch
+        verdict.check(what, false,
+            arena.text().s("the page cannot be placed: ").s(page).take())
+        return .none
+    $all: = List<|U8[]|>(arena)
+    all.push("--local")
+    all.push(arena.text().s("--page=\{page\}").take())
+    for f in flags
+        all.push(f)
+    started: = bring_up(at.exe, at.root, at.tmp, name, all.slice(), what, arena)
+    if got: = started
+        $srv: = got
+        token: = token_from(srv.out_log, arena)
+        if verdict.check(said, token.len > 0, srv.log(arena))
+            return .some(Local_run::{ .srv = srv, .token = token })
+        srv.stop()
+    return .none
+
+priv fn serve_outward_and_check(at: Placed, arena: Arena$@) //< the outward-facing server's checks
+    if !verdict.check("the files the guard asks for are placed", guard.place(at.root, arena),
+        at.root)
+        return
+    if !verdict.check("the files the answers are checked on are placed",
+        answers.place(at.root, arena), at.root)
+        return
+    started: =
+        bring_up(at.exe, at.root, at.tmp, "kssrv", U8[][]::{},
+        "kssrv comes into a state where it can answer", arena)
+    if got: = started
+        $srv: = got
+        run_cases(srv.port, at.root, arena) catch e
+            srv.failed("kssrv goes on answering requests", e.reason(), arena)
+        link_cases(srv.port, at.root, arena) catch e2
+            srv.failed("kssrv answers the link's request", e2.reason(), arena)
+        fifo_cases(srv.port, at.root, arena) catch e4
+            srv.failed("kssrv answers the FIFO's request", e4.reason(), arena)
+        // Last: its check on one address's cap holds that many slots while it runs.
+        guard.cases(srv.port, arena) catch e3
+            srv.failed("kssrv answers what the guard asks", e3.reason(), arena)
+        srv.stop()
+
+priv const IDLE_S: I32 = 3 //< how long that one waits with nothing holding it [s]
+
+priv const HELD_MS: I32 = IDLE_S * 2000 //< how long it is held for, twice the wait above
+
+priv const GONE_MS: I32 = 30000 //< the cap on waiting for it to exit once nothing holds it
+
+priv const GONE_POLL_MS: I32 = 100
+
+priv fn serve_idle_and_check(at: Placed, arena: Arena$@) //<
+    //< Checks that the server stops itself once no page holds it, and not before
+    //< **Both halves are needed.** Checking the stop alone passes a server that never stayed up.
+    //< Checking that it stays up alone passes one that never stops ("Keeping the server alive
+    //< while a page is open"
+    //< in `../../../docs/SPEC-local-server.md`).
+    flags: = U8[][]::{ arena.text().s("--idle=\{IDLE_S\}").take() }
+    started: =
+        bring_up_local(at, "kssrv-idle", flags,
+        "it comes into a state where it can answer under --idle", "--idle puts the token out too",
+        arena)
+    if got: = started
+        $srv: = got.srv
+        $hold: =
+            client.open_stream(srv.port, "/api/here", client.bearer_head(got.token, arena), arena)
+            catch e
+                srv.failed("GET /api/here is answered", e.reason(), arena)
+                srv.stop()
+                return
+        // **The head is read until it is in, not until the close.** The close must not come, so
+        // reading to it would take the whole wait.
+        hold.read_head(HEAD_WAIT_MS)
+        verdict.check("GET /api/here answers with a head that names no length",
+            hold.head(arena).find_str("200").is_some(), hold.head(arena))
+        sys.sleep_ms(HELD_MS)
+        verdict.check("a page holding it keeps it up past the wait", srv.child.alive(),
+            srv.log(arena))
+        let_go_us: = sys.mono_us()
+        hold.free()
+        stopped: = wait_gone(srv.child@)
+        verdict.check("it stops itself once nothing holds it", stopped, srv.log(arena))
+        // Caution: **Count the wait from the page letting go.** Counted from its last request, a
+        // page held past the wait stops the server the moment it closes, even for a reload.
+        waited_ms: = (sys.mono_us() - let_go_us) / 1000I64
+        verdict.check("it waits the whole time after the last page lets go",
+            !stopped || waited_ms >= I64::IDLE_S * 1000I64,
+            arena.text().s("it stopped \{waited_ms\} ms after the page let go").take())
+        if !stopped
+            srv.stop()
+        else
+            verdict.check("idle shutdown exits successfully",
+                srv.child.wait().unwrap_or(-1) == 0, srv.log(arena))
+
+priv fn serve_stop_and_check(at: Placed, arena: Arena$@) //<
+    //< Checks that the server stops when asked with the token, and not when asked without it
+    //< **Both halves are needed**: refusing every stop passes the first, and stopping on any
+    //< request the second ("Stopping it when asked" in `../../../docs/SPEC-local-server.md`).
+    started: =
+        bring_up_local(at, "kssrv-stop", U8[][]::{},
+        "it comes into a state where it can answer before it is asked to stop",
+        "the server to be stopped puts the token out", arena)
+    if got: = started
+        $srv: = got.srv
+        stop_cases(got.token, srv@, arena) catch e
+            srv.failed("it goes on answering until it is asked to stop", e.reason(), arena)
+        // `alive` reaps a server that is gone, so only one still running is killed.
+        if srv.child.alive()
+            srv.stop()
+        else
+            verdict.check("requested shutdown exits successfully",
+                srv.child.wait().unwrap_or(-1) == 0, srv.log(arena))
+
+priv fn stop_cases(token: U8[], srv: Running$@, arena: Arena$@): Void!client.Http_end
+    auth: = client.bearer_head(token, arena)
+    // Caution: **A stop without the token is refused, and the server stays up**, or any page in the
+    // browser could end it.
+    bare: = client.post_empty(srv.port, "/api/stop", arena)!
+    client.expect_status("POST /api/stop without the token is a 401", bare, 401, arena)
+    wrong: = client.post_json(srv.port, "/api/stop", "Authorization: Bearer deadbeef\r\n", "",
+        client.DEFAULT_TIMEOUT_MS, arena)!
+    client.expect_status("POST /api/stop with a token that does not match is a 401", wrong, 401,
+        arena)
+    client.check_405("GET /api/stop is 405",
+        client.get(srv.port, "/api/stop", auth, arena)!, "POST", arena)
+    st: = client.get(srv.port, "/api/status", auth, arena)!
+    verdict.check("a refused stop leaves it answering",
+        st.status == 200 && srv.child.alive(), client.shown(st, arena))
+    // **The answer comes before it stops**, so the asker can tell a stop from a broken connection.
+    asked: = client.post_json(srv.port, "/api/stop", auth, "", client.DEFAULT_TIMEOUT_MS, arena)!
+    client.expect_status("POST /api/stop with the token is answered", asked, 200, arena)
+    verdict.check("it stops once it has answered", wait_gone(srv.child@), srv.log(arena))
+
+priv const HEAD_WAIT_MS: I32 = 10000 //< the cap on waiting for the head, which comes at once
+    //< Generous: it ends as soon as the head is in, and only a slow runner comes near it.
+
+priv fn wait_gone(srv: subproc.Child@): Bool //< whether it exited by itself within the cap
+    //< **`alive` reaps the child on the call that returns false**, so no `kill` follows a true.
+    deadline: = sys.deadline_after_ms(GONE_MS)
+    for sys.mono_us() < deadline
+        if !srv.alive()
+            return true
+        sys.sleep_ms(GONE_POLL_MS)
+    return false
+
+priv fn serve_page_and_check(exe: U8[], root: U8[], tmp: U8[], arena: Arena$@) //<
+    //< Checks serving a page from outside the root at `/` (`--page`)
+    //< Caution: **Check both that the page comes from outside the root and that nothing else
+    //< outside is reachable.** One alone misses a client pointing outside ("Where it listens" in
+    //< `../../../docs/SPEC-local-server.md`).
+    page: = filepath.join(tmp, PAGE_REL, arena)
+    fs.mkdir_all(filepath.join(tmp, "ui", arena)) catch
+        verdict.check("a page can be placed outside the root", false, "the container cannot be made")
+        return
+    io.write_file(page, PAGE_BODY) catch
+        verdict.check("a page can be placed outside the root", false, page)
+        return
+    started: =
+        bring_up(exe, root, tmp, "kssrv-page",
+        U8[][]::{ arena.text().s("--page=\{page\}").take() },
+        "it comes into a state where it can answer under --page", arena)
+    if got: = started
+        $srv: = got
+        // Caution: **Log one line naming the page**, the only way to see which file is returned.
+        said: = srv.log(arena)
+        verdict.check("--page puts one line out for the page named",
+            said.find_str("kssrv: I: page=").is_some(), said)
+        page_cases(srv.port, arena) catch e
+            srv.failed("--page answers requests", e.reason(), arena)
+        srv.stop()
+    else
+        return
+    linked_index_and_check(exe, tmp, page, arena)
+    // **Naming a missing page must stop the start**; a later 404 leaves a blank page unexplained
+    // (the same section of the agreement).
+    refused("naming a page that is not there does not come up", exe, root, tmp,
+        U8[][]::{ arena.text().s("--page=\{filepath.join(tmp, "ui/no-such-page.html", arena)\}")
+        .take() }, "no such page", arena)
+    // **Nor must naming a folder**: it would be a second root that the refusals do not cover, and
+    // `/` would answer 404 with nobody told why.
+    refused("naming a folder as the page does not come up", exe, root, tmp,
+        U8[][]::{ arena.text().s("--page=\{filepath.join(tmp, "ui", arena)\}").take() },
+        "not a folder", arena)
+    // **A local server without a named page would serve the root's own index**, and the URL it
+    // prints gives that file the token.
+    refused("--local without --page does not come up", exe, root, tmp, U8[][]::{ "--local" },
+        "local use needs --page", arena)
+    // **A wait of 0 or less would read as "stay up"**, and one too large would wrap and stop it at
+    // once; each is refused at the start.
+    for wait in U8[][]::{ "0", "-5", "9300000000000" }
+        refused(arena.text().s("--idle=\{wait\} does not come up").take(), exe, root, tmp,
+            U8[][]::{ arena.text().s("--idle=\{wait\}").take() }, "--idle must be", arena)
+    // **Nor a FIFO**: its read would wait for a writer that never comes.
+    fifo: = filepath.join(tmp, "ui/page.fifo", arena)
+    if !make_fifo(fifo, arena)
+        verdict.skip_check("naming a FIFO as the page does not come up",
+            "a FIFO cannot be made with `mkfifo` in this environment")
+        return
+    refused("naming a FIFO as the page does not come up", exe, root, tmp,
+        U8[][]::{ arena.text().s("--page=\{fifo\}").take() }, "not a pipe or a device", arena)
+
+priv fn linked_index_and_check(exe: U8[], tmp: U8[], page: U8[], arena: Arena$@) //<
+    //< Checks that a link at the root's `index.html` does not stop the page named (`--page`)
+    //< The page replaces that index, so the server neither serves nor checks it. **The root is a
+    //< root of its own**, so the link reaches no other run.
+    root: = filepath.join(tmp, "page-linked-root", arena)
+    fs.mkdir_all(root) catch
+        verdict.check("a root for the linked index can be made", false, root)
+        return
+    if !fs.is_link(filepath.join(root, "index.html", arena)) &&
+        !scratch.made_link("../secret.txt", filepath.join(root, "index.html", arena), arena)
+        verdict.skip_check("--page: a link at the root's index.html does not stop the page",
+            "a link cannot be made with `ln -s` in this environment")
+        return
+    started: =
+        bring_up(exe, root, tmp, "kssrv-page-linked",
+        U8[][]::{ arena.text().s("--page=\{page\}").take() },
+        "it comes into a state where it can answer with a link at the root's index", arena)
+    if got: = started
+        $srv: = got
+        linked_index_cases(srv.port, arena) catch e
+            srv.failed("--page answers with a link at the root's index", e.reason(), arena)
+        srv.stop()
+
+priv fn linked_index_cases(port: I32, arena: Arena$@): Void!client.Http_end //<
+    //< The answers to `/` and `/index.html` with a link at the root's index
+    for target in U8[][]::{ "/", "/index.html" }
+        r: = client.get(port, target, "", arena)!
+        nm: = arena.text().s("--page: a link at the root's index.html does not stop the page: ")
+            .s(target).take()
+        verdict.check(nm, r.status == 200 && r.body.equals(PAGE_BODY), client.shown(r, arena))
+
+priv fn page_cases(port: I32, arena: Arena$@): Void!client.Http_end //<
+    //< The answers when `--page` is given
+    slash: = client.get(port, "/", "", arena)!
+    ok: = slash.status == 200 && slash.body.equals(PAGE_BODY)
+    verdict.check("--page: GET / returns the page named", ok, client.shown(slash, arena))
+    named: = client.get(port, "/index.html", "", arena)!
+    ok2: = named.status == 200 && named.body.equals(PAGE_BODY)
+    verdict.check("--page: GET /index.html returns the same page too", ok2,
+        client.shown(named, arena))
+    // **Only the two at the root are replaced** (not a subfolder's index).
+    sub: = client.get(port, "/sub/", "", arena)!
+    ok3: = sub.status == 200 && sub.body.equals("sub index\n")
+    verdict.check("--page: a lower level's index.html is not swapped", ok3,
+        client.shown(sub, arena))
+    other: = client.get(port, "/style.css", "", arena)!
+    ok4: = other.status == 200 && other.body.equals("body{}\n")
+    verdict.check("--page: other files under the root stay as they are", ok4,
+        client.shown(other, arena))
+    // **The client must not reach that page by its path**; only whoever starts the server names it.
+    by_path: = client.get(port, "/ui/app.html", "", arena)!
+    client.expect_status("--page: the client cannot reach it by that path", by_path, 404, arena)
+    up: = client.get(port, "/../ui/app.html", "", arena)!
+    client.expect_status("--page: a path climbing upward is turned away", up, 403, arena)
+
+priv fn serve_local_and_check(at: Placed, arena: Arena$@) //<
+    //< Starts it for local use and checks the file endpoints
+    // **The token is printed only once, at start**; no endpoint returns it on request.
+    started: =
+        bring_up_local(at, "kssrv-local", U8[][]::{},
+        "it comes into a state where it can answer under --local",
+        "--local puts the token out as the opened URL's fragment", arena)
+    if got: = started
+        $srv: = got.srv
+        local.cases(srv.port, got.token, at.root, arena) catch e
+            srv.failed("--local goes on answering requests", e.reason(), arena)
+        fifo_save_case(srv.port, got.token, at.root, arena) catch e2
+            srv.failed("--local answers the save checked against a FIFO", e2.reason(), arena)
+        srv.stop()
+
+priv fn serve_example_and_check(example: U8[], at: Placed, arena: Arena$@) //<
+    //< Starts `examples/serve_folder` and checks that it serves a folder, facing outward alone
+    //< **The server is the library's**, checked by the other runs; this run holds the example's
+    //< own lines: what it takes on its command line, and that it opens no file endpoint.
+    started: =
+        bring_up(example, at.root, at.tmp, "serve_folder", U8[][]::{},
+        "serve_folder comes into a state where it can answer", arena)
+    if got: = started
+        $srv: = got
+        example_cases(srv.port, arena) catch e
+            srv.failed("serve_folder goes on answering requests", e.reason(), arena)
+        srv.stop()
+    // **It faces outward alone**: a local page needs a program's own server, with its token.
+    refused("serve_folder takes no --local", example, at.root, at.tmp, U8[][]::{ "--local" },
+        "--local", arena)
+    refused("serve_folder takes a certificate only with its key", example, at.root, at.tmp,
+        U8[][]::{ "--cert=none.pem" }, "give both, or neither", arena)
+
+priv fn example_cases(port: I32, arena: Arena$@): Void!client.Http_end //<
+    //< The example's answers: a file under the root, and no file endpoint
+    index: = client.get(port, "/index.html", "", arena)!
+    verdict.check("serve_folder serves a file under the root",
+        index.status == 200 && index.body.equals("root index\n"), client.shown(index, arena))
+    file: = client.get(port, "/api/file?path=index.html", "", arena)!
+    client.expect_status("serve_folder has no file endpoint", file, 404, arena)
+
+priv fn serve_linked_and_check(at: Placed, arena: Arena$@) //<
+    //< Checks that a root reached through a link is served, its listing included
+    //< **A root that is a link is normal** (macOS's `/tmp`); only a link under the root is
+    //< refused. A check that refuses the root's own link leaves the Save As dialog empty.
+    if !scratch.made_link("www", filepath.join(at.tmp, "www-link", arena), arena)
+        verdict.skip_check("a root that is a link is served",
+            "a link cannot be made with `ln -s` in this environment")
+        return
+    through: = Placed::{ .exe = at.exe, .root = filepath.join(at.tmp, "www-link", arena),
+        .tmp = at.tmp, .cases = at.cases }
+    started: =
+        bring_up_local(through, "kssrv-linked", U8[][]::{},
+        "it comes into a state where it can answer on a root that is a link",
+        "the server on a root that is a link puts the token out", arena)
+    if got: = started
+        $srv: = got.srv
+        linked_cases(srv.port, got.token, arena) catch e
+            srv.failed("it goes on answering on a root that is a link", e.reason(), arena)
+        srv.stop()
+
+priv fn linked_cases(port: I32, token: U8[], arena: Arena$@): Void!client.Http_end //<
+    //< the root's listing and a file under it, with the root reached through a link
+    auth: = client.bearer_head(token, arena)
+    top: = client.get(port, "/api/list", auth, arena)!
+    verdict.check("/api/list names a root that is a link",
+        top.status == 200 && top.body.find_str("\"index.html\"").is_some(),
+        client.shown(top, arena))
+    one: = client.get(port, "/sub/one.txt", auth, arena)!
+    verdict.check("a file under a root that is a link is served",
+        one.status == 200 && one.body.equals("one\n"), client.shown(one, arena))
+
+priv fn run_cases(port: I32, root: U8[], arena: Arena$@): Void!client.Http_end
+    serve_cases(port, arena)!
+    api_cases(port, root, arena)!
+    keepalive_cases(port, arena)!
+    kept.file_cases(port, arena)!
+    answers.cases(port, root, arena)!
+
+// --- static serving, percent-decoding, escaping outside the root ---
+priv fn serve_cases(port: I32, arena: Arena$@): Void!client.Http_end
+    slash: = client.get(port, "/", "", arena)!
+    ok2: = slash.status == 200 && slash.body.equals("root index\n")
+    d3: = client.shown(slash, arena)
+    verdict.check("GET / returns index.html", ok2, d3)
+    ctype: = client.header(slash, "content-type")
+    verdict.check("the Content-Type is chosen from the extension",
+        ctype.starts_with("text/html"), ctype)
+    // **Facing outward, only `nosniff` is added**: framing and the referrer are the site's choice.
+    verdict.check("facing outward, an answer says nosniff and sets no frame or referrer policy",
+        client.header(slash, "x-content-type-options").equals("nosniff") &&
+        client.header(slash, "content-security-policy").len == 0 &&
+        client.header(slash, "referrer-policy").len == 0, slash.head)
+    // **The extension's letter case does not count**, and a module script is JavaScript: sent as
+    // octet-stream, a browser downloads the one and refuses the other.
+    loud: = client.get(port, "/LOUD.HTML", "", arena)!
+    loud_type: = client.header(loud, "content-type")
+    verdict.check("an extension in capitals gets its Content-Type",
+        loud_type.starts_with("text/html"), loud_type)
+    module: = client.get(port, "/mod.mjs", "", arena)!
+    module_type: = client.header(module, "content-type")
+    verdict.check("a .mjs module is sent as JavaScript",
+        module_type.starts_with("text/javascript"), module_type)
+    sub: = client.get(port, "/sub/", "", arena)!
+    ok4: = sub.status == 200 && sub.body.equals("sub index\n")
+    d5: = client.shown(sub, arena)
+    verdict.check("a directory returns the index.html below it", ok4, d5)
+
+    // Look the file up after decoding, or a name with %20 cannot be reached.
+    enc: = client.get(port, "/a%2Bb%20c.txt", "", arena)!
+    ok6: = enc.status == 200 && enc.body.equals("plus and space\n")
+    d7: = client.shown(enc, arena)
+    verdict.check("a file can be fetched by its name with %XX resolved", ok6, d7)
+    // A "+" in a path is not a space (a "+" for a space is only a form-encoding convention).
+    plus: = client.get(port, "/a+b%20c.txt", "", arena)!
+    ok8: = plus.status == 200 && plus.body.equals("plus and space\n")
+    d9: = client.shown(plus, arena)
+    verdict.check("a '+' in a path stays a '+'", ok8, d9)
+    // **HTTP/1.1 names its host** (RFC 9112 §3.2), so a request without one is malformed.
+    hostless: = client.request(port, "GET / HTTP/1.1\r\nConnection: close\r\n\r\n", 1,
+        client.DEFAULT_TIMEOUT_MS, false, arena)!
+    client.expect_status("an HTTP/1.1 request naming no Host is a 400", hostless.get(0), 400, arena)
+    broken: = client.get(port, "/%zz", "", arena)!
+    client.expect_status("a broken %XX is a 400", broken, 400, arena)
+
+    for target in ESCAPES
+        r: = client.get(port, target, "", arena)!
+        nm11: = arena.text().s("it cannot get outside the root: \{target\}").take()
+        ok12: = r.status == 403 && r.body.find_str("secret").is_none()
+        d13: = client.shown(r, arena)
+        verdict.check(nm11, ok12, d13)
+    // A double encoding is resolved only once (`%252e` is a name `%2e`, not a `.`).
+    twice: = client.get(port, "/%252e%252e/secret.txt", "", arena)!
+    ok14: = twice.status == 404 && twice.body.find_str("secret").is_none()
+    d15: = client.shown(twice, arena)
+    verdict.check("a double encoding is not resolved (a 404, not a 200)", ok14, d15)
+
+    for target in REINTERPRETED
+        r: = client.get(port, target, "", arena)!
+        nm16: = arena.text().s("a name the OS rereads is not taken: \{target\}").take()
+        ok17: = r.status == 403 && r.body.find_str("root index").is_none()
+        d18: = client.shown(r, arena)
+        verdict.check(nm16, ok17, d18)
+    // Only a step that is exactly a device name is refused; a partial match would refuse
+    // console.js.
+    js: = client.get(port, "/console.js", "", arena)!
+    ok19: = js.status == 200 && js.body.equals("// console\n")
+    d20: = client.shown(js, arena)
+    verdict.check("an ordinary file merely starting with a device name is distributed", ok19, d20)
+
+// --- the JSON API and the methods ---
+priv fn api_cases(port: I32, root: U8[], arena: Arena$@): Void!client.Http_end
+    st: = client.get(port, "/api/status", "", arena)!
+    doc: = client.doc_of(st, arena)
+    ok21: =
+        st.status == 200 && client.header(st, "content-type").equals("application/json") &&
+        doc.get("max_connections").as_int().unwrap_or(0) > 0 &&
+        doc.get("requests").as_int().unwrap_or(0) > 0
+    d22: = client.shown(st, arena)
+    verdict.check("GET /api/status returns JSON", ok21, d22)
+
+    // **Outward, no endpoint lists a folder**: only local use offers `/api/list`.
+    gone: = client.get(port, "/api/list", "", arena)!
+    client.expect_status("outward, there is no listing endpoint", gone, 404, arena)
+
+    // Caution: **Say whether it is for local use**, or the page can only find out by probing.
+    told: = client.doc_of(client.get(port, "/api/status", "", arena)!, arena)
+    verdict.check("the outward status says it is not local-facing",
+        !told.get("local").as_bool().unwrap_or(false), client.dump_of(told, arena))
+
+    // Caution: **Without a token there are no file endpoints**, or anyone who learns the address
+    // could read and write under the root. It must be **404**, not 405 or 401 (a 401 says "an
+    // endpoint that works with a token is here").
+    for target in U8[][]::{ "/api/file?path=sub/one.txt", "/api/stat?path=sub/one.txt" }
+        r: = client.get(port, target, "", arena)!
+        nm: = arena.text().s("without a token there is no endpoint: ").s(target).take()
+        client.expect_status(nm, r, 404, arena)
+    spawned: = client.post_json(port, "/api/run", "", "{\"cmd\":\"ksplc\",\"args\":[\"lsp\"]}",
+        5000I32, arena)!
+    client.expect_status("under the shape with no token a process cannot be started", spawned, 404,
+        arena)
+    // Facing outward there is no token to protect a stop, so there is no stop: the checks after
+    // this one show the server still answering.
+    halt: = client.post_empty(port, "/api/stop", arena)!
+    client.expect_status("without a token there is no stopping it", halt, 404, arena)
+    wrote: = client.put_file(port, "/api/file?path=sub/hack.txt", "", "x", arena)!
+    client.expect_status("under the shape with no token it cannot write", wrote, 404, arena)
+    // **Check the folder after the refusal**, or a write after the refusal goes unnoticed.
+    hack: = filepath.join(root, "sub/hack.txt", arena)
+    verdict.check("a refused write makes no file", !fs.exists(hack), hack)
+
+    // Caution: **Do not silently truncate a body over the cap**, or the server handles half of what
+    // it received. It is checked once the request is parsed, for every endpoint, so one is tried.
+    over: = client.put_file(port, "/api/file?path=sub/big.txt", "",
+        client.filler(OVER_OUTWARD_BODY, arena), arena)!
+    client.expect_status("a body past the cap is a 413", over, 413, arena)
+    lingered: = sends_after_413(port, arena)!
+    verdict.check("after a 413 it reads the rest of the body rather than resetting", lingered,
+        "the rest of the body was refused (a reset, which on Windows can swallow the 413)")
+
+    nope: = client.get(port, "/api/nope", "", arena)!
+    ok29: =
+        nope.status == 404 &&
+        client.doc_of(nope, arena).get("status").as_int().unwrap_or(0) == 404
+    d30: = client.shown(nope, arena)
+    verdict.check("an unknown API is a JSON 404", ok29, d30)
+    // **Every entry point names its methods**, the reading ones too, and refuses the rest in JSON.
+    client.check_405("POST /api/status is 405",
+        client.post_empty(port, "/api/status", arena)!, "GET", arena)
+    api_head: = client.request(port, client.raw("HEAD", "/api/status", "", "", arena), 1,
+        client.DEFAULT_TIMEOUT_MS, true, arena)!
+    verdict.check("HEAD /api/status is a JSON 405",
+        api_head.get(0).status == 405 && client.is_json(api_head.get(0)),
+        api_head.get(0).head)
+
+    client.check_405("anything but GET/HEAD is a 405",
+        client.post_empty(port, "/index.html", arena)!, "GET, HEAD", arena)
+    head: = client.request(port, client.raw("HEAD", "/style.css", "", "", arena), 1,
+        client.DEFAULT_TIMEOUT_MS, true, arena)!
+    hd: = head.get(0)
+    // A HEAD has no body, but the Content-Length gives the body's length (with 0, the client takes
+    // it as "an empty file").
+    ok31: =
+        hd.status == 200 && hd.body.len == 0 &&
+        client.header(hd, "content-length").equals("7")
+    d32: = client.shown(hd, arena)
+    verdict.check("a HEAD names the body's length with no body", ok31, d32)
+    // **No answer to a HEAD carries a body, a refusal's included.** The client reads the next
+    // answer where the head ends. So it takes a body sent after the head for that answer.
+    for target in U8[][]::{ "/style.css", "/no-such.txt", "/api/status" }
+        $s: = client.head_stream(port, target, arena)!
+        rest: = s.drain(client.DEFAULT_TIMEOUT_MS, arena)
+        said: = s.head(arena)
+        s.free()
+        nm: = arena.text().s("the answer to HEAD ").s(target).s(" carries no body").take()
+        verdict.check(nm, said.starts_with("HTTP/1.1 ") && rest.len == 0,
+            arena.text().s(said).s(rest).take())
+
+priv const REST_OF_BODY: Sz = 4 * 1024 * 1024 //< what is sent after the 413
+    //< Past every socket buffer, so a server that reset the connection fails the send.
+
+priv fn sends_after_413(port: I32, arena: Arena$@): Bool!client.Http_end //<
+    //< Whether the rest of a body past the cap is still taken once the 413 has been read
+    //< Caution: **Send the rest only after reading the 413.** The server has closed its sending
+    //< side by then. So this tests what it does with the bytes still coming (`conn.Conn` in
+    //< `kssrv/conn.kspl`).
+    defer $c: = client.Conn.open(port)!
+    head: = arena.text().s("PUT /api/file?path=sub/big.txt HTTP/1.1\r\nHost: 127.0.0.1\r\n")
+        .s("Content-Length: \{OVER_OUTWARD_BODY + REST_OF_BODY\}\r\n\r\n").take()
+    c.send(head)!
+    c.send(client.filler(OVER_OUTWARD_BODY, arena))!
+    r: = c.next(false, client.DEFAULT_TIMEOUT_MS, arena)!
+    if r.status != 413
+        return false
+    c.send(client.filler(REST_OF_BODY, arena)) catch
+        return false
+    return true
+
+// --- keep-alive ---
+priv fn keepalive_cases(port: I32, arena: Arena$@): Void!client.Http_end
+    // **A client that closes its sending half after the request still gets the answer.** `read`
+    // returning 0 is not "the peer is gone" (`peer_done` in `kssrv/conn.kspl`). The connection
+    // closes once the answer is out.
+    $half: = client.open_stream(port, "/index.html", "", arena)!
+    verdict.check("the write half alone can be closed", half.shut_write(),
+        "shutdown(SHUT_WR) does not go through")
+    after: = half.drain(client.DEFAULT_TIMEOUT_MS, arena)
+    half.free()
+    verdict.check("a request whose sender closed its write half is still answered",
+        after.equals("root index\n"), after)
+    raw: = arena.text().s(client.raw("GET", "/style.css", "", "", arena))
+        .s(client.raw("GET", "/sub/one.txt", "", "", arena))
+        .s(client.raw("GET", "/", "Connection: close\r\n", "", arena)).take()
+    got: = client.request(port, raw, 3, client.DEFAULT_TIMEOUT_MS, false, arena)!
+    ok70: =
+        got.len == 3 && got.get(0).status == 200 && got.get(1).status == 200 &&
+        got.get(2).status == 200 && got.get(1).body.equals("one\n")
+    d71: = arena.text().s("\{got.get(0).status\} \{got.get(1).status\} \{got.get(2).status\} ")
+        .s(got.get(1).body).take()
+    verdict.check("one connection handles three in order", ok70, d71)
+    keep: = client.header(got.get(0), "connection")
+    verdict.check("it says keep-alive", keep.equals("keep-alive"), keep)
+    closed: = client.header(got.get(2), "connection")
+    verdict.check("a Connection: close gets a close back", closed.equals("close"), closed)
+    // **HTTP/1.0 closes unless it lists `keep-alive`**, and `close` counts among other tokens.
+    old: = answer_then(port, "GET /index.html HTTP/1.0\r\n", arena)
+    verdict.check("an HTTP/1.0 request is answered and closed", old.equals("close + closed"), old)
+    asked: = answer_then(port, "GET /index.html HTTP/1.0\r\nConnection: keep-alive\r\n", arena)
+    verdict.check("an HTTP/1.0 request listing keep-alive stays open",
+        asked.equals("keep-alive"), asked)
+    listed: =
+        answer_then(port, "GET /index.html HTTP/1.1\r\nConnection: keep-alive, close\r\n", arena)
+    verdict.check("close among the Connection tokens closes", listed.equals("close + closed"),
+        listed)
+    // **Past the cap on requests per notification, the rest are answered too.** That holds with
+    // the sending side open and closed alike: no notification comes for requests already read.
+    for shut in Bool[]::{ false, true }
+        answered: = pipelined_answers(port, shut, arena)
+        nm: = arena.text().s("requests past the cap in one write are all answered (sending side ")
+            .s("closed" if shut else "open").s(")").take()
+        verdict.check(nm, answered == PIPELINED,
+            arena.text().s("\{answered\} of \{PIPELINED\} answered").take())
+
+priv fn answer_then(port: I32, first_lines: U8[], arena: Arena$@): U8[] //<
+    //< The `Connection` the answer to a request opening with those lines names
+    //< ` + closed` follows when the server then closes the connection.
+    defer $c: = client.Conn.open(port) catch
+        return "no connection"
+    c.send(arena.text().s(first_lines).s("Host: 127.0.0.1\r\n\r\n").take()) catch
+        return "not sent"
+    r: = c.next(false, client.DEFAULT_TIMEOUT_MS, arena) catch
+        return "no answer"
+    said: = client.header(r, "connection")
+    _more: = c.next(false, STILL_OPEN_MS, arena) catch e
+        switch e
+        case .closed
+            return arena.text().s(said).s(" + closed").take()
+        default
+            return said
+    return arena.text().s(said).s(" + a second answer").take()
+
+priv const STILL_OPEN_MS: I32 = 300 //< how long a connection kept open is watched for a close
+
+priv const PIPELINED: Sz = 20 //< how many requests go in one write
+    //< Caution: **Keep it past twice `MAX_READ_ROUNDS` in `kssrv/server.kspl`**, the cap on
+    //< requests answered per notification: closing the sending side brings one more notification.
+
+priv fn pipelined_answers(port: I32, shut: Bool, arena: Arena$@): Sz //<
+    //< How many of `PIPELINED` requests sent in one write come back answered, in order
+    //< `shut` closes the sending side once they are sent. It stops at the first that does not come.
+    defer $c: = client.Conn.open(port) catch
+        return 0
+    all: = arena.text()
+    for _k in Range(PIPELINED)
+        all.s(client.raw("GET", "/index.html", "", "", arena))
+    c.send(all.take()) catch
+        return 0
+    if shut
+        c.sock.shut_write() catch
+            return 0
+    $n: Sz = 0
+    for n < PIPELINED
+        r: = c.next(false, client.DEFAULT_TIMEOUT_MS, arena) catch
+            return n
+        if r.status != 200 || !r.body.equals("root index\n")
+            return n
+        n += 1
+    return n

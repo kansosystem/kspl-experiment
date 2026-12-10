@@ -1,0 +1,354 @@
+//< A literal's type, and whether a numeric literal's value fits in it
+//< An unannotated integer literal takes the expected type where one is passed down. Its range is
+//< checked only where its type is known, in a generic's instance too, against the type argument's
+//< type.
+import "ksplc/base/ast" { Ast_node }
+import "ksplc/base/ast_ext" as base_ast_ext
+import "ksplc/base/ast_place" as _base_ast_place // `is_path_or_ident`
+import "ksplc/base/ast_spell" as _base_ast_spell // `get_path_or_ident_name`
+import "ksplc/base/core" as base_core // is_comparison_op
+import "ksplc/base/literal" as base_literal
+import "ksplc/sema/decl/eval" as sema_decl_eval
+import "ksplc/sema/session/ctx" { Sema_ctx }
+import "ksplc/sema/type/display" as sema_type_display
+import "ksplc/sema/type/env" as sema_type_env
+import "ksplc/sema/type/query" as sema_type_query
+import "std/chars" // testing and slicing single characters
+import "std/list"
+import "std/str" { Str }
+import "std/strnum" // reading a floating-point literal's value
+
+fn infer_literal_expr(node: Ast_node$@, ctx: Sema_ctx$@, expected_id: I32): I32
+    type_id: = literal_type_id(node, ctx, expected_id)
+    if node.kind_id == .k_integer
+        check_integer_literal_width(ctx, node)
+        // **Only literals whose type is known get the range check.** An unknown one defaults to I32
+        // but can sit in U32 arithmetic (`v * 0x85ebca6b`), so correct code would fail. The
+        // right-hand side gets no expected type: see pass_right_id in infer_binary_expr in
+        // `binary.kspl`.
+        type_is_known: =
+            !sema_type_env.is_unknown(sema_decl_eval.int_suffix_type_id(node.text)) ||
+            (!sema_type_env.is_unknown(expected_id) && ctx.env.is_integer(expected_id))
+        // **In a generic's instance too**: the fit changes with the type argument, but a value
+        // that does not fit changes silently in that instance (`y = 300` with T=U8 stores 44). The
+        // error names the instance ("An error in a generic's body names its instantiation" in
+        // ksplc/docs/DESIGN-diagnostics.md).
+        if type_is_known
+            check_literal_bounds(ctx, node, type_id, ctx.fn_ctx.literal_negated)
+    else if node.kind_id == .k_float
+        check_float_literal_range(ctx, node, type_id)
+    return type_id
+
+priv fn check_float_literal_range(ctx: Sema_ctx$@, node: Ast_node$@, type_id: I32) //<
+    //< Refuses a floating-point literal that its type holds only as infinity, or as zero
+    //< **An error, as for an integer** (check_literal_bounds): the value would change silently, and
+    //< C only warns, for a `double` alone. Rounding to a nearby value and a subnormal pass: every
+    //< decimal fraction rounds (`0.1`), and a subnormal is still the number, with fewer digits.
+    defer $clean: = Str()
+    _stop: = node.text.append_clean_number(clean@, "F")
+    v: = clean.slice().to_f64() catch
+        return
+    held: = F64::(F32::v) if ctx.env.get_primitive_bit_size(type_id) == 32 else v
+    $becomes: = ""
+    if held - held != 0.0
+        becomes = "infinity"
+    else if held == 0.0 && has_nonzero_digit(clean.slice())
+        becomes = "zero"
+    else
+        return
+    type_name: = ctx.env.display(type_id)
+    ctx.clear_scratch()
+        .s("literal '\{node.text\}' becomes \{becomes\} in type '\{type_name\}'. Its value would \
+            change silently. Write a value inside the type's range, or use a wider type")
+    ctx.err(node, ctx.scratch.slice())
+
+priv fn has_nonzero_digit(number: U8[]): Bool //< whether a decimal's significand is not zero
+    for ch in number
+        if ch == 'e' || ch == 'E'
+            return false
+        if ch >= '1' && ch <= '9'
+            return true
+    return false
+
+fn is_untyped_int_literal(node: Ast_node$@): Bool //<
+    //< Whether it is an integer literal with no type suffix
+    //< **Such a literal takes the expected type when one is passed down.**
+    //< Caution: Decide the suffix through int_suffix_type_id (sema/decl/eval.kspl) alone. A copied
+    //< suffix table goes stale when an integer type is added.
+    lit: = literal_under_minus(node)
+    return lit.node != null &&
+        sema_type_env.is_unknown(sema_decl_eval.int_suffix_type_id(lit.node.text))
+
+fn is_untyped_numeric_expr(node: Ast_node$@): Bool //<
+    //< Whether it is built from numeric literals with no type suffix alone
+    //< A literal, a unary `-` / `~` on one, or an arithmetic, bitwise or shift operation between
+    //< two (`4294967296 + 1`, `1 << 40`). **Only such an expression has no width of its own**, so
+    //< only it takes the outer expected type (`infer_binary_expr` in `binary.kspl`).
+    if node == null
+        return false
+    switch node.kind_id
+    case .k_integer
+        return is_untyped_int_literal(node)
+    case .k_float
+        return !node.text.ends_with("F32") && !node.text.ends_with("F64")
+    case .k_expr_unary
+        op: = node.get_unary_op().text
+        return (op.equals("-") || op.equals("~")) &&
+            is_untyped_numeric_expr(node.get_unary_target())
+    case .k_expr
+        op: = node.get_binary_op().text
+        if op.is_comparison_op() || op.equals("&&") || op.equals("||")
+            return false
+        return is_untyped_numeric_expr(node.get_binary_left()) &&
+            is_untyped_numeric_expr(node.get_binary_right())
+    default
+        return false
+
+priv fn literal_type_id(node: Ast_node$@, ctx: Sema_ctx$@, expected_id: I32): I32
+    if node.kind_id == .k_bool
+        return I32::sema_type_env.Builtin_type_id.bool_type
+    if node.kind_id == .k_null
+        return ctx.env.resolve_null_type(expected_id)
+
+    txt: = node.text
+    suffix_id: = sema_decl_eval.int_suffix_type_id(txt)
+    if !sema_type_env.is_unknown(suffix_id)
+        return suffix_id
+    // Caution: **A float literal takes only a float type.** Given an integer one, `x: I32 = 2.5`
+    // and a `catch 2.5` for an `I32` passed silently, C keeping 2 and LLVM emitting `i32 2.5`.
+    if node.kind_id == .k_float
+        // **Only a float literal carries `F32` / `F64`.** On an integer those letters are hex
+        // digits: read as a suffix, `0x1F32` (7986) became an `F32`.
+        if txt.ends_with("F32")
+            return I32::sema_type_env.Builtin_type_id.f32_type
+        if txt.ends_with("F64")
+            return I32::sema_type_env.Builtin_type_id.f64_type
+        if !sema_type_env.is_unknown(expected_id) && ctx.env.is_float(expected_id)
+            return expected_id
+        return I32::sema_type_env.Builtin_type_id.f64_type
+    // Caution: **Nor does an integer literal take a float type**, the other half of "between
+    // integers and reals it is forbidden both ways". Given one, LLVM emitted `store double 2`,
+    // which does not build. `2.0` is the one spelling of that value.
+    if !sema_type_env.is_unknown(expected_id) && ctx.env.is_numeric(expected_id) &&
+        !ctx.env.is_float(expected_id)
+        if ctx.env.is_scalar_enum(expected_id)
+            refuse_implicit_enum(ctx, node, I32::sema_type_env.Builtin_type_id.i32_type, expected_id)
+        return expected_id
+    return I32::sema_type_env.Builtin_type_id.i32_type
+
+fn refuse_implicit_enum(ctx: Sema_ctx$@, node: Ast_node$@, from_id: I32, enum_id: I32) //<
+    //< Reports an integer or another enum written where an enum is expected
+    //< **Only the cast `E::n` makes an enum** ("Type conversion (`::`) and implicit casts" in
+    //< docs/SPEC-programming-language.md). It checks that the value is a tag. Taken implicitly,
+    //< `x: E = 5` would hold a value that is no variant, unchecked.
+    shown: = ctx.env.display(enum_id)
+    $operand: = "(…)"
+    if node.kind_id == .k_integer
+        operand = node.text
+    else if node.is_path_or_ident()
+        operand = node.get_path_or_ident_name()
+    ctx.clear_scratch()
+        .s("cannot convert '\{ctx.env.display(from_id)\}' to the enum '\{shown\}' implicitly. Write \
+            the cast '\{shown\}::\{operand\}'")
+    ctx.err(node, ctx.scratch.slice())
+
+priv fn check_integer_literal_width(ctx: Sema_ctx$@, node: Ast_node$@) //<
+    //< Reports an integer literal too long to fit any integer type
+    //< **This is an error, not a lint.** The text goes to C / LLVM IR as written, and the C
+    //< compiler's `integer literal is too large` is far from the KSPL source. See "Failing fast
+    //< through an exception or an ICE" in ksplc/docs/DESIGN-compiler.md. It does not depend on the
+    //< type, so it applies even while a generic is instantiated.
+    if !node.text.parse_int_literal_u64().overflow
+        return
+    ctx.clear_scratch()
+        .s("integer literal '\{node.text\}' is too large for any integer type. The widest integer \
+            type is 64 bits")
+    ctx.err(node, ctx.scratch.slice())
+
+fn check_operand_literal_bounds(ctx: Sema_ctx$@, node: Ast_node$@, other_id: I32) //<
+    //< Checks the range of an untyped integer literal on one side against the other side's type
+    //< It applies to a binary operation.
+    //< A suffixed literal is left to the ordinary type check (report_type_mismatch).
+    lit: = literal_under_minus(node)
+    if lit.node == null ||
+        !sema_type_env.is_unknown(sema_decl_eval.int_suffix_type_id(lit.node.text))
+        return
+    check_literal_bounds(ctx, lit.node, other_id, lit.is_neg)
+
+fn settle_untyped_literal(ctx: Sema_ctx@, node: Ast_node$@, operand_id: I32): Bool //<
+    //< Gives an untyped integer literal in a binary operation the type after promotion
+    //< Caution: **Do not leave it at I32 under a cast.** `x + 4294967295` on a `U64` would then be
+    //< a widening of an I32 whose bits read -1. A backend that extends the constant by its type
+    //< then gets -1. Its range against that type is check_operand_literal_bounds's.
+    if node == null || node.kind_id != .k_integer || !ctx.env.is_integer(operand_id) ||
+        !sema_type_env.is_unknown(sema_decl_eval.int_suffix_type_id(node.text))
+        return false
+    node.type_id = operand_id
+    return true
+
+fn settle_negated_literal(ctx: Sema_ctx@, node: Ast_node$@, operand_id: I32): Bool //<
+    //< Gives a negated, untyped literal in a binary operation the type after promotion
+    //< The literal is directly under a unary minus, on one side of the operation.
+    //< Caution: **The width to negate at must be the promoted type.** Sometimes no expected type is
+    //< passed down: both sides of a comparison, or arithmetic whose outer expected type differs
+    //< from the left-hand side. There the literal is inferred at the default I32. But the generated
+    //< code computes the unary minus at that node's type (emit_unary_expr in gen/c/expr.kspl).
+    lit: = literal_under_minus(node)
+    if lit.node == null || !lit.is_neg || !ctx.env.is_integer(operand_id) ||
+        !sema_type_env.is_unknown(sema_decl_eval.int_suffix_type_id(lit.node.text))
+        return false
+    lit.node.type_id = operand_id
+    node.type_id = operand_id
+    return true
+
+fn check_settled_literals(ctx: Sema_ctx$@, body: Ast_node$@) //<
+    //< Checks each untyped integer literal in a body against the type it ended with
+    //< **A literal with no type of its own takes one in many places**: a ternary's branches, an
+    //< inferred generic argument, a `~`, an interpolation. A check at each missed the next one
+    //< (`g(3000000000)` became -1294967296 silently). Once the body is typed, each literal's type
+    //< is final, so one walk checks them all. A place that checked already gives the same message
+    //< at the same place, reported once. A generic's instance is checked too (infer_literal_expr).
+    if body == null
+        return
+    walk_settled_literals(ctx, body, false)
+
+priv fn walk_settled_literals(ctx: Sema_ctx$@, node: Ast_node$@, is_neg: Bool)
+    if node == null
+        return
+    if node.kind_id == .k_integer
+        if !sema_type_env.is_unknown(node.type_id) &&
+            sema_type_env.is_unknown(sema_decl_eval.int_suffix_type_id(node.text))
+            check_literal_bounds(ctx, node, node.type_id, is_neg)
+        return
+    // A type's literal (an array's length, a constant generic argument) has checks of its own.
+    if node.kind_id == .k_type_expr
+        return
+    negates: =
+        node.kind_id == .k_expr_unary && node.get_unary_op() != null &&
+        node.get_unary_op().text.equals("-")
+    for child in node.children
+        walk_settled_literals(ctx, child, negates && child == node.get_unary_target())
+
+fn cast_operand_type_id(node: Ast_node$@): I32 //<
+    //< The type an untyped integer literal takes as a cast's operand, or unknown to leave it I32
+    //< **The narrowest of I32, I64 and U64 that holds the value written**, a minus before it
+    //< included. The cast then converts that value, as it converts a variable's. Left at I32,
+    //< `U64::0xFFFFFFFF` widened an I32 whose bits read -1: C kept the spelling and gave
+    //< 4294967295, LLVM extended the bits and gave 18446744073709551615.
+    $at: = node
+    for at != null && at.kind_id == .k_expr_primary && at.children.len > 0
+        at = at.get_primary_inner_expr()
+    lit: = literal_under_minus(at)
+    if lit.node == null ||
+        !sema_type_env.is_unknown(sema_decl_eval.int_suffix_type_id(lit.node.text))
+        return I32::sema_type_env.Builtin_type_id.unknown
+    v: = lit.node.text.parse_int_literal_u64()
+    if v.overflow
+        return I32::sema_type_env.Builtin_type_id.unknown
+    i32_bound: = U64::1 << U64::31
+    if (lit.is_neg && v.value <= i32_bound) || (!lit.is_neg && v.value < i32_bound)
+        return I32::sema_type_env.Builtin_type_id.unknown
+    // A negative past I64's minimum is left to I64's range check, which names it.
+    if lit.is_neg || v.value < (U64::1 << U64::63)
+        return I32::sema_type_env.Builtin_type_id.i64_type
+    return I32::sema_type_env.Builtin_type_id.u64_type
+
+priv struct Signed_literal //<
+    //< An integer literal, or an integer literal directly under a unary minus
+    //< node is null where it is neither.
+    node: Ast_node$@
+    is_neg: Bool
+
+priv fn literal_under_minus(node: Ast_node$@): Signed_literal
+    $lit: = node
+    $is_neg: = false
+    if lit != null && lit.kind_id == .k_expr_unary && lit.get_unary_op().text.equals("-")
+        is_neg = true
+        lit = lit.get_unary_target()
+    if lit == null || lit.kind_id != .k_integer
+        return Signed_literal::{ .node = null, .is_neg = false }
+    return Signed_literal::{ .node = lit, .is_neg = is_neg }
+
+fn check_inferred_decl_literal(ctx: Sema_ctx$@, expr_node: Ast_node$@, final_id: I32) //<
+    //< Checks the range of an integer literal initializing an unannotated declaration
+    //< For example `x: = 2147483648;`. The range is checked against the final type.
+    //< **Not at the literal itself**, where the default I32 might still widen (type_is_known in
+    //< infer_literal_expr). An expression initializer (`x: = 2147483648 + 1;`) is not checked.
+    if expr_node == null
+        return
+    lit: = literal_under_minus(expr_node)
+    if lit.node == null
+        return
+    check_literal_bounds(ctx, lit.node, final_id, lit.is_neg)
+
+priv fn check_literal_bounds(ctx: Sema_ctx$@, node: Ast_node$@, type_id: I32, negated: Bool) //<
+    //< Checks that the literal fits the range of that type
+    //< **This is an error, not a lint.** An out-of-range literal's value changes silently (`I32 =
+    //< 2147483648` becomes -2147483648).
+    //< Caution: **Take bit width and sign from Env's single source (get_primitive_bit_size /
+    //< is_unsigned).** A per-type table here would let a forgotten width go unnoticed.
+    if !ctx.env.is_integer(type_id)
+        return
+    lit: = node.text.parse_int_literal_u64()
+    if lit.overflow
+        return // a literal too long for any type is already an error (check_integer_literal_width)
+    // **A minus in the literal's own text counts as one written before it.** Only a `const`
+    // parameter's value is spelled so (replace_type_vars in `../decl/subst.kspl`). Read as its
+    // magnitude, `Off<|-2147483648|>` for `const N: I32` was refused wherever `N` was read.
+    is_neg: = negated != node.text.starts_with("-")
+    // The bits for the absolute value (a signed type spends one on the sign).
+    value_bits: =
+        ctx.env.get_portable_bit_size(type_id) - (0 if ctx.env.is_unsigned(type_id) else 1)
+    $out_of_range: = false
+    if is_neg
+        // No negative fits an unsigned type, but `-0` is 0, which does; a signed one goes down to
+        // -(2^value_bits).
+        out_of_range =
+            (ctx.env.is_unsigned(type_id) && lit.value > U64::0) ||
+            lit.value > (U64::1 << U64::value_bits)
+    else if value_bits < 64
+        out_of_range = lit.value > ((U64::1 << U64::value_bits) - U64::1)
+    if out_of_range
+        sign: = "-" if is_neg else ""
+        type_name: = ctx.env.display(type_id)
+        bits: = ctx.env.get_portable_bit_size(type_id)
+        unsigned: = ctx.env.is_unsigned(type_id)
+        // `U8::300` keeps the low bits, so the message shows the number that cast gives. A suffix
+        // is not written on the cast's operand: `U8::300U8` repeats the type and is itself out of
+        // range.
+        mask: = 0U64 - 1U64 if bits >= 64 else (U64::1 << U64::bits) - 1U64
+        top: = mask >> 1U64 // the signed type's largest value
+        bottom: = top + 1U64 // the magnitude of its smallest
+        cast_value: = sema_decl_eval.wrap_to(I64::(0U64 - lit.value if is_neg else lit.value), bits,
+            unsigned)
+        magnitude: = node.text.strip_prefix("-")
+        $digits: = magnitude
+        suffix_id: = sema_decl_eval.int_suffix_type_id(digits)
+        if suffix_id != I32::sema_type_env.Builtin_type_id.unknown
+            digits = digits.sub(0,
+                digits.len - sema_type_env.BUILTIN_TYPES[suffix_id].name.len)
+        ctx.clear_scratch()
+            .s("literal '\{sign\}\{magnitude\}' is out of range for type '\{type_name\}', which \
+                holds ")
+        if unsigned
+            ctx.scratch.s("0 to \{mask\}")
+        else
+            ctx.scratch.s("-\{bottom\} to \{top\}")
+        // `Sz` is checked at the 32 bits every target has, so the range is not this machine's.
+        if ctx.env.get_clean_real_type(type_id) == I32::sema_type_env.Builtin_type_id.size_type
+            ctx.scratch
+                .s(" on a 32-bit target. A 64-bit target holds more, but one source must translate \
+                    for both")
+        ctx.scratch
+            .s(". Its value would change silently. Use a wider type, or cast explicitly if the \
+                truncation is intended: '\{type_name\}::")
+        if is_neg
+            ctx.scratch.s("-\{digits\}")
+        else
+            ctx.scratch.s(digits)
+        ctx.scratch.s("' keeps the low bits and gives ")
+        if unsigned
+            ctx.scratch.s("\{U64::cast_value\}")
+        else
+            ctx.scratch.s("\{cast_value\}")
+        ctx.err(node, ctx.scratch.slice())

@@ -1,0 +1,991 @@
+//< The checks on "may this operation be done here"
+//< **Import this file to use it**: `sema/session` alone does not add these methods to Ctx.
+
+// ==========================================
+//   * **Mutability**: may that place be written to (`place_denies_write` / `place_is_readonly` /
+//     `root_binding_is_immutable` / `check_const_decl_storage`).
+//   * **Visibility**: may that name be seen from here (`check_visibility_and_mark_used` /
+//     `check_type_vis_leak` / `check_unused_imports`).
+// ==========================================
+import "ksplc/base/ast" { Ast_node }
+import "ksplc/base/ast_ext" as base_ast_ext
+import "ksplc/base/ast_place" as base_ast_place
+import "ksplc/base/ast_spell" as base_ast_spell
+import "ksplc/base/core" as _base_core // `fqn_head` / `fqn_last`
+import "ksplc/base/locate" as base_locate
+import "ksplc/sema/decl/mono_queue" as _sema_decl_mono_queue // `ensure_instance_methods`
+import "ksplc/sema/decl/name" as _sema_decl_name
+import "ksplc/sema/decl/resolve" as sema_decl_resolve
+import "ksplc/sema/session/ctx" { Sema_ctx }
+import "ksplc/sema/type/arc" as _sema_type_arc // `is_interior_mutable`, `one_thread_count_path`
+import "ksplc/sema/type/def" { Struct_field }
+import "ksplc/sema/type/display" as sema_type_display
+import "ksplc/sema/type/query" as sema_type_query
+import "ksplc/sema/type/scope" as sema_type_scope + { Sema_symbol }
+import "std/chars" // for its single-character methods
+import "std/list" { List }
+import "std/str" { Str }
+
+fn vis_rank(vis: sema_type_scope.Visibility): I32 //<
+    //< A visibility's breadth (narrowest first, file_private < internal < public)
+    //< The enum's numbers follow declaration order, not breadth.
+    if vis == sema_type_scope.Visibility.file_private
+        return 0
+    return 1 if vis == sema_type_scope.Visibility.internal else 2
+
+fn narrower_vis(outer: sema_type_scope.Visibility, inner: sema_type_scope.Visibility):
+    sema_type_scope.Visibility //<
+        //< The narrower of two visibilities
+        //< An outer declaration (an impl's target type, a struct) caps its members' reach.
+    return outer if vis_rank(outer) < vis_rank(inner) else inner
+
+priv fn contains_node(list: List<|Ast_node$@|>@, node: Ast_node$@): Bool
+    for item in list
+        if item == node
+            return true
+    return false
+
+enum Index_route //< what a subscript (`a[i]`) resolves to
+    //< **Only `index_route` decides which** (see there); the names live here so that the read path
+    //< and the assignment path share them.
+    place //< `Index_place.at` — it returns a **writable** place
+    ref_place //< `Index_ref.at_ref` — it returns a **read-only** place
+    by_value //<
+        //< `Index.get` / `Index_mut.set`, passing values
+        //< A fixed-length array also uses it: it implements none of the traits, so it takes the
+        //< built-in path.
+
+impl Index_route
+    fn index_route_trait(route: Self): U8[] //<
+        //< The trait that provides that route, for diagnostics
+        switch route
+        case .place
+            return "Index_place"
+        case .ref_place
+            return "Index_ref"
+        case .by_value
+            return "Index"
+
+    fn index_route_method(route: Self): U8[] //< that route's method name
+        //< **`Index_place`'s and `Index_ref`'s differ on purpose.** The resolution looks up the
+        //< name (resolve_operator_method in sema/decl/resolve.kspl). So one name would leave a type
+        //< implementing both undecided.
+        switch route
+        case .place
+            return "at"
+        case .ref_place
+            return "at_ref"
+        case .by_value
+            return "get"
+
+enum Count_reach //< where a value whose count only one thread keeps would be shared from
+    spawn_arg //< the argument `Thread.spawn` hands to the new thread
+    global(name: U8[]) //< a top-level `$` variable or `const`, which every thread can reach
+
+impl Sema_ctx
+    fn compute_effective_vis(r: Self$@, fn_node: Ast_node$@): sema_type_scope.Visibility //<
+        //< The "effective visibility" of the function being analysed
+        //< A method reaches no wider than its impl's target type, so the narrower of the two is
+        //< taken. A `pub fn f` on a `priv struct S` cannot be called from where S cannot be named.
+        $v: = sema_type_scope.Visibility.internal
+        if fn_node != null && fn_node.sym_ptr != null
+            v = (Sema_symbol$@::fn_node.sym_ptr).vis
+        if r.fn_ctx.impl_name.len > 0
+            $base: = r.fn_ctx.impl_name
+            // An instance's body names its target by the mangled name; the instance's record names
+            // its template, whose declaration answers (and carries the mark).
+            if inst: = r.env.instance_of(r.env.type_to_id.get(base).unwrap_or(0))
+                base = inst.template
+            target: = r.symtab.resolve_fqn(base).unwrap_or(null)
+            if target != null && target.kind.is_type()
+                v = narrower_vis(target.vis, v)
+        return v
+
+    fn place_denies_write(r: Self$@, node: Ast_node$@): Bool //<
+        //< Whether that place's write permission **cannot be confirmed**
+        //< It is true where a read-only pointer is crossed or the type cannot be followed
+        //< (fail-closed).
+        //< Both the check on writes (sema/body/stmt.kspl) and whether `x@` becomes read-only
+        //< (sema/body/postfix.kspl) use it. Blocking only the assignment would let the same place's
+        //< address escape as a mutable pointer.
+        if node == null || node.kind_id != .k_expr_postfix || node.children.len < 2
+            return false // a bare variable, a literal: no pointer is crossed
+        op_node: = node.get_postfix_op()
+        if op_node == null
+            return false
+        op: = op_node.text
+        if !op.equals("$") && !op.equals("[") && !op.equals(".")
+            return false // a call, a cast: the caller's other checks handle it
+        recv: = node.get_postfix_receiver()
+        if recv == null || recv.is_explicit_cast()
+            return false
+        if op.equals("[")
+            // **A subscript through `at_ref` ends at a read-only pointer**, so nothing below it can
+            // be written: not the element, not its field (`xs[0].x = 5` on `xs: List<|P|>@`).
+            if r.index_route(recv, recv.type_id) == .ref_place
+                return true
+            // **A subscript through a user-defined `at` stops at the pointer it returns.** **That
+            // pointer's type**, not the path's root, decides the permission. The `.` levels stop
+            // the same way, which is why an `x.s.ptr$` in the same frame passes. A fixed-length
+            // array returns no pointer, so the walk descends.
+            if r.index_stops_permission_walk(recv.type_id)
+                return false
+            return r.place_denies_write(recv)
+        if r.is_slice_descriptor_field(node)
+            return true
+        recv_tid: = recv.type_id
+        if r.env.is_pointer(recv_tid)
+            return r.env.is_const(r.env.strip_ptr(recv_tid))
+        if op.equals("$")
+            return true // `$` on a non-pointer: the type could not be followed
+        return r.place_denies_write(recv)
+
+    fn is_slice_descriptor_field(r: Self$@, node: Ast_node$@): Bool //<
+        //< Whether node is a slice's `.ptr` or `.len`, which can be read and never written
+        //< The bounds check trusts `.len`, so a write to it (`s.len = 100000`) let a checked
+        //< subscript read past the memory. A new slice is made whole instead (`sub`, or a literal
+        //< `T[]::{ .ptr = p, .len = n }`).
+        if node == null || node.kind_id != .k_expr_postfix || node.children.len < 2
+            return false
+        op: = node.get_postfix_op()
+        member: = node.get_postfix_member()
+        recv: = node.get_postfix_receiver()
+        if op == null || !op.text.equals(".") || member == null || recv == null
+            return false
+        if !member.text.equals("len") && !member.text.equals("ptr")
+            return false
+        return r.env.is_slice(r.env.receiver_base_id(recv.type_id))
+
+    fn address_is_readonly(r: Self$@, place: Ast_node$@): Bool //<
+        //< Whether `place@` is a read-only pointer: the place must not be written through it
+        //< That is so where the path crosses a read-only pointer, or an array or slice of immutable
+        //< elements, or where the root binding is immutable. `place@` (sema/body/postfix.kspl) and
+        //< an address Lower fixes early (`hoist_address` in lower/order.kspl) both ask it, so the
+        //< C compiler sees one pointer type for both.
+        return r.place_denies_write(place) || r.place_crosses_const_elem(place) ||
+            r.root_binding_is_immutable(place, false)
+
+    fn place_crosses_const_elem(r: Self$@, node: Ast_node$@): Bool //<
+        //< Whether an **array/slice of immutable elements** is crossed anywhere on the path
+        //< Not only the outermost postfix counts.
+        //<
+        //< Caution: **Apply it to all three operations.** Blocking only the assignment leaves two
+        //< holes: taking the place's address as a mutable pointer, and calling a `Self$@` method.
+        //< An explicit cast needs no special case (the check reads the receiver's type).
+        return r.const_elem_receiver(node).is_some()
+
+    fn const_elem_receiver(r: Self$@, node: Ast_node$@): Ast_node$@? //<
+        //< The array or slice of immutable elements that place_crosses_const_elem finds
+        //< Its type decides the fix a report names (report_read_only_element in
+        //< `../body/write_perm.kspl`).
+        if node == null || node.kind_id != .k_expr_postfix
+            return .none
+        op_node: = node.get_postfix_op()
+        recv: = node.get_postfix_receiver()
+        if op_node == null || recv == null
+            return .none
+        if op_node.text.equals("[") && r.env.const_elem_of(recv.type_id)
+            return .some(recv)
+        // **Past a pointer or a slice, the receiver's elements are not what is written**: the
+        // memory it points at is, and its own type decides (`a[0]$ = 7` on `a: I32$@[2]` writes
+        // through the element's `$@`).
+        if op_node.text.equals("$") || r.env.is_pointer(recv.type_id) ||
+            (op_node.text.equals("[") && r.env.is_slice(recv.type_id))
+            return .none
+        return r.const_elem_receiver(recv)
+
+    fn binding_value_type(r: Self$@, type_id: I32, is_mut: Bool): I32 //<
+        //< The type a mutable binding (`$a: …`) holds
+        //< It holds a **copy**, so its type is what the copy can write (details: copy_value_type in
+        //< `sema/type/query.kspl`). A fixed-length array's elements follow the `$` before the name
+        //< ("The two axes of mutability" in docs/SPEC-programming-language.md). A slice's or a
+        //< pointer's contents are **separate memory**, so the postfix level (`U8$[]` / `U8$@`)
+        //< carries their permission.
+        if !is_mut
+            return type_id
+        return r.env.copy_value_type(type_id)
+
+    fn index_route(r: Self$@, recv_node: Ast_node$@, recv_id: I32): Index_route //<
+        //< Decides which route an `a[i]` resolves to
+        //< Caution: **Keep the decision in this one function.** The read path (infer_postfix_array
+        //< in sema/body/postfix.kspl) and the assignment path (sema/body/stmt.kspl) must not decide
+        //< separately. Otherwise one could take `at` and the other `get`/`set`. `xs[0] = 5` would
+        //< then become broken C, calling the two-argument `get` with three, with zero diagnostics
+        //< from ksplc.
+        // The table first: a slice made in this statement (`I32[]::{ 1, 2 }[i]`) is still queued.
+        r.ensure_instance_methods(recv_id) catch {}
+        base_id: = r.env.strip_ptr(recv_id)
+        // **A temporary is not writable either**: `at(r: Self$@, …)` would write a copy that is
+        // then discarded, as any `Self$@` method on it would ("Implementations (`impl`) and
+        // receivers" in docs/SPEC-programming-language.md). A read takes `at_ref` instead.
+        // The receiver is asked only for an `at` that owns its elements. place_denies_write asks
+        // this at each `[` of a path, so asking always would walk a nested path once per level.
+        if r.env.has_implemented_operator_trait(base_id, "Index_place")
+            if !r.env.index_owns_elements(base_id) || recv_node == null ||
+                (!r.place_is_readonly(recv_node) && !r.env.receiver_needs_hoist(recv_node))
+                return .place
+        if r.env.has_implemented_operator_trait(base_id, "Index_ref")
+            return .ref_place
+        return .by_value
+
+    fn index_read_needs_writable(r: Self$@, recv_id: I32): Bool //<
+        //< Whether `a[i]` can read only through a writable receiver of this type
+        //< That is so where the route a read-only receiver takes ends at a method that declares
+        //< `Self$@`. That method is an `at(r: Self$@, …)` with no other trait to fall back on, or
+        //< an `at_ref` or a `get` declared with `Self$@`.
+        if r.index_stops_permission_walk(recv_id)
+            return false // an `at(r: Self@, …)` serves any receiver
+        base_id: = r.env.strip_ptr(recv_id)
+        $method: U8[] = "get"
+        if r.env.has_implemented_operator_trait(base_id, "Index_ref")
+            method = "at_ref"
+        else if !r.env.has_implemented_operator_trait(base_id, "Index")
+            return r.env.has_implemented_operator_trait(base_id, "Index_place")
+        sym: = r.resolve_operator_method(recv_id, method).unwrap_or(null)
+        return r.method_writes_receiver(sym)
+
+    fn method_writes_receiver(r: Self$@, method_sym: Sema_symbol$@): Bool //<
+        //< Whether the method declares its receiver as `Self$@`
+        //< An implicit call (`a[i]`, `for x in a`) then needs a writable receiver, as `a.m()` does.
+        if method_sym == null
+            return false
+        need: = r.env.method_receiver_permission(method_sym.node) catch
+            return false
+        return need.mut_ptr
+
+    fn index_only_reads(r: Self$@, route: Index_route, recv_id: I32): Bool //<
+        //< Whether the subscript returns only a read-only place (`Index_ref` without `Index_mut`)
+        //< Only the assignment's diagnostics use it; with `Index_mut` the error is "assigned into a
+        //< read-only receiver".
+        if route != .ref_place
+            return false
+        return !r.env.has_implemented_operator_trait(r.env.strip_ptr(recv_id), "Index_mut")
+
+    fn reject_const_index_place(r: Self$@, target_id: I32, err_node: Ast_node$@,
+        read_only_args: Bool) //<
+            //< Rejects an `Index_place` on immutable elements: read_only_args, or an `at` returning
+            //< **an unwritable place**
+            //< **A container with immutable elements can implement only `Index_ref`** ("Indexing"
+            //< in `../../../docs/SPEC-programming-language.md`). The immutability can ride on a
+            //< type argument, so each instance is checked. If not rejected, the generated C only
+            //< warns about the discarded const and **the write succeeds** (Principle 2).
+        if !read_only_args
+            sym: = r.resolve_operator_method(target_id, "at") catch
+                return
+            if sym.node == null
+                return
+            ret_node: = sym.node.get_decl_type_node()
+            if ret_node == null
+                return
+            ret_id: = ret_node.type_id
+            if !r.env.is_pointer(ret_id) || !r.env.is_const(r.env.strip_ptr(ret_id))
+                return
+        r.err(err_node,
+            "a type whose elements are immutable cannot implement 'Index_place'. Its 'at' must \
+                return a writable place, but here it returns a read-only one. Implement 'Index_ref' \
+                instead, or put 'Index_place' on the mutable spelling only. For the mutable \
+                spelling, write the impl target as 'Name<|$T|>'")
+
+    fn index_stops_permission_walk(r: Self$@, recv_id: I32): Bool //<
+        //< Whether the subscript **ends the permission walk there**
+        //< Caution: **Both places that walk the path must call this** (place_denies_write below,
+        //< and enforce_mutability in `../body/write_perm.kspl`).
+        r.ensure_instance_methods(recv_id) catch {}
+        base_id: = r.env.strip_ptr(recv_id)
+        return r.env.has_implemented_operator_trait(base_id, "Index_place") &&
+            !r.env.index_owns_elements(base_id)
+
+    fn place_is_readonly(r: Self$@, node: Ast_node$@): Bool //<
+        //< True where that place cannot be written to
+        //< 1. the path crosses a read-only pointer or cannot be followed (place_denies_write);
+        //< 2. the place's own type is immutable (a `const RO: U8[4]`'s `ro[0]` is `U8 immut`);
+        //< 3. the root binding reached across no pointer or slice is immutable (`v: S`, `const`).
+        //< Caution: **Use it where an address is taken implicitly too** (a `Self$@` receiver).
+        //< Otherwise `cs.n = 9` is rejected while `cs.bump()` writes to ROM. Rule 3 is why a
+        //< writing method needs a `$` binding.
+        if node == null
+            return false
+        if r.place_denies_write(node)
+            return true
+        // Caution: **Apply the assignment's check on immutable elements here too**, or a `Self$@`
+        // method called on the place of a rejected `b.imm[0].v = 1` could still write.
+        if r.place_crosses_const_elem(node)
+            return true
+        // Not for a pointer-typed node: its "place" is **the variable holding** the pointer,
+        // whatever it points at (a `$p: U8@`'s `p@` may be a mutable pointer rewriting `p`).
+        if !r.env.is_pointer(node.type_id) && r.env.is_const(node.type_id)
+            return true
+        // A receiver that is itself a read-only pointer (`hp: Holder@`): a method call's receiver
+        // is not in the argument list, so the argument type matching misses it.
+        if r.env.is_pointer(node.type_id) &&
+            r.env.is_const(r.env.strip_ptr(node.type_id))
+            return true
+        // Rule 3 does not apply where this level is a pointer: what is written is then **the
+        // pointee**, which the type decides. **A slice is no exception**: a `Self$@` method on it
+        // writes the descriptor, which is the binding's own value (`r$ = r.sub(1)`). A method that
+        // writes only the elements takes `Self@` (`fill` on `U8$[]`) and does not ask this ("The
+        // two axes of mutability" in docs/SPEC-programming-language.md).
+        if r.env.is_pointer(node.type_id)
+            return false
+        return r.root_binding_is_immutable(node, false)
+
+    fn root_binding_is_immutable(r: Self$@, node: Ast_node$@, const_only: Bool): Bool //<
+        //< Whether the root binding reached without crossing a pointer or slice is immutable
+        //< **This level's own type is not checked**, or an immutable `s: U8[]`'s `s@` would become
+        //< a `U8[]$@` writable through an output parameter. The recursion stops where a receiver is
+        //< a pointer; stopping on the outermost type is place_is_readonly's job.
+        sym: = r.root_binding_of(node).unwrap_or(null)
+        if sym == null
+            return false
+        if const_only
+            switch sym.kind
+            case .constant
+                return true
+            default
+                return false
+        return !sym.flags.is_mut
+
+    priv fn root_binding_of(r: Self$@, node: Ast_node$@): Sema_symbol$@? //<
+        //< The binding at a place's root, reached through `.` and an array's `[` only
+        //< A pointer or a slice on the way ends the walk with none: what lies past it is separate
+        //< memory, which its type governs.
+        if node == null
+            return .none
+        if node.kind_id == .k_identifier || node.kind_id == .k_expr_path
+            // **A name is read as any value's** (read_written_name), so `lib.CB` through an import
+            // alias and a `CB` an import's braces select both reach the other file's `const`. Read
+            // by its head alone, they reached the alias or nothing, and `lib.CB.bump()` wrote ROM.
+            named: = r.read_written_name(node)
+            if named.sym != null && named.sym.kind.is_var_or_const()
+                return .some(named.sym)
+            name: = node.get_path_or_ident_name()
+            root: = name.fqn_head()
+            if root.len == 0
+                return .none
+            return r.symtab.resolve(root)
+        if node.kind_id != .k_expr_postfix || node.children.len < 2
+            return .none
+        op: = node.get_postfix_op()
+        if op == null || (!op.text.equals(".") && !op.text.equals("["))
+            return .none // `$` descends to the pointee, which the type decides
+        recv: = node.get_postfix_receiver()
+        if recv == null || r.env.is_pointer(recv.type_id)
+            return .none // a pointer was crossed
+        if op.text.equals("[")
+            // A fixed-length array's elements are part of the value itself (a `const CS: H`'s
+            // `cs.buf[0]` is in ROM), so it descends; a slice's elements are separate memory.
+            if !r.env.is_array(r.env.get_real_type(recv.type_id))
+                return .none
+        return r.root_binding_of(recv)
+
+    fn refuse_made_binding_write(r: Self$@, place: Ast_node$@): Bool //<
+        //< Reports a write to a place whose root is a binding the compiler made, if it is one
+        //< **No `$` can be written on such a binding**, so "make it mutable" would be no advice.
+        sym: = r.root_binding_of(place).unwrap_or(null)
+        if sym == null || !sym.flags.is_made_binding
+            return false
+        r.clear_scratch()
+            .s("cannot write to '\{sym.name\}'. A binding that a 'case', an 'if name: =', a 'for … \
+                in' or a 'catch' makes is read-only: it holds a copy. Copy it into a '$' name first \
+                ('$w: = \{sym.name\}') and write to that")
+        r.err(place, r.scratch.slice())
+        return true
+
+    priv fn refuse_copied_receiver_write(r: Self$@, recv: Ast_node$@, method: Ast_node$@): Bool //<
+        //< Reports a `Self$@` call on the receiver of a trait's default body, if it is one
+        //< **That receiver is a copy** ("5.1 Traits (`trait`)" in
+        //< docs/SPEC-programming-language.md), so the write would reach only the copy. The
+        //< report stands at the call in the trait, not at the impl that got the body.
+        decl: = r.fn_ctx.decl
+        if decl == null || r.diags.default_origin.get(Sz::decl).is_none()
+            return false
+        sym: = r.root_binding_of(recv).unwrap_or(null)
+        params: = decl.get_fn_params()
+        if sym == null || params == null
+            return false
+        $cur: = base_ast_ext.Param_cursor(params, false)
+        receiver: = cur.next().unwrap_or(null)
+        if receiver == null || !receiver.find_text(.k_identifier).equals(sym.name)
+            return false
+        callee: = method.get_decl_id_text()
+        r.clear_scratch()
+            .s("a trait's default body gets its receiver '\{sym.name\}' as a copy, so it cannot \
+                call '\{callee\}', which changes its receiver: \
+                '\{r.env.display(r.env.strip_ptr(recv.type_id))\}' implements '\{callee\}' with \
+                'Self$@'. The change would reach only the copy. Write '\{decl.get_decl_id_text()\}' \
+                in that type's impl block, where its receiver can be 'Self$@'")
+        r.err_in_trait(recv, r.scratch.slice())
+        return true
+
+    fn refuse_writing_receiver(r: Self$@, recv: Ast_node$@, method: Ast_node$@, op: U8[]) //<
+        //< Refuses a `Self$@` method on a receiver it may not write
+        //< A call (`x.m()`, op empty) and an operator (`x + y`, op `+`) take the receiver's address
+        //< alike, so both ask this one function ("Which operation takes which place" in
+        //< docs/SPEC-programming-language.md). Asked by the call alone, `CV + CV` wrote a `const`.
+        if recv == null
+            return
+        need: = r.env.method_receiver_permission(method) catch
+            return
+        if !need.ptr || !need.mut_ptr
+            return
+        // **A temporary is a copy**, so the caller never sees the write
+        // (`make_point().set_n(5)`: "called, nothing happened"). "A read-only location" does not
+        // describe it.
+        if r.env.receiver_is_copy(recv, recv.type_id)
+            r.clear_scratch()
+            if op.len == 0
+                r.scratch
+                    .s("cannot call a method that writes its receiver ('Self$@') on a temporary \
+                        object.")
+            else
+                r.scratch
+                    .s("cannot apply '\{op\}' to a temporary object: its method takes the operand \
+                        as 'Self$@' (writable).")
+            r.scratch
+                .s(" The write would affect a copy that is then discarded. Bind the object first \
+                    (`$x: = ...;`), or take the receiver as 'Self@' if the method does not write.")
+            r.err(recv, r.scratch.slice())
+            return
+        // **The same permission as an assignment**, or `v.n = 9` is refused while `v.bump()` or
+        // `v + w` writes (on `const` data, a write to ROM).
+        if !r.place_is_readonly(recv) || r.refuse_made_binding_write(recv) ||
+            r.refuse_copied_receiver_write(recv, method)
+            return
+        r.clear_scratch()
+        if op.len == 0
+            r.scratch
+                .s("cannot call a method that takes a writable receiver ('Self$@') on a read-only \
+                    location.")
+        else
+            r.scratch
+                .s("cannot apply '\{op\}' to a read-only operand: its method takes the operand as \
+                    'Self$@' (writable).")
+        r.scratch.s(" ")
+        r.read_only_place_fix(recv)
+        r.scratch
+            .s(", take the receiver as 'Self@' if the method does not write, or cast explicitly \
+                ('T$@::(...)') if the write is intended.")
+        r.err(recv, r.scratch.slice())
+
+    fn read_only_place_fix(r: Self$@, node: Ast_node$@) //<
+        //< Adds to the scratch the change that makes a read-only place writable, by its name
+        //< **A read-only pointer on the way is changed in its type** (`P$@`), since a `$` before
+        //< its name lets only the pointer itself be set again. An immutable root binding takes the
+        //< `$`.
+        if ptr: = r.read_only_pointer_on_path(node)
+            pointee: = r.env.get_clean_real_type(r.env.strip_ptr(ptr.type_id))
+            shown: = r.env.display(pointee)
+            if ptr.is_path_or_ident()
+                name: = ptr.get_path_or_ident_name().fqn_last()
+                r.scratch.s("Take '\{name\}' as a writable pointer ('\{shown\}$@')")
+            else
+                r.scratch.s("Reach it through a writable pointer ('\{shown\}$@')")
+            return
+        sym: = r.root_binding_of(node).unwrap_or(null)
+        if sym == null || sym.flags.is_mut
+            r.scratch.s("Make the binding mutable (a '$' before its name)")
+            return
+        switch sym.kind
+        case .variable
+            r.scratch.s("Make the binding mutable ('$\{sym.name.fqn_last()\}')")
+        default
+            r.scratch.s("Copy the constant '\{sym.name.fqn_last()\}' into a mutable binding")
+
+    priv fn read_only_pointer_on_path(r: Self$@, node: Ast_node$@): Ast_node$@? //<
+        //< The read-only pointer (`T@`) a place is reached through, where its path holds one
+        //< The walk follows `.` and `[` down to the root, as root_binding_of does.
+        $curr: = node
+        for curr != null
+            if r.env.is_pointer(curr.type_id)
+                if r.env.is_const(r.env.strip_ptr(curr.type_id))
+                    return .some(curr)
+                return .none
+            if curr.kind_id == .k_expr_primary && curr.children.len > 0
+                curr = curr.get_primary_inner_expr()
+                continue
+            if curr.kind_id != .k_expr_postfix || curr.children.len < 2
+                return .none
+            op: = curr.get_postfix_op()
+            if op == null || (!op.text.equals(".") && !op.text.equals("["))
+                return .none
+            curr = curr.get_postfix_receiver()
+        return .none
+
+    fn refuse_interior_mutable_copy(r: Self$@, type_id: I32, name: U8[], loc: Ast_node$@) //<
+        //< Refuses a binding the compiler makes (it holds a copy) of an `Interior_mutable` type
+        //< Its `Self@` methods would write the copy: the change is lost, and the binding is a C
+        //< `const`.
+        if !r.env.is_interior_mutable(type_id)
+            return
+        r.clear_scratch()
+            .s("'\{name\}' would hold a copy of '\{r.env.display(type_id)\}', which changes through \
+                a read-only pointer, so a change would reach only the copy. Reach the original \
+                through a pointer instead (iterate the indexes and take 'xs[i]@')")
+        r.err(loc, r.scratch.slice())
+
+    fn check_const_decl_storage(r: Self$@, type_id: I32, name: U8[], loc: Ast_node$@) //<
+        //< Checks that a `const` declaration holds no "writable element"
+        //< A `const`'s value is immutable and at top level sits in `.rodata` (ROM), so a `$` on its
+        //< elements can write nothing (Principle 5). If allowed, C fails to compile the generated
+        //< code and LLVM fails at run time. It descends into neither **a struct's fields** nor a
+        //< pointer, whose target can be in RAM (`const P: I32$@ = ram@;` is legitimate).
+        //< **Nor can it hold an `Interior_mutable` value**, whose `Self@` methods write it.
+        if r.env.is_interior_mutable(type_id)
+            r.clear_scratch()
+                .s("const '\{name\}' holds '\{r.env.display(type_id)\}', which changes through a \
+                    read-only pointer, but a const is placed in read-only memory. Declare it as a \
+                    variable instead")
+            r.err(loc, r.scratch.slice())
+            return
+        defer $seen: = List<|I32|>(null)
+        if !r.find_mut_in_const_storage(type_id, seen@)
+            return
+        // The `$` is always on a slice level: a fixed-length array cannot have one on its element
+        // ("The two axes of mutability" in docs/SPEC-programming-language.md).
+        r.clear_scratch()
+            .s("const '\{name\}' declares writable elements. A const is immutable and is placed in \
+                read-only memory. Remove the '$' from the slice stage (write 'T[]', not 'T$[]')")
+        r.err(loc, r.scratch.slice())
+
+    fn refuses_one_thread_count(r: Self$@, type_id: I32, reach: Count_reach, loc: Ast_node$@): Bool //<
+        //< Refuses a type_id that reaches an `Rc` or a `Weak_rc`, where reach shares it
+        //< Two threads would change a count kept for one: a lost update frees the value while in
+        //< use, or leaks it. It walks fields, payloads, elements and what a pointer or a slice
+        //< reaches (`one_thread_count_path`). **It sees only the type written**: an `Rc` behind a
+        //< `Void$@` or a cast passes, so it refuses sure bugs and does not promise that what
+        //< passes is safe to share.
+        defer $path: = Str()
+        steps: = r.env.one_thread_count_path(type_id, path@)
+        if steps == 0
+            return false
+        r.clear_scratch()
+        switch reach
+        case .spawn_arg
+            r.scratch.s("cannot hand '\{r.env.display(type_id)\}' to another thread: ")
+        case .global(name)
+            r.scratch
+                .s("'\{name\}' cannot be a global of type '\{r.env.display(type_id)\}': every \
+                    thread can reach a global, and ")
+        if steps > 1
+            r.scratch.s("it holds an 'Rc' or a 'Weak_rc' (\{path.slice()\}), whose")
+        else
+            r.scratch.s("an 'Rc' or a 'Weak_rc' has a")
+        r.scratch
+            .s(" count only one thread may change. Two threads changing it lose counts, so the \
+                value is freed while in use or never freed. Use 'Arc' in place of 'Rc' and \
+                'Weak_arc' in place of 'Weak_rc': threads can share their count. 'Arc.get()' only \
+                reads, so use 'Arc<|Mutex<|T|>|>' where the value is written.")
+        switch reach
+        case .global
+            r.scratch
+                .s(" Or keep the 'Rc' in a local of 'main' and pass it to the functions that use \
+                    it.")
+        default {}
+        r.err(loc, r.scratch.slice())
+        return true
+
+    fn refuse_one_thread_spawns(r: Self$@) //<
+        //< Refuses each spawn whose T reaches an `Rc` or a `Weak_rc` only through a trait value
+        //< **Every body is checked by now**, so each type converted to a trait is known
+        //< (`Env.upcasts`). A T refused at its call was not queued (`refuses_spawn_arg`).
+        //< Caution: **Run it after check_type_layouts, and not once an error stands**, as
+        //< refuse_one_thread_globals below.
+        if r.has_error()
+            return
+        for a in r.spawn_args
+            r.set_current_file(a.site.loc.file())
+            _refused: = r.refuses_one_thread_count(a.type_id, .spawn_arg, a.site)
+
+    fn refuse_one_thread_globals(r: Self$@, root_file: Ast_node@) //<
+        //< Refuses each global whose type reaches an `Rc` or a `Weak_rc` (refuses_one_thread_count)
+        //< A top-level `$` variable, a `const` and a C variable declared with `extern` alike: every
+        //< thread can reach a global, so two threads would change a count kept for one.
+        //< Caution: **Run it after check_type_layouts, and not once an error stands.** The walk
+        //< stops the compiler on a chain of types deeper than its limit, which the layout check
+        //< has reported with a position (deep_struct_chain in tests/support/harness_grow.kspl).
+        if r.has_error()
+            return
+        for top_node in root_file.children
+            child: = top_node.unwrap_top_level()
+            r.set_current_file(child.loc.file())
+            switch child.kind_id
+            case .k_decl_var, .k_decl_const
+                for name_node in child.children
+                    if name_node.kind_id == .k_identifier
+                        _refused: = r.refuses_one_thread_count(child.type_id,
+                            .global(name_node.text), name_node)
+            case .k_decl_extern
+                // A C variable's type is on its symbol alone (collect_extern_var in collect.kspl).
+                for item in child.children
+                    id_node: = item.find_child(.k_identifier)
+                    if item.kind_id != .k_decl_var || id_node == null
+                        continue
+                    sym: = r.symtab.resolve(r.make_fqn(id_node.text)).unwrap_or(null)
+                    if sym != null
+                        _refused: = r.refuses_one_thread_count(sym.type_id,
+                            .global(id_node.text), id_node)
+            default {}
+
+    priv fn find_mut_in_const_storage(r: Self$@, type_id: I32, seen: List<|I32|>$@): Bool //<
+        //< Walks inside the value and returns true once it finds a mutable element
+        //< Array and slice levels only (as above). seen stops it on a self-reference by value (a
+        //< `struct S { pub f: S; }` passes at present).
+        id: = r.env.get_clean_real_type(type_id)
+        for v in seen
+            if v == id
+                return false
+        seen.push(id)
+        // Caution: **Recognize a slice by its spelling.** A `T$[]` is a `Slice<|$T|>` instance, so
+        // classifying by the constructor cannot tell it from a plain struct, and a `const SL:
+        // U8$[]` would get through (is_slice_like in `../type/query.kspl`).
+        slice_elem: = r.env.slice_struct_elem(id)
+        if slice_elem != 0
+            return r.elem_is_mut_or_deeper(slice_elem, seen)
+        switch r.env.get_info(id)
+        case .array(base_id, _size)
+            return r.elem_is_mut_or_deeper(base_id, seen)
+        default
+            return false
+
+    priv fn elem_is_mut_or_deeper(r: Self$@, base_id: I32, seen: List<|I32|>$@): Bool
+        if !r.env.is_const(base_id)
+            return true
+        return r.find_mut_in_const_storage(base_id, seen)
+
+    fn check_type_vis_leak(r: Self$@, node: Ast_node$@, owner_vis: sema_type_scope.Visibility,
+        position: U8[], owner: U8[]) //<
+            //< Checks that a type exposed outside is no less visible than its position
+            //< Such a type is a return value or a struct's field. owner_vis is the position's
+            //< **effective visibility**, from the caller. It is min(impl target, function) for a
+            //< method, and min(struct, field) for a field. Without it, a closed type's `pub`
+            //< members all read as leaks. Argument positions and non-`pub` fields are not checked
+            //< (the value does not go outside).
+        if node == null
+            return
+        owner_rank: = vis_rank(owner_vis)
+        if owner_rank == 0
+            return // there is no visibility narrower than file_private
+        defer $seen: = List<|Ast_node$@|>(null)
+        r.check_type_node_vis(node, owner_rank, position, owner, seen@)
+
+    priv fn is_bound_generic_type(r: Self@, sym: Sema_symbol$@): Bool //<
+        //< Whether sym is itself the generic type argument currently bound
+        //< check_visibility_and_mark_used and check_type_node_vis both stop here, for one reason.
+        //< Fix only one, and a generic trait such as `std.lang.Index<|Idx, Output|>` reads as a
+        //< leak in the implementing type's file (`Output` bound to `Jump_label` and the like).
+        if sym.type_id == 0 || !sym.kind.is_type()
+            return false
+        base_type_id: = r.env.get_real_type(sym.type_id)
+        for arg in r.generics.args
+            if r.env.get_real_type(arg.bound_type_id) == base_type_id
+                return true
+        return false
+    priv fn check_type_node_vis(r: Self$@, node: Ast_node$@, owner_rank: I32, position: U8[],
+        owner: U8[], seen: List<|Ast_node$@|>$@) //<
+            //< Walks a type expression's subtree, checking the visibility of each declaration named
+            //< seen merges the type_expr / type_path / type_atom levels, which name the same
+            //< declaration, into one. **The AST is walked, not the type id.** A monomorphized type
+            //< id holds only an internal name, while resolve_type's def_node reaches the
+            //< declaration as written even in a generic.
+        if node == null
+            return
+        def: = node.def_node
+        if def != null && def.sym_ptr != null && !contains_node(seen, def)
+            seen.push(def)
+            sym: = Sema_symbol$@::def.sym_ptr
+            if sym.kind.is_type() && vis_rank(sym.vis) < owner_rank &&
+                !r.is_bound_generic_type(sym)
+                // Keep function and field names out of the message: a generic reaches here once per
+                // instance. Differing internal names slip past report_diagnostic's de-duplication
+                // (the file:offset:msg key), and give N entries for one line.
+                defer $shown: = Str()
+                r.write_shown_name(sym, node, shown@)
+                r.clear_scratch()
+                    .s("\{position\} '\{shown.slice()\}' is less visible than the \{owner\} \
+                        exposing it. Code that cannot name the type still receives a value of it. \
+                        Widen the type's visibility to match, or narrow the \{owner\}.")
+                r.err(node, r.scratch.slice())
+        for child in node.children
+            // **An array's length is a value, not a type handed out**: `U8[sizeof(Later)]` gives no
+            // `Later` to anyone, so a postfix's expression is not walked.
+            if node.kind_id == .k_type_postfix && child.kind_id != .k_type_expr
+                continue
+            r.check_type_node_vis(child, owner_rank, position, owner, seen)
+
+    priv fn is_exempt_generic_reference(r: Self@, sym: Sema_symbol$@, defined_in: U8[]): Bool //<
+        //< Whether the reference only looks like "a name from an outside file" because of a generic
+        //< A monomorphized template's body is read in its own file, while its type variable holds a
+        //< type from the file that instantiated it. **The type argument itself passes**, and so
+        //< does what the outermost instantiation's file sees: a generic's type arguments pass
+        //< through, but are no wider there than where they were named. `List<|Cell|>` in `std/list`
+        //< so calls a `priv struct Cell`'s `equals`, while a generic called on `Rc<|I32|>` cannot
+        //< call its `priv` `release`, nor one called on `lib.S` read its `priv` field.
+        //<
+        //< Caution: **Stop every visibility-based diagnostic here** (the reason is at
+        //< is_bound_generic_type).
+        if r.is_bound_generic_type(sym)
+            return true
+        // **A trait's default body copied into an impl passes what the impl's file sees too.** Its
+        // names are read in the trait's file, while `Self`, its methods and the body's own locals
+        // stand in the impl's.
+        stands_in: = r.copied_body_file()
+        if stands_in.len > 0 &&
+            (defined_in.equals(stands_in) ||
+            r.vis_allows_from(sym.vis, defined_in, stands_in))
+            return true
+        site_file: = r.outermost_instance_file()
+        if site_file.len == 0 || site_file.equals(r.file_name)
+            return false
+        return defined_in.equals(site_file) ||
+            r.vis_allows_from(sym.vis, defined_in, site_file)
+
+    fn copied_body_file(r: Self@): U8[] //<
+        //< The file of the impl whose copy of a trait's default body is analysed now
+        //< Empty in any other body, and where the trait stands in the impl's own file. The copy's
+        //< names are read in the trait's file (names_file in `../session/ctx.kspl`), so the file
+        //< being analysed is not the one the body stands in.
+        if r.fn_ctx.decl == null || r.fn_ctx.decl.loc.file().equals(r.file_name)
+            return ""
+        return r.fn_ctx.decl.loc.file()
+
+    fn note_use_in_copied_body(r: Self@, sym: Sema_symbol$@) //<
+        //< Records on sym that a copied default body names it, where one is analysed now
+        //< Caution: **Call it for a generic's instance too** (`../body/call.kspl`). An instance is
+        //< not looked up by its name, so check_visibility_and_mark_used never sees it.
+        if sym != null && r.copied_body_file().len > 0
+            sym.flags.is_used_by_copied_body = true
+
+    priv fn outermost_instance_file(r: Self@): U8[] //<
+        //< The file of the call or type that started the chain of instantiations being analysed
+        //< Empty outside a generic's instance (the chain is the one instance_notes in
+        //< `../session/ctx.kspl` names).
+        $at: = r.generics.analysing
+        $file: U8[] = ""
+        for at >= 0 && at < r.generics.pending.len
+            p: = r.generics.pending.get(at)
+            if p.site != null && p.site.loc.file().len > 0
+                file = p.site.loc.file()
+            at = p.from
+        return file
+
+    priv fn vis_allows_here(r: Self@, vis: sema_type_scope.Visibility, defined_in: U8[]): Bool //<
+        //< Whether the visibility level makes that declaration visible in the file being analysed
+        return r.vis_allows_from(vis, defined_in, r.file_name)
+
+    priv fn vis_allows_from(_r: Self@, vis: sema_type_scope.Visibility, defined_in: U8[],
+        file: U8[]): Bool //<
+            //< Whether the visibility level makes that declaration visible in file
+            //< **This is the one place that defines the three levels' meaning** (see "Structs
+            //< (`struct`)" in docs/SPEC-programming-language.md). A stale copy would let an
+            //< invisible name pass on one path.
+        if vis == sema_type_scope.Visibility.file_private
+            return false
+        if vis == sema_type_scope.Visibility.internal
+            return base_locate.package_of(defined_in).equals(base_locate.package_of(file))
+        return true
+
+    fn is_symbol_visible_here(r: Self@, sym: Sema_symbol$@): Bool //<
+        //< Whether sym can be named from this position
+        //< **It neither reports nor marks anything**, for asking without a diagnostic
+        //< (sema/body/struct_literal.kspl, on the fields a `::{ … }` omitted).
+        defined_in: = sym.get_defined_in()
+        if defined_in.len == 0 || defined_in.equals(r.file_name)
+            return true
+        if r.is_exempt_generic_reference(sym, defined_in)
+            return true
+        return r.vis_allows_here(sym.vis, defined_in)
+
+    fn is_symbol_visible_from(r: Self@, sym: Sema_symbol$@, file: U8[]): Bool //<
+        //< Whether sym can be named from file, wherever the analysis stands
+        //< **For a question asked from outside the analysis** (completion in
+        //< `ksplc/lsp/complete.kspl`), which knows the file it asks for but is in no generic's
+        //< instance.
+        defined_in: = sym.get_defined_in()
+        if defined_in.len == 0 || defined_in.equals(file)
+            return true
+        return r.vis_allows_from(sym.vis, defined_in, file)
+
+    fn check_import_symbols(r: Self$@) //<
+        //< Binds each name in an import's braces, and reports one naming nothing or a hidden one
+        //< **The name in the braces is a use of that declaration** (its `def_node`), so references
+        //< and renaming reach the import line. **A missing one is an error, not a lint**, or a slip
+        //< (`{ twise }`) surfaces as `undefined path or identifier` at the use.
+        //<
+        //< **Selecting a name changes no visibility** ("Which names an import brings in" in
+        //< docs/SPEC-programming-language.md), and the line that selects it is where that shows.
+        //< Left to each use, every road to a name had to ask again, and a type's, a constant's and
+        //< a struct literal's did not. A `priv` struct selected from another file was then used
+        //< without a word.
+        //<
+        //< Every missing name is reported before every hidden one. The binding happens even when
+        //< errors are suppressed.
+        for entry in r.import_symbols.files.items()
+            info: = entry.value
+            if info.decl_node == null
+                continue
+            file_env: = r.env.files.get(info.target_path).unwrap_or(null)
+            if file_env == null
+                continue // the loading itself failed (another diagnostic has been reported)
+            sym: = file_env.symbols.get(info.name).unwrap_or(null)
+            if sym != null
+                name: = info.decl_node.get_selector_name()
+                if name != null
+                    name.def_node = sym.node
+                continue
+            if r.suppress_errors
+                continue
+            // The diagnostic takes its file from the declaration node, so no current file is set.
+            r.clear_scratch().s("file '\{info.target_path\}' has no symbol named '\{info.name\}'")
+            r.err(info.decl_node, r.scratch.slice())
+        if r.suppress_errors
+            return
+        old_file: = r.file_name
+        defer r.set_current_file(old_file)
+        for entry in r.import_symbols.files.items()
+            info: = entry.value
+            if info.decl_node == null
+                continue
+            file_env: = r.env.files.get(info.target_path).unwrap_or(null)
+            if file_env == null
+                continue
+            sym: = file_env.symbols.get(info.name).unwrap_or(null)
+            if sym == null
+                continue // the loop above reports it
+            r.set_current_file(info.decl_node.loc.file())
+            if r.is_symbol_visible_here(sym)
+                continue
+            r.clear_scratch()
+                .s("cannot access symbol '\{info.name\}'\n(defined in \{info.target_path\})")
+            r.err(info.decl_node, r.scratch.slice())
+
+    fn is_field_visible_here(r: Self@, field: Struct_field$@): Bool //<
+        //< is_symbol_visible_here for a struct field, which has no symbol of its own
+        return r.is_symbol_visible_here(field_symbol(field))
+
+    fn check_field_visibility(r: Self$@, field: Struct_field$@, loc: Ast_node$@) //<
+        //< check_visibility_and_mark_used for a struct field read or written at loc
+        r.check_visibility_and_mark_used(field_symbol(field), loc)
+
+    priv fn write_shown_name(r: Self$@, sym: Sema_symbol$@, loc: Ast_node$@, out: Str$@) //<
+        //< The name a visibility diagnostic shows for sym, as the source spells it
+        //< Only where sym's own is internal. An instance's name is mangled
+        //< (`app_lib_kspl_Box_I64`), and its methods' are named after it. See "A diagnostic points
+        //< at 'the position the user wrote'" in ksplc/docs/DESIGN-diagnostics.md.
+        if sym.flags.is_generated_instance && sym.kind.is_type() && sym.type_id != 0
+            defer $d: = r.env.display_str(sym.type_id)
+            out.s(d.slice())
+            return
+        if !sym.flags.is_generated_instance && !sym.flags.is_method
+            out.s(sym.name)
+            return
+        if loc != null && loc.is_path_or_ident()
+            loc.get_full_path_str_to(out)
+        else if loc != null &&
+            (loc.kind_id == .k_expr_postfix || loc.kind_id == .k_method_access) &&
+            loc.get_postfix_member() != null
+            out.s(loc.get_postfix_member().text)
+        else
+            out.s(sym.name)
+
+    fn may_reach(r: Self@, sym: Sema_symbol$@): Bool //< whether this file may name sym
+        //< The test `check_visibility_and_mark_used` reports on, for a caller that must also stop.
+        defined_in: = sym.get_defined_in()
+        return defined_in.len == 0 || defined_in.equals(r.file_name) ||
+            r.is_exempt_generic_reference(sym, defined_in) ||
+            r.vis_allows_here(sym.vis, defined_in)
+
+    fn check_visibility_and_mark_used(r: Self$@, sym: Sema_symbol$@, loc: Ast_node$@)
+        defined_in: = sym.get_defined_in()
+        if defined_in.len == 0 || defined_in.equals(r.file_name)
+            r.note_use_in_copied_body(sym)
+            return
+        if r.is_exempt_generic_reference(sym, defined_in)
+            return
+
+        // Caution: **Count only a reference that got past the exemption as "used from outside".** A
+        // generic's body is analysed in its template's file, so an exempted reference looks "called
+        // from `std/list`". If counted, a `pub` used only inside its unit escapes [I0402].
+        if !base_locate.package_of(defined_in).equals(base_locate.package_of(r.file_name))
+            sym.flags.is_used_outside_unit = true
+
+        if !r.vis_allows_here(sym.vis, defined_in)
+            // An instance's own name is mangled (`app_lib_kspl_Box_I64`), so it is shown as the
+            // source spells the type. See "A diagnostic points at 'the position the user wrote'" in
+            // ksplc/docs/DESIGN-diagnostics.md.
+            defer $shown: = Str()
+            r.write_shown_name(sym, loc, shown@)
+            r.clear_scratch()
+                .s("cannot access symbol '\{shown.slice()\}'\n(defined in \{defined_in\})")
+            // A type call (`Cup()`) selects `new` without writing it, so the message says why.
+            if loc != null && loc.is_path_or_ident() && loc.children.len > 0 &&
+                loc.get_child(loc.children.len - 1).made_by_compiler() &&
+                shown.slice().ends_with(".new")
+                callee: = shown.slice().sub(0, shown.slice().len - ".new".len)
+                r.scratch
+                    .s("\n  Hint: the type call '\{callee\}(…)' calls '\{shown.slice()\}'. It is \
+                        not visible here.")
+            r.err(loc, r.scratch.slice())
+
+priv fn field_symbol(field: Struct_field$@): Sema_symbol$@ //<
+    //< A struct field seen as a symbol, so the visibility rules read it as they read a declaration
+    sym: = Sema_symbol(.variable, field.name, field.node)
+    sym.vis = field.vis
+    return sym
+
+// ==========================================
+// The visibility written on a member must be no wider than the enclosing declaration's (Principle
+// 5). **The extra width widens nothing, even where it can be written.**
+// ==========================================
+
+priv fn check_one_member(ctx: Sema_ctx$@, member: Ast_node$@, limit: I32, kind: U8[], owner: U8[]) //<
+    //< Reports one member whose written visibility is wider than limit
+    if !member.has_explicit_visibility() || vis_rank(member.get_visibility()) <= limit
+        return
+    ctx.clear_scratch()
+        .s("this visibility is wider than '\{owner\}' itself, so it widens nothing. The \{kind\} \
+            cannot be reached from anywhere '\{owner\}' cannot be named. Remove the visibility \
+            marker, or widen '\{owner\}'")
+    ctx.err(member, ctx.scratch.slice())
+
+fn impl_target_symbol(ctx: Sema_ctx$@, impl_node: Ast_node$@): Sema_symbol$@? //<
+    //< An `impl`'s target type's declaration (none for a built-in or extern target)
+    //< Caution: **Look it up by name.** The target's type node gets its type id only in body
+    //< analysis. So while declarations are collected it is still 0 (collect_impl_decl looks it up
+    //< the same way).
+    if impl_node.get_decl_type_node() == null
+        return .none
+    sym: = ctx.symtab.resolve_fqn(ctx.impl_target_fqn(impl_node)).unwrap_or(null)
+    if sym == null || !sym.kind.is_type()
+        return .none
+    return .some(sym)
+
+fn check_member_visibility_width(root: Ast_node@, ctx: Sema_ctx$@) //< checks every member's width
+    //< Caution: **Call it after all types are registered** (an `impl`'s target is looked up by
+    //< name).
+    for top_node in root.children
+        n: = top_node.unwrap_top_level()
+        ctx.set_current_file(n.loc.file())
+        $owner_rank: I32 = -1
+        $owner: = ""
+        $kind: = "method"
+        switch n.kind_id
+        case .k_decl_struct
+            owner_rank = vis_rank(n.get_visibility())
+            owner = n.get_decl_id_text()
+            kind = "field"
+        case .k_decl_trait
+            owner_rank = vis_rank(n.get_visibility())
+            owner = n.get_decl_id_text()
+        case .k_decl_impl
+            // An `impl` has no name, so the message names its target type.
+            if sym: = impl_target_symbol(ctx, n)
+                owner_rank = vis_rank(sym.vis)
+                owner = sym.name
+        default {}
+        if owner_rank < 0
+            continue
+        for member in n.children
+            switch member.kind_id
+            case .k_struct_field, .k_decl_fn, .k_decl_fn_proto
+                check_one_member(ctx, member, owner_rank, kind, owner)
+            default {}

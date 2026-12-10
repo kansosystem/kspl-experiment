@@ -1,0 +1,507 @@
+//< Tests of the TLS client, against a peer on the loopback (no internet)
+//< **The peer is made here**, on keys and certificates `lib/kscrypt/tests/cert.kspl` builds in
+//< memory. Only a test CA's certificate (no key) is written to a scratch file for the length of a
+//< test. OpenSSL's default store reads a file.
+import "kscrypt/tests/cert" + { Test_ca }
+import "kscrypt/tls"
+import "std/list"
+import "std/mem" { Arena }
+import "std/net"
+import "std/str" // `arena.text()`
+import "std/sys"
+import "std/thread"
+import "std/verdict"
+
+// The server half the peer stands on: OpenSSL's own `SSL_accept` on the socket, so the client is
+// tested against a server that is not `kscrypt/tls_server`.
+##link("ssl", "crypto")
+extern fn SSL_accept(ssl: tls.SSL$@): I32
+extern fn SSL_set_fd(ssl: tls.SSL$@, fd: I32): I32
+extern fn SSL_get_servername(ssl: tls.SSL@, kind: I32): Void@
+
+priv enum Peer_act //< what the peer does once a client connects
+    silent //< holds the TCP connection without a TLS response
+    trickle //< sends an incomplete TLS record a byte at a time, until the client closes
+    no_tls //< reads the ClientHello and closes, speaking no TLS
+    refused //< offers its certificate, which the client refuses
+    echo_then_close //< answers `PING` with `PONG`, then closes with a close_notify
+    echo_then_cut //< answers `PING` with `PONG`, then drops the connection with no close_notify
+    gone //< completes the handshake, then drops the connection without reading a byte
+    hold //< completes the handshake, then sends nothing until the client closes
+
+priv struct Tls_peer //<
+    //< what the peer's thread is handed: where to listen, what to answer with, and how to end
+    listener: net.Tcp_listener$@
+    ctx: tls.SSL_CTX$@ //< null for `.no_tls`
+    act: Peer_act
+    closed: Bool //< the deadline test peer saw EOF or a socket error, not its watchdog
+    trickled_all: Bool //< the trickling peer sent every byte before the client closed
+    sni: Bool //< the client named a server (SNI) in its handshake
+    sni_wanted: U8[] //< the name the client should send as SNI; empty checks nothing
+    sni_as_wanted: Bool //< the client sent `sni_wanted` as SNI
+
+priv const PEER_WATCH_MS: I32 = 30000 //<
+    //< How long the deadline test peer waits for the client to close, which bounds a broken client
+    //< Far over the client's deadline (100 ms), so a busy machine does not reach it.
+priv const TRICKLE_BYTES: Sz = 400 //< how many bytes the trickling peer sends at most
+priv const TRICKLE_GAP_MS: I32 = 30 //<
+    //< The wait between two trickled bytes, under the client's deadline
+    //< **A client that counts its deadline per read is kept waiting by each byte.** It then lets
+    //< all `TRICKLE_BYTES` through, at least 12 s, while a correct client closes after 100 ms.
+
+priv const PING: U8[] = "ping" //< what the client sends
+priv const PONG: U8[] = "pong" //< what the peer answers
+
+priv fn trickle(conn: net.Tcp_stream@, peer: Tls_peer$@): Bool //<
+    //< Sends a record a byte at a time until the client closes: whether every byte went first
+    //< A valid header for a 16 KiB handshake record keeps SSL waiting for a body that never ends.
+    head: U8[5] = ::{ 0x16, 0x03, 0x03, 0x40, 0x00 }
+    $buf: U8[64] = ::{}
+    for i in Range(TRICKLE_BYTES)
+        b: = head[i] if i < head.len else 0U8
+        conn.write(U8[]::{ b }) catch
+            return false
+        // **The wait between bytes is a read**, so the client's close ends the trickle at once.
+        n: = conn.read_for(U8$[]::buf, TRICKLE_GAP_MS) catch e
+            if e != net.Net_error.timed_out
+                peer.closed = true
+                return false
+            fallback -1
+        if n == 0
+            peer.closed = true
+            return false
+    return true
+
+extern fn tls_test_peer(peer: Tls_peer$@): Void$@
+    conn: = peer.listener.accept() catch panic("accept should succeed once a client connects")
+    switch peer.act
+    case .silent, .trickle
+        $buf: U8[4096] = ::{}
+        first: = conn.read_for(U8$[]::buf, PEER_WATCH_MS) catch -1
+        if first == 0
+            peer.closed = true
+        if peer.act == Peer_act.trickle && !peer.closed
+            peer.trickled_all = trickle(conn, peer)
+        // The client must close on its deadline. The timeout also bounds a broken implementation.
+        for !peer.closed
+            n: = conn.read_for(U8$[]::buf, PEER_WATCH_MS) catch e
+                peer.closed = e != net.Net_error.timed_out
+                break
+            if n == 0
+                peer.closed = true
+                break
+    case .no_tls
+        // Reads and discards the client's ClientHello, acting as a peer that speaks no TLS.
+        $buf: U8[256] = ::{}
+        conn.read(U8$[]::buf) catch {}
+    default
+        ssl: = tls.SSL_new(peer.ctx)
+        assert(ssl != null, "the peer's SSL should be made")
+        assert(SSL_set_fd(ssl, conn.raw_fd()) == 1, "the peer's socket should be set")
+        switch peer.act
+        case .refused
+            // The client refuses the certificate, so the handshake ends here, on the peer's side
+            // too.
+            SSL_accept(ssl)
+        case .gone
+            assert(SSL_accept(ssl) == 1, "the peer's handshake should succeed")
+        case .hold
+            assert(SSL_accept(ssl) == 1, "the peer's handshake should succeed")
+            // **It waits on the client's close**, which ends this read with no byte.
+            $got: U8[1] = ::{}
+            tls.SSL_read(ssl, Void$@::got@, 1)
+        default
+            assert(SSL_accept(ssl) == 1, "the peer's handshake should succeed")
+            // Reads the whole `PING` first: a byte left unread would turn the close into a reset.
+            $got: U8[4] = ::{}
+            $have: I32 = 0
+            for have < 4
+                n: = tls.SSL_read(ssl, Void$@::(got@ + have), 4 - have)
+                assert(n > 0, "the peer should read the client's ping")
+                have += n
+            assert((U8$[]::got).equals(PING), "the peer should read ping")
+            assert(tls.SSL_write(ssl, Void@::PONG.ptr, 4) == 4, "the peer should answer pong")
+            switch peer.act
+            case .echo_then_close
+                tls.SSL_shutdown(ssl)
+            default {} // `.echo_then_cut` sends no close_notify: the socket closes under it.
+        // 0 is TLSEXT_NAMETYPE_host_name; no name sent reads as empty.
+        sent_name: = str.from_cstr(U8$@::SSL_get_servername(ssl, 0))
+        peer.sni = sent_name.len > 0
+        peer.sni_as_wanted = peer.sni && sent_name.equals(peer.sni_wanted)
+        tls.SSL_free(ssl)
+    conn.free()
+    return null
+
+priv enum Tls_seen //< how a connection to the test's peer ended
+    connected
+    handshake_failed
+    ca_file_unreadable
+    cert_untrusted
+    cert_wrong_host
+    cert_verify_failed
+    other
+
+priv fn listen_on(): net.Tcp_listener$@ //< a listener on a port of the loopback the OS chose
+    return net.Tcp_listener.bind("127.0.0.1", 0) catch panic("bind should succeed on a free port")
+
+priv const HANDSHAKE_BUDGET_MS: I32 = 120000 //< every handshake's budget in these tests
+    //< **No check here is about the handshake's time**, so the budget is set far past any run: on
+    //< a busy runner under the sanitizer, `connect`'s default 10 s ran out first.
+
+priv fn connect_to_peer(ctx: tls.SSL_CTX$@,
+    act: Peer_act,
+    host: U8[],
+    ca_file: U8[] = "",
+    server_name: U8[] = "",
+): Tls_seen //<
+    //< Starts a peer answering with `ctx`, connects to it by `host`, and says how it went
+    //< `ca_file` is the client's CA file; empty trusts the default store. `server_name` is the
+    //< name the certificate must hold; empty uses `host`.
+    listener: = listen_on()
+    port: = listener.port() catch panic("a bound socket knows its port")
+    $peer: = Tls_peer::{ .listener = listener, .ctx = ctx, .act = act }
+    $t: = thread.Thread.spawn(tls_test_peer, peer@) catch panic("thread spawn failed")
+    $seen: = Tls_seen.connected
+    // **A budget that cannot decide the outcome**: these tests judge which error a refusal gives.
+    // Under a sanitizer on a busy runner, the default 10 s ran out first, and the timeout read as
+    // the wrong error.
+    s: =
+        tls.Tls_stream.connect(host, port, HANDSHAKE_BUDGET_MS, ca_file, "", "", server_name) catch e
+            switch e
+            case .handshake_failed
+                seen = .handshake_failed
+            case .ca_file_unreadable
+                seen = .ca_file_unreadable
+            case .cert_untrusted
+                seen = .cert_untrusted
+            case .cert_wrong_host
+                seen = .cert_wrong_host
+            case .cert_verify_failed
+                seen = .cert_verify_failed
+            case .handshake_timed_out
+                panic("the handshake passed its budget, so which error it would give is not known")
+            default
+                seen = .other
+            fallback null
+    // Caution: **Wait for the peer before closing**, as the address test above says. At TLS 1.3 a
+    // close before the peer's session tickets resets the connection on Windows, and fails the
+    // peer's handshake.
+    t.free()
+    if s != null
+        s.free()
+    listener.free()
+    return seen
+
+priv enum After_pong //< what a read after the peer's last byte gives
+    end //< 0: the peer closed
+    error //< a `Tls_error`
+    more //< more bytes, which the peer never sent
+
+impl Peer_act
+    fn round_trip_then(r: Self, arena: Arena$@): After_pong //<
+        //< Connects to a peer a test CA vouches for, trades `PING` for `PONG`, and reads once more
+        ca: = Test_ca.trusted(arena)
+        defer ca.free()
+        ctx: = ca.issue_ctx("localhost")
+        defer tls.SSL_CTX_free(ctx)
+        defer listener: = listen_on()
+        port: = listener.port() catch panic("a bound socket knows its port")
+        $peer: = Tls_peer::{ .listener = listener, .ctx = ctx, .act = r }
+        $t: = thread.Thread.spawn(tls_test_peer, peer@) catch panic("thread spawn failed")
+        s: = tls.Tls_stream.connect("localhost", port, HANDSHAKE_BUDGET_MS)
+            catch panic("a certificate the trusted CA issued for this host should connect")
+        // An empty write or read moves nothing, so the peer still sees `PING` first.
+        empty_sent: = s.write("") catch panic("an empty write should give 0, not fail")
+        assert(empty_sent == 0, "an empty write should give 0")
+        $one: U8[1] = ::{}
+        empty_read: = s.read((U8$[]::one).sub_mut(0, 0))
+            catch panic("an empty read should give 0, not fail")
+        assert(empty_read == 0, "an empty read should give 0 at once")
+        sent: = s.write(PING) catch panic("the client's write should succeed")
+        assert(sent == 4, "the client's ping should go out whole")
+        $got: U8[4] = ::{}
+        $have: Sz = 0
+        for have < 4
+            n: = s.read((U8$[]::got).sub_mut(have, 4 - have))
+                catch panic("the client should read the pong")
+            assert(n > 0, "the pong should arrive before the end")
+            have += n
+        assert((U8$[]::got).equals(PONG), "the client should read pong")
+        $after: = After_pong.end
+        $rest: U8[8] = ::{}
+        n: = s.read(U8$[]::rest) catch
+            after = .error
+            fallback 0
+        if n > 0
+            after = .more
+        s.free()
+        t.free()
+        return after
+
+fn test_tls_handshake_failure_against_non_tls_peer()
+    verdict.start("[Tls] the handshake failing and cleaning up against a non-TLS peer test...")
+    seen: = connect_to_peer(null, .no_tls, "127.0.0.1")
+    assert(seen == Tls_seen.handshake_failed,
+        "TLS against a plain TCP peer must fail as handshake_failed")
+    verdict.pass("Against a non-TLS peer it becomes handshake_failed correctly and cleans up.")
+
+fn test_tls_untrusted_certificate_is_refused()
+    verdict.start("[Tls] a certificate no CA signed being refused as such test...")
+    ctx: = cert.self_signed_ctx()
+    seen: = connect_to_peer(ctx, .refused, "127.0.0.1")
+    tls.SSL_CTX_free(ctx)
+    assert(seen == Tls_seen.cert_untrusted,
+        "a self-signed certificate must fail as cert_untrusted, not as a broken handshake")
+    verdict.pass("A self-signed certificate is refused, and the error says it was the certificate.")
+
+fn test_tls_other_host_is_refused()
+    verdict.start("[Tls] a trusted certificate issued for another host being refused test...")
+    defer arena: = Arena(4 * 1024)
+    ca: = Test_ca.trusted(arena)
+    defer ca.free()
+    // **The CA is trusted, so only the host name check stands between**: without it, this connects.
+    ctx: = ca.issue_ctx("other.test")
+    seen: = connect_to_peer(ctx, .refused, "localhost")
+    tls.SSL_CTX_free(ctx)
+    assert(seen == Tls_seen.cert_wrong_host,
+        "a certificate for another host must fail as cert_wrong_host")
+    verdict
+        .pass("A certificate a trusted CA issued for another host is refused as the certificate.")
+
+fn test_tls_ip_address_is_checked_as_an_address()
+    verdict.start("[Tls] a host given as an IP address, checked as one and not sent as SNI...")
+    defer arena: = Arena(4 * 1024)
+    ca: = Test_ca.trusted(arena)
+    defer ca.free()
+    own: = ca.issue_ip_ctx("127.0.0.1")
+    defer listener: = listen_on()
+    port: = listener.port() catch panic("a bound socket knows its port")
+    $peer: = Tls_peer::{ .listener = listener, .ctx = own, .act = .gone }
+    $t: = thread.Thread.spawn(tls_test_peer, peer@) catch panic("thread spawn failed")
+    s: = tls.Tls_stream.connect("127.0.0.1", port, HANDSHAKE_BUDGET_MS)
+        catch panic("a certificate whose SAN names the address asked for should connect")
+    // Caution: **Wait for the peer before closing.** At TLS 1.3 the client's handshake ends before
+    // the peer's, which still sends its session tickets. A close then resets the connection on
+    // Windows, and the peer's handshake fails.
+    t.free()
+    s.free()
+    tls.SSL_CTX_free(own)
+    // TLS allows only a host name as SNI, never an address (RFC 6066, section 3).
+    assert(!peer.sni, "an address must not be sent as the server's name")
+    other: = ca.issue_ip_ctx("127.0.0.2")
+    seen_other: = connect_to_peer(other, .refused, "127.0.0.1")
+    tls.SSL_CTX_free(other)
+    assert(seen_other == Tls_seen.cert_wrong_host,
+        "a certificate for another address must fail as cert_wrong_host")
+    verdict.pass("An address is checked against the SAN's address and sent as no SNI.")
+
+fn test_tls_server_name_is_checked_apart_from_the_address()
+    verdict.start("[Tls] a server name given apart from the address connected to test...")
+    defer arena: = Arena(4 * 1024)
+    ca: = Test_ca.trusted(arena)
+    defer ca.free()
+    // The certificate names a host, but the server is reached at the loopback's address.
+    ctx: = ca.issue_ctx("prod.test")
+    defer tls.SSL_CTX_free(ctx)
+    defer listener: = listen_on()
+    port: = listener.port() catch panic("a bound socket knows its port")
+    $peer: = Tls_peer::{ .listener = listener, .ctx = ctx, .act = .gone,
+        .sni_wanted = "prod.test" }
+    $t: = thread.Thread.spawn(tls_test_peer, peer@) catch panic("thread spawn failed")
+    s: =
+        tls.Tls_stream
+        .connect("127.0.0.1", port, HANDSHAKE_BUDGET_MS, "", "", "", "prod.test")
+        catch panic("the certificate holds the name given, so the connection should open")
+    // Caution: **Wait for the peer before closing**, as the address test above says.
+    t.free()
+    s.free()
+    verdict.check("the name given is sent as SNI, not the address", peer.sni_as_wanted, "")
+    verdict.check("without the name, the address is checked and refused",
+        connect_to_peer(ctx, .refused, "127.0.0.1") == Tls_seen.cert_wrong_host, "")
+    verdict.check("a name the certificate does not hold is refused",
+        connect_to_peer(ctx, .refused, "127.0.0.1", "", "wrong.test") == Tls_seen.cert_wrong_host,
+        "")
+    verdict.pass("The name given decides the check and the SNI; the address only connects.")
+
+fn test_tls_ca_file_is_the_only_trust()
+    verdict.start("[Tls] a CA file given to connect being the only CAs the client trusts test...")
+    defer arena: = Arena(4 * 1024)
+    own: = Test_ca.made(arena)
+    defer own.free()
+    ctx: = own.issue_ctx("localhost")
+    defer tls.SSL_CTX_free(ctx)
+    verdict.check("the CA file vouches for the certificate its CA issued",
+        connect_to_peer(ctx, .gone, "localhost", own.file) == Tls_seen.connected, own.file)
+    verdict.check("without the file, the default store does not know the CA",
+        connect_to_peer(ctx, .refused, "localhost") == Tls_seen.cert_untrusted, "")
+    // **The file replaces the default store**: a CA the store trusts no longer vouches.
+    store: = Test_ca.trusted(arena)
+    defer store.free()
+    by_store: = store.issue_ctx("localhost")
+    defer tls.SSL_CTX_free(by_store)
+    verdict.check("a CA only the default store trusts is refused once a file is given",
+        connect_to_peer(by_store, .refused, "localhost", own.file) == Tls_seen.cert_untrusted, "")
+    verdict.check("a CA file that does not exist is refused as unreadable",
+        connect_to_peer(ctx, .no_tls, "localhost", "out/tmp/kscrypt_no_such_ca.pem") == Tls_seen
+        .ca_file_unreadable, "")
+    verdict.pass("Only the CA file's CAs vouch for the server, and a missing file is named.")
+
+fn test_tls_stream_carries_http_with_deadlines()
+    verdict.start("[Tls] a verified connection read and written as a `net.Byte_stream` test...")
+    defer arena: = Arena(4 * 1024)
+    ca: = Test_ca.trusted(arena)
+    defer ca.free()
+    ctx: = ca.issue_ctx("localhost")
+    defer tls.SSL_CTX_free(ctx)
+    for act in Peer_act[]::{ .echo_then_close, .hold }
+        defer listener: = listen_on()
+        port: = listener.port() catch panic("a bound socket knows its port")
+        $peer: = Tls_peer::{ .listener = listener, .ctx = ctx, .act = act }
+        $t: = thread.Thread.spawn(tls_test_peer, peer@) catch panic("thread spawn failed")
+        s: = tls.Tls_stream.connect("localhost", port, HANDSHAKE_BUDGET_MS)
+            catch panic("a certificate the trusted CA issued for this host should connect")
+        stream: net.Byte_stream = s
+        if act == Peer_act.hold
+            // **Only the kind of failure is checked**, never how long the wait took.
+            $none: U8[4] = ::{}
+            _n: = stream.read_for(U8$[]::none, 50) catch e
+                verdict.check("a silent peer ends the wait as timed_out",
+                    e == net.Net_error.timed_out, "another failure")
+                fallback 0
+        else
+            stream.write_all_for(PING, HANDSHAKE_BUDGET_MS)
+                catch panic("the whole ping should go out within the wait")
+            $got: U8[4] = ::{}
+            $have: Sz = 0
+            for have < 4
+                n: =
+                    stream.read_for((U8$[]::got).sub_mut(have, 4 - have), HANDSHAKE_BUDGET_MS)
+                    catch panic("the pong should arrive within the wait")
+                assert(n > 0, "the pong should arrive before the end")
+                have += n
+            verdict.check("the pong comes back through read_for",
+                (U8$[]::got).equals(PONG), "")
+            $rest: U8[4] = ::{}
+            end: = stream.read_for(U8$[]::rest, HANDSHAKE_BUDGET_MS)
+                catch panic("the close_notify should end the stream, not fail it")
+            verdict.check("read_for gives 0 after the close_notify", end == 0, "")
+        s.free()
+        t.free()
+    verdict.pass("read_for and write_all_for carry bytes, end at 0, and a silent peer times out.")
+
+fn test_tls_round_trip_ends_at_close_notify()
+    verdict.start("[Tls] a verified connection carrying bytes both ways, then ending test...")
+    defer arena: = Arena(4 * 1024)
+    after: = Peer_act.echo_then_close.round_trip_then(arena)
+    assert(after == After_pong.end, "a read after the peer's close_notify must give 0")
+    verdict.pass("A certificate the trusted CA issued connects, carries both ways, and ends at 0.")
+
+fn test_tls_cut_connection_is_an_error()
+    verdict
+        .start("[Tls] a connection cut without a close_notify being an error, not an end test...")
+    defer arena: = Arena(4 * 1024)
+    // **Read as an end, a cut would pass for the whole of what was sent.** Whoever can drop the TCP
+    // connection could cut a reply short unnoticed.
+    after: = Peer_act.echo_then_cut.round_trip_then(arena)
+    assert(after == After_pong.error, "a read after a cut with no close_notify must fail")
+    verdict.pass("A connection cut without a close_notify fails, rather than reading as an end.")
+
+priv const SIGPIPE: I32 = 13 //< SIGPIPE's number on Linux and macOS
+priv const WRITE_TRIES: Sz = 6000 //< the cap on writes to a peer that is gone before two fail
+    //< 120 s with the gaps: only a write that never fails reaches it, as a busy machine can delay
+    //< the reset.
+priv const WRITE_GAP_MS: I32 = 20 //< the wait between them, for the peer's reset to arrive
+
+priv $sigpipes_seen: I32 = 0 //< how many SIGPIPEs reached `count_sigpipe`
+
+priv fn count_sigpipe(_sig: I32): Void //< a SIGPIPE handler that only counts
+    sigpipes_seen += 1
+
+fn test_tls_write_to_a_gone_peer_raises_no_sigpipe()
+    verdict.start("[Tls] writing to a peer that is gone failing with no SIGPIPE test...")
+    if sys.is_windows()
+        verdict.skip("Windows has no SIGPIPE")
+        return
+    defer arena: = Arena(4 * 1024)
+    ca: = Test_ca.trusted(arena)
+    defer ca.free()
+    ctx: = ca.issue_ctx("localhost")
+    defer tls.SSL_CTX_free(ctx)
+    defer listener: = listen_on()
+    port: = listener.port() catch panic("a bound socket knows its port")
+    $peer: = Tls_peer::{ .listener = listener, .ctx = ctx, .act = .gone }
+    $t: = thread.Thread.spawn(tls_test_peer, peer@) catch panic("thread spawn failed")
+    s: = tls.Tls_stream.connect("localhost", port, HANDSHAKE_BUDGET_MS)
+        catch panic("a certificate the trusted CA issued for this host should connect")
+    t.free()
+    // **This program ignores SIGPIPE, as every KSPL program does. The program a library is
+    // linked into can differ.** A handler stands in for that program. It counts what the default
+    // would have killed it with.
+    sigpipes_seen = 0
+    before: = sys.set_signal_handler(SIGPIPE, count_sigpipe)
+    $failed: Sz = 0
+    for _try in Range(WRITE_TRIES)
+        s.write(PING) catch
+            failed += 1
+        if failed >= 2
+            break
+        sys.sleep_ms(WRITE_GAP_MS)
+    // `free` sends a close_notify, one more write to the peer that is gone.
+    s.free()
+    seen: = sigpipes_seen
+    sys.set_signal_handler(SIGPIPE, before)
+    assert(failed >= 2, "a write to a peer that is gone should fail")
+    assert(seen == 0, "a write to a peer that is gone should fail as a value, raising no SIGPIPE")
+    verdict.pass("A write to a peer that is gone fails as a value, and raises no SIGPIPE.")
+
+fn test_tls_handshake_deadline()
+    verdict.start("[Tls] silent and trickling peers cannot extend the handshake deadline")
+    acts: = Peer_act[]::{ .silent, .trickle, .silent, .silent }
+    budgets: = I32[]::{ 100, 100, 0, -1 }
+    for i in Range(acts.len)
+        defer listener: = listen_on()
+        port: = listener.port() catch panic("listener has a port")
+        $peer: = Tls_peer::{ .listener = listener, .ctx = null, .act = acts[i] }
+        $worker: = thread.Thread.spawn(tls_test_peer, peer@) catch panic("start peer")
+        $timed_out: = false
+        s: = tls.Tls_stream.connect("127.0.0.1", port, budgets[i]) catch e
+            timed_out = e == tls.Tls_error.handshake_timed_out
+            fallback null
+        if s != null
+            s.free()
+        worker.free()
+        assert(timed_out, "an unfinished handshake returns handshake_timed_out")
+        assert(peer.closed, "timeout cleanup closes TCP before the peer watchdog")
+        // **The order shows the client did not wait for the peer's watchdog**: the client closed
+        // first (`peer.closed`), and the trickle never finished.
+        assert(!peer.trickled_all, "a trickling peer cannot keep the handshake past its deadline")
+    verdict.pass("silent and trickling peers time out, and failure cleanup closes the socket")
+
+fn test_tls_handshake_write_deadline()
+    verdict.start("[Tls] a full send buffer cannot extend the handshake deadline")
+    defer listener: = listen_on()
+    port: = listener.port() catch panic("listener has a port")
+    defer client: = net.Tcp_stream.connect("127.0.0.1", port) catch panic("connect locally")
+    defer peer: = listener.accept() catch panic("accept locally")
+    client.set_nonblocking() catch panic("make the sender non-blocking")
+    defer arena: = Arena(32 * 1024 * 1024)
+    len: Sz = 16 * 1024 * 1024
+    bytes: = U8$[]::{ .ptr = U8$@::arena.alloc(len), .len = len }
+    for i in Range(len)
+        bytes[i] = 'x'
+    start: = sys.mono_us()
+    sent: = tls.send_before(client, bytes, start + 100000I64)
+    elapsed: = sys.mono_us() - start
+    // **Say which of the three failed**, with the time: each has its own cause. A buffer the OS
+    // took whole, a wait that gave up early, and one that ran over are fixed in different places.
+    took: = arena.text().s("it ran \{elapsed\} us against a deadline of 100000 us").take()
+    verdict.check("the stalled write does not finish: the OS does not take all 16 MiB", !sent, took)
+    // A write that ignores the deadline waits for good, as the peer never reads: the suite's own
+    // time limit stops that run.
+    verdict.check("the stalled write waits until the deadline", elapsed >= 100000I64, took)
+    $buf: U8[32] = ::{}
+    n: = peer.read_for(U8$[]::buf, HANDSHAKE_BUDGET_MS)
+        catch panic("some bytes were sent before the stall")
+    assert(n > 0 && buf[0] == 'x', "the deadline preserves progress before the send buffer fills")
+    verdict.pass("a partially sent buffer times out when the peer does not read")

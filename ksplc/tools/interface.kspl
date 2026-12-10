@@ -1,0 +1,575 @@
+//< Writes a library's interface from its `extern` functions (`--library=`)
+//< **The library and its interface come out of one compilation**, so they cannot drift. The form
+//< follows the file's extension (`form_of`): a C header, or a KSPL file of `extern` declarations a
+//< KSPL caller imports. The types the signatures name are written beside the functions.
+//< **Call it before lower**: the ABI pass rewrites an identifier into its mangled name.
+//< Caution: **Do not drop a function that cannot be written**: a caller would read "there is no
+//< such function". A refusal names it and fails the compile.
+import "kspeg/engine" as kspeg
+import "ksplc/base/ast" { Ast_node }
+import "ksplc/base/ast_doc" { decl_summary }
+import "ksplc/base/ast_ext" as base_ast_ext
+import "ksplc/base/ast_spell" // `get_decl_id_text`
+import "ksplc/base/c_name" as base_c_name
+import "ksplc/base/core" as base_core
+import "ksplc/base/diag" as base_diag
+import "ksplc/fmt/style" { Config }
+import "ksplc/fmt/text" as fmt_text
+import "ksplc/sema/session/ctx" { Sema_ctx }
+import "ksplc/sema/type/def" as sema_type_def
+import "ksplc/sema/type/env" as sema_type_env
+import "ksplc/sema/type/naming" as sema_type_naming
+import "ksplc/sema/type/query" as sema_type_query
+import "ksplc/sema/type/scope" as sema_type_scope + { Sema_symbol }
+import "ksplc/tools/libs" as tools_libs
+import "std/chars"
+import "std/list" { List }
+import "std/map" { Map }
+import "std/str" { Str }
+
+priv const MAX_TYPE_WALK_DEPTH: Sz = 1000 //<
+    //< The depth limit for walking inside a type
+    //< It matches max_type_layout_depth in sema/decl/layout.kspl.
+
+enum Form //< the interface a file's extension asks for
+    none //< an extension that names neither, which the option refuses
+    c_header //< `.h`: C's declarations
+    kspl //< `.kspl`: `extern` declarations and the types the functions name
+
+fn form_of(path: U8[]): Form //< the form `--library=<path>` writes
+    if path.ends_with(".h")
+        return .c_header
+    if path.has_kspl_ext()
+        return .kspl
+    return .none
+
+priv struct Named //< a `struct` or an `enum` the interface declares, in the order first met
+    type_id: I32
+    name: U8[] //< the name as declared, which C's is too
+    is_enum: Bool
+    body: Bool //<
+        //< Whether its fields are written
+        //< **A `struct` passed by value always is**: C needs its layout. One reached only through a
+        //< pointer is written as a handle unless every field is `pub` and can cross to C.
+    node: Ast_node$@ //< its declaration, for its summary; null where none is found
+
+priv struct Walk //< what the interface declares, gathered before anything is written
+    ctx: Sema_ctx$@
+    types: List<|Named|>$@
+    decl_of: Map<|I32, Ast_node$@|>$@ //< a `struct`'s or `enum`'s type id -> its declaration
+    site: Ast_node$@ //< the function being read, where a refusal is reported
+
+impl Walk
+    priv fn strip(r: Self@, id: I32): I32 //< the type with its aliases resolved
+        return r.ctx.env.get_real_type(id)
+
+    priv fn find(r: Self@, id: I32): Sz //< where `id` stands in `types`; -1 where absent
+        for i in Range(r.types.len)
+            if r.types.get(i).type_id == id
+                return i
+        return -1
+
+    priv fn refuse(r: Self$@, what: U8[]) //<
+        //< reports why the function being read cannot be written
+        r.ctx.clear_scratch()
+            .s("'\{r.site.get_decl_id_text()\}' cannot be written into the interface ('--library'): \
+                \{what\}")
+        r.ctx.err(r.site, r.ctx.scratch.slice())
+
+    fn note(r: Self$@, raw: I32, by_value: Bool, depth: Sz) //<
+        //< It records the types `raw` names, a `struct` behind a pointer only as far as it is named
+        if depth >= MAX_TYPE_WALK_DEPTH
+            return
+        id: = r.strip(raw)
+        switch r.ctx.env.get_info(id)
+        case .const_of(b)
+            r.note(b, by_value, depth + 1)
+        case .pointer(b)
+            if r.nameable(r.ctx.env.get_clean_real_type(b))
+                r.note(b, false, depth + 1)
+        case .fn_type(sig)
+            r.note(sig.ret_id, true, depth + 1)
+            for p in sig.params
+                r.note(p, true, depth + 1)
+        case .struct_type(def)
+            r.note_struct(id, def, by_value, depth)
+        case .enum_type(def)
+            if def.is_scalar() && r.find(id) < 0
+                r.types
+                    .push(Named::{ .type_id = id, .name = r.short_name(id), .is_enum = true,
+                    .body = true, .node = r.decl_of.get(id).unwrap_or(null) })
+        default {}
+
+    priv fn note_struct(r: Self$@, id: I32, def: sema_type_def.Struct_def$@, by_value: Bool,
+        depth: Sz)
+        name: = r.short_name(id)
+        if name.len == 0
+            // Only by value: behind a pointer an unnamed type is an address (`void *`).
+            why: = base_core.arena.text().s("it passes '").s(r.ctx.env.instance_key(id))
+                .s("' by value. This generic type has no single name in C. Declare a plain struct \
+                    with the same fields for the interface").take()
+            r.refuse(why)
+            return
+        body: = by_value || r.handle_opens(def)
+        at: = r.find(id)
+        if at >= 0
+            if !body || r.types.get(at).body
+                return
+            $named: = r.types.get(at)
+            named.body = true
+            r.types.set(at, named)
+        else
+            r.types
+                .push(Named::{ .type_id = id, .name = name, .is_enum = false, .body = body,
+                .node = r.decl_of.get(id).unwrap_or(null) })
+        if body
+            for f in def.fields_list
+                r.note(f.type_id, true, depth + 1)
+
+    priv fn handle_opens(r: Self$@, def: sema_type_def.Struct_def@): Bool //<
+        //< Whether a `struct` reached through a pointer shows its fields
+        //< **Only where every field is `pub` and can cross to C.** A field kept inside the package
+        //< stays out of the caller's reach in C as well.
+        for f in def.fields_list
+            if f.vis != sema_type_scope.Visibility.public || !r.crosses(f.type_id, 0)
+                return false
+        return true
+
+    priv fn crosses(r: Self$@, raw: I32, depth: Sz): Bool //<
+        //< Whether a value of the type can be written in C (the `extern` check's set, by value)
+        if depth >= MAX_TYPE_WALK_DEPTH
+            return false
+        id: = r.strip(raw)
+        switch r.ctx.env.get_info(id)
+        case .const_of(b)
+            return r.crosses(b, depth + 1)
+        case .pointer
+            return true
+        case .fn_type
+            return true
+        case .struct_type(def)
+            if r.short_name(id).len == 0
+                return false
+            for f in def.fields_list
+                if !r.crosses(f.type_id, depth + 1)
+                    return false
+            return true
+        case .enum_type(def)
+            return def.is_scalar()
+        default
+            return c_scalar(id).len > 0 || id == I32::sema_type_env.Builtin_type_id.void_ptr
+
+    priv fn short_name(r: Self$@, id: I32): U8[] //<
+        //< A `struct`'s or `enum`'s name as declared; empty for a generic's instance or a slice
+        if r.ctx.env.instance_of(id).is_some() || r.ctx.env.is_slice(id)
+            return ""
+        return r.ctx.env.get_str(id).fqn_last()
+
+    priv fn nameable(r: Self$@, id: I32): Bool //<
+        //< Whether a pointer's target can be named in C; one that cannot is written `void`
+        switch r.ctx.env.get_info(id)
+        case .pointer
+            return true
+        case .fn_type
+            return true
+        default
+            return r.c_name_of(id).len > 0 ||
+                id == I32::sema_type_env.Builtin_type_id.void_ptr
+
+    priv fn c_name_of(r: Self$@, id: I32): U8[] //<
+        //< The C name of a built-in type, a `struct` or an `enum`; empty for any other
+        if id == I32::sema_type_env.Builtin_type_id.void_type
+            return "void"
+        scalar: = c_scalar(id)
+        if scalar.len > 0
+            return scalar
+        switch r.ctx.env.get_info(id)
+        case .struct_type
+            return r.short_name(id)
+        case .enum_type(def)
+            return r.short_name(id) if def.is_scalar() else ""
+        default
+            return ""
+
+    // ==========================================
+    // Spelling a type in C (a declarator around a name) and in KSPL
+    // ==========================================
+    priv fn c_decl(r: Self$@, raw: I32, inner: U8[], leaf_const: Bool, out: Str$@, depth: Sz) //<
+        //< It writes the type `raw` as C declares `inner` (a name, or empty for a bare type)
+        //< **The declarator grows from the inside out**, as C reads it: a pointer puts `*`
+        //< before `inner`, a function pointer wraps it as `(*inner)(...)`.
+        if depth >= MAX_TYPE_WALK_DEPTH
+            return
+        id: = r.strip(raw)
+        switch r.ctx.env.get_info(id)
+        case .const_of(b)
+            if r.ctx.env.get_info(r.strip(b)).is_pointer()
+                r.c_decl(b, base_core.arena.text().s("const ").s(inner).take(), false, out,
+                    depth + 1)
+            else
+                r.c_decl(b, inner, true, out, depth + 1)
+            return
+        case .pointer(b)
+            base: = r.ctx.env.get_clean_real_type(b)
+            starred: = base_core.arena.text().s("*").s(inner).take()
+            if r.nameable(base)
+                r.c_decl(b, starred, false, out, depth + 1)
+            else
+                is_const: = r.ctx.env.get_info(r.strip(b)).is_const_of()
+                out.s("const " if is_const else "").s("void ").s(starred)
+            return
+        case .fn_type(sig)
+            defer $params: = Str()
+            for i in Range(sig.params.len)
+                if i > 0
+                    params.s(", ")
+                r.c_decl(sig.params.get(i), "", false, params@, depth + 1)
+            if sig.params.len == 0
+                params.s("void")
+            r.c_decl(sig.ret_id,
+                base_core.arena.text().s("(*").s(inner).s(")(").s(params.slice()).s(")").take(),
+                false, out, depth + 1)
+            return
+        default {}
+        if id == I32::sema_type_env.Builtin_type_id.void_ptr
+            r.c_decl_leaf("void", base_core.arena.text().s("*").s(inner).take(), leaf_const, out)
+            return
+        r.c_decl_leaf(r.c_name_of(id), inner, leaf_const, out)
+
+    priv fn is_fn(r: Self@, id: I32): Bool //< whether it is a function pointer
+        switch r.ctx.env.get_info(r.ctx.env.get_clean_real_type(id))
+        case .fn_type
+            return true
+        default
+            return false
+
+    priv fn c_decl_leaf(_r: Self$@, name: U8[], inner: U8[], leaf_const: Bool, out: Str$@)
+        out.s("const " if leaf_const else "").s(name)
+        if inner.len > 0
+            out.c(' ').s(inner)
+
+    priv fn k_type(r: Self$@, raw: I32, out: Str$@, depth: Sz) //<
+        //< It writes the type `raw` as a KSPL declaration names it
+        if depth >= MAX_TYPE_WALK_DEPTH
+            return
+        id: = r.strip(raw)
+        switch r.ctx.env.get_info(id)
+        case .const_of(b)
+            r.k_type(b, out, depth + 1)
+            return
+        case .pointer(b)
+            inner: = r.strip(b)
+            $pointee: = inner
+            $mutable: = true
+            switch r.ctx.env.get_info(inner)
+            case .const_of(bb)
+                pointee = bb
+                mutable = false
+            default {}
+            if !r.nameable(r.ctx.env.get_clean_real_type(pointee))
+                out.s("Void")
+            else if r.is_fn(pointee)
+                out.c('(')
+                r.k_type(pointee, out, depth + 1)
+                out.c(')')
+            else
+                r.k_type(pointee, out, depth + 1)
+            out.s("$@" if mutable else "@")
+            return
+        case .fn_type(sig)
+            out.s("fn(")
+            for i in Range(sig.params.len)
+                out.s(", " if i > 0 else "").s("p\{i\}: ")
+                r.k_type(sig.params.get(i), out, depth + 1)
+            out.c(')')
+            if !sema_type_env.is_void(r.strip(sig.ret_id))
+                out.s(": ")
+                r.k_type(sig.ret_id, out, depth + 1)
+            return
+        case .struct_type
+            out.s(r.short_name(id))
+            return
+        case .enum_type
+            out.s(r.short_name(id))
+            return
+        default {}
+        out.s(r.ctx.env.get_str(id))
+
+priv fn c_scalar(id: I32): U8[] //< a built-in type's C spelling; empty for any other
+    return sema_type_env.BUILTIN_TYPES[id].c_name if sema_type_env.is_builtin(id) else ""
+
+// ==========================================
+// Writing the two forms
+// ==========================================
+
+priv struct Export //< one `extern` function, as the interface writes it
+    node: Ast_node$@
+    doc: U8[]
+
+fn render(root: Ast_node$@, ctx: Sema_ctx$@, form: Form, out_path: U8[], parser: kspeg.Target$@):
+    U8[] //<
+        //< The interface's text, or empty where a refusal was reported (`ctx.err`)
+    $walk: = Walk::{ .ctx = ctx,
+        .types = base_core.arena.create(List<|Named|>(base_core.arena)),
+        .decl_of = base_core.arena.create(Map<|I32, Ast_node$@|>(base_core.arena)), .site = null }
+    $exports: = List<|Export|>(base_core.arena)
+    for raw in root.children
+        n: = raw.unwrap_top_level()
+        if (n.kind_id == .k_decl_struct || n.kind_id == .k_decl_enum) && n.type_id != 0
+            walk.decl_of.set(walk.strip(n.type_id), n)
+    for raw in root.children
+        n: = raw.unwrap_top_level()
+        if n.kind_id != .k_decl_fn || n.sym_ptr == null ||
+            !(Sema_symbol$@::n.sym_ptr).flags.is_export
+            continue
+        exports.push(Export::{ .node = n, .doc = summary_of(ctx, n) })
+    errors_before: = ctx.error_mark()
+    for e in exports
+        walk.site = e.node
+        walk.note(ret_id_of(e.node), true, 0)
+        for p in params_of(e.node)
+            walk.note(p.type_id, true, 0)
+    check_names(walk@, exports@)
+    if ctx.error_mark() > errors_before
+        return ""
+    switch form
+    case .c_header
+        return render_c(walk@, exports@, out_path)
+    case .kspl
+        return render_kspl(walk@, exports@, root, out_path, parser)
+    case .none
+        return ""
+
+priv fn summary_of(ctx: Sema_ctx$@, node: Ast_node$@): U8[] //< a declaration's `//<` summary
+    if node == null
+        return ""
+    return decl_summary(base_core.source_of(ctx.source_map, node.loc.file()), node)
+
+priv fn ret_id_of(node: Ast_node$@): I32 //< a function's return type; `Void` where none is written
+    type_node: = node.get_decl_type_node()
+    if type_node == null || type_node.type_id == 0
+        return I32::sema_type_env.Builtin_type_id.void_type
+    return type_node.type_id
+
+priv fn params_of(node: Ast_node$@): List<|Ast_node$@|> //< a function's parameters, in order
+    $out: = List<|Ast_node$@|>(base_core.arena)
+    for p in base_ast_ext.Param_cursor(node.get_fn_params(), false)
+        out.push(p)
+    return out
+
+priv fn check_names(walk: Walk$@, exports: List<|Export|>@) //<
+    //< It refuses two declarations of one name: C has one space for them all
+    $seen: = Map<|U8[], Bool|>(base_core.arena)
+    for e in exports
+        claim(walk, seen@, e.node, e.node.get_decl_id_text())
+    for t in walk.types
+        site: = t.node if t.node != null else walk.site
+        claim(walk, seen@, site, t.name)
+        if t.is_enum
+            switch walk.ctx.env.get_info(t.type_id)
+            case .enum_type(def)
+                for v in def.variants_list
+                    claim(walk, seen@, site,
+                        base_core.arena.text().s(t.name).c('_').s(v.name).take())
+            default {}
+
+priv fn claim(walk: Walk$@, seen: Map<|U8[], Bool|>$@, site: Ast_node$@, name: U8[])
+    if seen.get(name).unwrap_or(false)
+        walk.ctx.clear_scratch()
+            .s("'\{name\}' is declared twice in the interface ('--library'). C names a function, a \
+                type and an enum's constant in one space. Rename one of them")
+        walk.ctx.err(site, walk.ctx.scratch.slice())
+        return
+    seen.set(name, true)
+
+priv fn c_doc(doc: U8[], indent: U8[], out: Str$@) //< a summary as a C comment
+    if doc.len > 0
+        out.s(indent).s("/** ").s(doc.replace("*/", "* /", base_core.arena)).s(" */\n")
+
+priv fn c_ident(name: U8[]): U8[] //< a parameter's or a field's name as C may write it
+    defer $safe: = name.c_safe_name()
+    return base_core.arena.dup_str(safe.slice())
+
+priv fn guard_of(out_path: U8[]): U8[] //< the include guard, from the file's name
+    $base: = out_path
+    if slash: = base.rfind_char('/')
+        base = base.sub_from(slash + 1)
+    if back: = base.rfind_char('\\')
+        base = base.sub_from(back + 1)
+    g: = base_core.arena.text()
+    if base.len > 0 && base[0].is_digit()
+        g.s("H_")
+    for ch in base
+        if ch.is_lower()
+            g.c(U8::(ch - 32))
+        else if ch.is_alnum()
+            g.c(ch)
+        else
+            g.c('_')
+    return g.take()
+
+priv fn render_c(walk: Walk$@, exports: List<|Export|>@, out_path: U8[]): U8[]
+    guard: = guard_of(out_path)
+    defer $out: = Str()
+    out.s("/* The C interface of a library, written by `ksplc --library`.\n")
+    out.s(" * Caution: Do not edit it. The compiler regenerates it with the library. */\n")
+    out.s("#ifndef \{guard\}\n#define \{guard\}\n\n")
+    out.s("#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n\n")
+    out.s("#ifdef __cplusplus\nextern \"C\" {\n#endif\n\n")
+    for t in walk.types
+        if t.is_enum
+            c_doc(summary_of(walk.ctx, t.node), "", out@)
+            switch walk.ctx.env.get_info(t.type_id)
+            case .enum_type(def)
+                render_c_enum(walk, t.name, def, out@)
+            default {}
+        else
+            if !t.body
+                c_doc(summary_of(walk.ctx, t.node), "", out@)
+            out.s("typedef struct \{t.name\} \{t.name\};\n")
+    out.c('\n')
+    for t in bodies_in_order(walk)
+        c_doc(summary_of(walk.ctx, t.node), "", out@)
+        out.s("struct \{t.name\} {\n")
+        switch walk.ctx.env.get_info(t.type_id)
+        case .struct_type(def)
+            for f in def.fields_list
+                c_doc(summary_of(walk.ctx, f.node), "    ", out@)
+                out.s("    ")
+                walk.c_decl(f.type_id, c_ident(f.name), false, out@, 0)
+                out.s(";\n")
+        default {}
+        out.s("};\n\n")
+    for e in exports
+        c_doc(e.doc, "", out@)
+        defer $params: = Str()
+        ps: = params_of(e.node)
+        for i in Range(ps.len)
+            p: = ps.get(i)
+            if i > 0
+                params.s(", ")
+            walk.c_decl(p.type_id, c_ident(p.find_text(.k_identifier)), false, params@, 0)
+        if ps.len == 0
+            params.s("void")
+        walk.c_decl(ret_id_of(e.node),
+            base_core.arena.text().s(e.node.get_decl_id_text()).c('(').s(params.slice()).c(')')
+            .take(), false, out@, 0)
+        out.s(";\n\n")
+    out.s("#ifdef __cplusplus\n}\n#endif\n\n#endif /* \{guard\} */\n")
+    return base_core.arena.dup_str(out.slice())
+
+priv fn bodies_in_order(walk: Walk$@): List<|Named|> //<
+    //< The `struct`s whose fields are written, each after those it holds by value
+    //< C needs a type complete where a value of it is held.
+    $out: = List<|Named|>(base_core.arena)
+    $done: = Map<|I32, Bool|>(base_core.arena)
+    for t in walk.types
+        if !t.is_enum && t.body
+            visit_body(walk, t.type_id, done@, out@, 0)
+    return out
+
+priv fn visit_body(walk: Walk$@, id: I32, done: Map<|I32, Bool|>$@, out: List<|Named|>$@, depth: Sz)
+    if depth >= MAX_TYPE_WALK_DEPTH || done.get(id).unwrap_or(false)
+        return
+    done.set(id, true)
+    at: = walk.find(id)
+    if at < 0 || !walk.types.get(at).body
+        return
+    switch walk.ctx.env.get_info(id)
+    case .struct_type(def)
+        for f in def.fields_list
+            inner: = walk.ctx.env.get_clean_real_type(f.type_id)
+            switch walk.ctx.env.get_info(inner)
+            case .struct_type
+                visit_body(walk, inner, done, out, depth + 1)
+            default {}
+    default {}
+    out.push(walk.types.get(at))
+
+priv fn render_c_enum(walk: Walk$@, name: U8[], def: sema_type_def.Enum_def@, out: Str$@) //<
+    //< A scalar enum as the library's C carries it: its base type, and its tags
+    //< A C enumerator is an `int`, so tags past it are macros of the enum's type, as genc writes
+    //< them (`emit_enum_decl` in `../gen/c/types.kspl`).
+    out.s("typedef ").s(c_scalar(def.base_type_id)).s(" \{name\};\n")
+    if !def.tags_fit_i32()
+        unsigned: = walk.ctx.env.is_unsigned(def.base_type_id)
+        for v in def.variants_list
+            c_doc(summary_of(walk.ctx, v.node), "", out)
+            out.s("#define \{name\}_\{v.name\} ((\{name\})")
+            if unsigned
+                out.s("\{U64::v.tag_value\}ULL)\n")
+            else
+                out.s("\{v.tag_value\}LL)\n")
+        out.c('\n')
+        return
+    out.s("enum {\n")
+    for i in Range(def.variants_list.len)
+        v: = def.variants_list.get(i)
+        c_doc(summary_of(walk.ctx, v.node), "    ", out)
+        out.s("    \{name\}_\{v.name\} = \{v.tag_value\}")
+            .s(",\n" if i + 1 < def.variants_list.len else "\n")
+    out.s("};\n\n")
+
+priv fn render_kspl(walk: Walk$@, exports: List<|Export|>@, root: Ast_node$@, out_path: U8[],
+    parser: kspeg.Target$@): U8[] //<
+        //< The KSPL form, written in braces, then printed by the formatter in the file's notation
+    defer $out: = Str()
+    out.s("// The C interface of a library, written by `ksplc --library`.\n")
+    out.s("// Caution: Do not edit it. The compiler regenerates it with the library.\n\n")
+    for t in walk.types
+        if !t.body
+            continue
+        doc: = summary_of(walk.ctx, t.node)
+        switch walk.ctx.env.get_info(t.type_id)
+        case .enum_type(def)
+            out.s("pub enum \{t.name\}")
+            if def.base_type_id != I32::sema_type_env.Builtin_type_id.i32_type
+                out.s(": ").s(walk.ctx.env.get_str(def.base_type_id))
+            out.s(" {").s(kspl_doc(doc)).c('\n')
+            for v in def.variants_list
+                out.s("  \{v.name\} = \{v.tag_value\};")
+                    .s(kspl_doc(summary_of(walk.ctx, v.node))).c('\n')
+        case .struct_type(def)
+            out.s("pub struct \{t.name\} {").s(kspl_doc(doc)).c('\n')
+            for f in def.fields_list
+                out.s("  ").s("pub " if f.vis == sema_type_scope.Visibility.public else "")
+                    .s(f.name).s(": ")
+                walk.k_type(f.type_id, out@, 0)
+                out.c(';').s(kspl_doc(summary_of(walk.ctx, f.node))).c('\n')
+        default {}
+        out.s("}\n\n")
+    // The outside libraries the library itself names: a KSPL caller's `--emit-libs` takes them in.
+    // **Not its C files**: they are compiled into the library, which the caller links as a whole.
+    $sources: = List<|U8[]|>(base_core.arena)
+    $libs: = List<|U8[]|>(base_core.arena)
+    tools_libs.append_program_needs(root, sources@, libs@)
+    if libs.len > 0
+        out.s("##link(")
+        for i in Range(libs.len)
+            out.s(", " if i > 0 else "").c('"').s(libs.get(i)).c('"')
+        out.s(");\n")
+    for t in walk.types
+        if !t.body
+            out.s("pub extern struct \{t.name\};")
+                .s(kspl_doc(summary_of(walk.ctx, t.node))).c('\n')
+    for e in exports
+        out.s("pub extern fn ").s(e.node.get_decl_id_text()).c('(')
+        ps: = params_of(e.node)
+        for i in Range(ps.len)
+            p: = ps.get(i)
+            out.s(", " if i > 0 else "").s(p.find_text(.k_identifier)).s(": ")
+            walk.k_type(p.type_id, out@, 0)
+        out.c(')')
+        ret: = ret_id_of(e.node)
+        if !sema_type_env.is_void(walk.strip(ret))
+            out.s(": ")
+            walk.k_type(ret, out@, 0)
+        out.c(';').s(kspl_doc(e.doc)).c('\n')
+    defer $formatter: =
+        fmt_text.format_text(out.slice(), out_path, parser, Config.default_fmt(), false) catch
+            base_diag.ice_panic("--library: the KSPL form does not parse")
+    return base_core.arena.dup_str(formatter.out.slice())
+
+priv fn kspl_doc(doc: U8[]): U8[] //< a summary as a `//<` after its declaration; empty for none
+    return ("" if doc.len == 0
+        else base_core.arena.text().s(" //< ").s(doc).take())

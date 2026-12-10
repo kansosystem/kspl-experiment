@@ -1,0 +1,295 @@
+//< What a client facing the server from outside cannot take from it
+//< The names it does not hand out, the memory a large file costs, and the slots one address may
+//< hold. Run by `kssrv/tests/main.kspl` against the outward-facing server.
+import "kssrv/tests/client"
+import "std/chars"
+import "std/filepath"
+import "std/fs"
+import "std/http"
+import "std/io"
+import "std/list" { List }
+import "std/mem" { Arena }
+import "std/str"
+import "std/strfmt" as _strfmt
+import "std/sys"
+import "std/verdict"
+
+// The names served or not, placed by `place`. **A name starting with a dot is answered as absent,
+// `.well-known` aside** (`fs.join_under`'s `hidden`, asked for in `kssrv/static.kspl`).
+priv const DOT_RELS: U8[][4] = ::{ ".env", ".git/config", "sub/.hidden.txt",
+    ".well-known/acme.txt" }
+priv const DOT_BODIES: U8[][4] = ::{ "SECRET=1\n", "[core]\n", "hidden\n", "well known\n" }
+priv const HIDDEN_TARGETS: U8[][4] = ::{ "/.env", "/.git/config", "/sub/.hidden.txt", "/%2eenv" }
+
+// The forms refused outright (403) on every OS. Windows reads each as another name or a device,
+// so each could reach a hidden file or the console there; the text alone refuses it.
+priv const REFUSED_TARGETS: U8[][_] = ::{ "/sub//.hidden.txt", // an empty step, which a walk over the steps skips
+    "/sub%5c.hidden.txt", // a `\`, which Windows reads as `sub/.hidden.txt`
+    "/GIT~1/config", // Windows's short name for `.git`
+    "/%2eg%2a/config", // a wildcard, which Windows's lookups read as `.git`
+    "/sub/.hidden.txt%3a%3a$DATA", // a stream name, which Windows reads as the file itself
+    "/.env.", // a trailing dot, which Windows drops
+    "/CON", // a device: a read on it never returns
+    "/sub//one.txt" // an empty step before a name that is served
+}
+
+priv const SLASHES: Sz = 3900 //< how many `/` follow `/sub` in the request that is refused
+
+priv const BIG_REL: U8[] = "big.bin" //< larger than the chunks the server sends a file in
+priv const BIG_BYTES: Sz = 3 * 1024 * 1024 + 7 //< not a multiple of a chunk, so the last is short
+
+priv const READERS: Sz = 4 //< how many readers hold the large file unread at once
+
+priv const ALONE_POLL_MS: I32 = 10 //< how often `alone` asks again
+
+priv const PER_PEER: Sz = 16 //< `MAX_CONNS_PER_PEER` in `kssrv/conn.kspl`
+    //< The server is driven from outside, so the figure is stated here. A change there fails the
+    //< check on the cap rather than passing it silently.
+
+fn place(root: U8[], arena: Arena$@): Bool //< puts this file's fixtures under the root
+    fs.write_tree(root, U8[][]::DOT_RELS, U8[][]::DOT_BODIES, arena) catch
+        return false
+    io.write_file(filepath.join(root, BIG_REL, arena), client.filler(BIG_BYTES, arena)) catch
+        return false
+    // Elsewhere a `\` is part of a name, so the file Windows reaches by `sub\.hidden.txt` is
+    // made under that name: the request then finds a file, and only the refusal keeps it back.
+    if !sys.is_windows()
+        literal: = arena.text().s(root).s("/sub\\.hidden.txt").take()
+        io.write_file(literal, "SECRET=2\n") catch
+            return false
+    return true
+
+fn cases(port: I32, arena: Arena$@): Void!client.Http_end //< every check in this file, in turn
+    //< **A request that fails names its case**, so a failure seen once on one machine says where.
+    dot_cases(port, arena) catch e
+        throw in_case("names starting with a dot", e)
+    long_cases(port, arena) catch e
+        throw in_case("names too long to stand", e)
+    slash_cases(port, arena) catch e
+        throw in_case("slashes at a folder's end", e)
+    big_cases(port, arena) catch e
+        throw in_case("a large file, and readers that hold it", e)
+    trickle_cases(port, arena) catch e
+        throw in_case("a request sent a byte at a time", e)
+    peer_cases(port, arena) catch e
+        throw in_case("one address's cap on connections", e)
+    idle_peer_cases(port, arena) catch e
+        throw in_case("an idle connection making room", e)
+
+priv fn in_case(name: U8[], why: client.Http_end): client.Http_end //< says where a request failed
+    io.err().s("[guard] a request failed in the case: ").s(name).s(": ").s(why.reason()).s("\n")
+    return why
+
+priv fn dot_cases(port: I32, arena: Arena$@): Void!client.Http_end //<
+    //< A name starting with a dot is a 404, and `.well-known` is served
+    for target in HIDDEN_TARGETS
+        r: = client.get(port, target, "", arena)!
+        nm: = arena.text().s("a name starting with a dot is not served: \{target\}").take()
+        verdict.check(nm, r.status == 404 && r.body.find_str("SECRET").is_none(),
+            client.shown(r, arena))
+    for target in REFUSED_TARGETS
+        r: = client.get(port, target, "", arena)!
+        nm: = arena.text().s("a form Windows reads as another name is refused: \{target\}").take()
+        verdict.check(nm, r.status == 403 && r.body.find_str("SECRET").is_none(),
+            client.shown(r, arena))
+    wk: = client.get(port, "/.well-known/acme.txt", "", arena)!
+    verdict.check("`.well-known` is still served",
+        wk.status == 200 && wk.body.equals("well known\n"), client.shown(wk, arena))
+
+priv fn long_cases(port: I32, arena: Arena$@): Void!client.Http_end //<
+    //< A name longer than the file system holds is absent (404), not refused (403)
+    //< **The same on every OS**: Linux counts 255 bytes and Windows 255 UTF-16 units, and no file
+    //< stands at a name over either. 100 kana are 300 bytes: too long here, but they fit on
+    //< Windows.
+    over: = arena.text()
+    for _i in Range(256)
+        over.c('a')
+    long: = over.take()
+    kana: = arena.text()
+    for _i in Range(100)
+        kana.s("%E3%81%8B") // `か`, 3 bytes
+    for target in U8[][3]::{ arena.text().c('/').s(long).take(),
+        arena.text().s("/sub/").s(long).s("/one.txt").take(),
+        arena.text().c('/').s(kana.take()).take() }
+        r: = client.get(port, target, "", arena)!
+        nm: = arena.text().s("a name too long to stand is a 404: \{target.sub(0, 24)\}...").take()
+        verdict.check(nm, r.status == 404, client.shown(r, arena))
+
+priv fn slash_cases(port: I32, arena: Arena$@): Void!client.Http_end //<
+    //< One `/` at a folder's end names it, and more are refused, however many come
+    //< **The refusal is decided from the text**, so many `/` cost no lookup each.
+    sub: = client.get(port, "/sub/", "", arena)!
+    verdict.check("a folder's path with one `/` at its end is its index",
+        sub.status == 200 && sub.body.equals("sub index\n"), client.shown(sub, arena))
+    b: = arena.text().s("/sub")
+    for _i in Range(SLASHES)
+        b.c('/')
+    last: = client.get(port, b.take(), "", arena)!
+    verdict.check("a folder's path followed by many `/` is refused", last.status == 403,
+        client.shown(last, arena))
+    // **A file named as a folder is absent**, as nginx answers it; served, its relative links
+    // would resolve one level too deep.
+    file: = client.get(port, "/sub/one.txt/", "", arena)!
+    verdict.check("a file's path with a `/` at its end is a 404",
+        file.status == 404 && !file.body.equals("one\n"), client.shown(file, arena))
+
+priv fn big_cases(port: I32, arena: Arena$@): Void!client.Http_end //<
+    //< A file sent in chunks arrives whole, and its length is the one the head names
+    r: = client.get(port, arena.text().c('/').s(BIG_REL).take(), "", arena)!
+    want: = client.filler(BIG_BYTES, arena)
+    named: = client.header(r, "content-length")
+    d: = arena.text().s("\{r.status\}, \{r.body.len\} bytes, Content-Length ").s(named).take()
+    verdict.check("a file larger than a chunk arrives whole and in order",
+        r.status == 200 && r.body.equals(want), d)
+    // **A download nobody reads holds a chunk, not the file.** Held whole, `READERS` slow readers
+    // hold `READERS` copies, and enough of them run the server out of memory.
+    first: = client.get(port, "/api/status", "", arena)!
+    before: = client.doc_of(first, arena).get("heap_bytes").as_int64().unwrap_or(-1I64)
+    asked: = client.doc_of(first, arena).get("requests").as_int64().unwrap_or(-1I64)
+    $slow: = List<|client.Conn$@|>(arena)
+    defer free_all(slow@)
+    for _i in Range(READERS)
+        one: = client.Conn.open_in(port, arena)!
+        one
+            .send(client.raw("GET", arena.text().c('/').s(BIG_REL).take(), "", "", arena))!
+        slow.push(one)
+    during: = heap_once_served(port, asked + I64::READERS, arena)!
+    grown: = during - before
+    bound: = I64::BIG_BYTES
+    verdict.check("a large file held unread by several readers costs less than one copy of it",
+        before > 0I64 && during > 0I64 && grown < bound,
+        arena.text().s("the heap grew by \{grown\} bytes; one copy is \{bound\}").take())
+
+priv fn trickle_cases(port: I32, arena: Arena$@): Void!client.Http_end //<
+    //< A request sent a byte at a time is answered; a bare LF is still refused at once
+    //< Caution: **Split the head's end between sends too**: the server looks for it only where it
+    //< can newly be (`head_decided` in `kssrv/server.kspl`).
+    defer $conn: = client.Conn.open(port)!
+    raw: = client.raw("GET", "/style.css", "", "", arena)
+    for i in Range(raw.len)
+        conn.send(raw.sub(i, 1))!
+        sys.sleep_ms(1)
+    got: = conn.next(false, client.DEFAULT_TIMEOUT_MS, arena)!
+    verdict.check("a request sent a byte at a time is answered",
+        got.status == 200 && got.body.equals("body{}\n"), client.shown(got, arena))
+    bare: = client.request(port, "GET / HTTP/1.1\nHost: 127.0.0.1\n\n", 1,
+        client.DEFAULT_TIMEOUT_MS, false, arena)!
+    verdict.check("a head ending in bare LFs is still refused with a 400",
+        bare.len == 1 && bare.get(0).status == 400, client.shown(bare.get(0), arena))
+
+priv fn peer_cases(port: I32, arena: Arena$@): Void!client.Http_end //<
+    //< One address holds at most `PER_PEER` connections busy; one closing makes room again
+    //< Caution: **Start from none held**: one left from an earlier case takes a place among them.
+    verdict.check("the server holds nothing from earlier cases before the cap is filled",
+        alone(port, arena)!, "a connection from an earlier case stayed open")
+    // **The connection asking how many are open is one of those held**: a further one would be
+    // past the cap itself.
+    $held: = List<|client.Conn$@|>(arena)
+    defer free_all(held@)
+    asker: = client.Conn.open_in(port, arena)!
+    held.push(asker)
+    // **Each held connection is busy, its request partly sent**: an idle one is closed to make
+    // room (`idle_peer_cases`).
+    for _i in Range(PER_PEER - 1)
+        one: = client.Conn.open_in(port, arena)!
+        one.send(PARTLY)!
+        held.push(one)
+    verdict.check("the server has accepted every connection held",
+        open_reaches(asker, PER_PEER, arena)!, "it never counted them all open")
+    asker.send(PARTLY)!
+    defer $over: = client.Conn.open(port)!
+    over.send(client.raw("GET", "/style.css", "", "", arena)) catch {}
+    none: client.Resp = ::{ .status = 0, .headers = http.headers(arena).build(), .head = "",
+        .body = "" }
+    refused: = over.next(false, 2000, arena) catch none
+    nm: = arena.text().s("the connection past \{PER_PEER\} from one address is refused").take()
+    client.expect_status(nm, refused, 0, arena)
+    held.get(1).free()
+    held.set(1, held.get(held.len - 1))
+    held.truncate(held.len - 1)
+    // The refused connection is still open on this side, but the server let it go. The asker's
+    // request is finished, which answers how many are open.
+    asker.send("Host: 127.0.0.1\r\n\r\n")!
+    _first: = asker.next(false, client.DEFAULT_TIMEOUT_MS, arena)!
+    verdict.check("the server lets go of the connection closed",
+        open_reaches(asker, PER_PEER - 1, arena)!, "it never counted one fewer open")
+    again: = client.get(port, "/style.css", "", arena)!
+    client.expect_status("once one closes, a new connection from it is served", again, 200, arena)
+
+priv const PARTLY: U8[] = "GET /api/status HTTP/1.1\r\n" //< a request's first line alone
+    //< A connection holding it is in the middle of a request, so it is not idle.
+
+priv fn idle_peer_cases(port: I32, arena: Arena$@): Void!client.Http_end //<
+    //< A newcomer from an address at its cap is taken, closing that address's oldest idle one
+    //< **A browser keeps its connections open, idle, for the next request**, and several browsers
+    //< behind one router share an address. Refused, the newcomer would wait out the idle timer.
+    verdict.check("the server holds nothing from earlier cases before the idle ones are opened",
+        alone(port, arena)!, "a connection from an earlier case stayed open")
+    $held: = List<|client.Conn$@|>(arena)
+    defer free_all(held@)
+    asker: = client.Conn.open_in(port, arena)!
+    held.push(asker)
+    for _i in Range(PER_PEER - 1)
+        held.push(client.Conn.open_in(port, arena)!)
+    verdict.check("the server has accepted every idle connection held",
+        open_reaches(asker, PER_PEER, arena)!, "it never counted them all open")
+    newcomer: = client.get(port, "/style.css", "", arena)!
+    verdict.check("a connection past the cap is served when one from its address is idle",
+        newcomer.status == 200 && newcomer.body.equals("body{}\n"),
+        client.shown(newcomer, arena))
+    // **The one closed is the one idle the longest**: the asker spoke last, so it stays open.
+    $ok: = true
+    asker.send(client.raw("GET", "/api/status", "", "", arena)) catch
+        ok = false
+    if ok
+        _r: = asker.next(false, client.DEFAULT_TIMEOUT_MS, arena) catch
+            ok = false
+    verdict.check("the connection that spoke last is not the one closed", ok,
+        "the asker's connection was closed")
+
+priv fn alone(port: I32, arena: Arena$@): Bool!client.Http_end //<
+    //< Whether the server comes to hold only the connection asking, within the usual timeout
+    //< **It asks again on the one connection it holds**, which is the one the count may hold.
+    //< A connection for each question made hundreds of connects in a row, and one of them
+    //< failed to connect now and then under `make ci`'s load on Windows.
+    defer asker: = client.Conn.open_in(port, arena)!
+    ask: = client.raw("GET", "/api/status", "", "", arena)
+    deadline: = sys.deadline_after_ms(client.DEFAULT_TIMEOUT_MS)
+    for sys.mono_us() < deadline
+        asker.send(ask)!
+        st: = asker.next(false, client.DEFAULT_TIMEOUT_MS, arena)!
+        if client.doc_of(st, arena).get("connections_open").as_int64().unwrap_or(-1I64) == 1I64
+            return true
+        sys.sleep_ms(ALONE_POLL_MS)
+    return false
+
+priv fn heap_once_served(port: I32, want: I64, arena: Arena$@): I64!client.Http_end //<
+    //< The heap `/api/status` names once the server has answered `want` requests besides these
+    //< Each status request counts itself too, so the figure is checked against `want` plus the
+    //< polls so far. -1 where it does not get there within the usual timeout.
+    deadline: = sys.deadline_after_ms(client.DEFAULT_TIMEOUT_MS)
+    $polls: I64 = 0I64
+    for sys.mono_us() < deadline
+        st: = client.get(port, "/api/status", "", arena)!
+        polls += 1I64
+        doc: = client.doc_of(st, arena)
+        if doc.get("requests").as_int64().unwrap_or(-1I64) >= want + polls
+            return doc.get("heap_bytes").as_int64().unwrap_or(-1I64)
+        sys.sleep_ms(ALONE_POLL_MS)
+    return -1I64
+
+priv fn open_reaches(asker: client.Conn$@, want: Sz, arena: Arena$@): Bool!client.Http_end //<
+    //< Whether `/api/status`, asked on `asker`, comes to name `want` connections open
+    //< **It asks on a connection already held**, so asking adds none.
+    deadline: = sys.deadline_after_ms(client.DEFAULT_TIMEOUT_MS)
+    for sys.mono_us() < deadline
+        asker.send(client.raw("GET", "/api/status", "", "", arena))!
+        st: = asker.next(false, client.DEFAULT_TIMEOUT_MS, arena)!
+        if client.doc_of(st, arena).get("connections_open").as_int64().unwrap_or(-1I64) == I64::want
+            return true
+        sys.sleep_ms(ALONE_POLL_MS)
+    return false
+
+priv fn free_all(held: List<|client.Conn$@|>@) //< closes every connection still held
+    for c in held@
+        c.free()

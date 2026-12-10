@@ -1,0 +1,395 @@
+//< Generates LLVM IR for function and method calls, kept in a file of its own
+//< The postfix `(`.
+import "ksplc/base/ast" { Ast_node }
+import "ksplc/base/ast_ext" as base_ast_ext
+import "ksplc/base/ast_place" as _base_ast_place // `has_vtable_slot`
+import "ksplc/base/core" as base_core
+import "ksplc/gen/llvm/ctx" as gen_llvm_ctx + { Genllvm_ctx }
+import "ksplc/gen/llvm/expr" as gen_llvm_expr
+import "ksplc/gen/llvm/types" as gen_llvm_types
+import "ksplc/sema/body/call" as sema_body_call
+import "ksplc/sema/type/def" as sema_type_def
+import "ksplc/sema/type/env" as sema_type_env
+import "ksplc/sema/type/query" as sema_type_query
+import "ksplc/sema/type/scope" { Sema_symbol }
+import "std/chars" // the one-character tests and cuts
+import "std/list" { List }
+import "std/map" { Map }
+
+impl Genllvm_ctx
+    fn get_or_build_trait_method_idx(r: Self$@, trait_def: sema_type_def.Trait_def$@, name: U8[]):
+        I32 //<
+            //< A trait method's vtable index by name, from a table built once per trait
+            //< A linear walk of methods_list per call site would be O(N*M). The table is built once
+            //< per trait and stored in cg.trait_method_idx_cache, so later calls are O(1).
+        cache_key: = Sz::trait_def
+        $idx_map: = r.trait_method_idx_cache.get(cache_key).unwrap_or(null)
+        if idx_map == null
+            idx_map = base_core.arena.create(Map<|U8[], I32|>(base_core.arena))
+            // Caution: **Number only the methods that have a slot**, by the predicate the table's
+            // type uses (`types.kspl`). A method with a body has none; counting it points a later
+            // call one slot past the table's end.
+            $slot: I32 = 0
+            for method in trait_def.methods_list
+                if !method.node.has_vtable_slot()
+                    continue
+                idx_map.set(method.name, slot)
+                slot += 1
+            r.trait_method_idx_cache.set(cache_key, idx_map)
+        return idx_map.get(name).unwrap_or(-1)
+
+priv fn emit_llvm_intrinsic_call(cg: Genllvm_ctx$@, intr: sema_body_call.Intrinsic,
+    args_node: Ast_node$@): U8$[] //<
+        //< It turns compiler intrinsics, such as a volatile read or write, into LLVM instructions
+    arg1: = args_node.get_arg_at(0).unwrap_or(null) if args_node != null else null
+    if intr == .read_volatile
+        $ptr_reg: = ""
+        $val_type: = 0
+        if arg1 != null
+            ptr_reg = arg1.emit_llvm_expr(cg)
+            val_type = cg.env.strip_ptr(arg1.type_id)
+        res_reg: = cg.next_reg()
+        cg.s("    %\{res_reg\} = load volatile ")
+        cg.t(val_type).s(", ptr ").s(ptr_reg).s("\n")
+        return cg.reg_str(res_reg)
+    if intr == .write_volatile
+        $ptr_reg: = ""
+        $val_reg: = ""
+        $val_type: = 0
+        arg2: = args_node.get_arg_at(1).unwrap_or(null) if args_node != null else null
+        if arg1 != null && arg2 != null
+            ptr_reg = arg1.emit_llvm_expr(cg)
+            val_reg = arg2.emit_llvm_expr(cg)
+            val_type = cg.env.strip_ptr(arg1.type_id)
+        cg.s("    store volatile ")
+        cg.t(val_type).s(" ").s(val_reg).s(", ptr ").s(ptr_reg).s("\n")
+        return base_core.arena.dup_str("0")
+    // What is left is asm_volatile. It converts inline asm without operands (hlt / nop / wfi and
+    // the like) into an LLVM inline asm expression. A form with constrained operands cannot be
+    // converted mechanically into LLVM's constraint syntax, so sema rejects it for the LLVM target.
+    // Several template strings are joined with newlines.
+    cg.s("    call void asm sideeffect \"")
+    $first: = true
+    if args_node != null
+        for ch in args_node.children
+            if ch.kind_id != .k_string
+                continue
+            if !first
+                cg.s("\\0A")
+            cg.emit_llvm_str_body(ch.text)
+            first = false
+    cg.s("\", \"\"()\n")
+    return base_core.arena.dup_str("0")
+
+// The callee's parameter type IDs in declaration order (receiver included); empty if unresolved.
+// Caution: An argument is passed in **the parameter's type**, not the argument expression's
+// (emit_numeric_coerce's rule: a store is emitted in the destination's type). KSPL's integer
+// literals infer to I32, so an I32 passed to an Sz parameter is common. In the argument's type,
+// `call void @f(..., i32 4, ...)` disagrees with `define void @f(..., i64 %n, ...)`, yet LLVM
+// takes a call's signature from the instruction itself, so even the verifier accepts it.
+priv fn callee_param_type_ids(cg: Genllvm_ctx$@, recv: Ast_node$@, is_trait: Bool,
+    trait_method_idx: I32, fn_def_node: Ast_node$@): List<|I32|>$@
+    out: = List<|I32|>.create(base_core.arena)
+
+    $decl_node: Ast_node$@ = null
+    if is_trait
+        // It reads the trait's method declarations (the thunks are generated in this run too).
+        switch cg.env.trait_def_of_receiver(recv.get_postfix_receiver().type_id)
+        case .some(d)
+            if trait_method_idx >= 0 && Sz::trait_method_idx < d.methods_list.len
+                m_sym: = d.methods_list.get(trait_method_idx)
+                if m_sym != null
+                    decl_node = m_sym.node
+        default {}
+    else if fn_def_node != null
+        decl_node = fn_def_node
+    else
+        // A call through a function value: the parameters are its type's, as sema matched them
+        // (infer_value_call_args in sema/body/call_args.kspl).
+        if sig: = cg.env.fn_sig_of(recv.type_id)
+            return sig.params
+    if decl_node == null
+        return out
+
+    for p in base_ast_ext.Param_cursor(decl_node.get_fn_params(), false)
+        p_type: = p.get_decl_type_node()
+        out.push(p_type.type_id if p_type != null else 0)
+    return out
+
+priv fn variadic_value_id(cg: Genllvm_ctx@, arg_id: I32): I32 //<
+    //< The value's type as used to decide the promotion
+    //< An enum is decided by its base integer.
+    //< Caution: **Do not keep the enum's type id.** Its width reads as the default 32, so no
+    //< conversion seems needed and no instruction is emitted, while the IR uses `i32` (LLVM rejects
+    //< that at once).
+    id: = cg.env.get_clean_real_type(arg_id)
+    switch cg.env.get_info(id)
+    case .enum_type(def)
+        return cg.env.get_clean_real_type(def.base_type_id)
+    default {}
+    return id
+
+priv fn variadic_promoted_id(cg: Genllvm_ctx@, id: I32): I32 //<
+    //< The "default argument promotion" for an argument passed to C's variadic part (`...`)
+    //< **Without it, the width disagrees with what the callee reads.** A `Bool` and an enum both
+    //< promote to `int` in C. Checked by width, they take the same branch.
+    bits: = cg.env.get_primitive_bit_size(id)
+    if cg.env.is_float(id)
+        return I32::sema_type_env.Builtin_type_id.f64_type if bits < 64 else 0
+    if (cg.env.is_integer(id) || cg.env.is_bool(id)) && bits < 32
+        return I32::sema_type_env.Builtin_type_id.i32_type
+    return 0
+
+impl Ast_node
+    fn emit_llvm_call(r: Ast_node$@, cg: Genllvm_ctx$@): U8$[]
+        recv: = r.get_postfix_receiver()
+        args_node: = r.safe_get_child(2)
+
+        is_method: = recv.kind_id == .k_method_access || recv.kind_id == .k_generic_method
+
+        $is_trait: = false
+        $trait_method_idx: I32 = -1
+
+        if is_method
+            switch cg.env.trait_def_of_receiver(recv.get_postfix_receiver().type_id)
+            case .some(d)
+                is_trait = true
+                member_node: = recv.get_postfix_member()
+                trait_method_idx = cg.get_or_build_trait_method_idx(d, member_node.text)
+            default {}
+
+        if recv.kind_id == .k_identifier
+            intr: = sema_body_call.intrinsic_of(recv.text)
+            if intr != .not_intrinsic
+                return emit_llvm_intrinsic_call(cg, intr, args_node)
+
+        $callee_operand: = ""
+        $obj_reg: = ""
+        $obj_type_id: = 0
+
+        // Whether the callee uses the C ABI. If true, aggregates are not passed or returned through
+        // pointers.
+        $callee_uses_c_abi: = false
+        $is_variadic: = false
+        $fn_def_node: Ast_node$@ = null
+
+        // Caution: **Take the callee's symbol only where a name calls a function** (sema decides
+        // this once). A call's result also carries its own callee's declaration, so `pick()(21)`
+        // would take `pick`'s parameters and ABI.
+        if !is_method && sema_body_call.resolves_to_named_fn(recv) &&
+            recv.def_node.sym_ptr != null
+            sym: = Sema_symbol$@::recv.def_node.sym_ptr
+            fn_def_node = recv.def_node
+            callee_uses_c_abi = sym.uses_c_abi()
+            switch sym.kind
+            case .function(v)
+                is_variadic = v
+            default {}
+
+        if is_method
+            obj: = recv.get_postfix_receiver()
+
+            if is_trait
+                callee_operand = emit_trait_fn_ptr(cg, obj, trait_method_idx, obj_reg@)
+                obj_type_id = cg.env.make_ptr(I32::sema_type_env.Builtin_type_id.void_type)
+        else
+            callee_operand = recv.emit_llvm_expr(cg)
+
+        arg_regs: = List<|U8[]|>.create(base_core.arena)
+        arg_types: = List<|I32|>.create(base_core.arena)
+
+        // The callee's parameter types. An argument is always passed in this type (the reason is at
+        // callee_param_type_ids). For a call that cannot be resolved the list is empty, and only
+        // then is the argument's own type used.
+        param_type_ids: =
+            callee_param_type_ids(cg, recv, is_trait, trait_method_idx, fn_def_node)
+        $param_idx: Sz = 0
+
+        if is_method
+            arg_regs.push(obj_reg)
+            arg_types.push(obj_type_id)
+            // A trait's method declaration counts the receiver (`r: Self$@`) as a parameter too, so
+            // the arguments' positions shift by one as well.
+            param_idx += 1
+
+        if args_node != null
+            emit_call_args(cg, args_node, param_type_ids, param_idx, is_variadic, arg_regs,
+                arg_types)
+
+        real_ret_id: = cg.env.get_real_type(r.type_id)
+        is_void: = sema_type_env.is_void(real_ret_id) || r.type_id == 0
+
+        // The internal ABI (ret_needs_sret in gen/llvm/types.kspl). Only a call to a C function
+        // (an `#ext` / `extern`) keeps the C ABI. sema's check_ffi_safety lets no aggregate
+        // pass or return by value through the C boundary. So "the caller uses the internal ABI, the
+        // definition the C ABI" cannot happen.
+        use_kspl_abi: = !callee_uses_c_abi
+
+        // An aggregate argument is passed by pointer. Here it is a value register. So before the
+        // call, it is stored into a temporary slot for this call only and replaced by that pointer.
+        // Each call has its own slot, so it stays by-value even if the callee writes to it.
+        arg_by_ptr: = pass_aggregates_by_ptr(cg, arg_regs, arg_types, use_kspl_abi)
+
+        use_sret: = !is_void && use_kspl_abi && cg.ret_needs_sret(r.type_id)
+        $sret_slot: = ""
+        if use_sret
+            sret_slot = cg.alloc_tmp_slot(r.type_id)
+
+        $res_reg: I32 = 0
+        if !is_void && !use_sret
+            res_reg = cg.next_reg()
+            cg.s("    %\{res_reg\} = ")
+        else
+            cg.s("    ")
+
+        cg.s("call ")
+        if use_sret
+            cg.s("void ")
+        else
+            cg.t_ret(r.type_id).s(" ")
+
+        if is_variadic
+            // Only an `#ext` declaration can be variadic (KSPL code cannot write one), so it always
+            // uses the C ABI.
+            cg.s("(")
+            emitted_params: = fn_def_node.get_fn_params()
+                .emit_llvm_param_list(cg,
+                gen_llvm_ctx.Param_list_opts::{ .with_names = false, .emit_variadic = false,
+                .kspl_abi = false, .emitted_before = false, .is_fn_type = true })
+            if emitted_params
+                cg.s(", ")
+            cg.s("...) ")
+
+        emit_callee_name(cg, callee_operand)
+
+        cg.s("(")
+        $emitted_any: = false
+        if use_sret
+            cg.emit_agg_param_type().s(" ").s(sret_slot)
+            emitted_any = true
+        for i in Range(arg_regs.len)
+            if emitted_any
+                cg.s(", ")
+            emitted_any = true
+            if arg_by_ptr.get(i)
+                cg.emit_agg_param_type()
+            else
+                cg.t_arg(arg_types.get(i))
+            cg.s(" ").s(arg_regs.get(i))
+        cg.s(")\n")
+
+        if is_void
+            return base_core.arena.dup_str("0")
+        if use_sret
+            load_reg: = cg.next_reg()
+            cg.op_load(load_reg, r.type_id, sret_slot)
+            return cg.reg_str(load_reg)
+        return cg.reg_str(res_reg)
+
+priv fn emit_trait_fn_ptr(cg: Genllvm_ctx$@, obj: Ast_node$@, method_idx: I32, obj_ptr: U8[]$@):
+    U8[] //<
+        //< It loads a trait method's function pointer from the value's vtable
+        //< obj_ptr receives the object pointer the method takes as its receiver.
+    $trait_val: = obj.emit_llvm_expr(cg)
+    // Automatic dereferencing must work on a multi-level pointer too (MyTrait@@, say). So the
+    // extra levels are loaded away one at a time before the extraction code below. That code
+    // assumes depth 1 (at depth 0 or 1 the loop runs zero times).
+    $depth: = cg.env.ptr_depth(obj.type_id)
+    $cur_id: = obj.type_id
+    for depth > 1
+        cur_id = cg.env.strip_ptr(cur_id)
+        next_reg: = cg.next_reg()
+        cg.op_load(next_reg, cur_id, trait_val)
+        trait_val = cg.reg_str(next_reg)
+        depth -= 1
+    $vtable_ptr: = ""
+    if cg.env.is_pointer(obj.type_id)
+        obj_ptr_addr: = cg.next_reg()
+        cg.s("    %\{obj_ptr_addr\} = getelementptr inbounds { ptr, ptr }, ptr ").s(trait_val)
+            .s(", i32 0, i32 0\n")
+        obj_ptr_reg: = cg.next_reg()
+        cg.s("    %\{obj_ptr_reg\} = load ptr, ptr %\{obj_ptr_addr\}\n")
+        obj_ptr$ = cg.reg_str(obj_ptr_reg)
+        vtable_ptr_addr: = cg.next_reg()
+        cg.s("    %\{vtable_ptr_addr\} = getelementptr inbounds { ptr, ptr }, ptr ").s(trait_val)
+            .s(", i32 0, i32 1\n")
+        vtable_ptr_reg: = cg.next_reg()
+        cg.s("    %\{vtable_ptr_reg\} = load ptr, ptr %\{vtable_ptr_addr\}\n")
+        vtable_ptr = cg.reg_str(vtable_ptr_reg)
+    else
+        obj_ptr_reg: = cg.next_reg()
+        cg.s("    %\{obj_ptr_reg\} = extractvalue ").t(obj.type_id).s(" ").s(trait_val).s(", 0\n")
+        obj_ptr$ = cg.reg_str(obj_ptr_reg)
+        vtable_ptr_reg: = cg.next_reg()
+        cg.s("    %\{vtable_ptr_reg\} = extractvalue ").t(obj.type_id).s(" ").s(trait_val)
+            .s(", 1\n")
+        vtable_ptr = cg.reg_str(vtable_ptr_reg)
+    obj_base_id: = cg.env.strip_ptr_full(obj.type_id)
+    m_trait_str: = base_core.arena
+        .dup_str(cg.mangled_in_scratch(cg.env.get_clean_real_type(obj_base_id)))
+    fn_ptr_addr: = cg.next_reg()
+    cg.s("    %\{fn_ptr_addr\} = getelementptr inbounds %kspl_vtable_").s(m_trait_str).s(", ptr ")
+        .s(vtable_ptr).s(", i32 0, i32 \{method_idx\}\n")
+    fn_ptr: = cg.next_reg()
+    cg.s("    %\{fn_ptr\} = load ptr, ptr %\{fn_ptr_addr\}\n")
+    return cg.reg_str(fn_ptr)
+
+priv fn emit_call_args(cg: Genllvm_ctx$@, args_node: Ast_node@, param_type_ids: List<|I32|>@,
+    first_param: Sz, is_variadic: Bool, arg_regs: List<|U8[]|>$@, arg_types: List<|I32|>$@) //<
+        //< It evaluates a call's arguments, each converted to the type its parameter takes
+        //< The callee's parameter types: an argument is always passed in this type (the reason is
+        //< at callee_param_type_ids). For a call that cannot be resolved the list is empty, and
+        //< only then is the argument's own type used.
+    $param_idx: = first_param
+    for arg in args_node.children
+        if arg.is_literal(",")
+            continue
+        $val_reg: = arg.emit_llvm_expr(cg)
+        $slot_type_id: = arg.type_id
+        if param_idx < param_type_ids.len
+            p_id: = param_type_ids.get(param_idx)
+            // Only numeric scalars are converted to the parameter's type. An aggregate is passed by
+            // pointer, so no named type appears in the call instruction. Every pointer is a `ptr`,
+            // so width matters only for numbers. Conversely, the parameter's type for an aggregate
+            // gives a "same structure, different name" mismatch. An example is a `%U8_Slice` value
+            // stored as a `%Const_U8_Slice` (LLVM requires named types to agree, so it errors).
+            if p_id != 0 && cg.env.is_numeric(p_id) && cg.env.is_numeric(arg.type_id)
+                val_reg = cg.emit_numeric_coerce(val_reg, arg.type_id, p_id)
+                slot_type_id = p_id
+        else if is_variadic && param_type_ids.len > 0
+            // Past the named parameters is the variadic part.
+            // Caution: **Do not promote on a call whose signature is unknown (the parameter list is
+            // empty).** There the named arguments take the same branch, so it would widen
+            // arguments the promotion does not apply to.
+            src_id: = variadic_value_id(cg, arg.type_id)
+            prom_id: = variadic_promoted_id(cg, src_id)
+            if prom_id != 0
+                val_reg = cg.emit_numeric_coerce(val_reg, src_id, prom_id)
+                slot_type_id = prom_id
+        param_idx += 1
+        arg_regs.push(val_reg)
+        arg_types.push(slot_type_id)
+
+priv fn pass_aggregates_by_ptr(cg: Genllvm_ctx$@, arg_regs: List<|U8[]|>$@,
+    arg_types: List<|I32|>$@, use_kspl_abi: Bool): List<|Bool|>$@ //<
+        //< It stores each aggregate argument into a slot of its own and passes that slot instead
+        //< An aggregate argument is passed by pointer. Here it is a value register. So before the
+        //< call, it is stored into a temporary slot for this call only. Each call has its own slot,
+        //< so it stays by-value even if the callee writes to it. The result says which went so.
+    arg_by_ptr: = List<|Bool|>.create(base_core.arena)
+    for $i: = 0; i < arg_regs.len; i += 1
+        a_type_id: = arg_types.get(i)
+        needs_ptr: = use_kspl_abi && cg.is_llvm_aggregate(a_type_id)
+        arg_by_ptr.push(needs_ptr)
+        if needs_ptr
+            slot: = cg.alloc_tmp_slot(a_type_id)
+            cg.op_store(a_type_id, arg_regs.get(i), slot)
+            arg_regs.set(i, slot)
+    return arg_by_ptr
+
+priv fn emit_callee_name(cg: Genllvm_ctx$@, callee_operand: U8[]) //<
+    //< It writes the callee: a register, or a function's global name as `lower/abi.kspl` gave it
+    if callee_operand.starts_with("%") || callee_operand.starts_with("@")
+        cg.s(callee_operand)
+    else
+        cg.s("@").s(callee_operand)

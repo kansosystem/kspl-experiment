@@ -1,0 +1,385 @@
+//< LSP: renaming, and the checks that refuse a rename before it writes anything
+//< The places come from the references' walk (`collect_spots` in `uses.kspl`). A rename is
+//< refused with a message naming why, in these cases. ① The grammar does not read the new
+//< name as an identifier (`Identifier` in `../kspl.kspeg`). ② A place lies in a file the
+//< workspace walk does not list (`holds` in `workspace.kspl`). ③ The new name is already
+//< declared where it would land. ④ A type call selects the function (`place_refusal`). ⑤ A trait
+//< declares the method, or the method implements one (`trait_refusal`). ⑥ The source does not
+//< spell the name where it is declared (`unwritten_refusal`).
+//< `prepareRename` asks ② of the declaration alone, so the editor refuses before a name is typed.
+import "kspeg/engine" as kspeg
+import "ksplc/base/ast" { Ast_node }
+import "ksplc/base/ast_ext" as _ast_ext
+import "ksplc/base/core" as base_core
+import "ksplc/base/locate" as base_locate
+import "ksplc/lsp/msg" as lsp_msg
+import "ksplc/lsp/state" { Doc_state }
+import "ksplc/lsp/uses" as lsp_uses + { Spot, Target }
+import "ksplc/lsp/workspace" as lsp_workspace
+import "ksplc/parse/load" as parse_load
+import "ksplc/sema/session/ctx" { Sema_ctx }
+import "ksplc/sema/session/import_table" as _sema_session_import_table
+import "ksplc/sema/type/display" as _sema_type_display // `display`
+import "ksplc/sema/type/scope" { Sema_symbol }
+import "std/chars"
+import "std/json" + { Json_builder }
+import "std/list" { List }
+import "std/mem" { Arena }
+import "std/str" { Str }
+
+priv const NO_NAME: U8[] = "there is no name here to rename"
+
+fn handle_prepare(state: Doc_state$@, params: json.Value, id_val: json.Value, arena: Arena$@) //<
+    //< `textDocument/prepareRename`: the name's range and text, or why it cannot be renamed
+    //< **Only where it is declared is asked**, from the document's own analysis: the uses need the
+    //< workspace's, which the rename itself builds.
+    switch lsp_uses.target_at(state, params, arena)
+    case .some(t)
+        if state.sema == null
+            lsp_msg.send_error_response(id_val, lsp_msg.REQUEST_FAILED, NO_NAME, arena)
+            return
+        name: = t.name.text.get_generic_base_name()
+        def_file: = t.def.loc.file()
+        if def_file.len > 0 && !in_workspace(def_file, arena)
+            lsp_msg.send_error_response(id_val, lsp_msg.REQUEST_FAILED,
+                read_only(name, def_file, true, arena), arena)
+            return
+        pos: = lsp_uses.position_of(state.sema, t.name)
+        $b: = Json_builder(arena)
+        range: = b.range(pos.line, pos.character, pos.line, pos.character + name.len)
+        lsp_msg.send_response(id_val,
+            b.obj().set("range", range).set("placeholder", b.str_val(name)).build(), arena)
+    default
+        lsp_msg.send_error_response(id_val, lsp_msg.REQUEST_FAILED, NO_NAME, arena)
+
+fn handle_rename(ws_state: Doc_state$@, parser: kspeg.Target$@, params: json.Value,
+    id_val: json.Value, arena: Arena$@) //<
+        //< `textDocument/rename`: the uses as per-file edits, or why the rename is refused
+        //< **Rewrite the declaration too**, or the workspace no longer compiles.
+    new_name: = params.get("newName").as_str().unwrap_or("")
+    if new_name.len == 0
+        lsp_msg.send_error_response(id_val, lsp_msg.INVALID_PARAMS,
+            "a rename names the new name in 'newName'", arena)
+        return
+    $t: = Target::{ .def = null, .name = null }
+    switch lsp_uses.target_at(ws_state, params, arena)
+    case .some(got)
+        t = got
+    default
+        lsp_msg.send_error_response(id_val, lsp_msg.REQUEST_FAILED, NO_NAME, arena)
+        return
+    old_name: = t.name.text.get_generic_base_name()
+    $why: = name_refusal(new_name, parser, arena)
+    uri: = params.get("textDocument").get("uri").as_str().unwrap_or("")
+    spots: = lsp_uses.collect_spots(ws_state, t, base_locate.uri_style_of(uri), arena)
+    if why.len == 0
+        why = place_refusal(spots@, old_name, arena)
+    if why.len == 0
+        why = unwritten_refusal(t, spots@, old_name, new_name, arena)
+    if why.len == 0 && ws_state.sema != null
+        why = trait_refusal(ws_state.sema, spots@, old_name, arena)
+    if why.len == 0 && !new_name.equals(old_name) && ws_state.sema != null
+        why = Clash::{ .ctx = ws_state.sema, .old_name = old_name, .new_name = new_name,
+            .arena = arena }.refusal(spots@)
+    if why.len > 0
+        lsp_msg.send_error_response(id_val, lsp_msg.REQUEST_FAILED, why, arena)
+        return
+    send_edits(spots@, new_name, id_val, arena)
+
+priv fn send_edits(spots: List<|Spot|>@, new_name: U8[], id_val: json.Value, arena: Arena$@) //<
+    //< The rename's answer: the places as per-file edits, in the walk's order
+    $b: = Json_builder(arena)
+    $changes: = b.obj()
+    $at: Sz = 0
+    for at < spots.len
+        uri: = spots.get(at).uri
+        $edits: = b.arr()
+        for at < spots.len && spots.get(at).uri.equals(uri)
+            s: = spots.get(at)
+            at += 1
+            // Self follows the renamed type without changing its spelling or losing type arguments.
+            if s.node.text.equals("Self")
+                continue
+            range: = b.range(s.line, s.character, s.line, s.character + s.len)
+            edits = edits
+                .push(b.obj().set("range", range).set("newText", b.str_val(new_name)).build())
+        changes = changes.set(uri, edits.build())
+    lsp_msg.send_response(id_val, b.obj().set("changes", changes.build()).build(), arena)
+
+// ==========================================
+// ① The new name is a name
+// ==========================================
+
+priv fn name_refusal(name: U8[], parser: kspeg.Target$@, arena: Arena$@): U8[] //<
+    //< Why the grammar would not read `name` as an identifier; empty where it would
+    //< **Asked of the grammar's own rules**, so a reserved word added there is refused here too.
+    if parse_load.reads_whole(name, "Identifier", parser)
+        return ""
+    if parse_load.reads_whole(name, "_Keyword", parser)
+        return arena.text().s("'\{name\}' is a keyword, so it cannot name anything").take()
+    return arena.text()
+        .s("'\{name\}' is not a name: a name is a letter or '_', then letters, digits and '_'")
+        .take()
+
+// ==========================================
+// ② Every place is in the workspace
+// ==========================================
+
+priv fn disk_path(logical: U8[], arena: Arena$@): U8[] //<
+    //< where the file of a logical name is read
+    defer $out: = Str()
+    base_locate.append_file_path(logical, out@)
+    return arena.dup_str(out.slice())
+
+priv fn in_workspace(logical: U8[], arena: Arena$@): Bool //< whether a rename may write that file
+    return lsp_workspace.holds(disk_path(logical, arena), arena)
+
+priv fn read_only(name: U8[], logical: U8[], is_decl: Bool, arena: Arena$@): U8[] //<
+    //< Why a name in a file outside the workspace is not renamed
+    how: = "declared" if is_decl else "used"
+    return arena.text().s("'\{name\}' is \{how\} in \{disk_path(logical, arena)\}, outside this ")
+        .s("workspace, which the editor only reads (the standard library, or a package from ")
+        .s("elsewhere)").take()
+
+priv fn place_refusal(spots: List<|Spot|>@, name: U8[], arena: Arena$@): U8[] //<
+    //< Why a place may not be written; empty where every one may
+    //< **Every place is asked, not the declaration alone**: a use can lie in a package read from
+    //< elsewhere too. The places come ordered by file, so each file is asked once.
+    $last: U8[] = ""
+    for i in Range(spots.len)
+        s: = spots.get(i)
+        if s.node.made_by_compiler()
+            return "this function is called where the source does not name it: a type call such as \
+                'Vector(1, 2)' selects 'new'. Renaming it would leave those calls behind"
+        if s.file.equals(last)
+            continue
+        last = s.file
+        if !in_workspace(s.file, arena)
+            return read_only(name, s.file, s.is_decl, arena)
+    return ""
+
+priv fn unwritten_refusal(target: Target, spots: List<|Spot|>@, name: U8[], new_name: U8[],
+    arena: Arena$@): U8[] //<
+        //< Why a name whose declaration the source does not spell is not renamed; else empty
+        //< **Only the uses would change**, and the program would stop compiling. An import with no
+        //< `as` is named by its path's last part, which is no name to edit. A closure's `call` is
+        //< declared by the compiler.
+    // **A generic type's instance stands at its template's place**, so the template's name there
+    // is the declaration, although it is another node than the instance's.
+    id: = target.def.find_child(.k_identifier) if target.def != null else null
+    for i in Range(spots.len)
+        s: = spots.get(i)
+        if s.is_decl ||
+            (id != null && s.node.loc.offset == id.loc.offset &&
+            s.node.loc.file().equals(id.loc.file()))
+            return ""
+    if target.def != null && target.def.kind_id == .k_decl_import
+        return arena.text()
+            .s("'\{name\}' is the name its import gives where no 'as' is written. Write 'as \
+                \{new_name\}' on the import line, then rename the uses").take()
+    return arena.text()
+        .s("'\{name\}' is not written where it is declared (the compiler declares a closure's \
+            'call'). Only its uses would change, and the program would stop compiling").take()
+
+// ==========================================
+// ③ The new name is free where it lands
+// ==========================================
+
+priv const MAX_SCAN_DEPTH: Sz = 200 //< how deep a scope is searched for its declarations
+
+priv fn is_scope(node: Ast_node$@): Bool //< whether a node opens a scope its declarations belong to
+    switch node.kind_id
+    case .k_file, .k_decl_fn, .k_decl_fn_proto, .k_stmt_block, .k_stmt_switch, .k_expr_fn_lit
+        return true
+    default
+        return is_member_scope(node)
+
+priv fn is_member_scope(node: Ast_node$@): Bool //<
+    //< whether a scope holds members, reached after a `.`
+    switch node.kind_id
+    case .k_decl_struct, .k_decl_extern_struct, .k_decl_enum, .k_enum_variant, .k_decl_impl,
+        .k_decl_trait
+        return true
+    default
+        return false
+
+priv fn decl_name(node: Ast_node$@): U8[] //< the name a node declares; empty where it declares none
+    //< **What the compiler bound is read from its own record** (`sym_ptr`), so a binding written in
+    //< any form is found. A field is no symbol, so it is read from the tree.
+    if node.sym_ptr != null
+        sym: = Sema_symbol$@::node.sym_ptr
+        if sym.node == node
+            return sym.name.get_generic_base_name().fqn_last()
+    if node.kind_id == .k_struct_field || node.kind_id == .k_enum_field
+        id: = node.find_child(.k_identifier)
+        if id != null
+            return id.text
+    return ""
+
+priv fn declared_in(scope: Ast_node$@, file: U8[], name: U8[], depth: Sz): Ast_node$@? //<
+    //< The declaration of `name` that belongs to `scope` in `file`
+    //< **A nested scope's declarations are not its own**, so the search stops at one: a name in an
+    //< inner block is not visible outside it. **The files of a program hang under one top**, so a
+    //< declaration of another file is passed over.
+    for child in scope.children
+        if child.loc.file().len > 0 && !child.loc.file().equals(file)
+            continue
+        if decl_name(child).equals(name)
+            return .some(child)
+        if !is_scope(child) && depth < MAX_SCAN_DEPTH
+            if found: = declared_in(child, file, name, depth + 1)
+                return .some(found)
+    return .none
+
+priv fn names_member(spot: Spot): Bool //<
+    //< whether a place is written after a `.`, or as a type's own
+    if spot.is_decl || spot.path.len == 0
+        return false
+    parent: = spot.path.get(spot.path.len - 1)
+    switch parent.kind_id
+    case .k_expr_path, .k_type_path, .k_generic_path
+        return parent.children.len > 0 && parent.children.get(0) != spot.node
+    case .k_expr_postfix, .k_method_access, .k_enum_init, .k_enum_init_call, .k_expr_field_init,
+        .k_case_pattern, .k_generic_method, .k_expr_implicit_dot, .k_expr_offsetof
+        return true
+    default
+        return false
+
+priv struct Clash //< one rename's question: is the new name already taken where it lands
+    ctx: Sema_ctx$@
+    old_name: U8[]
+    new_name: U8[]
+    arena: Arena$@
+
+impl Clash
+    fn refusal(r: Self, spots: List<|Spot|>@): U8[] //<
+        //< Why the new name would collide; empty where it would not
+        //< A member (a field, a variant, a method) is compared with its type's other members. Any
+        //< other name is compared with each scope around every place it is written bare. A name
+        //< declared there would be hidden by it, hide it, or be declared twice.
+        //< Caution: **A scope reached after a `.` is not searched for a bare name.** Otherwise a
+        //< local is refused for sharing a name with some type's method.
+        for i in Range(spots.len)
+            s: = spots.get(i)
+            if s.is_decl
+                if scope: = own_scope(s)
+                    if is_member_scope(scope)
+                        return r.member_refusal(s, scope)
+        // **Every file's top hangs under one node**, searched per file. The places come ordered by
+        // file, so a file's top is searched once, not once per place.
+        $top_done: U8[] = ""
+        for j in Range(spots.len)
+            s: = spots.get(j)
+            if names_member(s)
+                continue
+            for i in Range(s.path.len).rev()
+                n: = s.path.get(i)
+                if !is_scope(n) || is_member_scope(n) || names_itself(n, s)
+                    continue
+                is_top: = n.kind_id == .k_file
+                if is_top && s.file.equals(top_done)
+                    continue
+                if got: = declared_in(n, s.file, r.new_name, 0)
+                    return r.taken(got, s)
+                if is_top
+                    why: = r.import_refusal(s)
+                    if why.len > 0
+                        return why
+                    top_done = s.file
+        return ""
+
+    priv fn member_refusal(r: Self, spot: Spot, scope: Ast_node$@): U8[] //<
+        //< Why a member's new name is taken among its type's members; empty where it is not
+        //< **A type's methods can be spread over several `impl`s.** So a method is looked up by
+        //< its full name as well as in its own block.
+        if got: = declared_in(scope, spot.file, r.new_name, 0)
+            return r.taken(got, spot)
+        decl: =
+            spot.path.get(spot.path.len - 1) if spot.path.len > 0 else spot.node
+        if decl.sym_ptr == null
+            return ""
+        sym: = Sema_symbol$@::decl.sym_ptr
+        if !sym.flags.is_method
+            return ""
+        if dot: = sym.name.rfind_char('.')
+            sibling: = r.arena.text().s(sym.name.sub(0, dot + 1)).s(r.new_name).take()
+            if other: = r.ctx.symtab.resolve_fqn(sibling)
+                return r.taken(other.node, spot)
+        return ""
+
+    priv fn import_refusal(r: Self, spot: Spot): U8[] //<
+        //< Why the new name is taken by an import line of the place's file; empty where it is not
+        alias: = r.ctx.peek_file_alias(spot.file, r.new_name)
+        if (alias != null && alias.decl_node != null) ||
+            r.ctx.has_explicit_import_symbol(spot.file, r.new_name)
+            return r.arena.text()
+                .s("'\{r.new_name\}' is already bound by an import in \
+                    \{shown(spot.file, r.arena)\}, ").s("where '\{r.old_name\}' is written").take()
+        return ""
+
+    priv fn taken(r: Self, got: Ast_node$@, spot: Spot): U8[] //< the message for a collision
+        return r.arena.text()
+            .s("'\{r.new_name\}' is already declared at \{r.where(got)\}, in scope where ")
+            .s("'\{r.old_name\}' is written at \{shown(spot.file, r.arena)\}:\{spot.line + 1\}:")
+            .s("\{spot.character + 1\}").take()
+
+    priv fn where(r: Self, node: Ast_node$@): U8[] //< a node's place as a diagnostic names it
+        if node == null
+            return "?"
+        at: = node.find_deep_child(.k_identifier).unwrap_or(node)
+        pos: = lsp_uses.position_of(r.ctx, at)
+        return r.arena.text().s(shown(at.loc.file(), r.arena)).s(":\{pos.line + 1\}:")
+            .s("\{pos.character + 1\}").take()
+
+priv fn own_scope(spot: Spot): Ast_node$@? //< the scope a declaration belongs to
+    for i in Range(spot.path.len).rev()
+        n: = spot.path.get(i)
+        if is_scope(n) && !names_itself(n, spot)
+            return .some(n)
+    return .none
+
+priv fn names_itself(node: Ast_node$@, spot: Spot): Bool //<
+    //< whether `node` is what the place's name declares
+    return spot.is_decl && node.find_child(.k_identifier) == spot.node
+
+priv fn shown(logical: U8[], arena: Arena$@): U8[] //< a file as a diagnostic names it
+    defer $out: = Str()
+    base_locate.recorded_name_to(logical, out@)
+    return arena.dup_str(out.slice())
+
+// ==========================================
+// ⑤ A trait's method is renamed with every implementation, so not here
+// ==========================================
+
+priv fn trait_refusal(ctx: Sema_ctx$@, spots: List<|Spot|>@, name: U8[], arena: Arena$@): U8[] //<
+    //< Why a method a trait declares, or one that implements a trait, is not renamed; empty where
+    //< the target is neither
+    //< **The trait and each implementation are matched by the name alone**, and calls through the
+    //< trait (`a.area()` on a `Shape@`, `a + b` for `Add`) name only the trait's. Renamed on one
+    //< side, the program stops compiling. Renaming every side at once is left undone: std's
+    //< traits (`Add`) cannot change anyway.
+    for i in Range(spots.len)
+        s: = spots.get(i)
+        if !s.is_decl || s.path.len < 2
+            continue
+        decl: = s.path.get(s.path.len - 1)
+        block: = s.path.get(s.path.len - 2)
+        if !decl.is_fn_decl()
+            continue
+        if block.kind_id == .k_decl_trait
+            id: = block.find_child(.k_identifier)
+            return arena.text().s("'\{name\}' is declared by the trait '")
+                .s(id.text if id != null else "?").s("'; ").s(TRAIT_ADVICE).take()
+        type_node: = block.get_decl_type_node()
+        if block.kind_id != .k_decl_impl || type_node == null
+            continue
+        trait_id: = lsp_uses.trait_with_method(ctx, type_node.type_id, name)
+        if trait_id != 0
+            return arena.text()
+                .s("'\{name\}' implements the trait '\{ctx.env.display(trait_id)\}'; ")
+                .s(TRAIT_ADVICE).take()
+    return ""
+
+priv const TRAIT_ADVICE: U8[] =
+    "the trait and every implementation share the name, so renaming one alone would break the \
+        program. Rename them all by hand"

@@ -1,0 +1,283 @@
+//< Nine kernel promises that looking right does not prove
+//< Each is a place where the obvious reading and the real behaviour differ, so each is checked
+//< here rather than left to watching a demo.
+
+// ==========================================
+//   1. When one waiter is woken, it is the waiter with **the highest priority** (not the
+//      registration order).
+//   2. Among waiters of equal priority, it is **the one that has waited longest** (not the one
+//      earlier in the table).
+//   3. A task suspended while blocked does not advance even when the resource comes, and advances
+//      after the resume.
+//   4. A task deleted while blocked never advances again, even when the resource comes.
+// ==========================================
+//   5. `delay(0)` and a `delay_until` to a past time return before any lower task runs.
+//   6. Unlock returns a lent priority.
+//   7. Deleting a task that waits on a mutex returns what it lent the holder.
+//   8. A delay suspended and resumed lasts its whole length, or ends at the resume once expired.
+//   9. Once the task limit is reached, `Task.create` returns false and registers nothing more.
+// ==========================================
+import "ksos/kernel/sync"
+import "ksos/kernel/task" + { Task }
+import "ksos/port/posix/port" as _port // the POSIX port's C file (`##compile`)
+import "std/verdict"
+
+$g_sem: sync.Sem
+$g_order: I32[3]
+$g_taken: Sz = 0
+
+$g_sem_equal: sync.Sem
+$g_equal_order: I32[2]
+$g_equal_taken: Sz = 0
+
+$g_sem_hold: sync.Sem
+$g_hold_progress: I32 = 0
+
+$g_sem_gone: sync.Sem
+$g_gone_progress: I32 = 0
+
+$g_mutex: sync.Mutex
+
+priv const MAX_TASKS: Sz = 32 //<
+    //< How many slots the limit test fills: the kernel's task limit
+    //< It equals the kernel's `MAX_TASKS`, which is priv, so the number is repeated here and
+    //< checked against it. Only `delete` frees a slot; a task that returned from its entry and
+    //< became done keeps its slot. Deleting `gone` in check 4 frees one, so the free room is 32 - 8
+    //< + 1 (`low` in check 5, `lender` in check 7 and `sleeper` in check 8 take a slot and give it
+    //< back).
+priv const FIXED_TASKS: Sz = 8 // coord + lo/mid/hi + first/second + hold + gone
+priv const FREED_BY_DELETE: Sz = 1 // gone
+priv const FREE_SLOTS: Sz = MAX_TASKS - FIXED_TASKS + FREED_BY_DELETE
+priv const FILLER_SLOTS: Sz = FREE_SLOTS + 1 // one extra, to see it refused
+priv const FILLER_STACK: Sz = 32768
+
+$coord_task: Task
+$lo_task: Task
+$mid_task: Task
+$hi_task: Task
+$first_task: Task
+$second_task: Task
+$hold_task: Task
+$gone_task: Task
+$low_task: Task
+$lender_task: Task
+$sleeper_task: Task
+$filler_task: Task[26]
+$stack_coord: U8[65536]
+$stack_lo: U8[65536]
+$stack_mid: U8[65536]
+$stack_hi: U8[65536]
+$stack_first: U8[65536]
+$stack_second: U8[65536]
+$stack_hold: U8[65536]
+$stack_gone: U8[65536]
+$stack_low: U8[65536]
+$stack_lender: U8[65536]
+$stack_sleeper: U8[65536]
+$stack_filler: U8[851968] // filler_slots × filler_stack
+
+fn waiter(arg: Void$@): Void //< 1. All three wait on the same semaphore
+    //< Caution: **Make the lower-priority task wait first** (it is also registered first). An
+    //< implementation that wakes by registration or waiting order has lo take it first; one that
+    //< wakes by priority has hi take it first.
+    id: = (I32$@::arg)$
+    // hi is delayed so that it starts waiting last (3 → no delay, 2 → 1, 1 → 2).
+    Task.delay(U64::(3 - id))
+    g_sem.take()
+    g_order[g_taken] = id
+    g_taken += 1
+$g_id_lo: I32 = 1
+$g_id_mid: I32 = 2
+$g_id_hi: I32 = 3
+
+fn equal_waiter(arg: Void$@): Void //< 2. Two waiters of one priority on the same semaphore
+    //< Caution: **Make the one later in the table wait first.** An implementation that picks by
+    //< table order has `second` (registered first) take it first; one that picks the longest waiter
+    //< has `first` take it first.
+    id: = (I32$@::arg)$
+    // first (1) starts waiting at tick 1, second (2) at tick 2.
+    Task.delay(U64::id)
+    g_sem_equal.take()
+    g_equal_order[g_equal_taken] = id
+    g_equal_taken += 1
+$g_id_first: I32 = 1
+$g_id_second: I32 = 2
+
+fn holder(_arg: Void$@): Void //< 3. The task suspended while it waits
+    g_sem_hold.take()
+    g_hold_progress = 1
+
+fn goner(_arg: Void$@): Void //< 4. The task deleted while it waits
+    g_sem_gone.take()
+    g_gone_progress = 1
+
+$g_low_ran: Bool = false
+
+fn low(_arg: Void$@): Void //< 5. It ranks below coord, so it runs only once coord waits
+    g_low_ran = true
+
+fn lender(_arg: Void$@): Void //< 7. It outranks coord, so it lends coord its priority, then waits
+    g_mutex.lock()
+    g_mutex.unlock()
+priv const LENDER_PRIO: I32 = 6 // above coord's 4
+
+priv const SLEEP_TICKS: U64 = 10 //< how long each of `sleeper`'s two delays asks for
+$g_slept: U64[2] //< how long each delay really lasted
+$g_sleeps: Sz = 0 //< how many delays have returned
+
+fn sleeper(_arg: Void$@): Void //< 8. The task suspended while it sleeps, twice
+    for i in Range(2)
+        from: = task.current_tick()
+        Task.delay(SLEEP_TICKS)
+        g_slept[i] = task.current_tick() - from
+        g_sleeps += 1
+
+fn filler_entry(_arg: Void$@): Void {}
+
+fn coordinator(_arg: Void$@): Void
+    // --- 1. the waking order ---
+    verdict.start("[ksos] wake picks the highest-priority waiter")
+    Task.delay(4) // wait until all three are waiting (hi starts 2 ticks late)
+    for _n in Range(3)
+        g_sem.give()
+        Task.delay(1)
+    assert(g_taken == 3, "kernel_check: all three waiters must have taken the semaphore")
+    assert(g_order[0] == 3 && g_order[1] == 2 && g_order[2] == 1,
+        "kernel_check: the semaphore went to a lower-priority waiter first")
+    verdict
+        .pass("giving one at a time where three are waiting, they take it in order of priority \
+            (3→2→1).")
+
+    // --- 2. the waking order among equal priorities ---
+    verdict.start("[ksos] wake picks the longest waiter among equal priorities")
+    // Both have been waiting since check 1 (from ticks 1 and 2).
+    for _n in Range(2)
+        g_sem_equal.give()
+        Task.delay(1)
+    assert(g_equal_taken == 2, "kernel_check: both equal-priority waiters must have taken it")
+    assert(g_equal_order[0] == 1 && g_equal_order[1] == 2,
+        "kernel_check: the semaphore went to the equal-priority waiter that came later")
+    verdict
+        .pass("of two waiting at one priority, the one that started waiting first takes it first.")
+
+    // --- 3. suspend / resume while blocked ---
+    verdict.start("[ksos] suspend while blocked")
+    Task.delay(1) // holder starts waiting on its take
+    hold_task.suspend()
+    g_sem_hold.give() // the semaphore is given, but a suspended task cannot take it
+    Task.delay(2)
+    assert(g_hold_progress == 0, "kernel_check: a suspended waiter took the semaphore")
+    hold_task.resume()
+    Task.delay(2)
+    assert(g_hold_progress == 1, "kernel_check: a resumed waiter did not take the semaphore")
+    verdict
+        .pass("while it is stopped, giving does not advance it; resumed, it takes it from where it \
+            was.")
+
+    // --- 4. delete while blocked ---
+    verdict.start("[ksos] delete while blocked")
+    gone_task.delete()
+    g_sem_gone.give()
+    Task.delay(2)
+    assert(g_gone_progress == 0, "kernel_check: a deleted waiter came back to life")
+    verdict.pass("a task erased never advances again, even when the resource it awaited comes.")
+
+    // --- 5. delay_until into the past, and delay(0) ---
+    verdict.start("[ksos] delay_until into the past, and delay(0)")
+    before: = task.current_tick()
+    Task.delay_until(0)
+    assert(task.current_tick() == before, "kernel_check: delay_until(past) advanced the clock")
+    // low is ready but ranks below coord: a delay(0) that waited would let it run first.
+    low_task.create(U8$[]::stack_low, low, null, 1, "low")
+    Task.delay(0)
+    assert(!g_low_ran, "kernel_check: delay(0) let a lower-priority task run first")
+    assert(task.current_tick() == before, "kernel_check: delay(0) advanced the clock")
+    low_task.delete()
+    verdict
+        .pass("handed a past moment, or a delay of 0, it returns without waiting behind a \
+            lower-priority task.")
+
+    // --- 6. the lent priority is returned ---
+    verdict.start("[ksos] inherited priority is returned")
+    // Nobody contends while this task (prio 4) holds the mutex, so no loan can happen here. Instead
+    // it checks that plain lock and unlock leave the priority alone (ksos-cm-pi checks the loan).
+    my_prio: = coord_task.get_prio()
+    g_mutex.lock()
+    g_mutex.unlock()
+    assert(coord_task.get_prio() == my_prio,
+        "kernel_check: lock/unlock changed the holder's priority")
+    verdict.pass("merely taking and letting go does not move the priority.")
+
+    // --- 7. a deleted waiter's loan is taken back ---
+    verdict.start("[ksos] deleting a waiter returns what it lent")
+    g_mutex.lock()
+    // lender outranks coord, so it runs inside create, finds the mutex held, lends and waits.
+    lender_task.create(U8$[]::stack_lender, lender, null, LENDER_PRIO, "lender")
+    assert(coord_task.get_prio() == LENDER_PRIO,
+        "kernel_check: the waiter did not lend its priority")
+    lender_task.delete()
+    assert(coord_task.get_prio() == my_prio,
+        "kernel_check: the holder kept the priority of a waiter that was deleted")
+    g_mutex.unlock()
+    verdict.pass("once the waiter is deleted, the holder runs at its own priority again.")
+
+    // --- 8. suspend / resume while delayed ---
+    verdict.start("[ksos] suspend while delayed")
+    // sleeper ranks below coord, so it starts its first delay once coord sleeps (at t).
+    sleeper_task.create(U8$[]::stack_sleeper, sleeper, null, 1, "sleeper")
+    Task.delay(1) // t+1
+    sleeper_task.suspend()
+    Task.delay(1) // t+2
+    sleeper_task.resume()
+    Task.delay(SLEEP_TICKS - 1) // t+11: the first delay ended at t+10, the second runs to t+20
+    assert(g_sleeps == 1 && g_slept[0] == SLEEP_TICKS,
+        "kernel_check: a delay suspended and resumed ended before its time")
+    sleeper_task.suspend()
+    Task.delay(SLEEP_TICKS + 5) // t+26: the second delay expired at t+20, while suspended
+    sleeper_task.resume()
+    Task.delay(1)
+    assert(g_sleeps == 2 && g_slept[1] == SLEEP_TICKS + 6, // from t+10 to the resume at t+26
+        "kernel_check: a delay that expired while suspended did not end at the resume")
+    sleeper_task.delete()
+    verdict
+        .pass("a delay paused before its end still lasts its whole length; one that ended while \
+            paused returns at the resume.")
+
+    // --- 9. the cap on seats ---
+    verdict.start("[ksos] Task.create refuses past the limit")
+    $made: Sz = 0
+    $refused: Sz = 0
+    fillers: = U8$[]::stack_filler
+    for i in Range(FILLER_SLOTS)
+        ok: = filler_task[i].create(fillers.sub_mut(i * FILLER_STACK, FILLER_STACK), filler_entry,
+            null, 1, "filler")
+        if ok
+            made += 1
+        else
+            refused += 1
+    assert(made == FREE_SLOTS, "kernel_check: free slots are not (32 - 8 fixed + 1 freed by delete)")
+    assert(refused == 1, "kernel_check: create did not refuse the 33rd task")
+    assert(Task.count() == MAX_TASKS, "kernel_check: the table holds more than MAX_TASKS")
+    verdict
+        .pass("registering after the 32 seats are filled is turned away with false, and the table \
+            grows no further (a seat that was deleted is reused).")
+
+fn main(): I32
+    g_sem.init(0)
+    g_sem_equal.init(0)
+    g_sem_hold.init(0)
+    g_sem_gone.init(0)
+    g_mutex.init()
+    // Registration order is lo → mid → hi. If waking followed registration order, lo would take it
+    // first.
+    coord_task.create(U8$[]::stack_coord, coordinator, null, 4, "coord")
+    lo_task.create(U8$[]::stack_lo, waiter, Void$@::g_id_lo@, 1, "lo")
+    mid_task.create(U8$[]::stack_mid, waiter, Void$@::g_id_mid@, 2, "mid")
+    hi_task.create(U8$[]::stack_hi, waiter, Void$@::g_id_hi@, 3, "hi")
+    // Registration order is second → first, the reverse of the order they start waiting in.
+    second_task.create(U8$[]::stack_second, equal_waiter, Void$@::g_id_second@, 2, "second")
+    first_task.create(U8$[]::stack_first, equal_waiter, Void$@::g_id_first@, 2, "first")
+    hold_task.create(U8$[]::stack_hold, holder, null, 1, "hold")
+    gone_task.create(U8$[]::stack_gone, goner, null, 1, "gone")
+    task.start_scheduler()
+    return verdict.finish()

@@ -1,0 +1,388 @@
+//< The `Ctx` at the centre of LLVM IR generation
+//< It owns the output buffer, the register / label numbering, the scratch string and the local
+//< variable slots.
+//< It is the LLVM version of gen/c/ctx.kspl; the other gen/llvm/*.kspl files write the IR
+//< through this Ctx's methods.
+import "ksplc/base/ast" { Ast_node }
+import "ksplc/base/c_name" // `is_made_name`
+import "ksplc/base/core" as base_core
+import "ksplc/base/literal" as base_literal
+import "ksplc/gen/entry" as gen_entry
+import "ksplc/sema/session/ctx" { Sema_ctx }
+import "ksplc/sema/type/env" as sema_type_env
+import "ksplc/sema/type/naming" as sema_type_naming
+import "std/buf" { Buf_writer }
+import "std/libc"
+import "std/list" { List }
+import "std/map" { Map }
+import "std/mem"
+import "std/str" { Str }
+import "std/strfmt"
+struct Str_pool //<
+    //< The interned string literals
+    //< It keeps a list in order of appearance plus a string-to-ID map for deduplication.
+    list: List<|U8[]|>$@ //< the string literals in order of appearance
+    map: Map<|U8[], I32|>$@ //< string -> ID
+enum Emit_target //< where the output goes
+    direct //< straight to the output (outside a function body)
+    alloca //< the alloca group at the function's start (Emit_state.alloca_out)
+    body //< the function body (Emit_state.body_out)
+
+struct Emit_state //< where a function body's output goes
+    alloca_out: Str //< the alloca group at the function's start
+    body_out: Str //< the function body
+    target: Emit_target //< the current output destination
+
+struct Param_list_opts //<
+    //< The output shape of Ast_node.emit_llvm_param_list (in gen/llvm/types.kspl)
+    //< A function definition, a `declare` and a variadic call share it, so the options are passed
+    //< by name rather than as a row of booleans.
+    with_names: Bool //<
+        //< True for the `<type> %<name>` form (a function definition's parameters)
+        //< False emits only the types (a type list).
+    emit_variadic: Bool //< whether the variadic marker (...) is emitted too
+    kspl_abi: Bool //<
+        //< Whether to use the internal ABI
+        //< True passes aggregates as a plain `ptr` (a pointer to the copy the caller made; see
+        //< emit_agg_param_type in gen/llvm/types.kspl).
+        //< At the C boundary of an `#ext` / `extern` it is false and the plain type is emitted,
+        //< to agree with the C compiler's classification.
+    emitted_before: Bool //<
+        //< Whether something was already emitted before (an sret argument and the like)
+        //< True puts a ", " in front.
+    is_fn_type: Bool //<
+        //< True for a function type (a variadic call's), which LLVM refuses an attribute in
+        //< False puts `zeroext` / `signext` after a narrow type (ext_attr in gen/llvm/types.kspl).
+
+struct Genllvm_ctx
+    priv out: Writer
+    sema: Sema_ctx$@
+    env: sema_type_env.Env$@
+    source_map: Map<|U8[], U8$[]|>$@
+    scratch: Str
+    reg_counter: I32
+    label_counter: I32
+    local_var_ids: Map<|Sz, I32|>$@
+    var_counter: I32
+    str_pool: Str_pool
+    const_arrays: List<|Ast_node$@|>$@ //<
+        //< The array literals global slices point at, in order of appearance
+        //< Entry N is written later as the private constant `@.arr.N` (emit_llvm_const_arrays in
+        //< gen/llvm/decl.kspl). An LLVM global's initializer cannot build an array in place, as
+        //< C's file-scope compound literal does.
+    current_ret_id: I32
+    current_fn_name: U8[] //< the symbol of the function being emitted, as a trace frame names it
+    current_ret_is_sret: Bool //<
+        //< Whether the function being emitted returns its value through a hidden `sret` pointer
+        //< ret_needs_sret in gen/llvm/types.kspl decides it. Every place that emits a `ret`
+        //< (stmt.kspl's return/throw, decl.kspl's implicit return) must read this flag. Calling
+        //< ret_needs_sret again in each place makes the definition and the `ret` disagree on an
+        //< `#ext` / `extern` function that keeps the C ABI.
+    is_terminated: Bool
+    emit: Emit_state
+    had_error: Bool //< whether code generation hit a fatal error, such as an unreadable embed
+    trait_method_idx_cache: Map<|Sz, Map<|U8[], I32|>$@|>$@ //<
+        //< The cached "method name -> vtable index" table per trait implementation
+        //< It is keyed by a Trait_def@'s pointer value. get_or_build_trait_method_idx in
+        //< gen/llvm/expr_call.kspl uses it. A linear walk of methods_list per method call would be
+        //< O(calls × methods).
+    extern_declared: Map<|U8[], I32|>$@ //<
+        //< The names already declared from an `extern`, or defined by the module
+        //< Even where two files declare the same function (`kspl_path_info` is in both std/io and
+        //< std/fs), it can appear in the IR only once. C allows repeated prototypes. But LLVM
+        //< rejects a second `declare` of the same name, or one beside a `define`, as a
+        //< redefinition.
+    embed_lens: Map<|Sz, Sz|>$@ //<
+        //< The byte count of each `embed` whose file is read, keyed by its declaration's address
+        //< A global's initializer that names an embed writes the count (emit_llvm_embed_value in
+        //< gen/llvm/decl.kspl).
+
+impl Genllvm_ctx
+    fn new(out: Writer, ctx: Sema_ctx$@, source_map: Map<|U8[], U8$[]|>$@): Genllvm_ctx$@
+        scratch: = Str()
+        local_var_ids: = base_core.arena.create(Map<|Sz, I32|>(base_core.arena))
+        str_pool_list: = List<|U8[]|>.create(base_core.arena)
+        str_pool_map: = base_core.arena
+            .create(Map<|U8[], I32|>.new_with_cap(2048, null))
+        const_arrays: = List<|Ast_node$@|>.create(base_core.arena)
+        alloca_out: = Str()
+        body_out: = Str()
+        trait_method_idx_cache: = base_core.arena
+            .create(Map<|Sz, Map<|U8[], I32|>$@|>(base_core.arena))
+        extern_declared: = base_core.arena.create(Map<|U8[], I32|>(base_core.arena))
+        embed_lens: = base_core.arena.create(Map<|Sz, Sz|>(base_core.arena))
+        return base_core.arena
+            .create(Genllvm_ctx::{ .out = out, .sema = ctx, .env = ctx.env,
+            .source_map = source_map, .scratch = scratch, .reg_counter = 1, .label_counter = 1,
+            .local_var_ids = local_var_ids, .var_counter = 1,
+            .str_pool = Str_pool::{ .list = str_pool_list, .map = str_pool_map },
+            .const_arrays = const_arrays, .current_ret_id = 0, .current_fn_name = "",
+            .current_ret_is_sret = false, .is_terminated = false,
+            .emit = Emit_state::{ .alloca_out = alloca_out, .body_out = body_out,
+            .target = .direct }, .had_error = false,
+            .trait_method_idx_cache = trait_method_idx_cache, .extern_declared = extern_declared,
+            .embed_lens = embed_lens })
+
+    fn get_or_add_raw_literal(r: Self$@, text: U8[]): I32 //<
+        //< It adds a raw name (a file name and the like) to the string pool
+        //< Caution: **Wrap it in `"""`.** The pool holds a literal's spelling, and emit_string_pool
+        //< in `module.kspl` strips the outer quotes with literal_span in base/literal.kspl.
+        //< Without them, one character is lost at each end.
+        //< Triple quotes keep the `\` from being read as an escape (a Windows path looks like
+        //< `C:\foo`). literal_span treats a triple-quoted string as raw.
+        r.clear_scratch().s("\"\"\"").s(text).s("\"\"\"")
+        return r.get_or_add_str_literal(r.take_scratch())
+
+    fn get_or_add_str_literal(r: Self$@, text: U8[]): I32
+        if existing: = r.str_pool.map.get(text)
+            return existing
+        id: = I32::r.str_pool.list.len
+        perm_text: = base_core.arena.dup_str(text)
+        r.str_pool.list.push(perm_text)
+        r.str_pool.map.set(perm_text, id)
+        return id
+
+    fn add_const_array(r: Self$@, init: Ast_node$@): Sz //< enters init; returns its N in `@.arr.N`
+        r.const_arrays.push(init)
+        return r.const_arrays.len - 1
+
+    fn clear_scratch(r: Self$@): Str$@
+        return r.scratch.clear()
+    fn mangled_in_scratch(r: Self$@, type_id: I32): U8$[] //<
+        //< A type's mangled name, written into scratch: valid until scratch is used again
+        return r.env.mangled_into(type_id, r.scratch@)
+    fn take_scratch(r: Self$@): U8$[] //<
+        //< It copies scratch into the AST arena and returns the copy
+        //< scratch is a reused temporary buffer, so a value to keep must be copied out of it.
+        return base_core.arena.dup_str(r.scratch.slice())
+
+    fn reset_fn_state(r: Self$@)
+        r.reg_counter = 1
+        r.label_counter = 1
+        r.var_counter = 1
+        r.current_ret_is_sret = false
+        if r.local_var_ids != null
+            r.local_var_ids.free()
+        r.local_var_ids = base_core.arena.create(Map<|Sz, I32|>(base_core.arena))
+
+    fn has_local_var_id(r: Self@, def_node: Void$@): Bool
+        if def_node == null
+            return false
+        key: = Sz::def_node
+        id: = r.local_var_ids.get(key).unwrap_or(0)
+        return id != 0
+
+    fn get_or_add_local_var_id(r: Self$@, def_node: Void$@): I32
+        if def_node == null
+            return 0
+        // It gives a stable serial number keyed on the pointer address.
+        key: = Sz::def_node
+        id: = r.local_var_ids.get(key).unwrap_or(0)
+        if id != 0
+            return id
+
+        new_id: = r.var_counter
+        r.var_counter += 1
+        r.local_var_ids.set(key, new_id)
+        return new_id
+
+    fn param_reg(r: Self$@, name: U8[]): U8$[] //< the register a parameter arrives in: `%<name>`
+        //< **The signature and the copy into the parameter's slot both name it through here.** A
+        //< made name's stem follows a `.`, as in local_slot_name, since `%` cannot stand in a name.
+        r.clear_scratch().c('%')
+        if name.is_made_name()
+            r.scratch.c('.').s(name.made_stem())
+        else
+            r.scratch.s(name)
+        return r.take_scratch()
+
+    fn has_local_slot(r: Self@, name: U8[], decl: Ast_node$@): Bool //<
+        //< Whether the local that decl declares already has its alloca (never for an MIR temporary)
+        if name.is_made_temp()
+            return false
+        return r.has_local_var_id(local_slot_key(decl))
+
+    fn local_slot_name(r: Self$@, name: U8[], decl: Ast_node$@): U8$[] //<
+        //< The slot of the local named name that decl declares: `%v_<name>_<id>`
+        //< **Every declaration and every reference names a slot through here**, or the two disagree
+        //< and the IR reads an undefined register. An MIR temporary is already unique:
+        //< `%v_.<stem>`. A made name's stem follows a `.`, which no name of the source holds.
+        r.clear_scratch().s("%v_")
+        if name.is_made_name()
+            r.scratch.c('.').s(name.made_stem())
+        else
+            r.scratch.s(name)
+        if !name.is_made_temp()
+            r.scratch.s("_\{r.get_or_add_local_var_id(local_slot_key(decl))\}")
+        return r.take_scratch()
+
+    fn next_reg(r: Self$@): I32
+        res: = r.reg_counter
+        r.reg_counter += 1
+        return res
+
+    fn next_label(r: Self$@): I32
+        res: = r.label_counter
+        r.label_counter += 1
+        return res
+
+    fn emit_b_label(r: Self$@, id: I32): Self$@
+        if !r.is_terminated
+            r.s("    br label %b\{id\}\n")
+        r.s("b\{id\}:\n")
+        r.is_terminated = false
+        return r
+
+    fn emit_str_label(r: Self$@, lbl: U8[]): Self$@
+        if !r.is_terminated
+            r.s("    br label %").s(lbl).s("\n")
+        r.s(lbl).s(":\n")
+        r.is_terminated = false
+        return r
+
+    fn terminate(r: Self$@)
+        r.is_terminated = true
+
+    fn emit_sanitize_attrs(r: Self$@) //<
+        //< It writes a function's mark for each sanitizer `--sanitize=` names (`sanitize_address `)
+        //< **Every `define` carries it**: clang's `-fsanitize=` instruments only a function marked
+        //< so, which its front end does for C and nothing does for IR. `check_sanitize` in
+        //< `../../cli.kspl` let through only names that are LLVM attributes.
+        if base_core.config.sanitize.len == 0
+            return
+        for name in base_core.config.sanitize.split(',', base_core.arena)
+            r.s("sanitize_").s(name).c(' ')
+
+    fn emit_llvm_str_body(r: Self$@, text: U8[]) //<
+        //< It emits the body of the string literal `text` in LLVM's c"..." escape form
+        //< The quotes and the trailing \00 are not included. String constants and inline asm
+        //< templates share it, so the escape rules exist once. The bytes are the ones the literal
+        //< stands for (append_literal_bytes in base/literal.kspl, which genc uses too).
+        text.append_literal_bytes(r, emit_llvm_str_byte)
+
+    priv fn emit_buf(r: Self$@): Str$@? //<
+        //< The current output buffer (alloca / body)
+        //< Direct mode is none. The routing of the output lives here only.
+        switch r.emit.target
+        case .alloca
+            return .some(r.emit.alloca_out@)
+        case .body
+            return .some(r.emit.body_out@)
+        case .direct
+            return .none
+    fn s_mangled(r: Self$@, type_id: I32): Genllvm_ctx$@ //<
+        //< It mangles a type_id and appends it to the output (through scratch; chainable)
+        return r.s(r.mangled_in_scratch(type_id))
+
+impl Genllvm_ctx: Writer
+    fn s(r: Self$@, val: U8[]): Genllvm_ctx$@
+        switch r.emit_buf()
+        case .some(buf)
+            buf.s(val)
+        case .none
+            r.out = r.out.s(val)
+        return r
+    fn c(r: Self$@, val: U8): Genllvm_ctx$@
+        switch r.emit_buf()
+        case .some(buf)
+            buf.c(val)
+        case .none
+            r.out = r.out.c(val)
+        return r
+    fn flush(r: Self$@): Genllvm_ctx$@
+        switch r.emit_buf()
+        case .some {}
+        case .none
+            r.out = r.out.flush()
+        return r
+
+priv fn emit_llvm_str_byte(out: Writer, byte: U8) //< a byte inside LLVM's c"...", escaped as needed
+    if byte == '\n' || byte == '\r' || byte == '\t' || byte == '"' || byte == '\\' || byte == 0
+        out.s("\\\{byte:02X\}")
+    else
+        out.c(byte)
+
+priv fn local_slot_key(decl: Ast_node$@): Void$@ //<
+    //< What a local's slot ID is keyed on: its symbol, which survives a node's address changing
+    //< Without one, decl's own def_node's symbol, and last decl itself.
+    if decl.sym_ptr != null
+        return decl.sym_ptr
+    if decl.def_node != null && decl.def_node.sym_ptr != null
+        return decl.def_node.sym_ptr
+    return Void$@::decl
+
+fn format_f32_hex_literal(text: U8[]): U8$[] //<
+    //< It writes an F32 literal as the hex bit pattern that LLVM's float constants accept
+    //< In decimal, LLVM can reject it as "floating point constant invalid for type". LLVM requires
+    //< the decimal form to round-trip exactly, and many ordinary values such as 0.1 do not.
+    //<
+    //< It takes the literal as written. `_` separators and the type suffix are removed here.
+    //< Otherwise `strtod` would stop at them and read `1_000.5` as 1.
+    defer $clean: = Str()
+    _stop: = text.append_clean_number(clean@, "Ff")
+    clean.c(0U8)
+    parsed: = libc.strtod(Void$@::clean.slice().ptr, null)
+
+    as_f32: = F32::parsed
+    return format_f64_hex(as_f32)
+
+fn format_f64_hex(value: F64): U8$[] //<
+    //< It writes a value as the hex bit pattern of a double, the form LLVM takes for any float
+    //< An `F32` passes widened: LLVM writes a float constant as the double holding the same value.
+    // Caution: **Do not reinterpret a type through a pointer.** A `(U64$@::widened@)$` breaks
+    // strict aliasing: at higher optimization the store into widened is removed and the bits change
+    // (gcc -O2 flags it with -Wstrict-aliasing). The bytes are copied instead.
+    widened: F64 = value
+    $bits: U64 = 0U64
+    mem.copy(Void$@::bits@, Void$@::widened@, sizeof(U64))
+
+    // The prefix and 16 hex digits fit exactly; no temporary heap buffer is needed.
+    $buf: U8[18] = ::{}
+    $out: = Buf_writer(U8$[]::buf)
+    out.s("0x\{bits:016X\}")
+    return base_core.arena.dup_str(out.slice())
+
+struct Preamble_fn //< a function that hosted's preamble emits itself
+    name: U8[]
+    ret: U8[] //< the return type of its `declare`; empty where the preamble defines it
+    params: U8[] //< the parameter types of its `declare`
+
+const PREAMBLE_FNS: Preamble_fn[_] = ::{ //<
+    //< What hosted's preamble declares or defines besides the entry point's startup calls
+    //< **The `declare`s and the skipping of `std`'s own declare both come from this table**
+    //< (`is_preamble_fn`): two `declare`s of one name make LLVM fail with `invalid redefinition`.
+    //< An entry with no `ret` is defined by hand in `module.kspl`; `make test-conventions` keeps
+    //< the two in step.
+    Preamble_fn::{ .name = "kspl_bounds_fail", .ret = "void", .params = "i64, i64, ptr, i32" },
+    Preamble_fn::{ .name = "kspl_div_fail", .ret = "void", .params = "ptr, i32" },
+    Preamble_fn::{ .name = "kspl_tag_fail", .ret = "void", .params = "i64, i32, ptr, ptr, i32" },
+    Preamble_fn::{ .name = "kspl_shift_fail", .ret = "void", .params = "i64, i64, i32, ptr, i32" },
+    Preamble_fn::{ .name = "kspl_main_fail", .ret = "i32", .params = "i32, i64, ptr" },
+    Preamble_fn::{ .name = "kspl_os_argv", .ret = "ptr", .params = "i32, ptr" },
+}
+
+fn is_preamble_fn(name: U8[]): Bool //< whether hosted's preamble emits this name itself
+    for f in PREAMBLE_FNS
+        if f.name.equals(name)
+            return true
+    for call in gen_entry.STARTUP_CALLS
+        if call.equals(name)
+            return true
+    return false
+
+const SRET_PARAM_NAME: U8[] = "%kspl.sret" //<
+    //< The register name of the hidden return-value pointer of a function returning an aggregate
+    //< See ret_needs_sret in gen/llvm/types.kspl.
+    //< It contains a `.` so no KSPL identifier can spell it. A parameter is emitted as
+    //< `%<argument name>`. So a name such as `_sret` would silently collide as soon as a user
+    //< declared an argument with that name.
+
+impl Genllvm_ctx: Manual_free
+    fn free(r: Self$@)
+        r.scratch.free()
+        if r.local_var_ids != null
+            r.local_var_ids.free()
+        if r.str_pool.map != null
+            r.str_pool.map.free()
+        r.emit.alloca_out.free()
+        r.emit.body_out.free()

@@ -1,0 +1,888 @@
+//< Parses and builds HTTP/1.1 messages, both requests and responses
+//< Use it for a web server or client over `std/net`'s TCP sockets. **A request's body is delimited
+//< by `Content-Length` alone.** A response's can also come in chunks, which `std/http_body` reads
+//< from a connection and `format_chunk` writes. An interim answer (`100 Continue`, `103 Early
+//< Hints`) is passed over. A body read to the close, sending `Expect: 100-continue`, and HTTP/2
+//< are not supported. The reader handles pipelining through `consumed`; it reads a response as
+//< the answer to a request other than HEAD.
+
+// ==========================================
+// Caution: **Refuse any syntax where another implementation can find a different body boundary;
+// never interpret it silently.** A boundary one byte off from the server in front (a reverse
+// proxy) allows request smuggling.
+// ==========================================
+import "std/chars"
+import "std/mem" + { Arena, Own_arena }
+import "std/net"
+import "std/str" { Str }
+import "std/strnum" // `parse_size`
+import "std/time"
+
+pub enum Http_error //< why a message could not be read, or cannot be trusted
+    invalid_request_line //< the first line is not `METHOD target VERSION`
+    invalid_status_line //< the first line is not `VERSION status reason`
+    invalid_header //< a header line is not `name: value`
+    invalid_host //< `Host` is named twice, missing on HTTP/1.1 and later, or not a host and port
+        //< RFC 9112 §3.2 asks a server to answer each with 400: two readers taking different ones,
+        //< or reading one value differently, would send one request to two hosts.
+    unsupported_transfer_encoding //< a `Transfer-Encoding` other than a lone `chunked`
+        //< So is one beside `Content-Length`. Ignoring it would let it disagree with
+        //< Content-Length (request smuggling).
+    chunked_request //< a request whose body comes in chunks: a lone `chunked`, and no length
+        //< **A request is read by its length alone** ("Chunks are read in a response only" in
+        //< `std/docs/DESIGN-system.md`). Told apart from the codings no reader takes, so a server
+        //< can answer 411 and ask for a length (RFC 9110 §15.5.12), where those get a 400.
+    invalid_chunk(why: U8[]) //< a chunked body breaks the chunked coding; `why` says how
+        //< Each reason is a fixed sentence, such as "a chunk's size is not hexadecimal".
+    length_mismatch //< what a head being built says of the body's length is not what is written
+        //< A `Content-Length` naming another length or given twice, or a length or a body where the
+        //< status allows none (1xx, 204, 304). A reader would cut the message somewhere else.
+    unsupported_close_delimited //< a response that can carry a body names no length, and no chunks
+        //< Its body runs to the close, which is not read here. Cut off early, it cannot be told
+        //< from a whole one. So it is refused rather than read as empty.
+    invalid_line_break //< a bare CR or LF was in the headers; only CRLF ends a line
+    unsupported_version //< the version is not `HTTP/` plus one digit, a dot and one digit
+    incomplete //< the header or body has not all arrived yet
+    head_too_large //< the first line and the headers went over `MAX_HEAD_BYTES` (HTTP's 431)
+    body_too_large //< `Content-Length` names more than the caller's body limit (HTTP's 413)
+    connection_closed //< the peer closed before the header or body was fully read
+    io(err: net.Net_error) //< the socket itself failed
+
+pub const MAX_HEAD_BYTES: Sz = 64 * 1024 //< the most a message's head can take, against DoS
+    //< The head is the first line and the headers; every reader here refuses a longer one.
+pub const DEFAULT_MAX_BODY_BYTES: Sz = 16 * 1024 * 1024 //< the body limit if the caller sets none
+
+// ---------------------------------------------------------
+// Checking the character sets (the parser and the builder use the same ones)
+// ---------------------------------------------------------
+
+fn is_token(text: U8[]): Bool //<
+    //< Whether it is an RFC 9110 token, the character set of a header name and a method
+    //< An empty string is not a token.
+    //< Caution: **Check a header name with this.** If a space were allowed, `Content-Length : 5`
+    //< would be Content-Length only here. The proxy in front passes it on as "an unknown header".
+    //< The body boundaries then disagree, the same hole that Transfer-Encoding is refused for.
+    if text.len == 0
+        return false
+    for i in Range(text.len)
+        if !text[i].is_alnum() && "!#$%&'*+-.^_`|~".find_char(text[i]).is_none()
+            return false
+    return true
+
+fn is_field_value(text: U8[]): Bool //<
+    //< Whether the text can appear in a header value or a reason phrase
+    //< It refuses control characters other than HTAB, and DEL (0x80-0xFF is allowed). An empty
+    //< string is allowed.
+    for i in Range(text.len)
+        if text[i] != '\t' && (text[i] < ' ' || text[i] == 127)
+            return false
+    return true
+
+priv fn is_request_target(text: U8[]): Bool //< whether a request line can carry it as its target
+    //< Non-empty, with no control byte, space or tab. Caution: **Refuse a tab as a space.** A
+    //< lenient reader splits the line on any whitespace, so either makes the rest the version.
+    //< Then a second request can be packed into one line. Reading and writing share this one test.
+    return text.len > 0 && is_field_value(text) && text.find_char(' ').is_none() &&
+        text.find_char('\t').is_none()
+
+priv fn check_version(version: U8[]): Void!Http_error //<
+    //< HTTP-version is always 8 bytes: "HTTP/" + one digit + "." + one digit
+    if version.len != 8 || !version.starts_with("HTTP/")
+        throw .unsupported_version
+    if !version[5].is_digit() || version[6] != '.' || !version[7].is_digit()
+        throw .unsupported_version
+
+pub fn is_1_1_or_later( //< whether a message's version is HTTP/1.1 or later
+    //< **This is the one place that decides it**: on 1.1 and later a request must name `Host`,
+    //< and a connection stays open unless `Connection: close` asks otherwise.
+    version: U8[], //< `HTTP/d.d`, as `Request.version` holds it; any other text is not later
+): Bool
+    check_version(version) catch
+        return false
+    return version[5] > '1' || (version[5] == '1' && version[7] >= '1')
+
+priv fn is_host_byte(byte: U8): Bool //<
+    //< Whether a reg-name holds the byte as it is: RFC 3986's unreserved and sub-delims
+    return byte.is_alnum() || "-.~!$&'()*+,;=".find_char(byte).is_some()
+
+priv fn is_host_value(value: U8[]): Bool //<
+    //< Whether a `Host` value is `uri-host [":" port]` (RFC 9110 §7.2, RFC 3986 §3.2.2)
+    //< The host is a bracketed IP literal or a name of host bytes and `%XX`; the port is digits up
+    //< to 65535. Caution: **Refuse `@` and `/`**: a reader taking `a@b` as userinfo and host, or
+    //< `a/b` as host and path, routes by another name than the one checked here.
+    $at: Sz = 0
+    if value.starts_with("[")
+        close: = value.find_char(']').unwrap_or(0)
+        if close < 2
+            return false
+        for i in Range(close - 1)
+            c: = value[i + 1]
+            if !is_host_byte(c) && c != ':'
+                return false
+        at = close + 1
+    else
+        for at < value.len && value[at] != ':'
+            if value[at] == '%'
+                if at + 2 >= value.len || value[at + 1].hex_val().is_none() ||
+                    value[at + 2].hex_val().is_none()
+                    return false
+                at += 3
+            else if is_host_byte(value[at])
+                at += 1
+            else
+                return false
+    if at == value.len
+        return true
+    if value[at] != ':'
+        return false
+    port: = value.sub_from(at + 1)
+    if port.len == 0
+        return true
+    _n: = port.to_count(65535) catch
+        return false
+    return port.len <= 5
+
+priv fn parse_digits(text: U8[]): Sz!Http_error //< it accepts only `1*DIGIT`, up to what `Sz` holds
+    //< Caution: **Do not use parse_size**, which reads `5abc` as 5 and accepts `+5`; accepting what
+    //< the proxy in front refuses makes the body boundaries disagree.
+    return text.to_count(mem.SZ_MAX) catch
+        throw .invalid_header
+
+// ---------------------------------------------------------
+// The headers: in the order they arrived, names compared ignoring case, and one name allowed more
+// than once
+// ---------------------------------------------------------
+pub struct Headers //< a message's headers, in the order they arrived; there can be none
+    //< **The list owns its arena, not any one header**, so `free()` means one thing. It lets go the
+    //< arena `headers(null)` made. It does nothing for a list read from a message or built in an
+    //< arena. **A header is reached through it, never through a pointer that can be null.** So an
+    //< empty list is a value like any other (`find`, `each`, `is_empty`).
+    priv first: Header$@ //< the first header; null for none
+    priv own: Own_arena //< the arena `headers(null)` made for the list; empty otherwise
+
+pub struct Header //< one header, as `Headers.each` hands it out
+    pub name: U8$[] //< the name as it arrived; its case has no meaning
+    pub value: U8$[] //< the value as it arrived, with surrounding whitespace trimmed
+    priv next: Header$@ //< the header after this one; null after the last
+
+impl Headers
+    pub fn find( //< the first value with that name, or nothing; case is ignored
+        r: Self@,
+        name: U8[], //< the header name to look for
+    ): U8[]?
+        for h in r.each()
+            if h.name.equals_ignore_case(name)
+                return .some(h.value)
+        return .none
+
+    pub fn each(r: Self@): Header_seq //< walks the headers in order (`for h in head.each()`)
+        return Header_seq::{ .at = r.first }
+
+    pub fn is_empty(r: Self@): Bool //< whether it holds no header
+        return r.first == null
+
+    priv fn has(r: Self@, name: U8[]): Bool
+        return r.find(name).is_some()
+
+pub fn lists_token( //< whether a comma-separated header value holds the token, in any case
+    //< `close, TE` holds `close`. Each item is compared with the spaces around it trimmed, so
+    //< `x-close` and `closed` do not hold it (RFC 9110 §5.6.1).
+    list: U8[], //< a header value, such as `Connection`'s
+    want: U8[], //< the token to look for
+): Bool
+    $rest: = list
+    for
+        cut: = rest.find_char(',').unwrap_or(rest.len)
+        if rest.sub(0, cut).trim_spaces().equals_ignore_case(want)
+            return true
+        if cut >= rest.len
+            return false
+        rest = rest.sub_from(cut + 1)
+
+priv fn connection_lists(head: Headers, token: U8[]): Bool //<
+    //< Whether any `Connection` header lists the token; the header can be sent more than once
+    for h in head.each()
+        if h.name.equals_ignore_case("Connection") && lists_token(h.value, token)
+            return true
+    return false
+impl Headers: Manual_free //< `free()` lets go the arena a list from `headers(null)` lives in
+    pub fn free(r: Self$@) //< lets go the list's arena, when `headers(null)` built it
+        $own: = r.own
+        own.free()
+
+pub struct Header_seq //< walks a list of headers one at a time, in order
+    priv at: Header$@
+
+impl Header_seq: Iter<|Header@|> //< so a `for` drives it
+    pub fn next(r: Self$@): Header@? //< the next header, or nothing after the last
+        h: = r.at
+        if h == null
+            return .none
+        r.at = h.next
+        return .some(h)
+
+priv fn check_host(head: Headers, version: U8[]): Void!Http_error //<
+    //< Refuses a `Host` named twice, missing on HTTP/1.1 and later, or not a host and port
+    //< Caution: **Do not take the first `Host` and drop the rest.** A proxy in front that takes
+    //< another one routes the request by a name the server never checked.
+    $count: Sz = 0
+    for h in head.each()
+        if h.name.equals_ignore_case("Host")
+            count += 1
+            if !is_host_value(h.value)
+                throw .invalid_host
+    if count > 1 || (count == 0 && is_1_1_or_later(version))
+        throw .invalid_host
+
+priv fn get_content_length(head: Headers): Sz?!Http_error //<
+    //< Parses the Content-Length header's value; none where it is absent
+    //< Two different Content-Length values are refused: implementations disagree on which one to
+    //< use, which opens the way to smuggling.
+    $found: = false
+    $length: Sz = 0
+    for h in head.each()
+        if h.name.equals_ignore_case("Content-Length")
+            v: = parse_digits(h.value)!
+            if found && v != length
+                throw .invalid_header
+            found = true
+            length = v
+    return .some(length) if found else .none
+
+priv fn is_chunked(head: Headers): Bool!Http_error //<
+    //< Whether the body comes in chunks: one `Transfer-Encoding: chunked`, and no `Content-Length`
+    //< Caution: **Refuse every other `Transfer-Encoding`**: a second line, another coding, or one
+    //< beside `Content-Length`. RFC 9112 §6.3 calls the last a sign of smuggling.
+    $codings: Sz = 0
+    $chunked: = false
+    for h in head.each()
+        if h.name.equals_ignore_case("Transfer-Encoding")
+            codings += 1
+            chunked = h.value.equals_ignore_case("chunked")
+    if codings == 0
+        return false
+    if codings > 1 || !chunked || head.has("Content-Length")
+        throw .unsupported_transfer_encoding
+    return true
+
+priv fn valid_status(status: I32): Bool //< whether it lies in 100 to 599, RFC 9110's range
+    //< Caution: **Refuse one below 100 on reading too.** `may_carry_body` gives it no body, so a
+    //< body sent after it would be read as the next response.
+    return status >= 100 && status <= 599
+
+fn may_carry_body(status: I32): Bool //< whether a response with this status can have a body
+    //< 1xx, 204 and 304 never do, whatever their head says (RFC 9112 §6.3).
+    return status >= 200 && status != 204 && status != 304
+
+pub struct Header_builder //< builds a header list, keeping the order the headers were added in
+    //< The same "list builder that tracks head/tail by value" pattern as json.kspl's
+    //< Object_builder/Array_builder.
+    priv arena: Arena$@ //< where the headers go; null until `add` makes an arena of the list's own
+    priv own: Own_arena //< that arena of its own, which the built list keeps
+    priv head: Header$@ //< the first header added; null for none yet
+    priv tail: Header$@ //< the last header added, so the next one is appended without a walk
+
+pub fn headers( //< an empty header builder
+    //< With `null`, the first `add` makes an arena the list keeps, and `defer h.free()` on what
+    //< `build` returns frees it all.
+    arena: Arena$@, //< where the headers go; null means an arena of the list's own and a `free()`
+): Header_builder //< the builder; each add returns it again, for chaining
+    return Header_builder::{ .arena = arena, .own = ::{}, .head = null, .tail = null }
+
+// Caution: **Each `add` moves the builder, so use what it returns.** A copy shares the list's
+// nodes and its own arena: a later `add` on one wrote into the other, and both freed one arena.
+impl Header_builder: Move_only //< a copy would share the list and free its arena twice
+    pub fn add( //< appends one header; the same name can be added again
+        $r: Self,
+        name: U8[], //< the header name
+        value: U8[], //< its value
+    ): Self
+        if r.arena == null
+            defer $work: = mem.scratch(null)
+            r.arena = work.arena
+            r.own = work.keep()
+        hdr: Header = ::{ .name = r.arena.dup_str(name), .value = r.arena.dup_str(value),
+            .next = null }
+        h: = r.arena.create(hdr)
+        if r.head == null
+            r.head = h
+        else
+            r.tail.next = h
+        r.tail = h
+        return r
+
+    pub fn build(r: Self): Headers //< the list built so far; empty if none was added
+        return Headers::{ .first = r.head, .own = r.own }
+
+// ---------------------------------------------------------
+// Request / Response. The reader drops `consumed` bytes to reach the next message
+// (Str.drop_prefix).
+// ---------------------------------------------------------
+pub struct Request //< a request or its head, with validated headers and lengths
+    pub method: U8$[] //< the method as it arrived, such as `GET`
+    pub target: U8$[] //< the raw target, including the query string, such as `/foo?x=1`
+    pub version: U8$[] //< the version as it arrived, such as `HTTP/1.1`
+    pub headers: Headers //< the headers in the order they arrived
+    pub body: U8$[] //< the received body; empty when only the head was read
+    pub body_length: Sz //< the declared body length, even when only the head has arrived
+    pub consumed: Sz //< bytes read: the head alone for `parse_request_head`, else the whole request
+    priv own: Own_arena //< the arena it lives in, when either request reader was given null
+
+impl Request
+    pub fn wants_close(r: Self@): Bool //< whether the connection closes after the answer to it
+        //< `close` among the `Connection` tokens closes it (RFC 9112 §9.3). Otherwise HTTP/1.1
+        //< stays open, and HTTP/1.0 only when it lists `keep-alive`. Caution: **Do not keep a 1.0
+        //< client open unasked**: it reads the answer to the close, so it waits for the server.
+        if connection_lists(r.headers, "close")
+            return true
+        return !is_1_1_or_later(r.version) && !connection_lists(r.headers, "keep-alive")
+impl Request: Manual_free //< `free()` lets go the arena a request read with null lives in
+    pub fn free(r: Self$@) //< lets go the request and all its parts, when made with a null arena
+        //< Made in the caller's arena, it frees nothing: that arena does.
+        $own: = r.own
+        own.free()
+
+pub struct Response //< one received response, and how much of the buffer it used
+    pub version: U8$[] //< the version as it arrived, such as `HTTP/1.1`
+    pub status: I32 //< the status number
+    pub reason: U8$[] //< the reason phrase, as the peer wrote it
+    pub headers: Headers //< the headers in the order they arrived
+    pub body: U8$[] //< the body, of the length `Content-Length` gave; empty for a HEAD's answer
+    pub consumed: Sz //< how many bytes of the buffer this message used; the rest is the next one
+    priv own: Own_arena //< the arena it lives in, when it was read with a null arena
+
+impl Response: Manual_free //< `free()` lets go the arena a response read with null lives in
+    pub fn free(r: Self$@) //< lets go the response and all its parts, when read with a null arena
+        //< Read into the caller's arena, it frees nothing: that arena does.
+        $own: = r.own
+        own.free()
+
+// ---------------------------------------------------------
+// The shared core of buffer parsing (the state of one CRLF-delimited scan)
+// ---------------------------------------------------------
+struct Scan_ctx //< one CRLF-delimited scan: the bytes, and how far it has read
+    src: U8[]
+    pos: Sz
+
+fn read_line(ctx: Scan_ctx$@): U8[]!Http_error //<
+    //< Cuts out one line ending in "\r\n", without the "\r\n", and moves pos past it
+    //< If none is found it throws incomplete, with pos where a later search can resume.
+    //< Caution: **Accept a bare LF or a bare CR neither as a line end nor as content.** Many
+    //< implementations split on an LF alone, so `Content-Length: 0\nContent-Length: 44` would be
+    //< one header to one side and two to the other.
+    start: = ctx.pos
+    for ctx.pos < ctx.src.len
+        if ctx.src[ctx.pos] == '\n'
+            throw .invalid_line_break
+        if ctx.src[ctx.pos] == '\r'
+            if ctx.pos + 1 >= ctx.src.len
+                break // maybe in the middle of a CRLF; do not decide yet
+            if ctx.src[ctx.pos + 1] != '\n'
+                throw .invalid_line_break
+            line: = ctx.src.sub(start, ctx.pos - start)
+            ctx.pos += 2
+            return U8[]::line
+        ctx.pos += 1
+    throw .incomplete
+
+priv fn parse_headers(ctx: Scan_ctx$@, arena: Arena$@): Headers!Http_error //<
+    //< Parses the "Name: Value" lines up to the empty line
+    $b: = headers(arena)
+    for
+        line: = read_line(ctx)!
+        if line.len == 0
+            break
+        colon: = line.find_char(':') catch
+            throw .invalid_header
+        // Caution: **Check the name as it is, without trimming** (see is_token); the value is
+        // trimmed by convention.
+        name: = line.sub(0, colon)
+        value: = line.sub_from(colon + 1).trim_spaces()
+        if !is_token(name) || !is_field_value(value)
+            throw .invalid_header
+        b = b.add(name, value)
+    return b.build()
+
+priv struct Request_line //< parses the request line ("METHOD SP target SP HTTP-version")
+    method: U8[]
+    target: U8[]
+    version: U8[]
+
+priv fn parse_request_line(line: U8[]): Request_line!Http_error
+    if sp1: = line.find_char(' ')
+        rest: = line.sub_from(sp1 + 1)
+        if sp2: = rest.find_char(' ')
+            method: = line.sub(0, sp1)
+            target: = rest.sub(0, sp2)
+            version: = rest.sub_from(sp2 + 1)
+            // Caution: Do not accept an empty method or an empty target (`" / HTTP/1.1"`, `"GET
+            // HTTP/1.1"`); every later branch would run on an empty string.
+            if !is_token(method) || !is_request_target(target)
+                throw .invalid_request_line
+            check_version(version)!
+            return Request_line::{ .method = method, .target = target, .version = version }
+    throw .invalid_request_line
+
+struct Status_line //< an arena-owned status line, stable while the receive buffer grows
+    version: U8$[]
+    status: I32
+    reason: U8$[]
+
+fn parse_status_line(line: U8[], arena: Arena$@): Status_line!Http_error
+    if sp1: = line.find_char(' ')
+        check_version(line.sub(0, sp1))!
+        rest: = line.sub_from(sp1 + 1)
+        $status_str: = rest
+        $reason: U8[] = ""
+        if sp2: = rest.find_char(' ')
+            status_str = rest.sub(0, sp2)
+            reason = rest.sub_from(sp2 + 1)
+        // status-code is three digits; otherwise `I32::` truncates silently (`4294967496` becomes
+        // 200).
+        if status_str.len != 3 || !is_field_value(reason)
+            throw .invalid_status_line
+        status: = parse_digits(status_str) catch
+            throw .invalid_status_line
+        if !valid_status(I32::status)
+            throw .invalid_status_line
+        return Status_line::{ .version = arena.dup_str(line.sub(0, sp1)), .status = I32::status,
+            .reason = arena.dup_str(reason) }
+    throw .invalid_status_line
+
+fn build_response(work: mem.Scratch$@, line: Status_line, head: Headers, body: U8[], consumed: Sz):
+    Response$@ //<
+        //< Shared by parse_response and `http_body`; the response keeps the arena it is built in
+    arena: = work.arena
+    resp: Response = ::{
+        .own = work.keep(),
+        .version = line.version,
+        .status = line.status,
+        .reason = line.reason,
+        .headers = head,
+        .body = arena.dup_str(body),
+        .consumed = consumed,
+    }
+    return arena.create(resp)
+
+struct Head_parts //< a message's head, read, and where its body starts
+    //< A request and a response differ only in the first line and how the body's length follows
+    //< from the head, so they share the scan.
+    first_line: U8[] //< a view into the buffer; parse it before the buffer grows
+    head: Headers
+    head_end: Sz //< where the body starts in the buffer
+    length: Sz? //< `Content-Length`'s, within the caller's limit; none where it is absent
+    chunked: Bool //< whether the body comes in chunks (`is_chunked`); `length` is then none
+
+fn response_body_len(head: Head_parts, status: I32): Sz!Http_error //<
+    //< A response's body length: 0 for a status that has no body, else `Content-Length`'s
+    //< Caution: **Do not read an absent length as 0**: the body then runs to the close, and an
+    //< empty body returned as success silently drops it. A chunked body is the caller's to read.
+    if head.chunked
+        throw .unsupported_transfer_encoding
+    if !may_carry_body(status)
+        return 0
+    if n: = head.length
+        return n
+    throw .unsupported_close_delimited
+
+priv struct Request_head //< a request's head, read and checked, with its first line parsed
+    parts: Head_parts
+    line: Request_line
+
+priv fn scan_request_head(src: U8[], max_body: Sz, arena: Arena$@): Request_head!Http_error //<
+    //< Reads a request's head as `scan_head` does, and checks its first line and its `Host`
+    h: = scan_head(src, max_body, arena)!
+    if h.chunked
+        throw .chunked_request
+    line: = parse_request_line(h.first_line)!
+    check_host(h.head, line.version)!
+    return Request_head::{ .parts = h, .line = line }
+
+fn scan_head(src: U8[], max_body: Sz, arena: Arena$@): Head_parts!Http_error //<
+    //< Reads the head at the start of src, and checks both limits
+    //< **Every reader goes through this**, buffered or from a socket, so the limits hold alike. It
+    //< throws incomplete until the head's empty line arrives, or `head_too_large` past the limit.
+    $ctx: = Scan_ctx::{ .src = src, .pos = 0 }
+    first_line: = read_line(ctx@) catch e
+        throw e.past_head_limit(src)
+    head: = parse_headers(ctx@, arena) catch e
+        throw e.past_head_limit(src)
+    if ctx.pos > MAX_HEAD_BYTES
+        throw .head_too_large
+    chunked: = is_chunked(head)!
+    length: = get_content_length(head)!
+    if n: = length
+        if n > max_body
+            throw .body_too_large
+    return Head_parts::{ .first_line = first_line, .head = head, .head_end = ctx.pos,
+        .length = length, .chunked = chunked }
+
+impl Http_error
+    fn past_head_limit(r: Self, src: U8[]): Http_error //<
+        //< The error to throw for a head still arriving: `head_too_large` once src passes the limit
+        switch r
+        case .incomplete
+            if src.len > MAX_HEAD_BYTES
+                return .head_too_large
+        default {}
+        return r
+
+priv fn body_in(src: U8[], head: Head_parts, body_len: Sz): U8[]!Http_error //<
+    //< The body that follows the head in src; it throws incomplete until all of it has arrived
+    //< Caution: **Check the body's length.** All the headers can be present while the body is only
+    //< partly there. A cut without the check returns a view that points outside the buffer.
+    if src.len - head.head_end < body_len
+        throw .incomplete
+    return src.sub(head.head_end, body_len)
+
+pub fn parse_request( //< the one request at the start of the buffer; fails if it is incomplete
+    //< **A body over `max_body` fails as soon as the head says so**, before it arrives. A head
+    //< over `MAX_HEAD_BYTES` fails as soon as that much has arrived without its end.
+    src: U8[], //< what has arrived so far
+    max_body: Sz, //< the largest body accepted (`DEFAULT_MAX_BODY_BYTES` when the caller has none)
+    arena: Arena$@, //< where the parts go; null means an arena of the request's own and a `free()`
+): Request$@!Http_error //< the request; fails with incomplete while more bytes are due
+    return request_in(src, max_body, arena, false)
+
+pub fn parse_request_head( //< reads and validates a request before its body arrives
+    //< The body is empty; `consumed` counts only the head. `body_length` gives the bytes still due.
+    //< This shares the complete reader's syntax, Host and size checks.
+    src: U8[], //< received bytes
+    max_body: Sz, //< largest accepted body
+    arena: Arena$@, //< storage; null makes an owned request, released with `free`
+): Request$@!Http_error
+    return request_in(src, max_body, arena, true)
+
+priv fn request_in(src: U8[], max_body: Sz, arena: Arena$@, head_only: Bool):
+    Request$@!Http_error
+    defer $work: = mem.scratch(arena)
+    at: = work.arena
+    r: = scan_request_head(src, max_body, at)!
+    body_len: = r.parts.length.unwrap_or(0)
+    body: = "" if head_only else body_in(src, r.parts, body_len)!
+    return at
+        .create(Request::{
+        .own = work.keep(),
+        .method = at.dup_str(r.line.method),
+        .target = at.dup_str(r.line.target),
+        .version = at.dup_str(r.line.version),
+        .headers = r.parts.head,
+        .body = at.dup_str(body),
+        .body_length = body_len,
+        .consumed = r.parts.head_end + body.len,
+    })
+
+pub fn parse_response( //< the one response at the start of the buffer; fails if it is incomplete
+    //< The body limit is `DEFAULT_MAX_BODY_BYTES`; the head's is `MAX_HEAD_BYTES`.
+    src: U8[], //< what has arrived so far
+    arena: Arena$@, //< where the parts go; null means an arena of the response's own and a `free()`
+): Response$@!Http_error //< the response; fails with incomplete while more bytes are due
+    // The scratch gives its work back where the parse fails; `build_response` keeps it.
+    defer $work: = mem.scratch(arena)
+    return response_in(src, work@, false)
+
+pub fn parse_response_to_head( //< the answer to a HEAD at the start of the buffer: its head alone
+    //< It can name a length or chunks for a body it does not carry (RFC 9110 §9.3.2). So it ends
+    //< at its empty line (RFC 9112 §6.3), and `body` is empty. `parse_response` would wait for
+    //< that body.
+    src: U8[], //< what has arrived so far
+    arena: Arena$@, //< where the parts go; null means an arena of the response's own and a `free()`
+): Response$@!Http_error //< the response; fails with incomplete while its head is due
+    defer $work: = mem.scratch(arena)
+    return response_in(src, work@, true)
+
+priv fn response_in(src: U8[], work: mem.Scratch$@, to_head: Bool): Response$@!Http_error //<
+    //< The work of parse_response, and of parse_response_to_head where `to_head` is true
+    //< **An interim answer (1xx but 101) is passed over**, as `open` in `std/http_body` does: a
+    //< server can send `103 Early Hints` unasked. The heads passed over share `MAX_HEAD_BYTES`,
+    //< and `consumed` counts them.
+    $skipped: Sz = 0
+    for
+        interim: = scan_head(src.sub_from(skipped), mem.SZ_MAX, work.arena)!
+        status: = parse_status_line(interim.first_line, work.arena)!.status
+        if status < 100 || status > 199 || status == 101
+            break
+        skipped += interim.head_end
+        if skipped > MAX_HEAD_BYTES
+            throw .head_too_large
+    rest: = src.sub_from(skipped)
+    // No body follows a HEAD's answer, so the length it names meets no body limit.
+    h: = scan_head(rest, mem.SZ_MAX if to_head else DEFAULT_MAX_BODY_BYTES, work.arena)!
+    status_line: = parse_status_line(h.first_line, work.arena)!
+    body_len: = 0 if to_head else response_body_len(h, status_line.status)!
+    body: = body_in(rest, h, body_len)!
+    return build_response(work, status_line, h.head, body, skipped + h.head_end + body_len)
+
+// ---------------------------------------------------------
+// Writing. **The builder refuses whatever the parser refuses** (is_token / is_field_value,
+// `Transfer-Encoding`), and the length is the body's: the builder adds `Content-Length` itself.
+// ---------------------------------------------------------
+priv fn write_header_lines(out: Str$@, head: Headers): Void!Http_error //<
+    //< Writes each header as `name: value`, refusing one that would not read back as itself
+    //< Caution: **Refuse a value with a space or a tab at either end** (RFC 9110 §5.5 has none).
+    //< The reader trims it, so it would read back as another value.
+    for h in head.each()
+        if !is_token(h.name) || !is_field_value(h.value) ||
+            h.value.trim_spaces().len != h.value.len
+            throw .invalid_header
+        out.s(h.name).s(": ").s(h.value).s("\r\n")
+
+priv fn check_framing(head: Headers, length: Sz, names_length: Bool): Void!Http_error //<
+    //< Refuses a head whose framing a reader would read otherwise than the bytes written
+    //< A `Content-Length` given must name `length`, once. Where no length can be named
+    //< (`names_length` false: 1xx, 204, 304), none can be given and `length` must be 0.
+    //< Caution: **Refuse `Transfer-Encoding` here too**: with it, a reader ignores
+    //< `Content-Length`.
+    if !names_length && length > 0
+        throw .length_mismatch
+    $found: = false
+    for h in head.each()
+        if h.name.equals_ignore_case("Transfer-Encoding")
+            throw .unsupported_transfer_encoding
+        if h.name.equals_ignore_case("Content-Length")
+            if found || !names_length || parse_digits(h.value)! != length
+                throw .length_mismatch
+            found = true
+
+priv fn write_framed_head(out: Str$@, head: Headers, length: Sz, names_length: Bool):
+    Void!Http_error //<
+        //< Writes the headers, the `Content-Length` they lack, and the empty line ending the head
+        //< `check_framing` must have passed.
+    write_header_lines(out, head)!
+    if names_length && !head.has("Content-Length")
+        out.s("Content-Length: \{length\}\r\n")
+    out.s("\r\n")
+
+priv const WRITTEN_VERSION: U8[] = "HTTP/1.1" //< the version every request written here names
+
+pub fn format_request( //< builds one whole request as bytes: the first line, the headers, the body
+    //< The buffer form of `write_request`, as `parse_response` is of `http_body.read_response`: for
+    //< a sender
+    //< that cannot block. **It refuses what a reader refuses**, since a request it wrote would come
+    //< back as a 400. **On failure `out` is left as it was.**
+    out: Str$@, //< where the message is built
+    method: U8[], //< the method, such as `GET`
+    target: U8[], //< the target, including the query string
+    head: Headers, //< the headers, `Host` among them once; `Content-Length` is added here
+    body: U8[], //< the whole body
+): Void!Http_error
+    if !is_token(method) || !is_request_target(target)
+        throw .invalid_request_line
+    check_framing(head, body.len, true)!
+    check_host(head, WRITTEN_VERSION)!
+    start: = out.len
+    out.s(method).s(" ").s(target).c(' ').s(WRITTEN_VERSION).s("\r\n")
+    write_framed_head(out, head, body.len, true) catch e
+        out.truncate(start)
+        throw e
+    out.s(body)
+
+pub fn write_request( //< sends one whole request: the first line, the headers and the body
+    //< It refuses what `format_request` refuses, before anything is written. **The whole request
+    //< goes out within `timeout_ms`**, so a server that stops reading cannot hold the caller for
+    //< good (`net.Byte_stream.write_all_for`).
+    stream: net.Byte_stream, //< the connection to write to: a `Tcp_stream`, or one with TLS on top
+    method: U8[], //< the method, such as `GET`
+    target: U8[], //< the target, including the query string
+    head: Headers, //< the headers, `Host` among them once
+    body: U8[], //< the whole body
+    timeout_ms: I32, //< how long the whole request can take to send; past it `.io(.timed_out)`
+): Void!Http_error
+    defer $b: = Str()
+    format_request(b@, method, target, head, body)!
+    // Caution: write can stop partway and silently truncate the message. Send it all (see the
+    // note in std/net.kspl).
+    stream.write_all_for(b.slice(), timeout_ms) catch e
+        throw .io(e)
+
+priv struct Status_phrase //< one status number and its standard phrase
+    status: I32
+    phrase: U8[]
+
+priv const PHRASES: Status_phrase[26] = ::{ //< RFC 9110's phrase for each status known
+    Status_phrase::{ .status = 200, .phrase = "OK" },
+    Status_phrase::{ .status = 201, .phrase = "Created" },
+    Status_phrase::{ .status = 204, .phrase = "No Content" },
+    Status_phrase::{ .status = 206, .phrase = "Partial Content" },
+    Status_phrase::{ .status = 301, .phrase = "Moved Permanently" },
+    Status_phrase::{ .status = 302, .phrase = "Found" },
+    Status_phrase::{ .status = 304, .phrase = "Not Modified" },
+    Status_phrase::{ .status = 400, .phrase = "Bad Request" },
+    Status_phrase::{ .status = 401, .phrase = "Unauthorized" },
+    Status_phrase::{ .status = 403, .phrase = "Forbidden" },
+    Status_phrase::{ .status = 404, .phrase = "Not Found" },
+    Status_phrase::{ .status = 405, .phrase = "Method Not Allowed" },
+    Status_phrase::{ .status = 408, .phrase = "Request Timeout" },
+    Status_phrase::{ .status = 409, .phrase = "Conflict" },
+    Status_phrase::{ .status = 411, .phrase = "Length Required" },
+    Status_phrase::{ .status = 412, .phrase = "Precondition Failed" },
+    // RFC 9110's name (RFC 7231's is "Payload Too Large").
+    Status_phrase::{ .status = 413, .phrase = "Content Too Large" },
+    Status_phrase::{ .status = 414, .phrase = "URI Too Long" },
+    Status_phrase::{ .status = 415, .phrase = "Unsupported Media Type" },
+    Status_phrase::{ .status = 416, .phrase = "Range Not Satisfiable" },
+    Status_phrase::{ .status = 429, .phrase = "Too Many Requests" },
+    Status_phrase::{ .status = 431, .phrase = "Request Header Fields Too Large" },
+    Status_phrase::{ .status = 500, .phrase = "Internal Server Error" },
+    Status_phrase::{ .status = 501, .phrase = "Not Implemented" },
+    Status_phrase::{ .status = 503, .phrase = "Service Unavailable" },
+    Status_phrase::{ .status = 505, .phrase = "HTTP Version Not Supported" }
+}
+
+pub fn reason_phrase( //< the standard phrase for a status number, so the two cannot disagree
+    //< RFC 9110's "reason-phrase"; none for a number it does not know. The builders below write it
+    //< from the number, so no caller passes the number and the phrase as a pair (which could say
+    //< `404 Bad Request`).
+    //< Caution: **Do not fill in `"unknown"`**: a phrase from nowhere stays in the receiver's log.
+    status: I32, //< the status number
+): U8[]? //< the phrase, a fixed string that needs no freeing
+    for p in PHRASES
+        if p.status == status
+            return .some(p.phrase)
+    return .none
+
+// ---------------------------------------------------------
+// The date a message names (`Date`, `Last-Modified`)
+// ---------------------------------------------------------
+
+pub struct Http_date //< a time as an HTTP date, such as `Sun, 06 Nov 1994 08:49:37 GMT`
+    //< RFC 9110 §5.6.7's IMF-fixdate, the one form a sender may write. **It is worked out from the
+    //< seconds alone**, with no C library and no time zone, so every OS writes the same text.
+    pub unix_s: I64 //< seconds since 1970-01-01T00:00:00Z, as `sys.wall_seconds` gives them
+
+priv const LAST_DATE_S: I64 = 253402300799I64 //< 9999-12-31T23:59:59Z, the last 4-digit year's end
+priv const S_PER_DAY: I64 = 86400I64
+priv const WEEKDAYS: U8[][7] = ::{ "Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed" } //<
+    //< the day names in turn from 1970-01-01, a Thursday
+priv const MONTHS: U8[][12] = ::{ "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep",
+    "Oct", "Nov", "Dec" }
+
+impl Http_date: Formattable //< so a date can be written straight into a header's value
+    pub fn fmt(r: Self, writer: Writer): Writer //< writes the 29 bytes of the date
+        //< **A time outside 1970 to 9999 is written as the nearer end.** The form has four digits
+        //< for the year and no sign, so the text would otherwise not be a date at all.
+        $t: = r.unix_s
+        if t < 0I64
+            t = 0I64
+        if t > LAST_DATE_S
+            t = LAST_DATE_S
+        c: = time.civil_utc(t)
+        $out: = writer.s(WEEKDAYS[Sz::(t / S_PER_DAY % 7I64)]).s(", ")
+        out = two_digits(out, c.day).c(' ').s(MONTHS[c.month - 1]).c(' ')
+        out = two_digits(two_digits(out, c.year / 100I64), c.year % 100I64).c(' ')
+        out = two_digits(out, c.hour).c(':')
+        out = two_digits(out, c.minute).c(':')
+        return two_digits(out, c.second).s(" GMT")
+
+priv fn two_digits(out: Writer, value: I64): Writer //< writes 0 to 99 as two digits, `07` for 7
+    return out.c(U8::(value / 10I64) + '0').c(U8::(value % 10I64) + '0')
+
+pub fn format_response( //< builds one whole response as bytes, for the caller to send
+    //< Appends the status line, the headers, an empty line and the body to `out`, **leaving the
+    //< bytes to the caller**. A non-blocking socket cannot always send it all at once (see
+    //< write_all in std/net.kspl). So the sender must remember how far it got and continue once
+    //< writable. **The length is the body's**: one given that differs is refused. So is any body or
+    //< length for 1xx, 204 and 304, whose head names none. The answer to a HEAD is
+    //< `format_response_to_head`. **On failure `out` is left as it was.**
+    out: Str$@, //< where the message is built
+    status: I32, //< the status number; its phrase is `reason_phrase`'s
+    head: Headers, //< the headers; `Content-Length` is added here
+    body: U8[], //< the whole body
+): Void!Http_error
+    write_response_head(out, status, head, body.len)!
+    out.s(body)
+
+pub fn format_response_to_head( //< builds the answer to a HEAD request: a head with no body
+    //< The head is the one a GET would get: its `Content-Length` names `length`, the length of the
+    //< body a GET would carry, which is not sent (RFC 9110 §9.3.2). For 1xx, 204 and 304 no length
+    //< is named, and `length` must be 0. **On failure `out` is left as it was.**
+    out: Str$@, //< where the head is built
+    status: I32, //< the status number; its phrase is `reason_phrase`'s
+    head: Headers, //< the headers; `Content-Length` is added here
+    length: Sz, //< the length of the body a GET would carry
+): Void!Http_error
+    write_response_head(out, status, head, length)!
+
+priv fn write_response_head(out: Str$@, status: I32, head: Headers, length: Sz): Void!Http_error //<
+    //< The head naming `length`, or nothing at all where it is refused
+    //< Caution: **Take back what was written on a failure.** A caller that queues answers in
+    //< `out` would send the half head. The next answer would then read as its continuation.
+    names_length: = may_carry_body(status)
+    check_framing(head, length, names_length)!
+    start: = out.len
+    write_status_line(out, status)! // refuses before it writes
+    write_framed_head(out, head, length, names_length) catch e
+        out.truncate(start)
+        throw e
+
+priv fn write_status_line(out: Str$@, status: I32): Void!Http_error //<
+    //< Writes `HTTP/1.1 <status> <phrase>` and its CRLF, the phrase from `reason_phrase`
+    if !valid_status(status)
+        throw .invalid_status_line
+    // RFC 9110 lets the phrase be empty, so a number with none is written with none.
+    out.s("HTTP/1.1 \{status\} ").s(reason_phrase(status).unwrap_or("")).s("\r\n")
+
+pub fn format_response_head( //< builds only a response's head, for a body sent piece by piece
+    //< Caution: **Do not add `Content-Length`.** That is why this function exists: a streamed
+    //< body's length is not known in advance, and `format_response` adds it.
+    //< **Always include `Connection: close`** (it fails without it), and a status that has a body.
+    //< On failure `out` is left as it was.
+    out: Str$@, //< where the head is built
+    status: I32, //< the status number; its phrase is `reason_phrase`'s
+    head: Headers, //< the headers; `Connection: close` must be among them
+): Void!Http_error
+    if head.has("Transfer-Encoding")
+        throw .unsupported_transfer_encoding
+    if !may_carry_body(status) || head.has("Content-Length")
+        throw .length_mismatch
+    if !connection_lists(head, "close")
+        throw .invalid_header
+    write_unframed_head(out, status, head, "\r\n")!
+
+pub fn format_chunked_head( //< builds a response's head for a body sent in chunks
+    //< It names `Transfer-Encoding: chunked` itself; send each piece through `format_chunk`, then
+    //< end with `format_last_chunk`. **The reader then knows a whole body from one cut short**,
+    //< which a body run to the close cannot tell. On failure `out` is left as it was.
+    out: Str$@, //< where the head is built
+    status: I32, //< the status number, one that carries a body; its phrase is `reason_phrase`'s
+    head: Headers, //< the headers, with no `Content-Length` and no `Transfer-Encoding`
+): Void!Http_error
+    if head.has("Transfer-Encoding")
+        throw .unsupported_transfer_encoding
+    if !may_carry_body(status) || head.has("Content-Length")
+        throw .length_mismatch
+    write_unframed_head(out, status, head, "Transfer-Encoding: chunked\r\n\r\n")!
+
+priv fn write_unframed_head(out: Str$@, status: I32, head: Headers, ending: U8[]): Void!Http_error //<
+    //< Writes the status line, the headers and then `ending`, for a head with no
+    //< `Content-Length`; on failure `out` is left as it was
+    start: = out.len
+    write_status_line(out, status)!
+    write_header_lines(out, head) catch e
+        out.truncate(start)
+        throw e
+    out.s(ending)
+
+pub fn format_chunk( //< builds one chunk of a chunked body: its size in hexadecimal, then the piece
+    //< **An empty piece writes nothing**: a chunk of size 0 would end the body.
+    out: Str$@, //< where the chunk is built
+    piece: U8[], //< the bytes the chunk carries
+)
+    if piece.len == 0
+        return
+    $digits: U8[16] = ::{}
+    $n: Sz = 0
+    $left: = piece.len
+    for left > 0
+        digits[n] = chars.hex_digit(U8::(left % 16), 'a')
+        left /= 16
+        n += 1
+    for n > 0
+        n -= 1
+        out.c(digits[n])
+    out.s("\r\n").s(piece).s("\r\n")
+
+pub fn format_last_chunk( //< builds the end of a chunked body: the chunk of size 0, no trailers
+    out: Str$@, //< where the end is built
+)
+    out.s("0\r\n\r\n")

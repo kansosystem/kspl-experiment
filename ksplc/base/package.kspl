@@ -1,0 +1,554 @@
+//< Where a package is, when its folder's `ksplc.toml` names it, and what it says it uses
+//< **A package that names itself is found by its name, not by the current folder.** Its files
+//< import each other as `<name>/…`. So a run from its own folder, whatever it is called, gives the
+//< same logical names as a run from the repository's root.
+//< **The same table lists what it imports besides itself and `std`**, and `[folders]` which of its
+//< folders may import each folder. An import past either is rejected where it is written.
+
+// ==========================================
+//     [package]
+//     name = "ksos"
+//     uses = ["ksai", "ksdb"]
+//
+//     [folders]
+//     order = ["app", "screen", "pwb", "base"]
+//     pwb = ["screen"]
+// ==========================================
+
+import "ksplc/base/config_file" as base_config_file
+import "ksplc/base/core" as base_core
+import "ksplc/base/locate" as base_locate
+import "std/chars"
+import "std/filepath"
+import "std/fs"
+import "std/list" { List }
+import "std/map" { Map }
+import "std/str" { Str }
+
+struct Package_decl //< one folder's own `[package]`
+    name: U8[] //< empty where the folder names no package
+    uses: List<|U8[]|>$@ //< the packages it imports besides itself and `std`
+    file: U8[] //< the `ksplc.toml` that says so, for a rejection to point at
+    limits_folders: Bool //< whether the file holds a `[folders]` section
+    folders_line: base_config_file.Setting //< its header, or its `order` once read
+    folders: List<|Folder_rule|>$@ //< one per folder in `order`, top layer first
+    rows: List<|base_config_file.Setting|>$@ //< the rows as read, checked once `order` is known
+
+struct Folder_rule //< one folder of `order`, and the folders that may import it
+    key: U8[] //< the folder's path from the package's top, or `.` for the top's own files
+    row: List<|U8[]|>$@ //< its row as written; empty where none is
+    written: Bool //< whether the file writes a row for it
+    line: base_config_file.Setting //< the row, or `order` where none is written
+    importers: List<|U8[]|>$@ //< its row, or every folder above it where no row is written
+
+// The declarations already read, per folder, so each folder's file is read once per run.
+// Caution: **Allocate them from perm_arena.** The language server rewinds `base_core.arena` per
+// request, and a table kept past that would dangle (as `config_file`'s would). **Always read
+// through this table**: the server names every workspace file per request, and each read stays.
+priv $read_decls: Map<|U8[], Package_decl|>$@ = null
+
+priv fn is_segment(name: U8[]): Bool //< whether a name can stand as an import's first segment
+    //< One folder name: not empty, no separator or space, no leading `.` (a relative path).
+    if name.len == 0 || name[0] == '.'
+        return false
+    for c in name
+        if c == '/' || c == '\\' || c == ' ' || c == '\t'
+            return false
+    return true
+
+priv fn append_uses(setting: base_config_file.Setting, out: List<|U8[]|>$@) //<
+    //< checks the names `uses` lists and appends them
+    for name in base_config_file.texts_of(setting, "uses = [\"ksai\", \"ksdb\"]")
+        if !is_segment(name) || name.equals("std")
+            base_config_file.reject(setting, "'uses' lists package names; 'std' is used without it")
+        out.push(name)
+
+priv fn decl_in(dir: U8[]): Package_decl //<
+    //< The package that dir's own `ksplc.toml` names, checked; an empty name where it names none
+    //< **Only that one file counts**: a `[package]` further out is the top of another package.
+    //< Caution: **Reject on reading, not on use**, or a typo nobody reads silently does nothing
+    //< (Principle 5).
+    file: = base_config_file.file_in(dir)
+    $decl: = empty_decl(file)
+    $header: = base_config_file.no_setting(file)
+    for s in base_config_file.settings_in(dir)
+        if s.section.equals(base_config_file.FOLDERS_SECTION)
+            add_folder_rule(s, decl@)
+        if !s.section.equals(base_config_file.PACKAGE_SECTION)
+            continue
+        if s.key.len == 0
+            header = s
+        else if s.key.equals("name")
+            name: = base_config_file.text_of(s, "name = \"ksdb\"")
+            if !is_segment(name) || name.equals("std")
+                base_config_file.reject(s, "a package's name is one folder name, and not 'std'")
+            decl.name = name
+        else if s.key.equals("uses")
+            append_uses(s, decl.uses)
+        else
+            base_config_file.reject(s, "unknown key in [package] (known keys: 'name', 'uses')")
+    if header.section.len > 0 && decl.name.len == 0
+        base_config_file.reject(header,
+            "a [package] table names its package: 'name = \"<package>\"'")
+    for u in decl.uses
+        if u.equals(decl.name)
+            base_config_file.reject(header, "'uses' names the package itself")
+    check_folder_rows(decl@)
+    return decl
+
+priv fn empty_decl(file: U8[]): Package_decl //< a declaration that names nothing yet
+    return Package_decl::{ .name = "",
+        .uses = List<|U8[]|>.create(base_core.perm_arena), .file = file, .limits_folders = false,
+        .folders_line = base_config_file.no_setting(file),
+        .folders = List<|Folder_rule|>.create(base_core.perm_arena),
+        .rows = List<|base_config_file.Setting|>.create(base_core.perm_arena) }
+
+priv fn is_folder_key(key: U8[]): Bool //< whether a key is `.` or a folder's path from the top
+    if key.equals(".")
+        return true
+    $at: Sz = 0
+    for at <= key.len
+        end: = at + key.sub_from(at).find_char('/').unwrap_or(key.len - at)
+        if !is_segment(key.sub(at, end - at))
+            return false
+        at = end + 1
+    return true
+
+priv fn add_folder_rule(line: base_config_file.Setting, decl: Package_decl$@) //<
+    //< It reads `order` or keeps a row of `[folders]` for later; the header only marks the table
+    if line.key.len == 0
+        decl.limits_folders = true
+        decl.folders_line = line
+        return
+    if !line.key.equals(ORDER_KEY)
+        decl.rows.push(line)
+        return
+    decl.folders_line = line
+    for key in base_config_file.texts_of(line, "order = [\"app\", \"screen\", \"base\"]")
+        if !is_folder_key(key)
+            base_config_file.reject(line,
+                "'order' lists folders' paths from the package's top ('screen', 'screen/widgets'), \
+                    or '.' for the files in the top folder itself")
+        // **A folder of `order` may be missing on disk**: an installed copy leaves `tests/` out. A
+        // typo is still caught, since the folder meant is then missing from `order`.
+        if rule_of(decl$, key).is_some()
+            why: = base_core.arena.text().s("'\{key\}' stands twice in 'order'").take()
+            base_config_file.reject(line, why)
+        decl.folders
+            .push(Folder_rule::{ .key = key,
+            .row = base_core.perm_arena.create(List<|U8[]|>(base_core.perm_arena)),
+            .written = false, .line = line,
+            .importers = base_core.perm_arena.create(List<|U8[]|>(base_core.perm_arena)) })
+
+priv const ORDER_KEY: U8[] = "order" //< the key of `[folders]` that holds the layers
+
+priv fn check_folder_rows(decl: Package_decl$@) //<
+    //< It checks each row against `order`, and gives a folder with no row every folder above it
+    //< **A name that is not in `order` is refused at once**, not where it is first imported: a typo
+    //< would otherwise wait until an import reaches it.
+    if !decl.limits_folders
+        return
+    if decl.folders_line.key.len == 0
+        base_config_file.reject(decl.folders_line,
+            "[folders] needs 'order', the package's folders from the top layer down: 'order = \
+                [\"app\", \"screen\", \"base\"]'")
+    for line in decl.rows
+        at: = index_of(decl$, line.key)
+        if at == decl.folders.len
+            why: = base_core.arena.text()
+                .s("'\{line.key\}' has a row in [folders] but is not in 'order'").take()
+            base_config_file.reject(line, why)
+        rule: = decl.folders.at(at)
+        for name in base_config_file.texts_of(line, "pwb = [\"screen\", \"app\"]")
+            if name.equals(line.key)
+                why: = base_core.arena.text()
+                    .s("the row of '\{name\}' names its own folder; a folder's files always import \
+                        each other").take()
+                base_config_file.reject(line, why)
+            if index_of(decl$, name) == decl.folders.len
+                why: = base_core.arena.text()
+                    .s("'\{name\}' in the row of '\{line.key\}' is not in 'order'").take()
+                base_config_file.reject(line, why)
+            rule.row.push(name)
+        rule.written = true
+        rule.line = line
+    for i in Range(decl.folders.len)
+        rule: = decl.folders.at(i)
+        if !rule.written
+            for j in Range(i)
+                add_once(rule.importers, decl.folders.get(j).key)
+        for name in rule.row
+            add_once(rule.importers, name)
+
+priv fn add_once(names: List<|U8[]|>$@, name: U8[]) //< it appends name unless names holds it
+    if !holds(names, name)
+        names.push(name)
+
+fn holds(names: List<|U8[]|>@, name: U8[]): Bool //< whether names holds name
+    for n in names
+        if n.equals(name)
+            return true
+    return false
+
+fn index_of(decl: Package_decl, key: U8[]): Sz //< where key stands in `order`; its length if not
+    for i in Range(decl.folders.len)
+        if decl.folders.get(i).key.equals(key)
+            return i
+    return decl.folders.len
+
+priv fn rule_of(decl: Package_decl, key: U8[]): Folder_rule? //< the folder of `order` named key
+    for rule in decl.folders
+        if rule.key.equals(key)
+            return .some(rule)
+    return .none
+
+fn folder_in(rest: U8[]): U8[] //< the folder of a path from the package's top; `.` for it
+    if slash: = rest.rfind_char('/')
+        return rest.sub(0, slash)
+    return "."
+
+fn rule_for(decl: Package_decl, folder: U8[]): Folder_rule? //<
+    //< The folder of `order` a folder's files belong to: the longest that is it or one above it
+    //< **`.` holds only the files in the top folder**, so a folder left out of `order` is
+    //< refused, never taken in by `.`.
+    $best: Folder_rule? = .none
+    $best_len: Sz = -1
+    for rule in decl.folders
+        fits: =
+            (folder.equals(".") if rule.key.equals(".")
+            else folder.equals(rule.key) ||
+            folder.starts_with(rule.key) && folder.len > rule.key.len &&
+            folder[rule.key.len] == '/')
+        if fits && rule.key.len > best_len
+            best = .some(rule)
+            best_len = rule.key.len
+    return best
+
+priv fn refused_folder(decl: Package_decl, importer: U8[], target: U8[]): U8[] //<
+    //< Why a file may not import another file of its own package by `[folders]`; empty where it may
+    //< Caution: **Name the fix that works for this case.** Moving a folder in `order` helps only a
+    //< folder with no row.
+    if !decl.limits_folders
+        return ""
+    cfg: = base_locate.to_project_relative(decl.file)
+    from_folder: = folder_in(importer.sub_from(decl.name.len + 1))
+    to_folder: = folder_in(target.sub_from(decl.name.len + 1))
+    from: = (rule_for(decl, from_folder) catch no_rule()).key
+    if from.len == 0
+        return unlisted(decl, from_folder, cfg)
+    to_rule: = rule_for(decl, to_folder) catch no_rule()
+    to: = to_rule.key
+    if to.len == 0
+        return unlisted(decl, to_folder, cfg)
+    if from.equals(to) || holds(to_rule.importers, from)
+        return ""
+    out: = base_core.arena.text()
+    out.s("the folder '\{to\}' may not be imported by '\{from\}' (")
+    if to_rule.written
+        out.s("add \"\{from\}\" to the row of \"\{to\}\" on line \{to_rule.line.line\} of ")
+            .s("\{cfg\})")
+        return out.take()
+    // **The row offered spells out what no row gives**: every folder above, then the importer.
+    out.s("move \"\{to\}\" below \"\{from\}\" in 'order', or add the row '\"\{to\}\" = [")
+    for name in to_rule.importers
+        out.s("\"\{name\}\", ")
+    out.s("\"\{from\}\"]' to [folders] of \{cfg\})")
+    return out.take()
+
+priv fn unlisted(decl: Package_decl, folder: U8[], cfg: U8[]): U8[] //<
+    //< The refusal of a folder that `order` leaves out
+    return base_core.arena.text()
+        .s("the folder '\{folder\}' is not in 'order' of [folders] in \{cfg\} (add \"\{folder\}\" ")
+        .s("to 'order' on line \{decl.folders_line.line\}, above the folders it imports)").take()
+
+fn no_rule(): Folder_rule //< a stand-in for a folder `order` does not hold
+    return Folder_rule::{ .key = "", .row = null, .written = false,
+        .line = base_config_file.no_setting(""), .importers = null }
+
+priv fn decl_at(dir: U8[]): Package_decl //<
+    //< The declaration in dir's own `ksplc.toml`, read once
+    if read_decls == null
+        read_decls = base_core.perm_arena
+            .create(Map<|U8[], Package_decl|>(base_core.perm_arena))
+    if known: = read_decls.get(dir)
+        return known
+    decl: = decl_in(dir)
+    read_decls.set(base_core.perm_arena.dup_str(dir), decl)
+    return decl
+
+priv fn decl_of(unit: U8[]): Package_decl //<
+    //< The declaration of the package reached by the name `unit`
+    //< Caution: **A folder reached under one name that names itself another is rejected**, or one
+    //< package answers to two names.
+    decl: = decl_at(base_locate.package_dir(unit))
+    if decl.name.len > 0 && !decl.name.equals(unit)
+        defer $why: = Str()
+        why.s("this folder is reached as the package '\{unit\}' but names itself ")
+            .s("'\{decl.name\}'")
+        base_config_file.reject(name_line(decl.file), why.slice())
+    return decl
+
+priv fn name_line(file: U8[]): base_config_file.Setting //< the setting a rejection points at
+    for s in base_config_file.settings_in(filepath.get_dir_name(file))
+        if s.key.equals("name")
+            return s
+    return base_config_file.no_setting(file)
+
+fn name_entry(path: U8[]): U8[] //<
+    //< The logical name of a file given by its path (an entry point, or an editor's document)
+    //< In a package that names itself, it is `<name>/<the path from its top>`, found by walking up
+    //< **past the current folder**, so `cd lib/ksdb/tests && ksplc run all.kspl` gives the same
+    //< name as from the root. Under std's folder it is `std/<the rest>`; elsewhere the
+    //< project-relative name (`to_project_relative` in `locate.kspl`).
+    return entry_name(path).name
+
+fn refused_entry(path: U8[]): U8[] //<
+    //< Why a file given by its path cannot be compiled; empty where it can
+    //< **A file in another folder named `std` is refused** ("import syntax and path resolution" in
+    //< docs/SPEC-programming-language.md). Named `std/…` from the current folder, it would be read
+    //< from std's own folder instead, and a different file would run with no word said.
+    //< Caution: **Say which standard library is in use and how to choose one.** The usual cause is
+    //< a second copy of std, and the reader cannot see which folder ksplc took.
+    named: = entry_name(path)
+    if named.std_twin.len == 0
+        return ""
+    in_use: = base_locate.canonical_path(base_locate.std_dir())
+    // The compile is handed the path without its extension; the reader wrote it with one.
+    shown: =
+        (path if path.has_kspl_ext()
+        else base_core.arena.text().s(path).s(base_core.SOURCE_EXT).take())
+    return base_core.arena.text()
+        .s("'\{shown\}' is in the folder '\{named.std_twin\}', but the standard library in use is ")
+        .s("'\{in_use\}' (taken from \{base_locate.std_dir_origin()\}). A file named 'std/...' ")
+        .s("belongs to the standard library in use, so this file is refused. To use that folder ")
+        .s("as the standard library, name it with --std-dir=DIR or KSPLC_STD_DIR. To run the ")
+        .s("file as your own, give its path from a folder above that 'std'").take()
+
+priv struct Entry_name //< a file's logical name, and the other `std` folder it stands in
+    name: U8[]
+    std_twin: U8[] //< the folder named `std` that holds the file, not std's own; empty where none
+
+priv fn entry_name(path: U8[]): Entry_name //< `name_entry`, and whether it is refused
+    plain: = base_locate.to_project_relative(path)
+    // Caution: **Cut the rest from the path the walk read.** The package's top is found with `..`
+    // folded (`fold_dots` in `locate.kspl`). So a path that still holds one would name its file
+    // from a top it is not under.
+    abs_file: = base_locate.canonical_path(plain)
+    // **A file under std's folder belongs to std**, whatever the current folder. It is named the
+    // way its imports name it. So it is read once, checked as std, and mapped back to where it is
+    // on disk (`Uri_style.spell` in `locate.kspl`).
+    // Caution: **Compare the folded absolute paths.** An editor passes a document outside its
+    // workspace spelled with `..`, and std's folder can be given either way.
+    in_std: = base_locate.rest_under(abs_file,
+        base_locate.canonical_path(base_locate.std_dir()))
+    if in_std.len > 0
+        return Entry_name::{ .name = base_locate.std_name(in_std), .std_twin = "" }
+    top: = base_config_file.package_top(filepath.get_dir_name(abs_file))
+    if top.len == 0 || abs_file.len <= top.len + 1
+        if !base_locate.is_std_file(plain)
+            return Entry_name::{ .name = plain, .std_twin = "" }
+        // Caution: **Compare the resolved paths before refusing.** Through a link (macOS's
+        // `/tmp`, a linked checkout, a junction), std's own folder is spelled apart from the
+        // file's path. Resolved only here, so no other name waits on the disk. **The file's folder
+        // is resolved, not the file**: the compile is handed the name without its extension.
+        real_std: = base_locate.real_path(base_locate.std_dir())
+        real_dir: = base_locate.real_path(filepath.get_dir_name(abs_file))
+        real_file: = base_core.arena.text().s(real_dir).c('/')
+            .s(filepath.get_file_name(abs_file)).take()
+        rest: =
+            (base_locate.rest_under(real_file, real_std) if real_std.len > 0 && real_dir.len > 0
+            else "")
+        if rest.len > 0
+            return Entry_name::{ .name = base_locate.std_name(rest), .std_twin = "" }
+        // **A name under `std/` from outside std's folder names one of std's files, not this
+        // one.** The absolute path names it instead: a name in no package, which hides none of
+        // std's files where nothing asks for the refusal (`ksplc doc`).
+        return Entry_name::{ .name = abs_file, .std_twin = base_locate.canonical_path("std") }
+    decl: = decl_at(top)
+    // The package's folder as diagnostics name it: relative to the current folder, empty if equal.
+    $root: = base_locate.to_project_relative(top)
+    if base_locate.cwd().equals(top)
+        root = ""
+    base_locate.declare_package(decl.name, root)
+    // The rest is normalized like a relative path (`to_project_relative` in `locate.kspl`), so
+    // the OS's separators name the same file as `/`.
+    out: = base_core.arena.text()
+    out.s(decl.name).c('/')
+        .s(base_locate.to_project_relative(abs_file.sub_from(top.len + 1)))
+    return Entry_name::{ .name = out.take(), .std_twin = "" }
+
+priv fn climbs(logical: U8[]): Bool //< whether a logical name holds a `..` segment
+    return logical.find_str("/../").is_some() || logical.ends_with("/..")
+
+fn refused_written(written: U8[]): U8[] //<
+    //< Why a path written in an `import` or `embed` names no file; empty where it can
+    //< **An absolute path is none of the three rules** ("import syntax and path resolution" in
+    //< docs/SPEC-programming-language.md). Its first segment is empty or a drive, not a package.
+    //< Caution: **Refuse it before anything is opened.** Opening `//host/share/x` on Windows
+    //< connects to that host and offers it the user's credentials. The language server opens
+    //< what a cloned workspace's files name as soon as the folder is opened.
+    absolute: = written.len > 0 && (written[0] == '/' || written[0] == '\\')
+    drive: = written.len > 1 && written[1] == ':'
+    if !absolute && !drive
+        return ""
+    return base_core.arena.text()
+        .s("'\{written\}' is an absolute path: a file is named from a package ('pkg/file'), from ")
+        .s("'std/', or relative to this file ('file', './file', '../file')").take()
+
+fn refused_use(importer: U8[], target: U8[]): U8[] //<
+    //< Why a file cannot import that target; empty where it can
+    //< A package that names itself imports itself, `std` and its `uses`; one that names nothing has
+    //< no list to keep to. **`std` is closed** ("import syntax and path resolution" in
+    //< docs/SPEC-programming-language.md). A `..` is checked first, since `std/../x` starts like a
+    //< std name.
+    //< Caution: **Refuse a kept `..` for every package**: `ksmd/../../x` reaches any file
+    //< (`placed_elsewhere` in `locate.kspl`).
+    if base_locate.is_std_file(target) && climbs(target)
+        return base_core.arena.text()
+            .s("'\{target\}' climbs out of the standard library: a name under 'std/' is one of its ")
+            .s("files, and holds no '..'").take()
+    if climbs(target) && !target.starts_with("../")
+        out: = base_locate.package_of(target)
+        return base_core.arena.text()
+            .s("'\{target\}' climbs out of the package '\{out\}': a name under '\{out\}/' is one of \
+                ").s("its files, and holds no '..'").take()
+    if base_locate.is_std_file(importer) && !base_locate.is_std_file(target)
+        return base_core.arena.text()
+            .s("the standard library reaches only its own files, and '\{target\}' is not one of \
+                them").take()
+    if base_locate.is_std_file(target)
+        return ""
+    from: = base_locate.package_of(importer)
+    to: = base_locate.package_of(target)
+    // **The target's own declaration is read on the way**, so a misnamed folder is rejected even
+    // for an importer that names no package.
+    if to.len > 0
+        _target: = decl_of(to)
+    if from.len == 0
+        return ""
+    if to.equals(from)
+        return refused_folder(decl_of(from), importer, target)
+    decl: = decl_of(from)
+    if decl.name.len == 0
+        return ""
+    for u in decl.uses
+        if u.equals(to)
+            return ""
+    // **A path that climbs out of the package's folder names no package**: its first segment is
+    // `..`, or nothing once folded. Saying that it is not listed would name a package that is not.
+    if to.len == 0 || to.equals("..")
+        return base_core.arena.text()
+            .s("'\{target\}' climbs out of the package '\{from\}': its files reach their own ")
+            .s("package, 'std', and the packages listed under 'uses' in ")
+            .s(base_locate.to_project_relative(decl.file)).take()
+    why: = base_core.arena.text()
+    why
+        .s("the package '\{from\}' does not say it uses '\{to\}' (add it to 'uses' in the [package] \
+            ").s("table of \{base_locate.to_project_relative(decl.file)\})")
+    return why.take()
+
+fn refused_link(target: U8[], source: Bool): U8[] //<
+    //< Why a file of a package is not read through the path that reaches it; empty where it is
+    //< **A link below the package's top folder is refused**, as a `..` is: it can lead out of the
+    //< package (`link_on_the_way` in `locate.kspl`). `source` is false for an embedded file.
+    link: = base_locate.link_on_the_way(target, source)
+    if link.len == 0
+        return ""
+    return base_core.arena.text()
+        .s("'\{target\}' is reached through the link '\{base_locate.to_project_relative(link)\}', ")
+        .s("which can lead out of its package. Put the file or folder itself in place of the link")
+        .take()
+
+fn refused_spelling(target: U8[], written: U8[], source: Bool): U8[] //<
+    //< Why a file is not read under the letter case its path is written in; empty where it is
+    //< **Refused on every OS**: Windows and macOS would open it, and Linux would not find it. So
+    //< a program built on one would fail on the other, and two spellings would load one file twice
+    //< (`spelt_otherwise_on_the_way` in `locate.kspl`).
+    switch base_locate.spelt_otherwise_on_the_way(target, written, source)
+    case .some(s)
+        return base_core.arena.text()
+            .s("'\{written\}' names '\{s.written\}', which is spelt '\{s.on_disk\}' on disk. ")
+            .s("The letter case must match the disk: Linux requires it, and Windows and macOS ")
+            .s("do not check it").take()
+    case .none
+        return ""
+
+fn here(): Package_decl //< the package the current folder is in (`ksplc info package`)
+    top: = base_config_file.package_top(base_locate.cwd())
+    if top.len == 0
+        return empty_decl("")
+    return decl_at(top)
+
+// ==========================================
+// The C and assembly files a file names with `##compile("…")`. **A path is read from that file's
+// folder**, and must stay inside its package: the package's own code goes with it, and nothing
+// else is reached.
+// ==========================================
+
+const COMPILE_ENDINGS: U8[][4] = ::{ ".c", ".s", ".S", ".src" } //<
+    //< The endings a `##compile` path takes: C, assembly, assembly through the C preprocessor,
+    //< and CC-RX's assembly
+    //< **The case counts**: `.S` goes through the preprocessor and `.s` does not.
+
+fn is_compile_source(path: U8[]): Bool //< whether the path ends in one of `COMPILE_ENDINGS`
+    for ending in COMPILE_ENDINGS
+        if path.ends_with(ending)
+            return true
+    return false
+
+fn builds_with_cc(path: U8[]): Bool //<
+    //< Whether the C compiler builds this named file itself
+    //< gcc and clang compile `.c` and assemble `.s` and `.S`. A `.src` needs its own tool chain's
+    //< assembler, so `ksplc run` and a compile to an executable refuse it.
+    return !path.ends_with(".src")
+
+fn compile_source(file: U8[], written: U8[]): U8[] //<
+    //< The logical name of the file a `##compile` in `file` names
+    //< Normalized as a source's name is (`to_project_relative` in `locate.kspl`), so the
+    //< package's name stays its first part and a climbing `..` stays visible.
+    dir: = filepath.get_dir_name(file)
+    if dir.len == 0
+        return base_locate.to_project_relative(written)
+    return base_locate
+        .to_project_relative(base_core.arena.text().s("\{dir\}/\{written\}").take())
+
+fn refused_compile(file: U8[], written: U8[]): U8[] //<
+    //< Why a `##compile` in `file` cannot take `written`; empty where it can
+    //< Each refusal names what is wrong, then the way the path is read. A missing file is refused
+    //< here, at the line, not by the C compiler far from it.
+    if written.len == 0 || !is_compile_source(written) || written.find_char('\\').is_some()
+        return "'##compile' takes the paths of C and assembly files, each as a string read from \
+            this file's folder. For example, '##compile(\"port.c\")' compiles the port.c beside \
+            this file. Write '/' between folders, and end each path with '.c', '.s', '.S' or '.src'"
+    if written[0] == '/' || (written.len > 1 && written[1] == ':')
+        return base_core.arena.text()
+            .s("'\{written\}' is an absolute path. '##compile' reads a path from this file's ")
+            .s("folder, such as 'port.c' or 'posix/port.c'").take()
+    logical: = compile_source(file, written)
+    unit: = base_locate.package_of(file)
+    home: =
+        (base_core.arena.text().s("the package '\{unit\}'").take() if unit.len > 0
+        else "the project's top folder")
+    other: = base_locate.package_of(logical)
+    // A `..` past a package found in the current folder folds away, leaving a top-level name.
+    if climbs(logical) || logical.starts_with("../") || (other.len == 0 && unit.len > 0)
+        return base_core.arena.text().s("'\{written\}' leads out of \{home\}. A file that ")
+            .s("'##compile' names must be one of the package's own files").take()
+    if !other.equals(unit)
+        return base_core.arena.text().s("'\{written\}' is a file of the package '\{other\}', ")
+            .s("not of \{home\}. Name it with a '##compile' in a file of '\{other\}'").take()
+    why: = refused_link(logical, false)
+    if why.len > 0
+        return why
+    spelt: = refused_spelling(logical, written, false)
+    if spelt.len > 0
+        return spelt
+    disk: = base_locate.embed_disk_path(logical)
+    info: = fs.stat(disk) catch _e
+        return base_core.arena.text()
+            .s("the file '\{disk\}' does not exist. '##compile' reads '\{written\}' from the ")
+            .s("folder of this file").take()
+    if info.kind != fs.File_kind.file
+        return base_core.arena.text()
+            .s("'\{disk\}' is not a file. '##compile' names a C or assembly file").take()
+    return ""

@@ -1,0 +1,952 @@
+//< The editor's actions on tables: adding and removing one, its rows and columns, its cells and
+//< their looks, sorting, pasting a grid, widths, number formats, choices, colour rules, groups of
+//< rows and names Each is one step of undo, recorded by comparing the tables with copies made
+//< before it.
+import "ksmd/base/dates" { date_of, is_date, write_date, ymd_of }
+import "ksmd/base/source" { Source }
+import "ksmd/calc/calc" { calculate }
+import "ksmd/calc/formula" { Positions, bind, closing, find_table, shift_formula, write_formula }
+import "ksmd/calc/value" as calculated
+import "ksmd/edit/edit"
+import "ksmd/edit/edit" { Edit_error }
+import "ksmd/edit/editor" { Editor, Pos, Refused, end_block, replace }
+import "ksmd/edit/history" { Transaction, begin, capture, is_empty, record_tables, swap }
+import "ksmd/edit/moving"
+import "ksmd/edit/region" { Unit, blank_unit, gap_spot, paragraph_style, settle, whole_unit }
+import "ksmd/edit/series" { Series, series_of, value_at }
+import "ksmd/edit/sort" { Sort_key, key_of, sort_rows }
+import "ksmd/edit/typed" { Reading, is_web_address, value_of, write_text }
+import "ksmd/model/choice" { entry_of }
+import "ksmd/model/filter" { is_filter_entry }
+import "ksmd/model/format" { MAX_PLACES, Number_format, format_of, no_format, same_format,
+    show_plain, shows_numbers, write_format }
+import "ksmd/model/look" { Look_part, plain_look, with_part }
+import "ksmd/model/model" { Block, Cell, Cell_kind, Column_filter, Document, MAX_NAME, Piece,
+    Table }
+import "ksmd/model/rule" { rule_of }
+import "ksmd/syntax/reader"
+import "std/chars"
+import "std/list" { List }
+import "std/mem" { Arena }
+import "std/str" { Str }
+
+enum Table_edit //< a row or column edit a page asks for, at a row or column of the table
+    insert_row //< an empty row before row `at`; at the count of rows, after the last
+    remove_row
+    insert_column //< an empty column before column `at`; at the count, after the last
+    remove_column
+
+struct Copied_at //< where copied cells stood: the row and column of their upper left cell
+    row: Sz //< -1 for the names
+    column: Sz
+    rows: Sz[] //< the row each line was copied from; empty where they stood one after another
+
+enum Group_edit //< what a page asks of the rows, or columns, from one to another
+    group //< makes them a group
+    ungroup //< takes away the smallest group that holds them
+    hide //< hides the lines of that group
+    show //< shows them again
+
+impl Editor
+    fn insert_table(ed: Self$@, columns: Sz, rows: Sz): Void!Refused //<
+        //< Puts a new table in place of the selection, splitting the text the caret stands in
+        defer scratch: = Arena(1024)
+        none: = List<|List<|U8[]|>|>(scratch)
+        ed.place_table(columns, rows, none@)!
+
+    fn insert_grid(ed: Self$@, grid: List<|List<|U8[]|>|>@): Void!Refused //<
+        //< Puts a new table made from a pasted grid in place of the selection, as one step
+        //< The grid's first row gives the column names, and the rest the data rows.
+        $columns: Sz = 1
+        for line in grid
+            columns = line.len if line.len > columns else columns
+        rows: = grid.len - 1 if grid.len > 1 else 0
+        ed.place_table(columns, rows, grid)!
+
+    priv fn place_table(ed: Self$@, columns: Sz, rows: Sz, grid: List<|List<|U8[]|>|>@):
+        Void!Refused //<
+            //< A new table in place of the selection, its cells filled from the grid, as one step
+        s: = ed.start_spot()
+        e: = ed.end_spot()
+        defer scratch: = Arena(16 * 1024)
+        before: = capture(ed.doc@, scratch)
+        $w: = ed.work(s, e, s.block, end_block(e), scratch)
+        shown: = Block.whole(.table, ed.doc.tables.len, 0)
+        $frag: = List<|Unit|>(scratch)
+        frag.push(blank_unit(paragraph_style(), scratch))
+        frag.push(whole_unit(shown, scratch))
+        frag.push(blank_unit(paragraph_style(), scratch))
+        r: = replace(w@, frag@, scratch)
+        got: = settle(ed.doc@, w.units@, w.from, ed.arena, scratch) catch
+            throw .no_read_back
+        table: = edit.new_table(ed.doc@, columns, rows, ed.arena) catch why
+            throw .table(why)
+        if grid.len > 0
+            ed.fill(table, -1, 0, grid, false, .none) catch why
+                ed.put_tables_back(before@)
+                throw .table(why)
+        $tx: = begin(ed.selection(), ed.arena)
+        caret: = Pos::{ .unit = r.last, .offset = 0 }
+        ed.apply(w@, tx@, got@, caret, caret)
+        ed.close_table_step(before@, tx)!
+
+    fn paste_table(ed: Self$@, text: U8[]): Void!Refused //<
+        //< Puts the one table a copied ksmd source holds in a block after the caret's paragraph,
+        //< as one step, with its formulas, looks, formats, widths and filter
+        //< A name another table has gains `_2`, `_3` and on, and the table's own formulas follow
+        //< it.
+        kept: = ed.arena.dup_str(text)
+        src: = Source("clipboard.ksmd", kept) catch
+            throw .not_a_table
+        $from: = reader.read(src@, ed.arena) catch
+            throw .not_a_table
+        if from.blocks.len != 1 || from.blocks.get(0).kind != .table
+            throw .not_a_table
+        edit.rename_table(from@, 0,
+            free_name(ed.doc@, from.tables[0].name, ed.arena), ed.arena) catch why
+                throw .table(why)
+        // Each formula is written out under the new name, and bound again in this document.
+        defer scratch: = Arena(16 * 1024)
+        at: = Positions(from@, scratch)
+        $t: = from.tables[0]
+        $texts: = List<|U8[]|>(scratch)
+        defer $out: = Str()
+        for cell in t.cells
+            if cell.kind == .formula
+                out.clear()
+                write_formula(from@, t@, cell, at@, 0, 0, out@)
+                texts.push(ed.arena.dup_str(out.slice()))
+        s: = ed.start_spot()
+        g: = gap_spot(s.block + 1 if s.place == .text else s.block)
+        before: = capture(ed.doc@, scratch)
+        $w: = ed.work(g, g, g.block, end_block(g), scratch)
+        $b: = from.blocks.get(0)
+        b.first = ed.doc.tables.len
+        b.offset = 0
+        $frag: = List<|Unit|>(scratch)
+        frag.push(whole_unit(b, scratch))
+        r: = replace(w@, frag@, scratch)
+        got: = settle(ed.doc@, w.units@, w.from, ed.arena, scratch) catch
+            throw .no_read_back
+        t.pieces = List<|Piece|>(ed.arena)
+        ed.doc.tables.push(t)
+        table: = ed.doc.tables.len - 1
+        $k: Sz = 0
+        for i in Range(t.cells.len)
+            if t.cells[i].kind == .formula
+                first: = ed.doc.tables[table].pieces.len
+                count: =
+                    bind(ed.doc@, table, texts[k], ed.doc.tables[table].pieces@)
+                ed.doc.tables[table].cells[i].first = first
+                ed.doc.tables[table].cells[i].count = count
+                k += 1
+        edit.attach_loose(ed.doc@, ed.arena)
+        $tx: = begin(ed.selection(), ed.arena)
+        caret: = Pos::{ .unit = r.last, .offset = 0 }
+        ed.apply(w@, tx@, got@, caret, caret)
+        ed.close_table_step(before@, tx)!
+
+    fn remove_table(ed: Self$@, block: Sz): Void!Refused //<
+        //< Removes a table block and empties its table, as `remove_whole` does
+        _table: = ed.table_of(block)!
+        ed.remove_whole(block)!
+
+    fn edit_table(ed: Self$@, block: Sz, what: Table_edit, at: Sz, count: Sz, left_out: Sz[]):
+        Void!Refused //<
+            //< Inserts `count` rows or columns of the table a block shows before the one at `at`, or
+            //< removes `count` from it, as one step
+            //< A removal of rows leaves the rows `left_out`, which a filter or a closed group
+            //< hides, as Excel removes only the rows in sight. Other edits take no rows `left_out`.
+            //< A filter stays as it is: the page shows a new row until the filter is chosen again.
+            //< A refusal changes nothing.
+        table: = ed.table_of(block)!
+        t: = ed.doc.tables[table]@
+        if count < 1 || (what != .remove_row && left_out.len > 0)
+            throw .table(.outside)
+        defer scratch: = Arena(16 * 1024)
+        out: = marks_of(left_out, t.rows.len, scratch)!
+        before: = capture(ed.doc@, scratch)
+        switch what
+        case .insert_row
+            edit.insert_rows(ed.doc@, table, at, count, ed.arena) catch why
+                throw .table(why)
+        case .insert_column
+            edit.insert_columns(ed.doc@, table, at, count, ed.arena) catch why
+                throw .table(why)
+        case .remove_row
+            if at < 0 || at + count > t.rows.len
+                throw .table(.outside)
+            // From the bottom up, so the rows still to go keep their places. One refused puts
+            // every table back.
+            $removed: Sz = 0
+            for k in Range(count)
+                row: = at + count - 1 - k
+                if out[row]
+                    continue
+                edit.remove_row(ed.doc@, table, row) catch why
+                    ed.put_tables_back(before@)
+                    throw .table(why)
+                removed += 1
+            if removed == 0
+                throw .table(.outside)
+        case .remove_column
+            // Each column goes in turn from the same place; one refused puts every table back.
+            for _ in Range(count)
+                edit.remove_column(ed.doc@, table, at) catch why
+                    ed.put_tables_back(before@)
+                    throw .table(why)
+        ed.close_table_step(before@, begin(ed.selection(), ed.arena))!
+
+    fn move_lines(ed: Self$@, block: Sz, rows: Bool, first: Sz, count: Sz, at: Sz): Void!Refused //<
+        //< Moves `count` data rows, or columns, from `first` to stand before the one at `at`, as
+        //< one step: what Insert cut rows and Insert cut columns do
+        //< A place inside the lines moved, or just after them, changes nothing and records no step.
+        table: = ed.table_of(block)!
+        defer scratch: = Arena(16 * 1024)
+        before: = capture(ed.doc@, scratch)
+        if rows
+            moving.move_rows(ed.doc@, table, first, count, at) catch why
+                throw .table(why)
+        else
+            moving.move_columns(ed.doc@, table, first, count, at) catch why
+                throw .table(why)
+        ed.close_table_step(before@, begin(ed.selection(), ed.arena))!
+
+    fn move_cells(ed: Self$@, block: Sz, top: Sz, left: Sz, height: Sz, width: Sz, to_row: Sz,
+        to_column: Sz): Void!Refused //<
+            //< Moves the `height` by `width` cells at `top`, `left` to stand from `to_row`,
+            //< `to_column`, as one step: what a paste after a cut does (`moving.move_cells`)
+            //< The table grows rows and columns where the cells reach past it, as a paste grows it.
+            //< A refusal changes nothing.
+        table: = ed.table_of(block)!
+        if height < 1 || width < 1 || to_row < -1 || to_column < 0
+            throw .table(.outside)
+        defer scratch: = Arena(64 * 1024)
+        before: = capture(ed.doc@, scratch)
+        rows: = ed.doc.tables[table].rows.len
+        if to_row + height > rows
+            edit.insert_rows(ed.doc@, table, rows, to_row + height - rows, ed.arena) catch why
+                ed.put_tables_back(before@)
+                throw .table(why)
+        columns: = ed.doc.tables[table].columns.len
+        if to_column + width > columns
+            edit.insert_columns(ed.doc@, table, columns, to_column + width - columns, ed.arena)
+                catch why
+                    ed.put_tables_back(before@)
+                    throw .table(why)
+        moving.move_cells(ed.doc@, table, top, left, height, width, to_row, to_column) catch why
+            ed.put_tables_back(before@)
+            throw .table(why)
+        ed.close_table_step(before@, begin(ed.selection(), ed.arena))!
+
+    fn set_cell(ed: Self$@, block: Sz, row: Sz, column: Sz, text: U8[]): Void!Refused //<
+        //< Puts what a person typed in a cell; row -1 is the names above the data rows
+        //< It reads as `value_of` does. **A line break typed into a cell that held none turns Wrap
+        //< text on**, in the same step, as Excel does. **What turns into a date or a link on its
+        //< own is a step of its own** (`Auto_entry`), so `Ctrl`+`Z` right after gives back the
+        //< text as typed, as Excel's AutoCorrect does. So is a formula's missing ending
+        //< (`close_formula`).
+        table: = ed.table_of(block)!
+        t: = ed.doc.tables[table]@
+        if row < -1 || row >= t.rows.len || column < 0 || column >= t.columns.len
+            throw .table(.outside)
+        defer scratch: = Arena(16 * 1024)
+        had_break: = ed.cell_text(table, row, column, scratch).find_char('\n').is_some()
+        value: = value_of(text, ed.reading(), scratch)
+        dated: = row >= 0 && value.kind == .date && !is_date(text)
+        linked: = row >= 0 && ed.auto.links && value.kind == .text && is_web_address(text)
+        before: = capture(ed.doc@, scratch)
+        if dated || linked
+            edit.set_cell(ed.doc@, table, row, column, .text, text, ed.arena) catch why
+                throw .table(why)
+        else
+            // Quoted text left open runs over the cell's end, so the file cannot hold it as typed.
+            // Only its closed form goes in then, as one step.
+            ed.put_typed(table, row, column, text, scratch) catch why
+                if ed.close_formula(table, row, column, text)!
+                    return
+                throw .table(why)
+        if !had_break && text.find_char('\n').is_some()
+            edit.set_look(ed.doc@, table, row, column, .wrap, "on", ed.arena) catch why
+                ed.put_tables_back(before@)
+                throw .table(why)
+        ed.close_table_step(before@, begin(ed.selection(), ed.arena))!
+        if !dated && !linked
+            _closed: = ed.close_formula(table, row, column, text)!
+            return
+        turned: = capture(ed.doc@, scratch)
+        if dated
+            edit.set_cell(ed.doc@, table, row, column, .date, value.text, ed.arena) catch why
+                throw .table(why)
+        else
+            edit.set_link(ed.doc@, table, row, column, text, ed.arena) catch why
+                throw .table(why)
+        ed.close_table_step(turned@, begin(ed.selection(), ed.arena))!
+
+    priv fn close_formula(ed: Self$@, table: Sz, row: Sz, column: Sz, text: U8[]): Bool!Refused //<
+        //< Adds a formula's missing `"` and `)` at its end, as a step of its own (`closing`), and
+        //< says whether it did
+        //< **Only a formula that reads with them takes them.** One that still does not read keeps
+        //< the text as typed, so the person finds their own mistake where they made it.
+        if row < 0 || !ed.auto.brackets || !text.starts_with("=")
+            return false
+        defer $end: = Str()
+        closing(text, end@)
+        if end.slice().len == 0
+            return false
+        defer scratch: = Arena(16 * 1024)
+        whole: = scratch.text().s(text).s(end.slice()).take()
+        before: = capture(ed.doc@, scratch)
+        ed.put_typed(table, row, column, whole, scratch) catch why
+            throw .table(why)
+        defer values: = Arena(64 * 1024)
+        v: = calculate(ed.doc@, ed.today, values, ed.own).at(table, row, column)
+        if v.kind == .error && v.error == .syntax && v.why != .from_cell
+            ed.put_tables_back(before@)
+            return false
+        ed.close_table_step(before@, begin(ed.selection(), ed.arena))!
+        return true
+
+    fn put_typed(ed: Self$@, table: Sz, row: Sz, column: Sz, text: U8[], scratch: Arena$@):
+        Void!Edit_error //<
+            //< Puts text in a cell of the table as `value_of` reads it; row -1 is the names
+        if row < 0
+            edit.set_name(ed.doc@, table, column, text, ed.arena)!
+            return
+        value: = value_of(text, ed.reading(), scratch)
+        edit.set_cell(ed.doc@, table, row, column, value.kind, value.text, ed.arena)!
+
+    priv fn reading(ed: Self@): Reading //< how this editor reads typed text now
+        $year: I64 = 0I64
+        if days: = date_of(ed.today)
+            year = ymd_of(days).year
+        return Reading::{ .dates = ed.auto.dates, .year = year }
+
+    fn sort_table(ed: Self$@, block: Sz, column: Sz, descending: Bool): Void!Refused //<
+        //< Orders the data rows of the table a block shows by one column's values, as one step
+        //< A formula sorts by its calculated value, which the rows hold before the sort.
+        table: = ed.table_of(block)!
+        t: = ed.doc.tables[table]@
+        if column < 0 || column >= t.columns.len
+            throw .table(.outside)
+        defer scratch: = Arena(64 * 1024)
+        values: = calculate(ed.doc@, ed.today, scratch, ed.own)
+        $keys: = List<|Sort_key|>(scratch)
+        for row in Range(t.rows.len)
+            v: = values.at(table, row, column)
+            number: = (1.0 if v.boolean else 0.0) if v.kind == .boolean else v.number
+            text: = v.error.mark() if v.kind == .error else v.text
+            keys.push(key_of(v.kind, number, text, row))
+        before: = capture(ed.doc@, scratch)
+        sort_rows(ed.doc@, table, keys@, descending, scratch) catch why
+            throw .table(why)
+        ed.close_table_step(before@, begin(ed.selection(), ed.arena))!
+
+    fn set_look(ed: Self$@, block: Sz, from_row: Sz, from_column: Sz, to_row: Sz, to_column: Sz,
+        part: Look_part, value: U8[]): Void!Refused //<
+            //< Sets or clears one part of the look of every cell in a rectangle, as one step
+            //< Row -1 is the names above the data rows. An empty value clears that part.
+            //< The range and the value are checked first, so a refusal changes no cell.
+        table: = ed.table_of(block)!
+        t: = ed.doc.tables[table]@
+        if from_row < -1 || to_row >= t.rows.len || from_row > to_row || from_column < 0 ||
+            to_column >= t.columns.len || from_column > to_column
+            throw .table(.outside)
+        if with_part(plain_look(), part, value).is_none()
+            throw .table(.not_a_look)
+        defer scratch: = Arena(16 * 1024)
+        before: = capture(ed.doc@, scratch)
+        for row in Range.from(from_row, to_row + 1)
+            for column in Range.from(from_column, to_column + 1)
+                edit.set_look(ed.doc@, table, row, column, part, value, ed.arena) catch why
+                    throw .table(why)
+        ed.close_table_step(before@, begin(ed.selection(), ed.arena))!
+
+    fn paste_cells(ed: Self$@, block: Sz, row: Sz, column: Sz, grid: List<|List<|U8[]|>|>@):
+        Void!Refused //<
+            //< Puts a grid of pasted texts into a table from one cell, as one step
+            //< Each text reads as typed text does (`value_of`); a number written with thousands
+            //< separators, as `1,234.5`, is a number. Row -1 starts with the names. The table
+            //< grows rows and columns where the grid reaches past it. A refusal changes nothing.
+        table: = ed.table_of(block)!
+        if row < -1 || column < 0
+            throw .table(.outside)
+        defer scratch: = Arena(64 * 1024)
+        before: = capture(ed.doc@, scratch)
+        ed.fill(table, row, column, grid, false, .none) catch why
+            ed.put_tables_back(before@)
+            throw .table(why)
+        ed.close_table_step(before@, begin(ed.selection(), ed.arena))!
+
+    fn clear_cells(ed: Self$@, block: Sz, top: Sz, left: Sz, bottom: Sz, right: Sz,
+        left_out: Sz[]): Void!Refused //<
+            //< Empties every cell of a rectangle but those on the rows `left_out`, as one step
+            //< Each cell keeps its look. Row -1 is the names. A refusal changes nothing.
+        table: = ed.table_of(block)!
+        t: = ed.doc.tables[table]@
+        if top < -1 || left < 0 || bottom >= t.rows.len || right >= t.columns.len || top > bottom ||
+            left > right
+            throw .table(.outside)
+        defer scratch: = Arena(64 * 1024)
+        out: = marks_of(left_out, t.rows.len, scratch)!
+        before: = capture(ed.doc@, scratch)
+        for row in Range.from(top, bottom + 1)
+            if row >= 0 && out[row]
+                continue
+            for column in Range.from(left, right + 1)
+                ed.put_typed(table, row, column, "", scratch) catch why
+                    ed.put_tables_back(before@)
+                    throw .table(why)
+        ed.close_table_step(before@, begin(ed.selection(), ed.arena))!
+
+    fn paste_copied(ed: Self$@, block: Sz, row: Sz, column: Sz, bottom: Sz, right: Sz,
+        grid: List<|List<|U8[]|>|>@, from: Copied_at?, formats: List<|List<|U8[]|>|>@):
+        Void!Refused //<
+            //< Puts cells copied in ksmd into a table from one cell, as one step
+            //< Each text reads as typed text does (`value_of`), with no thousands separators taken
+            //< out. With `from`, each formula's references shift by the distance from the line's
+            //< own place there (`shift_formula`), as a fill shifts them. A range from `row`,
+            //< `column` to `bottom`, `right` that holds the grid a whole number of times takes it
+            //< that many times, each copy shifted from its own place, and the table grows to hold
+            //< it. Non-empty `formats` gives each cell its number format (`put_formats`).
+        table: = ed.table_of(block)!
+        if row < -1 || column < 0 || grid.len == 0
+            throw .table(.outside)
+        if f: = from
+            if f.rows.len != 0 && f.rows.len != grid.len
+                throw .table(.outside)
+        $width: Sz = 0
+        for line in grid
+            width = line.len if line.len > width else width
+        height: = grid.len
+        $down: Sz = 1
+        $across: Sz = 1
+        if width > 0 && bottom >= row && right >= column && (bottom - row + 1) % height == 0 &&
+            (right - column + 1) % width == 0
+            down = (bottom - row + 1) / height
+            across = (right - column + 1) / width
+        defer scratch: = Arena(64 * 1024)
+        before: = capture(ed.doc@, scratch)
+        for i in Range(down)
+            for j in Range(across)
+                ed.fill(table, row + i * height, column + j * width, grid, true, from) catch why
+                    ed.put_tables_back(before@)
+                    throw .table(why)
+                if formats.len > 0
+                    ed.put_formats(table, row + i * height, column + j * width, formats) catch why
+                        ed.put_tables_back(before@)
+                        throw .table(why)
+        ed.close_table_step(before@, begin(ed.selection(), ed.arena))!
+
+    priv fn put_formats(ed: Self$@, table: Sz, row: Sz, column: Sz,
+        formats: List<|List<|U8[]|>|>@): Void!Edit_error //<
+            //< Gives each cell from a cell the number format a copied cell showed, as `formats`
+            //< names it, or empty for none (`Editor.copied_cells`)
+            //< A cell whose column shows that format keeps none of its own. Where the copied cell
+            //< showed none and the column has one, the cell's own is `general`, so it shows as the
+            //< copied one did. The names row takes none.
+        t: = ed.doc.tables[table]@
+        for r in Range(formats.len)
+            at_row: = row + r
+            if at_row < 0
+                continue
+            line: = formats[r]
+            for c in Range(line.len)
+                at_column: = column + c
+                $f: = format_of(line[c]) catch
+                    throw .not_a_format
+                if f.kind == .general
+                    f = no_format()
+                column_format: =
+                    t.formats[at_column] if t.formats.len > 0 else no_format()
+                $own: = no_format()
+                if !same_format(f, column_format)
+                    own = f
+                    if f.kind == .none
+                        own.kind = .general
+                own.code = ed.arena.dup_str(own.code)
+                at: = t.at(at_row, at_column)
+                if !same_format(t.cells[at].look.format, own)
+                    t.cells[at].look.format = own
+                    edit.drop_filters(t, at_column, at_column)
+
+    priv fn fill(ed: Self$@, table: Sz, row: Sz, column: Sz, grid: List<|List<|U8[]|>|>@,
+        typed: Bool, from: Copied_at?): Void!Edit_error //<
+            //< Grows the table to hold the grid from a cell, then sets each cell; row -1 is the names
+            //< A text `typed` reads as typed; one that is not may hold thousands separators
+            //< (`pasted`). With `from`, a formula's references shift by the distance from where
+            //< its line was copied (`shift_formula`).
+        $width: Sz = 0
+        for line in grid
+            width = line.len if line.len > width else width
+        rows: = ed.doc.tables[table].rows.len
+        if rows < row + grid.len
+            edit.insert_rows(ed.doc@, table, rows, row + grid.len - rows, ed.arena)!
+        columns: = ed.doc.tables[table].columns.len
+        if columns < column + width
+            edit.insert_columns(ed.doc@, table, columns, column + width - columns, ed.arena)!
+        defer scratch: = Arena(16 * 1024)
+        for r in Range(grid.len)
+            line: = grid[r]
+            for c in Range(line.len)
+                at_row: = row + r
+                $text: = line[c]
+                if at_row >= 0 && !typed
+                    text = pasted(text, ed.reading(), scratch)
+                if f: = from
+                    if at_row >= 0 && text.starts_with("=")
+                        copied_row: = f.rows[r] if f.rows.len > 0 else f.row + r
+                        defer $out: = Str()
+                        out.c('=')
+                        shift_formula(ed.doc@, table, text.sub_from(1), at_row - copied_row,
+                            column - f.column, out@)
+                        text = scratch.dup_str(out.slice())
+                ed.put_typed(table, at_row, column + c, text, scratch)!
+
+    fn fill_cells(ed: Self$@, block: Sz, top: Sz, left: Sz, height: Sz, width: Sz, bottom: Sz,
+        right: Sz, series: Bool, left_out: Sz[]): Void!Refused //<
+            //< Copies a range's first cells over the rest of it, as one step
+            //< The `height` by `width` cells at `top`, `left` repeat down to `bottom` and across to
+            //< `right`. Each copy is `edit.copy_cell`'s, so a reference without `$` shifts. With
+            //< `series`, a line of those cells that goes on (`ksmd/edit/series.kspl`) goes on
+            //< instead: each column when the range reaches down, each row when it reaches right.
+            //< The rows `left_out` neither give nor take a cell, and a fill down counts only the
+            //< others, so a series goes on from row to row taken. A refusal changes nothing.
+        table: = ed.table_of(block)!
+        t: = ed.doc.tables[table]@
+        if top < 0 || left < 0 || height < 1 || width < 1 || bottom < top + height - 1 ||
+            right < left + width - 1 || bottom >= t.rows.len || right >= t.columns.len ||
+            (bottom > top + height - 1 && right > left + width - 1)
+            // **A fill goes one way**, as a fill handle drags: its lines are built for one way.
+            throw .table(.outside)
+        defer scratch: = Arena(64 * 1024)
+        out: = marks_of(left_out, t.rows.len, scratch)!
+        // The rows that take part, and how many of them give the cells copied.
+        $taking: = List<|Sz|>(scratch)
+        $given: Sz = 0
+        for row in Range.from(top, bottom + 1)
+            if !out[row]
+                taking.push(row)
+                given = given + 1 if row < top + height else given
+        if given == 0
+            throw .table(.outside)
+        before: = capture(ed.doc@, scratch)
+        down: = bottom > top + height - 1
+        $lines: = List<|Series|>(scratch)
+        for i in Range(width if down else height)
+            $line: = List<|Cell|>(scratch)
+            for j in Range(given if down else width)
+                line
+                    .push(t
+                    .cells[t.at(taking[j], left + i) if down else t.at(top + i, left + j)])
+            // Without `series`, an empty line makes a line that repeats.
+            if !series
+                line.clear()
+            lines.push(series_of(line@, scratch))
+        for k in Range(taking.len)
+            row: = taking[k]
+            for column in Range.from(left, right + 1)
+                from_row: = taking[k % given]
+                from_column: = left + (column - left) % width
+                if from_row == row && from_column == column
+                    continue
+                line: = lines[column - left if down else row - top]@
+                if value: = value_at(line, k if down else column - left, scratch)
+                    look: = t.cells[t.at(from_row, from_column)].look
+                    kind: Cell_kind =
+                        (.number if line.kind == .number else .date if line.kind == .date
+                        else .text)
+                    edit.set_cell(ed.doc@, table, row, column, kind, value, ed.arena) catch why
+                        ed.put_tables_back(before@)
+                        throw .table(why)
+                    ed.doc.tables[table].cells[ed.doc.tables[table].at(row, column)].look = look
+                    continue
+                edit.copy_cell(ed.doc@, table, from_row, from_column, table, row, column, ed.arena)
+                    catch why
+                        ed.put_tables_back(before@)
+                        throw .table(why)
+        ed.close_table_step(before@, begin(ed.selection(), ed.arena))!
+
+    fn put_tables_back(ed: Self$@, before: List<|Table|>@) //<
+        //< Makes every table its copy again, after an edit refused midway; nothing is recorded
+        //< A table added since is taken out.
+        was: = ed.change
+        $tx: = begin(ed.selection(), ed.arena)
+        record_tables(ed.doc@, before, tx@, ed.arena)
+        defer scratch: = Arena(16 * 1024)
+        swap(ed.doc@, tx@, true, ed.change@, scratch)
+        for ed.doc.tables.len > before.len
+            _gone: = ed.doc.tables.pop()
+        ed.change = was
+
+    fn set_widths(ed: Self$@, block: Sz, widths: List<|Sz|>@): Void!Refused //<
+        //< Gives the columns of the table a block shows their widths in tenths of a character, 0
+        //< where a column fits its text, as one step
+        table: = ed.table_of(block)!
+        defer scratch: = Arena(16 * 1024)
+        before: = capture(ed.doc@, scratch)
+        edit.set_widths(ed.doc@, table, widths) catch why
+            throw .table(why)
+        ed.close_table_step(before@, begin(ed.selection(), ed.arena))!
+
+    fn set_filter(ed: Self$@, block: Sz, column: Sz, entry: U8[]): Void!Refused //<
+        //< Gives a column the filter `entry`, empty for none, as one step; column -1 clears every
+        //< column's (`ksmd/model/filter.kspl`)
+        table: = ed.table_of(block)!
+        t: = ed.doc.tables[table]@
+        if column < -1 || column >= t.columns.len || (column < 0 && entry.len > 0)
+            throw .table(.outside)
+        if !is_filter_entry(entry)
+            throw .table(.not_a_filter)
+        defer scratch: = Arena(16 * 1024)
+        before: = capture(ed.doc@, scratch)
+        if column < 0
+            t.filters.clear()
+        else
+            edit.drop_filters(t, column, column)
+        if entry.len > 0
+            t.filters
+                .push(Column_filter::{ .column = t.columns[column],
+                .entry = ed.arena.dup_str(entry) })
+        ed.close_table_step(before@, begin(ed.selection(), ed.arena))!
+
+    fn set_heights(ed: Self$@, block: Sz, rows: Sz[], points: Sz): Void!Refused //<
+        //< Gives each data row listed a height in points, 0 for none, as one step
+        table: = ed.table_of(block)!
+        defer scratch: = Arena(16 * 1024)
+        before: = capture(ed.doc@, scratch)
+        edit.set_heights(ed.doc@, table, rows, points) catch why
+            throw .table(why)
+        ed.close_table_step(before@, begin(ed.selection(), ed.arena))!
+
+    fn group_lines(ed: Self$@, block: Sz, columns: Bool, first: Sz, last: Sz, what: Group_edit):
+        Void!Refused //<
+            //< Groups or ungroups the data rows, or the columns, from `first` to `last`, or hides or
+            //< shows a group, as one step: a group and whether it is hidden are saved in the file
+        table: = ed.table_of(block)!
+        defer scratch: = Arena(16 * 1024)
+        before: = capture(ed.doc@, scratch)
+        switch what
+        case .group
+            edit.group_lines(ed.doc@, table, columns, first, last) catch why
+                throw .table(why)
+        case .ungroup
+            edit.ungroup_lines(ed.doc@, table, columns, first, last) catch why
+                throw .table(why)
+        case .hide, .show
+            edit.show_group(ed.doc@, table, columns, first, last, what == .show) catch why
+                throw .table(why)
+        ed.close_table_step(before@, begin(ed.selection(), ed.arena))!
+
+    fn set_format(ed: Self$@, block: Sz, first: Sz, last: Sz, format: Number_format): Void!Refused //<
+        //< Gives columns `first` to `last` of a block's table one number format, as one step
+        table: = ed.table_of(block)!
+        defer scratch: = Arena(16 * 1024)
+        before: = capture(ed.doc@, scratch)
+        edit.set_format(ed.doc@, table, first, last, format, ed.arena) catch why
+            throw .table(why)
+        ed.close_table_step(before@, begin(ed.selection(), ed.arena))!
+
+    fn set_choices(ed: Self$@, block: Sz, column: Sz, list: U8[]): Void!Refused //<
+        //< Gives a column of a block's table the choices a person typed as `Open, Done`, or none
+        //< with empty text, as one step
+        table: = ed.table_of(block)!
+        defer scratch: = Arena(16 * 1024)
+        entry: = entry_of(list, scratch) catch
+            throw .table(.not_choices)
+        before: = capture(ed.doc@, scratch)
+        edit.set_choices(ed.doc@, table, column, entry, ed.arena) catch why
+            throw .table(why)
+        ed.close_table_step(before@, begin(ed.selection(), ed.arena))!
+
+    fn set_rule(ed: Self$@, block: Sz, column: Sz, entry: U8[]): Void!Refused //<
+        //< Gives a column of a block's table the colour rule an entry names, or none for empty
+        //< text, as one step
+        table: = ed.table_of(block)!
+        r: = rule_of(entry, ed.arena) catch
+            throw .table(.not_a_rule)
+        defer scratch: = Arena(16 * 1024)
+        before: = capture(ed.doc@, scratch)
+        edit.set_rule(ed.doc@, table, column, r) catch why
+            throw .table(why)
+        ed.close_table_step(before@, begin(ed.selection(), ed.arena))!
+
+    fn set_caption(ed: Self$@, block: Sz, caption: U8[]): Void!Refused //<
+        //< Gives a block's table a caption, or takes it away with empty text, as one step
+        table: = ed.table_of(block)!
+        defer scratch: = Arena(16 * 1024)
+        before: = capture(ed.doc@, scratch)
+        edit.set_caption(ed.doc@, table, caption, ed.arena) catch why
+            throw .table(why)
+        ed.close_table_step(before@, begin(ed.selection(), ed.arena))!
+
+    fn set_merged(ed: Self$@, block: Sz, column: Sz, on: Bool): Void!Refused //<
+        //< Shows a column's repeated values once, or each again, as one step
+        table: = ed.table_of(block)!
+        defer scratch: = Arena(16 * 1024)
+        before: = capture(ed.doc@, scratch)
+        edit.set_merged(ed.doc@, table, column, on) catch why
+            throw .table(why)
+        ed.close_table_step(before@, begin(ed.selection(), ed.arena))!
+
+    fn set_row_colors(ed: Self$@, block: Sz, column: Sz): Void!Refused //<
+        //< Colours a block's table's rows by the choice a column holds, or none with -1, as one step
+        table: = ed.table_of(block)!
+        defer scratch: = Arena(16 * 1024)
+        before: = capture(ed.doc@, scratch)
+        edit.set_row_colors(ed.doc@, table, column) catch why
+            throw .table(why)
+        ed.close_table_step(before@, begin(ed.selection(), ed.arena))!
+
+    fn set_cell_note(ed: Self$@, block: Sz, row: Sz, column: Sz, note: U8[]): Void!Refused //<
+        //< Gives a cell of a block's table a note, or resolves it with empty text, as one step
+        table: = ed.table_of(block)!
+        defer scratch: = Arena(16 * 1024)
+        before: = capture(ed.doc@, scratch)
+        edit.set_note(ed.doc@, table, row, column, note, ed.arena) catch why
+            throw .table(why)
+        ed.close_table_step(before@, begin(ed.selection(), ed.arena))!
+
+    fn set_cell_link(ed: Self$@, block: Sz, row: Sz, column: Sz, link: U8[]): Void!Refused //<
+        //< Gives a text cell of a block's table a link, or takes it away with empty text, as one
+        //< step
+        table: = ed.table_of(block)!
+        defer scratch: = Arena(16 * 1024)
+        before: = capture(ed.doc@, scratch)
+        edit.set_link(ed.doc@, table, row, column, link, ed.arena) catch why
+            throw .table(why)
+        ed.close_table_step(before@, begin(ed.selection(), ed.arena))!
+
+    fn step_places(ed: Self$@, block: Sz, first: Sz, last: Sz, more: Bool): Void!Refused //<
+        //< One more, or one fewer, decimal place in the formatted columns, as one step
+        table: = ed.table_of(block)!
+        defer scratch: = Arena(16 * 1024)
+        before: = capture(ed.doc@, scratch)
+        edit.step_places(ed.doc@, table, first, last, more) catch why
+            throw .table(why)
+        ed.close_table_step(before@, begin(ed.selection(), ed.arena))!
+
+    fn step_cell_places(ed: Self$@, block: Sz, from_row: Sz, from_column: Sz, to_row: Sz,
+        to_column: Sz, more: Bool): Void!Refused //<
+            //< One more, or one fewer, decimal place in each cell of a rectangle whose format
+            //< shows numbers, as one step
+            //< A cell with no format of its own takes its column's, with the place stepped, as its
+            //< own. So the other cells of the column keep theirs.
+        table: = ed.table_of(block)!
+        t: = ed.doc.tables[table]@
+        if from_row < -1 || to_row >= t.rows.len || from_row > to_row || from_column < 0 ||
+            to_column >= t.columns.len || from_column > to_column
+            throw .table(.outside)
+        defer scratch: = Arena(16 * 1024)
+        before: = capture(ed.doc@, scratch)
+        $formatted: = false
+        $changed: = false
+        for row in Range.from(from_row, to_row + 1)
+            for column in Range.from(from_column, to_column + 1)
+                at: = t.at(row, column)
+                own: = t.cells[at].look.format
+                column_format: = t.formats[column] if t.formats.len > 0 else no_format()
+                $f: = own if own.kind != .none else column_format
+                if !shows_numbers(f)
+                    continue
+                formatted = true
+                if more && f.places < MAX_PLACES
+                    f.places += 1
+                else if !more && f.places > 0
+                    f.places -= 1
+                else
+                    continue
+                f.code = ed.arena.dup_str(f.code)
+                t.cells[at].look.format = f
+                changed = true
+                if row >= 0
+                    edit.drop_filters(t, column, column)
+        if !formatted
+            throw .table(.no_format)
+        if !changed
+            throw .table(.places)
+        ed.close_table_step(before@, begin(ed.selection(), ed.arena))!
+
+    fn rename_table(ed: Self$@, block: Sz, name: U8[]): Void!Refused //<
+        //< names the table a block shows
+        table: = ed.table_of(block)!
+        defer scratch: = Arena(16 * 1024)
+        before: = capture(ed.doc@, scratch)
+        edit.rename_table(ed.doc@, table, name, ed.arena) catch why
+            throw .table(why)
+        ed.close_table_step(before@, begin(ed.selection(), ed.arena))!
+
+    fn cell_text(ed: Self@, table: Sz, row: Sz, column: Sz, arena: Arena$@): U8[] //<
+        //< What a person edits in a cell, which `set_cell` reads back as the same value
+        //< Text that would read as another kind is shown quoted, as the source writes it.
+        defer scratch: = Arena(16 * 1024)
+        at: = Positions(ed.doc@, scratch)
+        return ed.cell_text_at(table, row, column, at@, arena)
+
+    fn cell_text_at(ed: Self@, table: Sz, row: Sz, column: Sz, at: Positions@, arena: Arena$@):
+        U8[] //<
+            //< `cell_text`, where the places of rows and columns are already worked out
+            //< Working them out once serves every cell of a table.
+        t: = ed.doc.tables[table]@
+        if row < 0
+            return t.cells[column].text
+        cell: = t.cells[t.at(row, column)]
+        switch cell.kind
+        case .empty
+            return ""
+        case .number, .date
+            return cell.text
+        case .text
+            if value_of(cell.text, ed.reading(), arena).kind == .text &&
+                !cell.text.starts_with("\"")
+                return cell.text
+            defer $out: = Str()
+            write_text(cell.text, out@)
+            return arena.dup_str(out.slice())
+        case .formula
+            defer $out: = Str()
+            out.c('=')
+            write_formula(ed.doc@, t, cell, at, 0, 0, out@)
+            return arena.dup_str(out.slice())
+
+    fn copied_cells(ed: Self@, block: Sz, top: Sz, left: Sz, bottom: Sz, right: Sz,
+        left_out: Sz[], out: Str$@): Void!Refused //<
+            //< Writes what a copy of a rectangle of cells carries for a paste in ksmd:
+            //< `{"cells":[[…]],"values":[[…]],"formats":[[…]],"rows":[…]}`, row -1 the names
+            //< `cells` holds each cell's text as a person edits it, a formula with its `=`.
+            //< `values` holds each value as calculated, written as typed text that `value_of`
+            //< reads back as that value: what Paste values puts. `formats` holds each cell's shown
+            //< number format (`format_at`). The rows `left_out` are left out, and `rows` holds the
+            //< row each line was copied from (`Copied_at.rows`).
+        table: = ed.table_of(block)!
+        t: = ed.doc.tables[table]@
+        if top < -1 || left < 0 || bottom >= t.rows.len || right >= t.columns.len || top > bottom ||
+            left > right
+            throw .table(.outside)
+        defer scratch: = Arena(64 * 1024)
+        skip: = marks_of(left_out, t.rows.len, scratch)!
+        $rows: = List<|Sz|>(scratch)
+        for row in Range.from(top, bottom + 1)
+            if row < 0 || !skip[row]
+                rows.push(row)
+        if rows.len == 0
+            throw .table(.outside)
+        at: = Positions(ed.doc@, scratch)
+        values: = calculate(ed.doc@, ed.today, scratch, ed.own)
+        for part in Range(3)
+            out
+                .s("{\"cells\":[" if part == 0 else "],\"values\":[" if part == 1
+                else "],\"formats\":[")
+            for row in rows
+                out.s("[" if row == rows[0] else ",[")
+                for column in Range.from(left, right + 1)
+                    if column > left
+                        out.c(',')
+                    defer cell: = Arena(1024)
+                    defer $typed: = Str()
+                    if part == 2
+                        if row >= 0
+                            write_format(t.format_at(row, column), typed@)
+                    else if part == 0 || row < 0
+                        typed.s(ed.cell_text_at(table, row, column, at@, cell))
+                    else
+                        write_typed(values.at(table, row, column), typed@)
+                    out.c('"').escape_and_append(typed.slice()).c('"')
+                out.c(']')
+        out.s("],\"rows\":[")
+        for row in rows
+            out.s("" if row == rows[0] else ",").s("\{row\}")
+        out.s("]}")
+
+    priv fn table_of(ed: Self@, block: Sz): Sz!Refused //<
+        //< The place in `Document.tables` of the table a block shows
+        //< **Here a block's index turns into a table's place.** The page and the editor's actions
+        //< name a table by the block that shows it (`block`); the edits in `edit.kspl` take its
+        //< place in `Document.tables` (`table`). The two differ wherever other blocks stand
+        //< before the table.
+        if block < 0 || block >= ed.doc.blocks.len ||
+            ed.doc.blocks.get(block).kind != .table
+            throw .table(.outside)
+        return ed.doc.blocks.get(block).first
+
+    priv fn close_table_step(ed: Self$@, before: List<|Table|>@, $tx: Transaction): Void!Refused //<
+        //< Records how the tables differ from their copies, and the step
+        record_tables(ed.doc@, before, tx@, ed.arena)
+        ed.change.tables = true
+        ed.change.any = ed.change.any || !is_empty(tx@)
+        ed.finish(tx, .other, false)!
+
+priv fn marks_of(rows: Sz[], count: Sz, arena: Arena$@): List<|Bool|>!Refused //<
+    //< For each of `count` rows, whether `rows` names it; a row outside them is refused
+    $marks: = List<|Bool|>(arena)
+    for _ in Range(count)
+        marks.push(false)
+    for row in rows
+        if row < 0 || row >= count
+            throw .table(.outside)
+        marks[row] = true
+    return marks
+
+priv fn free_name(doc: Document@, name: U8[], arena: Arena$@): U8[] //<
+    //< The name, or where another table has it the first of `name_2`, `name_3` and on that none has
+    //< `_` keeps a plain name plain, so a formula still names it without quotes.
+    if find_table(doc, name).is_none()
+        return name
+    $n: Sz = 2
+    for
+        suffix: = arena.text().s("_\{n\}").take()
+        // A name is cut only between two characters.
+        candidate: = arena.text().s(name.utf8_head(MAX_NAME - suffix.len)).s(suffix).take()
+        if find_table(doc, candidate).is_none()
+            return candidate
+        n += 1
+
+priv fn pasted(text: U8[], read: Reading, arena: Arena$@): U8[] //<
+    //< A pasted cell's text, with a number's or a date's spaces around it taken out, and a
+    //< number's thousands separators: ` -1,234.5 ` is `-1234.5`, and ` 2026-10-23 ` a date as
+    //< `read` reads one. Anything else stays as it was, its spaces too, as typed text keeps them.
+    t: = text.trim_spaces()
+    kind: = value_of(t, read, arena).kind
+    if kind == .number || kind == .date
+        return t
+    i: Sz = 1 if t.starts_with("-") else 0
+    $digits: Sz = 0
+    for i + digits < t.len && t[i + digits].is_digit()
+        digits += 1
+    if digits == 0 || digits > 3 || i + digits == t.len || t[i + digits] != ','
+        return text
+    defer $b: = Str()
+    b.s(t.sub(0, i + digits))
+    $j: = i + digits
+    for j < t.len && t[j] == ','
+        if j + 4 > t.len || !t[j + 1].is_digit() || !t[j + 2].is_digit() ||
+            !t[j + 3].is_digit()
+            return text
+        b.s(t.sub(j + 1, 3))
+        j += 4
+    // **Only a decimal part may follow the last group.** More digits there make `3,1416`, a
+    // decimal comma, read as 31416.
+    rest: = t.sub_from(j)
+    if rest.len > 0 && rest[0] != '.'
+        return text
+    b.s(rest)
+    joined: = arena.dup_str(b.slice())
+    return joined if value_of(joined, read, arena).kind == .number else text
+
+priv fn write_typed(value: calculated.Value, out: Str$@) //<
+    //< A calculated value as text typed into a cell puts it: a number as it shows without a
+    //< format, a date as `2026-10-23`, and any other value as quoted text, so `"12"` stays text
+    //< A true or false value and an error become the text they show.
+    switch value.kind
+    case .empty
+        return
+    case .number
+        show_plain(value.number, out)
+    case .date
+        write_date(I64::value.number, out)
+    case .text
+        write_text(value.text, out)
+    case .boolean
+        out.s("\"true\"" if value.boolean else "\"false\"")
+    case .error
+        out.c('"').s(value.error.mark()).c('"')

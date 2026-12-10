@@ -1,0 +1,374 @@
+//< The smallest ARP/IPv4/TCP stack
+//< It only builds and parses raw Ethernet frames: no fragmentation, no IP options, no routing
+//< table, one default gateway. **This file knows nothing of the hardware.** Sending and receiving
+//< are the caller's, through the `Link` in `lib/ksos/net/link.kspl`.
+//< How the bytes are built, and what the TCP leaves out, are in "How the bytes are assembled" in
+//< lib/ksos/docs/DESIGN-rtos.md.
+
+// ==========================================
+// Caution: **Copy bytes with `copy_from` in `std/bytes` and fill with `fill`.** With your own
+// index loop, what happens on an overrun (a panic, or truncation) differs from place to place.
+// ==========================================
+// **Pass a received frame as `(buf, len)` with `len <= buf.len`** (the caller's promise, not
+// checked here). The checks use `len`, while the reads index `buf`. So a larger `len` reads bytes
+// that never arrived.
+// ==========================================
+import "std/bytes"
+
+const ETHERTYPE_ARP: U16 = 0x0806
+const ETHERTYPE_IPV4: U16 = 0x0800
+const ARP_HW_ETHERNET: U16 = 1
+const ARP_OP_REQUEST: U16 = 1
+const ARP_OP_REPLY: U16 = 2
+const IP_PROTO_TCP: U8 = 6
+
+const TCP_FLAG_FIN: U8 = 0x01
+const TCP_FLAG_SYN: U8 = 0x02
+const TCP_FLAG_RST: U8 = 0x04
+const TCP_FLAG_PSH: U8 = 0x08
+const TCP_FLAG_ACK: U8 = 0x10
+
+fn ip4(first: U8, second: U8, third: U8, fourth: U8): U32 //<
+    //< Builds a 32-bit IPv4 address value from the four octets of `first.second.third.fourth`
+    return (U32::first << 24) | (U32::second << 16) | (U32::third << 8) | U32::fourth
+
+struct Mac //< a MAC address (6 bytes), held as two U32
+    hi: U32 //< the top 2 bytes
+    lo: U32 //< the bottom 4
+
+struct Ends //< who a frame goes from and to: each end's MAC, IPv4 address and port
+    //< The ports are read only by TCP.
+    src_mac: Mac
+    dst_mac: Mac
+    src_ip: U32
+    dst_ip: U32
+    src_port: U16
+    dst_port: U16
+
+fn put_mac(buf: U8$[], off: Sz, mac: Mac) //<
+    //< Writes a MAC into buf at off
+    //< **It uses the _le writers, not _be.** This writes the two U32 back in the original byte
+    //< order, not in network order. get_mac reads it back the same way.
+    buf.put_u32_le(off, mac.lo)
+    buf.put_u16_le(off + 4, U16::mac.hi)
+
+fn get_mac(buf: U8[], off: Sz): Mac //< reads back a MAC in the form put_mac wrote
+    //< off is the start of the MAC. It is also how a 6-byte MAC (a driver's mac_addr) becomes a
+    //< Mac, so no caller writes the shifts again.
+    return Mac::{ .hi = buf.get_u16_le(off + 4), .lo = buf.get_u32_le(off) }
+
+fn checksum16_step(acc: U32, buf: U8[], off: Sz, len: Sz): U32 //<
+    //< Continues the unfinished 16-bit one's-complement sum defined by RFC 1071
+    //< It adds [off, off+len) into acc without folding the carry or inverting. So a sum can span
+    //< separate buffers (TCP's pseudo header plus the segment) with no copy. A single region
+    //< needs only checksum16.
+    $sum: U32 = acc
+    for $i: Sz = 0; i < len; i += 2
+        $word: U32 = U32::buf[off + i] << 8
+        if i + 1 < len
+            word |= buf[off + i + 1]
+        sum += word
+    return sum
+
+fn checksum16_finish(acc: U32): U16 //<
+    //< Turns the sum built by checksum16_step into the checksum
+    //< It folds in the carry and takes the one's complement.
+    $sum: U32 = acc
+    for (sum >> 16) != 0
+        sum = (sum & 0xFFFF) + (sum >> 16)
+    return U16::(~sum & 0xFFFF)
+
+fn checksum16(buf: U8[], off: Sz, len: Sz): U16 //<
+    //< Computes the 16-bit one's-complement checksum of RFC 1071 over the range [off, off+len)
+    return checksum16_finish(checksum16_step(0, buf, off, len))
+
+const ETH_HDR_LEN: Sz = 14
+const ETH_MIN_FRAME: Sz = 60
+
+priv fn pad_to_min(out: U8$[], len: Sz): Sz //<
+    //< Pads with 0 to Ethernet's minimum frame length and returns the full length after padding
+    //< Caution: A frame under 60 bytes breaks the standard, and some peers silently drop it.
+    //< **Every function that builds a frame goes through this just before returning**, rather
+    //< than padding in each place.
+    if len >= ETH_MIN_FRAME
+        return len
+    tail: = out.sub_mut(len, ETH_MIN_FRAME - len)
+    tail.fill(0)
+    return ETH_MIN_FRAME
+
+priv fn fits(out: U8$[], need: Sz): Bool //<
+    //< Whether a frame of need bytes (plus the 0 padding to the minimum length) fits out
+    //< Caution: **Check it before starting to write.** `copy_from` and `sub_mut` silently truncate
+    //< what does not fit. The full length then comes back for a partial frame. The caller then
+    //< sends bytes from outside the buffer onto the wire.
+    want: = need if need > ETH_MIN_FRAME else ETH_MIN_FRAME
+    return out.len >= want
+
+const IPV4_HDR_LEN: Sz = 20 // with no options, as every frame built here has
+const ETH_IPV4_LEN: Sz = ETH_HDR_LEN + IPV4_HDR_LEN
+
+priv fn put_eth_ipv4(buf: U8$[], ends: Ends, proto: U8, ip_payload_len: Sz) //<
+    //< Writes the Ethernet header and an IPv4 header with no options, checksum and all
+    //< ip_payload_len is what follows the IPv4 header (the TCP header plus its payload).
+    //< The caller has checked with fits that it all fits.
+    const IP_OFF: Sz = ETH_HDR_LEN
+    put_mac(buf, 0, ends.dst_mac)
+    put_mac(buf, 6, ends.src_mac)
+    buf.put_u16_be(12, ETHERTYPE_IPV4)
+    buf[IP_OFF] = 0x45 // version=4, IHL=5 (20 bytes, no options)
+    buf[IP_OFF + 1] = 0 // DSCP/ECN
+    buf.put_u16_be(IP_OFF + 2, U16::(IPV4_HDR_LEN + ip_payload_len))
+    buf.put_u16_be(IP_OFF + 4, 0) // identification
+    buf.put_u16_be(IP_OFF + 6, 0) // flags/fragment offset
+    buf[IP_OFF + 8] = 64 // TTL
+    buf[IP_OFF + 9] = proto
+    buf.put_u16_be(IP_OFF + 10, 0) // checksum (computed below)
+    buf.put_u32_be(IP_OFF + 12, ends.src_ip)
+    buf.put_u32_be(IP_OFF + 16, ends.dst_ip)
+    ip_csum: = checksum16(buf, IP_OFF, IPV4_HDR_LEN)
+    buf.put_u16_be(IP_OFF + 10, ip_csum)
+
+priv struct Ipv4_view //< what ipv4_view found
+    ok: Bool
+    hdr_len: Sz //< from the IHL, options included
+    total: Sz //< IP's Total Length: the header plus what follows it, without Ethernet's padding
+
+priv fn ipv4_view(buf: U8[], len: Sz, proto: U8, min_payload: Sz): Ipv4_view //<
+    //< Whether a received frame holds a whole, unfragmented IPv4 packet of proto
+    //< min_payload is the least that must follow the IPv4 header (the next header's fixed part).
+    //< Caution: **Take the header's length from the IHL.** Otherwise the next header is read from
+    //< the middle of the IP options. **Drop a fragment.** A later one has no next header. Its
+    //< payload would be read as one: an ICMP "echo request" sends the peer's data back under our
+    //< IP.
+    none: Ipv4_view = ::{ .ok = false, .hdr_len = 0, .total = 0 }
+    if len < ETH_IPV4_LEN + min_payload || buf.get_u16_be(12) != ETHERTYPE_IPV4
+        return none
+    ver_ihl: = buf[ETH_HDR_LEN]
+    hdr_len: Sz = (ver_ihl & 0x0f) * 4
+    if (ver_ihl >> 4) != 4 || hdr_len < IPV4_HDR_LEN
+        return none
+    // The low 13 bits are the fragment offset and the bit above them MF; either set means a
+    // fragment.
+    if (buf.get_u16_be(ETH_HDR_LEN + 6) & 0x3fff) != 0
+        return none
+    total: Sz = buf.get_u16_be(ETH_HDR_LEN + 2)
+    // Drop it if the declared length has not arrived (reading further goes outside the buffer).
+    if total < hdr_len + min_payload || ETH_HDR_LEN + total > len
+        return none
+    if buf[ETH_HDR_LEN + 9] != proto
+        return none
+    return ::{ .ok = true, .hdr_len = hdr_len, .total = total }
+
+// ==========================================
+// The answering side (answering what arrives, rather than speaking first)
+// These two are the side **the PC talks to** over USB Ethernet. Both return 0 if the frame is not
+// addressed to us.
+// ==========================================
+
+const ARP_FRAME_LEN: Sz = 42
+const IP_PROTO_ICMP: U8 = 1
+const ICMP_ECHO_REQUEST: U8 = 8
+const ICMP_ECHO_REPLY: U8 = 0
+
+priv fn put_arp_header(out: U8$[], op: U16, sender_mac: Mac, sender_ip: U32) //<
+    //< Bytes 12 to 31 of an ARP frame: its EtherType, then the fields up to the sender's address
+    out.put_u16_be(12, ETHERTYPE_ARP)
+    out.put_u16_be(14, ARP_HW_ETHERNET)
+    out.put_u16_be(16, ETHERTYPE_IPV4) // ARP's proto field is the protocol's EtherType
+    out[18] = 6 // hwlen
+    out[19] = 4 // protolen
+    out.put_u16_be(20, op)
+    put_mac(out, 22, sender_mac)
+    out.put_u32_be(28, sender_ip)
+
+fn build_arp_reply(out: U8$[], req: U8[], len: Sz, our_ip: U32, our_mac: Mac): Sz //<
+    //< Answers an ARP request. 0 if it is not asking about our_ip
+    if len < ARP_FRAME_LEN || !fits(out, ARP_FRAME_LEN)
+        return 0
+    if req.get_u16_be(12) != ETHERTYPE_ARP || req.get_u16_be(20) != ARP_OP_REQUEST
+        return 0 // not ARP, or not a request
+    // Caution: **Check the declared sizes before reading by offset.** The offsets 22, 28 and 38
+    // hold only for hwlen=6 / protolen=4; otherwise unrelated bytes go out as "that peer's
+    // address".
+    if req.get_u16_be(14) != ARP_HW_ETHERNET || req.get_u16_be(16) != ETHERTYPE_IPV4 ||
+        req[18] != 6 || req[19] != 4
+        return 0
+    if req.get_u32_be(38) != our_ip
+        return 0 // it is asking about another host
+    out.copy_from(0, req.sub(6, 6)) // the destination = the requester
+    out.copy_from(32, req.sub(22, 6)) // target MAC = the requester
+    put_mac(out, 6, our_mac)
+    put_arp_header(out, ARP_OP_REPLY, our_mac, our_ip)
+    out.copy_from(38, req.sub(28, 4)) // target IP = the requester
+    return pad_to_min(out, ARP_FRAME_LEN)
+
+fn build_icmp_echo_reply(out: U8$[], req: U8[], len: Sz, our_ip: U32, our_mac: Mac): Sz //<
+    //< Answers an ICMP echo request (a ping)
+    //< 0 if it is not an echo request addressed to our_ip.
+    //< Caution: **Return the identifier, the sequence number and the payload unchanged**, or
+    //< the peer cannot match them and the ping looks unanswered.
+    ip: = ipv4_view(req, len, IP_PROTO_ICMP, 8)
+    if !ip.ok || req.get_u32_be(ETH_HDR_LEN + 16) != our_ip
+        return 0
+    ihl: = ip.hdr_len
+    ip_total: = ip.total
+    if req[ETH_HDR_LEN + ihl] != ICMP_ECHO_REQUEST
+        return 0
+    total: = ETH_HDR_LEN + ip_total
+    if !fits(out, total)
+        return 0
+    out.copy_from(0, req.sub(6, 6)) // the destination = the sender
+    put_mac(out, 6, our_mac)
+    out.put_u16_be(12, ETHERTYPE_IPV4)
+    // Copy the IP packet as it is, then rewrite only the direction and the type.
+    out.copy_from(ETH_HDR_LEN, req.sub(ETH_HDR_LEN, ip_total))
+    out[ETH_HDR_LEN + 8] = 64 // a fresh TTL
+    out.put_u32_be(ETH_HDR_LEN + 12, our_ip)
+    out.copy_from(ETH_HDR_LEN + 16, req.sub(ETH_HDR_LEN + 12, 4)) // the destination = the sender
+    // Caution: **Zero the checksum before recomputing it**, or it is added in twice (IP and ICMP
+    // each have one).
+    out.put_u16_be(ETH_HDR_LEN + 10, 0)
+    ip_sum: = checksum16(out, ETH_HDR_LEN, ihl)
+    out.put_u16_be(ETH_HDR_LEN + 10, ip_sum)
+    out[ETH_HDR_LEN + ihl] = ICMP_ECHO_REPLY
+    out.put_u16_be(ETH_HDR_LEN + ihl + 2, 0)
+    icmp_sum: = checksum16(out, ETH_HDR_LEN + ihl, ip_total - ihl)
+    out.put_u16_be(ETH_HDR_LEN + ihl + 2, icmp_sum)
+    return pad_to_min(out, total)
+
+fn build_arp_request(buf: U8$[], sender_mac: Mac, sender_ip: U32, target_ip: U32): Sz //<
+    //< Builds a broadcast ARP request (who-has target_ip? tell sender_ip) into buf
+    //< It returns the full length after padding, or 0 if it does not fit (see fits).
+    if !fits(buf, ARP_FRAME_LEN)
+        return 0
+    bcast: = buf.sub_mut(0, 6)
+    bcast.fill(0xFF) // the destination = the broadcast
+    put_mac(buf, 6, sender_mac)
+    put_arp_header(buf, ARP_OP_REQUEST, sender_mac, sender_ip)
+    target_mac: = buf.sub_mut(32, 6)
+    target_mac.fill(0) // target MAC (unknown on a request, so 0)
+    buf.put_u32_be(38, target_ip)
+
+    return pad_to_min(buf, ARP_FRAME_LEN)
+
+struct Arp_reply
+    ok: Bool
+    sender_mac: Mac
+
+fn frame_ethertype(buf: U8[], len: Sz): U16 //<
+    //< Returns a received frame's EtherType unchanged (0 = too short)
+    //< For diagnosis: with mDNS/LLMNR/IPv6 frames mixed in, it tells "nothing arrived" apart from
+    //< "it is being skipped".
+    if len < 14
+        return 0
+    return buf.get_u16_be(12)
+
+struct Arp_probe
+    is_arp: Bool
+    op: U16 //< 1 = request, 2 = reply
+    sender_ip: U32
+    sender_mac: Mac
+
+fn probe_arp(buf: U8[], len: Sz): Arp_probe //<
+    //< If it is an ARP frame, returns its content unchanged, **without matching it**
+    //< For diagnosis: parse_arp_reply says nothing when the expected peer itself is wrong, so this
+    //< shows who sent the ARP that arrived.
+    none: Arp_probe = ::{ .is_arp = false, .op = 0, .sender_ip = 0,
+        .sender_mac = ::{ .hi = 0, .lo = 0 } }
+    if len < ARP_FRAME_LEN || buf.get_u16_be(12) != ETHERTYPE_ARP
+        return none
+    return ::{ .is_arp = true, .op = buf.get_u16_be(20), .sender_ip = buf.get_u32_be(28),
+        .sender_mac = get_mac(buf, 22) }
+
+fn parse_arp_reply(buf: U8[], len: Sz, expect_sender_ip: U32): Arp_reply //<
+    //< Returns the sender MAC if buf[0..len) is an ARP reply from expect_sender_ip
+    //< If it is not, the result's ok is false.
+    arp: = probe_arp(buf, len)
+    ok: = arp.is_arp && arp.op == ARP_OP_REPLY && arp.sender_ip == expect_sender_ip
+    if !ok
+        return ::{ .ok = false, .sender_mac = ::{ .hi = 0, .lo = 0 } }
+    return ::{ .ok = true, .sender_mac = arp.sender_mac }
+
+struct Tcp_segment
+    ok: Bool
+    flags: U8
+    seq: U32
+    ack: U32
+    payload_off: Sz
+    payload_len: Sz
+
+fn build_tcp_segment(buf: U8$[], ends: Ends, seq: U32, ack: U32, flags: U8, payload: U8[]): Sz //<
+    //< Builds Ethernet (14) + IPv4 (20, no options) + TCP (20, no options) + payload
+    //< The caller manages seq/ack; flags combines tcp_flag_* (tcp_flag_syn to open,
+    //< tcp_flag_ack|tcp_flag_psh for data). The window is fixed (no congestion or flow
+    //< control).
+    const TCP_OFF: Sz = ETH_IPV4_LEN
+    const TCP_HDR_LEN: Sz = 20 // fixed, with no options
+    const PAYLOAD_OFF: Sz = TCP_OFF + TCP_HDR_LEN
+    tcp_total_len: Sz = TCP_HDR_LEN + payload.len
+    if !fits(buf, ETH_IPV4_LEN + tcp_total_len)
+        return 0
+    put_eth_ipv4(buf, ends, IP_PROTO_TCP, tcp_total_len)
+
+    buf.put_u16_be(TCP_OFF, ends.src_port)
+    buf.put_u16_be(TCP_OFF + 2, ends.dst_port)
+    buf.put_u32_be(TCP_OFF + 4, seq)
+    buf.put_u32_be(TCP_OFF + 8, ack)
+    buf[TCP_OFF + 12] = 0x50 // data offset=5 words (20 bytes, no options), reserved=0
+    buf[TCP_OFF + 13] = flags
+    buf.put_u16_be(TCP_OFF + 14, 4096) // window (fixed; no congestion or flow control)
+    buf.put_u16_be(TCP_OFF + 16, 0) // checksum (computed later)
+    buf.put_u16_be(TCP_OFF + 18, 0) // urgent pointer (unused)
+
+    buf.copy_from(PAYLOAD_OFF, payload)
+
+    // TCP's pseudo header (RFC 793): src_ip (4) + dst_ip (4) + zero (1) + proto (1) + the TCP
+    // length (2), summed with the segment through checksum16_step.
+    $pseudo: U8[12] = ::{}
+    // Bind one descriptor and reuse it: a writer called on a cast's temporary is rejected with "a
+    // temporary's address cannot be taken" (the receiver is `Self@`).
+    ps: = U8$[]::pseudo
+    ps.put_u32_be(0, ends.src_ip)
+    ps.put_u32_be(4, ends.dst_ip)
+    pseudo[8] = 0
+    pseudo[9] = IP_PROTO_TCP
+    ps.put_u16_be(10, U16::tcp_total_len)
+    tcp_csum_acc: = checksum16_step(0, U8[]::pseudo, 0, 12)
+    tcp_csum: =
+        checksum16_finish(checksum16_step(tcp_csum_acc, buf, TCP_OFF, tcp_total_len))
+    buf.put_u16_be(TCP_OFF + 16, tcp_csum)
+
+    return pad_to_min(buf, PAYLOAD_OFF + payload.len)
+
+fn parse_tcp_segment(buf: U8[], len: Sz, expect_src_ip: U32, expect_src_port: U16,
+    expect_dst_port: U16): Tcp_segment //<
+        //< Whether a received frame is a TCP segment matching src_ip/src_port/dst_port
+        //< It returns the flags, seq, ack and payload position; the checksum is not checked.
+        //< Caution: **Take the payload's length from IP's Total Length.** The frame's length
+        //< includes Ethernet's padding of short frames. So a pure ACK would add 6 zero bytes, and
+        //< peer_seq would run ahead. Every later segment would then fail on a seq mismatch.
+    none: Tcp_segment = ::{ .ok = false, .flags = 0, .seq = 0, .ack = 0, .payload_off = 0,
+        .payload_len = 0 }
+    const MIN_TCP_HDR: Sz = 20
+    ip: = ipv4_view(buf, len, IP_PROTO_TCP, MIN_TCP_HDR)
+    if !ip.ok || buf.get_u32_be(ETH_HDR_LEN + 12) != expect_src_ip
+        return none
+    ip_hdr_len: = ip.hdr_len
+    ip_total: = ip.total
+    tcp_off: = ETH_HDR_LEN + ip_hdr_len
+    if buf.get_u16_be(tcp_off) != expect_src_port ||
+        buf.get_u16_be(tcp_off + 2) != expect_dst_port
+        return none
+    // Caution: **Take the TCP header's length from its data offset**, or TCP options make the
+    // payload start in the middle of them. Drop a data offset < 5.
+    tcp_hdr_len: Sz = (buf[tcp_off + 12] >> 4) * 4
+    if tcp_hdr_len < MIN_TCP_HDR || ip_hdr_len + tcp_hdr_len > ip_total
+        return none
+    return ::{
+        .ok = true,
+        .flags = buf[tcp_off + 13],
+        .seq = buf.get_u32_be(tcp_off + 4),
+        .ack = buf.get_u32_be(tcp_off + 8),
+        .payload_off = tcp_off + tcp_hdr_len,
+        .payload_len = ip_total - ip_hdr_len - tcp_hdr_len,
+    }

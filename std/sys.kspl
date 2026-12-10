@@ -1,0 +1,290 @@
+//< The process itself: its arguments, environment, working directory, clock and signals
+//< A path's text is taken apart and built in `std/filepath`, and the tree on disk is `std/fs`'s.
+//< **`panic`, `assert` and the error trace are not here** but in `std/lang`. Here, `mem` and `list`
+//< would have to import `sys`, and a failing `main` could print no trace without it.
+import "std/chars"
+// **An import used on only one build carries the same `#cfg` on its import line**; without it,
+// `dealloc` is reported as unused on the freestanding build ([I0401]).
+#cfg(!freestanding)
+import "std/filepath" // `program_name` takes the name apart
+import "std/libc"
+import "std/list"
+#cfg(!freestanding)
+import "std/mem" { dealloc }
+#cfg(!freestanding)
+import "std/str"
+#cfg(!freestanding)
+import "std/thread" { threads_running }
+
+// ==========================================
+// Managing the process and its arguments
+// ==========================================
+
+pub struct Args //< the arguments this process was started with; `[0]` is the program
+    pub len: Sz //< how many there are, counting the program's own name
+
+impl Args: Index<|Sz, U8[]|> //< so `args()[i]` can be written
+    pub fn get(r: Self@, index: Sz): U8[] //<
+        //< one argument; an index out of range stops the program
+        assert(U64::index < U64::r.len, "args: index out of bounds")
+        return (libc.argv + index).to_slice()
+
+pub fn args(): Args //< the arguments this process was started with
+    return ::{ .len = libc.argc }
+
+#noreturn
+pub fn exit( //< ends the process at once, without unwinding
+    status: I32, //< what the parent sees; 0 means success
+)
+    libc.exit(status)
+
+// ==========================================
+// Environment variables
+// ==========================================
+
+// **The result stays valid across later reads**, so two values read one after the other can both
+// be kept (`CC` in a link's argv, then `CC` again).
+// Caution: **Setting or unsetting that variable can free it** (POSIX's `setenv` can); copy it to
+// keep it past a change.
+// **It exists only on the `#cfg(!freestanding)` side**, like `set_env` / `unset_env`.
+#cfg(!freestanding)
+pub fn get_env(name: U8[]): U8[]? //< an environment variable, or nothing when unset
+    //< **A name no environment can store gives nothing, on every OS**: an empty name, or one that
+    //< holds `=` or a NUL. Asked as it is, glibc reads `A=B` as the variable `A` whose value
+    //< starts with `B=`, and gives the rest; Windows answers otherwise.
+    // The same check as `set_env`'s, so a name it refuses is never found here either.
+    name_buf: = env_name_cstr(name) catch
+        return .none
+    defer dealloc(Void$@::name_buf)
+    // Caution: **Do not use `libc.getenv`.** Windows's narrow API returns the current code page.
+    // Its result passed straight into a path mixes two encodings ("Paths are UTF-8, converted to
+    // the wide API on Windows" in `std/docs/DESIGN-system.md`).
+    val: = kspl_get_env(name_buf)
+    if val == null
+        return .none
+    return .some(str.from_cstr(U8$@::val))
+
+#cfg(!freestanding)
+    extern fn kspl_set_env(name: U8@, value: U8@): Bool
+    extern fn kspl_unset_env(name: U8@): Bool
+    extern fn kspl_cpu_count(): I32
+    extern fn kspl_cwd(buf: U8$@, cap: Sz): Sz
+    extern fn kspl_exe_path(buf: U8$@, cap: Sz): Sz
+    extern fn kspl_get_env(name: U8@): U8@
+
+// **The separator is the OS's own** (`\` on Windows). **No trailing separator is added** (except
+// for the root `/`). **When the path does not fit in buf, it fails**, rather than returning a
+// truncated path that points somewhere else.
+#cfg(!freestanding)
+pub fn cwd( //< the working directory
+    buf: U8$[], //< where the path is written; the result is a view into it
+): U8[]!Cwd_error //< the path, as a view into `buf`
+    n: = kspl_cwd(buf.ptr, buf.len)
+    if n == 0
+        throw .unreadable
+    return U8[]::{ .ptr = buf.ptr, .len = n }
+
+pub enum Cwd_error //< why the working directory could not be given
+    unreadable //< the OS refused it, or it does not fit the buffer; the C side cannot tell which
+
+// **Its links are resolved, and the separator is the OS's own**, as `cwd`'s.
+// Caution: **Do not take it from argv[0] instead.** Started through PATH, argv[0] holds the bare
+// name. Started through a link, it names the link's folder, not the one the program stands in.
+#cfg(!freestanding)
+pub fn exe_path( //< the path of this program's executable, to find files installed beside it
+    buf: U8$[], //< where the path is written; the result is a view into it
+): U8[]? //< the path, as a view into `buf`; nothing where the OS does not say or it does not fit
+    //< Linux, macOS and Windows say it; another POSIX system gives nothing.
+    n: = kspl_exe_path(buf.ptr, buf.len)
+    if n == 0
+        return .none
+    return .some(U8[]::{ .ptr = buf.ptr, .len = n })
+
+// For "how many to run in parallel": more than this is no faster, only more overhead.
+#cfg(!freestanding)
+pub fn cpu_count(): Sz //< how many CPUs this process can run on; 1 if unknown, never 0
+    //< It follows the affinity (`taskset`, a job object) where the OS has one; a container's CPU
+    //< quota is not read.
+    n: = kspl_cpu_count()
+    return 1 if n < 1 else n
+
+pub const SCRIPT_ENV_NAME: U8[] = "KSPL_SCRIPT" //< how a launcher passes a script its own path
+    //< The value is "<the launched executable's path>\n<the script's path>" (see script_path).
+    //< Caution: Changing the name on only one side makes script_path silently return .none.
+
+#cfg(!freestanding)
+pub enum Env_error //< why an environment variable was not set or deleted
+    empty_value //< `set_env` was given an empty value; `unset_env` is what deletes
+    bad_name //< the name is empty, or holds `=` or a NUL, which no environment can store
+    bad_value //< the value holds a NUL, where C ends the text
+    refused //< the OS did not take it: out of memory, or a value Windows cannot hold (`set_env`)
+
+// Overwrites an existing value. **A value set here is inherited by child processes, and by
+// grandchildren too**, so it does not apply to this launch only. **An empty value is refused.**
+// Windows's CRT treats an empty assignment as "delete", so the same call would do different things
+// per OS. To delete, call `unset_env`.
+// Caution: **A failure is an error value, not a Bool.** A Bool left unread lets a test go on under
+// the environment it meant to change. Its failure then shows somewhere else.
+#cfg(!freestanding)
+pub fn set_env( //< sets an environment variable, which children inherit
+    //< **It stops the program while a thread `Thread.spawn` started still runs**: the C library
+    //< does not order a change of the environment against another thread reading it. Set it
+    //< before the threads start, or after `free` has waited for them.
+    //< **Windows refuses a value that is not UTF-8 or is past 32,767 UTF-16 units** (`refused`).
+    //< POSIX takes both as bytes, but Linux starts no child once one variable passes 128 KiB.
+    name: U8[], //< the variable's name
+    value: U8[], //< the value; empty is refused, since `unset_env` is what deletes
+): Void!Env_error
+    refuse_with_threads("set_env")
+    // **This is the only place that refuses.** Refusing in the per-OS layer would let one OS turn
+    // it into "delete" as soon as only the other OS's layer was changed.
+    if value.len == 0
+        throw .empty_value
+    name_buf: = env_name_cstr(name)!
+    defer dealloc(Void$@::name_buf)
+    val_buf: = value.to_cstr().unwrap_or(null)
+    if val_buf == null
+        throw .bad_value
+    defer dealloc(Void$@::val_buf)
+    if !kspl_set_env(name_buf, val_buf)
+        throw .refused
+
+// **This is the only way to delete** (see `set_env`). **A deletion is inherited by child
+// processes, and by grandchildren too**: it cleans up a variable passed along temporarily. Deleting
+// a name that is not set succeeds.
+#cfg(!freestanding)
+pub fn unset_env(name: U8[]): Void!Env_error //<
+    //< deletes an environment variable, which children inherit
+    //< It stops the program while a thread still runs, as `set_env` does.
+    refuse_with_threads("unset_env")
+    name_buf: = env_name_cstr(name)!
+    defer dealloc(Void$@::name_buf)
+    if !kspl_unset_env(name_buf)
+        throw .refused
+
+#cfg(!freestanding)
+priv fn refuse_with_threads(what: U8[]) //< stops the program while another thread may read
+    //< **A stop, not an error to catch**: the race is in the program's order, which a retry cannot
+    //< mend.
+    if threads_running() > 0
+        defer $why: = str.Str()
+        why.s("sys.").s(what)
+            .s(": a thread started with Thread.spawn still runs, and may read the ")
+            .s("environment as it changes. Change it before the threads start, or after free() ")
+            .s("has waited for them")
+        panic(why.slice())
+
+#cfg(!freestanding)
+priv fn env_name_cstr(name: U8[]): U8$@!Env_error //< the name as C takes it; the caller frees it
+    //< **Refused here, the same on every OS.** POSIX's `setenv` refuses `=`, but Windows's
+    //< `_wputenv_s` reads it as the end of the name. So the two would store different variables.
+    if name.len == 0 || name.find_char('=').is_some()
+        throw .bad_name
+    switch name.to_cstr()
+    case .some(p)
+        return p
+    case .none
+        throw .bad_name
+
+// The equivalent of Python's `__file__`, so a script can find files beside it (with
+// `filepath.get_dir_name`). **It decides by matching argv[0].** The environment variable is
+// inherited by grandchildren too, so the value also carries the path of the executable the
+// launcher started.
+#cfg(!freestanding)
+pub fn script_path(): U8[]? //< the script being run, if a launcher started this
+    raw: U8[] = get_env(SCRIPT_ENV_NAME) catch
+        return .none
+    if sep: = raw.find_char('\n')
+        a: = args()
+        if a.len == 0 || !raw.sub(0, sep).equals(a.get(0))
+            return .none
+        return .some(raw.sub_from(sep + 1))
+    return .none
+
+// The running program's **path as typed** (without the folder).
+// Caution: **Do not keep two paths.** argparse uses the same `prog` for the usage and for errors.
+// Splitting them makes the wording differ within one tool.
+// **Do not use `caller_file` instead**: it embeds the absolute path of the machine that built it.
+#cfg(!freestanding)
+pub fn program_name(): U8[] //< this program's name for messages, without folder or extension
+    switch script_path()
+    case .some(p)
+        return filepath.strip_last_ext(filepath.get_file_name(p))
+    case .none {}
+    a: = args()
+    if a.len == 0
+        return ""
+    return filepath.strip_last_ext(filepath.get_file_name(a.get(0)))
+
+// ==========================================
+// Signals
+// ==========================================
+pub typedef Signal_handler = fn(sig: I32): Void //< what `set_signal_handler` takes and returns
+    //< An unnamed function-pointer type in an extern declaration produces no valid C type name (the
+    //< same holds for Thread_entry in std/thread.kspl).
+
+#cfg(!freestanding)
+extern fn kspl_signal(sig: I32, handler: Signal_handler): Signal_handler //<
+    //< `sigaction` with `SA_RESTART` on POSIX; on Windows, `signal()` set again at each delivery
+
+#cfg(!freestanding)
+pub fn set_signal_handler(sig: I32, handler: Signal_handler): Signal_handler //<
+    //< runs handler at each sig from now on; returns the handler before it
+    //< **The handler stays set after a signal**, and on POSIX a read or write that the signal cuts
+    //< short goes on. To put the earlier handler back, pass what this returned. The reasons are
+    //< "A signal handler stays set" in std/docs/DESIGN-system.md.
+    return kspl_signal(sig, handler)
+
+pub fn raise_signal(sig: I32) //< sends a signal to this process itself
+    //< For a test, or to resend a signal for its default behaviour after your own clean-up.
+    libc.raise(sig)
+
+// ==========================================
+// The clock, and which OS runs this
+// ==========================================
+
+extern fn kspl_mono_us(): I64
+extern fn kspl_is_windows(): Bool
+extern fn kspl_sleep_ms(ms: I32)
+
+pub fn mono_us(): I64 //< a clock that only goes forward, in microseconds
+    //< **Only a difference has meaning**; the origin is not defined.
+    //< Caution: **Do not measure elapsed time with the wall clock (`wall_seconds`).** NTP or the
+    //< user can rewind it, so a difference can go negative. **It is not CPU time**: it advances
+    //< while waiting.
+    return kspl_mono_us()
+
+priv const I64_LAST: I64 = 9223372036854775807I64 //< the largest I64
+priv const I64_FIRST: I64 = -9223372036854775807I64 - 1 //< the smallest I64
+
+pub fn deadline_after_ms(ms: I64): I64 //< the `mono_us` reading `ms` milliseconds from now
+    //< **Each caller rounds what is left its own way** (a wait that must not end early rounds up).
+    //< **Past the I64 limits it gives the limit**, so a wait meant to last for good does.
+    now: = mono_us()
+    // Caution: **Compare before multiplying.** `ms * 1000` past the limit wraps, and a deadline
+    // far in the future then stands in the past.
+    if ms > (I64_LAST - (now if now > 0 else 0I64)) / 1000I64
+        return I64_LAST
+    if ms < (I64_FIRST - (now if now < 0 else 0I64)) / 1000I64
+        return I64_FIRST
+    return now + ms * 1000I64
+
+pub fn wall_seconds(): I64 //< the wall clock: the seconds elapsed since 1970-01-01T00:00:00Z
+    //< **It is the date and time, not a stopwatch.** NTP or the user can set it back. So a
+    //< difference between two readings can be negative. To measure how long something takes, use
+    //< `mono_us`.
+    return libc.time(null)
+
+pub fn timing_available(): Bool //< whether this environment has a clock at all
+    //< A working clock never returns 0, whatever its origin, so that is what is checked.
+    return mono_us() != 0
+
+pub fn is_windows(): Bool //< whether the OS running this is Windows
+    //< Lets a test or tool that relies on a POSIX-only path such as `/bin/echo` skip itself.
+    return kspl_is_windows()
+
+// Caution: **Do not wait with a busy spin.** It uses a whole core for the entire wait and slows
+// every other job. Where a read with a timeout (`Piped_child.read`) can do the waiting, prefer it.
+#cfg(!freestanding)
+pub fn sleep_ms(ms: I32) //< waits that many milliseconds, yielding the CPU
+    kspl_sleep_ms(ms)

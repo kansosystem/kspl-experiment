@@ -1,0 +1,442 @@
+//< The server a window's page talks to: the page's fixed files, its events, and one stream
+//< **It listens on the loopback alone and follows `docs/SPEC-local-server.md`** for the host, the
+//< token and the guard headers, through `kssrv/guard`. What it serves is ksgui's own:
+//< `lib/ksgui/docs/SPEC-page.md` sets it. Each connection has a thread, which only queues work for
+//< the window's thread and sends the frames that thread left (`ksgui/hub`).
+//< `start` also opens the page in a browser, as `kssrv/window` does for the launchers.
+import "ksgui/hub" { Hub }
+import "ksgui/wire"
+import "kssrv/guard"
+import "kssrv/window"
+import "std/chars"
+import "std/fs"
+import "std/http"
+import "std/io"
+import "std/list"
+import "std/mem" + { Arena }
+import "std/net"
+import "std/str" { Str }
+import "std/strfmt" as _strfmt
+import "std/sys"
+import "std/thread" { Atomic_sz, Thread }
+
+embed "ksgui/page/clipboard.js" as clipboard_js
+embed "ksgui/page/dialog.js" as dialog_js
+embed "ksgui/page/image.js" as image_js
+embed "ksgui/page/ksgui.css" as page_css
+embed "ksgui/page/ksgui.html" as page_html
+embed "ksgui/page/ksgui.js" as page_js
+embed "ksgui/page/log.js" as log_js
+embed "ksgui/page/menu.js" as menu_js
+embed "ksgui/page/split.js" as split_js
+embed "ksgui/page/table.js" as table_js
+embed "ksgui/page/tabs.js" as tabs_js
+embed "kssrv/page/place.js" as place_js //< the window's place, as ksmd's page keeps it too
+
+const SHOW_ENV: U8[] = "KSGUI_SHOW" //< set to anything, it makes `start` print the URL only
+    //< **The whole URL goes out, token included, and no browser is started**, as the launchers'
+    //< `--show` does. A test reads the URL, and so does a person who opens the page from another
+    //< program. Caution: **Do not make it the default**: the console is open to anyone looking.
+
+priv const LOG_END: U8[] = ".log" //< what follows the handed page's name in its browser's log
+
+priv const MAX_CONNS: Sz = 16 //< the most connections served at once
+    //< A browser opens about six to one server. Past the cap a connection is closed unanswered,
+    //< and the browser asks again on one it holds.
+priv const READ_STEP_MS: I32 = 250 //< how long one read waits before the thread looks around
+priv const IDLE_MS: I64 = 30000 //< how long a connection can stay quiet between two requests
+priv const REQUEST_MS: I64 = 10000 //< how long a request can take to arrive whole
+priv const WRITE_MS: I32 = 10000 //< how long an answer or a frame can take to go out
+priv const STREAM_WAIT_MS: I32 = 100 //< how long a stream waits for frames before it looks
+    //< whether its page is still there. A closed page is so noticed within this time.
+
+enum Start_error //< why the server did not start
+    no_listener //< the loopback gave no port to listen on
+    no_token //< the OS's random source gave no token
+    no_thread //< the OS started no thread to accept connections
+
+priv struct Conn //< one connection's slot
+    server: Server$@
+    stream: net.Tcp_stream$@
+    state: Atomic_sz //< `FREE`, `RUNNING` or `DONE`; its thread sets `DONE` as its last act
+    thread: Thread
+
+priv const FREE: Sz = 0 //< no thread; the slot can be taken
+priv const RUNNING: Sz = 1 //< its thread serves a connection
+priv const DONE: Sz = 2 //< its thread is ending and waits to be joined
+
+struct Server //< the listener, its threads and the token
+    priv hub: Hub$@
+    priv listener: net.Tcp_listener$@
+    priv port: I32
+    priv token: U8[guard.TOKEN_BYTES*2]
+    priv acceptor: Thread
+    priv conns: Conn[MAX_CONNS]
+    priv handed: Str //< the path of the page handed to the browser; empty where none was
+
+struct Where //< where a started server answers, and the token it asks for
+    port: I32
+    token: U8[guard.TOKEN_BYTES*2]
+
+fn start(hub: Hub$@): Server$@!Start_error //< starts listening; `announce` then shows the page
+    listener: = net.Tcp_listener.bind(guard.LOCAL_HOST, 0) catch _e
+        throw .no_listener
+    port: = listener.port() catch _e
+        listener.free()
+        throw .no_listener
+    server: = mem
+        .new(Server::{ .hub = hub, .listener = listener, .port = port, .token = ::{},
+        .handed = Str() })
+    if !guard.make_token(U8$[]::server.token)
+        listener.free()
+        mem.dealloc(Void$@::server)
+        throw .no_token
+    server.acceptor = Thread.spawn(accept_loop, server) catch _e
+        listener.free()
+        mem.dealloc(Void$@::server)
+        throw .no_thread
+    return server
+
+impl Server
+    fn stop(r: Self$@) //< ends every thread of the server, and frees it
+        //< **The acceptor waits in `accept`**, which nothing but a connection ends on every OS. So
+        //< this connects once to its own port. Each connection's thread looks at `stopping`
+        //< within `READ_STEP_MS`.
+        r.hub.stopping.store(1)
+        r.wake_acceptor()
+        r.acceptor.free()
+        r.listener.free()
+        if r.handed.len > 0
+            // The browser's log stands beside the page, under the page's name and `LOG_END`.
+            fs.remove_path(r.handed.slice()) catch {}
+            r.handed.s(LOG_END)
+            fs.remove_path(r.handed.slice()) catch {}
+        r.handed.free()
+        mem.dealloc(Void$@::r)
+
+    priv fn wake_acceptor(r: Self@) //< ends the acceptor's wait with one connection
+        wake: = net.Tcp_stream.connect_for(guard.LOCAL_HOST, r.port, 1000) catch _e
+            return
+        wake.free()
+
+    priv fn url(r: Self@, out: Str$@) //< writes the page's URL, token included
+        out.s("http://").s(guard.LOCAL_HOST).s(":\{r.port\}/#t=").s(U8[]::r.token)
+
+    fn where(r: Self@): Where //< the port and the token, for a test that asks as a page does
+        return Where::{ .port = r.port, .token = r.token }
+
+    fn announce(r: Self$@, title: U8[], at: window.Opening) //<
+        //< opens the page in a browser, or prints its URL
+        //< **The browser is handed a page's path, never the URL**: a command line is open to
+        //< every user, and the URL holds the token (`window.page_text`).
+        defer arena: = Arena(16 * 1024)
+        defer $url: = Str()
+        r.url(url@)
+        name: = sys.program_name()
+        if sys.get_env(SHOW_ENV).is_some()
+            io.out().s(name).s(": open ").s(url.slice()).s("\n")
+            io.out().flush()
+            return
+        io.out().s("\{name\}: opening http://\{guard.LOCAL_HOST\}:\{r.port\}/ in a browser\n")
+        io.out().flush()
+        defer $text: = Str()
+        dir: =
+            temp_dir(sys.is_windows(), sys.get_env("TMPDIR"), sys.get_env("TEMP"),
+            sys.get_env("TMP"))
+        prefix: = arena.text().s(name).c('-').take()
+        page: =
+            fs.write_unique(dir, prefix, ".html",
+            window.page_text(url.slice(), title, at, text@), arena) catch _e
+                io.err()
+                    .s("\{name\}: cannot write the page for the browser in \{dir\}. Set \
+                        \{SHOW_ENV\}=1 to get the URL instead\n")
+                return
+        r.handed.s(page)
+        log: = arena.text().s(page).s(LOG_END).take()
+        if window.start_window(page, log, at, arena) || window.start_tab(page, log, arena)
+            return
+        io.err().s("\{name\}: could not start a browser. Open \{page\} in one yourself\n")
+
+    priv fn free_slot(r: Self$@): Conn$@? //< a slot no thread uses, or nothing where all are taken
+        for i in Range(MAX_CONNS)
+            slot: = r.conns[i]@
+            if slot.state.load() == DONE
+                slot.thread.free()
+                slot.state.store(FREE)
+            if slot.state.load() == FREE
+                return .some(slot)
+        return .none
+
+fn temp_dir(windows: Bool, tmpdir: U8[]?, temp: U8[]?, tmp: U8[]?): U8[] //<
+    //< The folder for a file that lives as long as the program, from the system's variables
+    //< POSIX names it in `TMPDIR` and falls back to `/tmp`. Windows names it in `TEMP`, then
+    //< `TMP`, which are the user's own. **The system is a parameter**, so one test checks both.
+    if !windows
+        return non_empty(tmpdir).unwrap_or("/tmp")
+    return non_empty(temp) catch non_empty(tmp).unwrap_or(".")
+
+priv fn non_empty(value: U8[]?): U8[]? //< the value, or nothing where it is unset or empty
+    if text: = value
+        if text.len > 0
+            return .some(text)
+    return .none
+
+priv fn accept_loop(server: Server$@): Void$@ //< takes connections until the server stops
+    for server.hub.stopping.load() == 0
+        stream: = server.listener.accept() catch _e
+            // A failure that stays must not spin: wait, then look at `stopping` again.
+            sys.sleep_ms(10)
+            continue
+        if server.hub.stopping.load() != 0
+            stream.free()
+            break
+        slot: = server.free_slot() catch
+            stream.free()
+            continue
+        slot.server = server
+        slot.stream = stream
+        slot.state.store(RUNNING)
+        slot.thread = Thread.spawn(serve_conn, slot) catch _e
+            stream.free()
+            slot.state.store(FREE)
+            continue
+    for i in Range(MAX_CONNS)
+        if server.conns[i].state.load() != FREE
+            server.conns[i].thread.free()
+    return Void$@::server
+
+priv fn serve_conn(conn: Conn$@): Void$@ //< answers one connection's requests until it ends
+    defer arena: = Arena(16 * 1024)
+    defer $got: = Str()
+    for
+        arena.reset()
+        head: = next_head(conn, got@, arena) catch
+            break
+        if !answer_request(conn, head, got@, arena)
+            break
+    conn.stream.free()
+    conn.state.store(DONE)
+    return Void$@::conn
+
+priv fn stopping(conn: Conn@): Bool //< whether the server is ending
+    return conn.server.hub.stopping.load() != 0
+
+priv fn read_more(conn: Conn$@, got: Str$@, since_ms: I64, limit_ms: I64): Bool //<
+    //< Reads what arrives next into `got`; false where the peer closed, the time passed or the
+    //< server stops
+    for
+        if stopping(conn) || sys.mono_us() / 1000I64 - since_ms > limit_ms
+            return false
+        $chunk: U8[4096] = ::{}
+        n: = conn.stream.read_for(U8$[]::chunk, READ_STEP_MS) catch why
+            switch why
+            case .timed_out
+                continue
+            default
+                return false
+        if n == 0
+            return false
+        got.s((U8[]::chunk).sub(0, n))
+        return true
+
+priv fn next_head(conn: Conn$@, got: Str$@, arena: Arena$@): http.Request$@? //<
+    //< The next request's head on the connection; nothing where the connection is over
+    //< **The head is parsed once, when its end has arrived**: parsed on every read, a head that
+    //< trickles in costs its length squared. A head that cannot be read is answered and ends
+    //< the connection, since nothing tells where the next request starts.
+    since: = sys.mono_us() / 1000I64
+    $from: Sz = 0
+    for
+        if got.slice().sub_from(from).find_str("\r\n\r\n").is_some()
+            head: =
+                http.parse_request_head(got.slice(), wire.MAX_EVENT_BYTES, arena) catch why
+                    switch why
+                    case .body_too_large
+                        refuse(conn, 413, "the body is longer than an event can be", arena)
+                    case .head_too_large
+                        refuse(conn, 431, "the request's head is too long", arena)
+                    default
+                        refuse(conn, 400, "the request cannot be read", arena)
+                    return .none
+            return .some(head)
+        if got.len > http.MAX_HEAD_BYTES
+            refuse(conn, 431, "the request's head is too long", arena)
+            return .none
+        from = got.len - 3 if got.len > 3 else 0
+        if !read_more(conn, got, since, IDLE_MS if got.len == 0 else REQUEST_MS)
+            return .none
+
+priv fn send(conn: Conn@, status: I32, kind: U8[], body: U8[], keep: Bool, arena: Arena$@): Bool //<
+    //< Sends one whole answer with the guard's headers; whether the connection goes on
+    defer $out: = Str()
+    head: = guard
+        .guarded(true,
+        http.headers(arena).add("Content-Type", kind).add("Cache-Control", "no-store"))
+        .add("Connection", "keep-alive" if keep else "close").build()
+    http.format_response(out@, status, head, body) catch _e
+        return false
+    conn.stream.write_all_for(out.slice(), WRITE_MS) catch _e
+        return false
+    return keep
+
+priv fn refuse(conn: Conn$@, status: I32, why: U8[], arena: Arena$@) //<
+    //< Sends a refusal that says what happened, then ends the connection
+    //< Caution: **Do not close with the peer's bytes unread.** The OS then answers with a reset,
+    //< and on Windows a reset throws away the answer the peer has not read. So the sending side
+    //< is closed first, and what still arrives is read and dropped for a short time.
+    body: = arena.text().s("\{status\} ").s(http.reason_phrase(status).unwrap_or("")).s("\n").s(why)
+        .s("\n").take()
+    send(conn, status, "text/plain; charset=utf-8", body, false, arena)
+    conn.stream.shut_write() catch _e
+        return
+    for _i in Range(8)
+        $chunk: U8[4096] = ::{}
+        n: = conn.stream.read_for(U8$[]::chunk, READ_STEP_MS) catch _e
+            return
+        if n == 0
+            return
+
+priv fn answer_request(conn: Conn$@, head: http.Request$@, got: Str$@, arena: Arena$@): Bool //<
+    //< Answers the request whose head was read; whether the connection goes on
+    //< **The host and the token are judged on the head, before the body is waited for**
+    //< ("Where it listens" in `docs/SPEC-local-server.md`). Only the page's fixed files go out
+    //< without the token: they are the library's own bytes and hold nothing of the program.
+    // An absolute target names no path of this server, so it ends as a 404 after the two checks.
+    if !guard.names_this_server(head, .none)
+        refuse(conn, 403, "this server answers only to the name of this machine's loopback", arena)
+        return false
+    target: U8[] = head.target
+    path: = target.sub(0, target.find_char('?').unwrap_or(target.len))
+    method: U8[] = head.method
+    token: = U8[]::conn.server.token
+    if method.equals("GET") && head.body_length == 0
+        if fixed: = fixed_file(path)
+            got.drop_prefix(head.consumed)
+            return send(conn, 200, fixed.kind, fixed.bytes, !head.wants_close(), arena)
+    if !guard.authorized(head, token)
+        refuse(conn, 401, "open the URL the program printed, to its very end", arena)
+        return false
+    // The body is waited for only now, when the request is known to come from the page.
+    need: = head.consumed + head.body_length
+    since: = sys.mono_us() / 1000I64
+    for got.len < need
+        if !read_more(conn, got, since, REQUEST_MS)
+            return false
+    keep: = !head.wants_close()
+    body: = got.slice().sub(head.consumed, head.body_length)
+    $goes_on: = false
+    if method.equals("POST") && path.equals("/api/event")
+        goes_on = take_event(conn, body, keep, arena)
+    else if method.equals("GET") && path.equals("/api/stream")
+        stream(conn, arena)
+    else if path.equals("/api/event") || path.equals("/api/stream")
+        refuse(conn, 405, "an event is a POST, and the stream is a GET", arena)
+    else
+        refuse(conn, 404, "this server has no such path", arena)
+    got.drop_prefix(need)
+    return goes_on
+
+priv struct Fixed //< one of the page's fixed files
+    kind: U8[] //< its `Content-Type`
+    bytes: U8[]
+
+priv fn fixed_file(path: U8[]): Fixed? //< the fixed file at a path, or nothing
+    if path.equals("/") || path.equals("/index.html")
+        return .some(Fixed::{ .kind = "text/html; charset=utf-8", .bytes = page_html })
+    // The script's files: `ksgui.js`, and the file of each kind of part that it imports.
+    script: = "text/javascript; charset=utf-8"
+    if path.equals("/ksgui.js")
+        return .some(Fixed::{ .kind = script, .bytes = page_js })
+    if path.equals("/clipboard.js")
+        return .some(Fixed::{ .kind = script, .bytes = clipboard_js })
+    if path.equals("/dialog.js")
+        return .some(Fixed::{ .kind = script, .bytes = dialog_js })
+    if path.equals("/image.js")
+        return .some(Fixed::{ .kind = script, .bytes = image_js })
+    if path.equals("/log.js")
+        return .some(Fixed::{ .kind = script, .bytes = log_js })
+    if path.equals("/menu.js")
+        return .some(Fixed::{ .kind = script, .bytes = menu_js })
+    if path.equals("/split.js")
+        return .some(Fixed::{ .kind = script, .bytes = split_js })
+    if path.equals("/table.js")
+        return .some(Fixed::{ .kind = script, .bytes = table_js })
+    if path.equals("/tabs.js")
+        return .some(Fixed::{ .kind = script, .bytes = tabs_js })
+    if path.equals("/place.js")
+        return .some(Fixed::{ .kind = script, .bytes = place_js })
+    if path.equals("/ksgui.css")
+        return .some(Fixed::{ .kind = "text/css; charset=utf-8", .bytes = page_css })
+    return .none
+
+priv fn take_event(conn: Conn$@, body: U8[], keep: Bool, arena: Arena$@): Bool //<
+    //< Queues a page's event and answers; whether the connection goes on
+    //< **202 says that the event is queued, not that a part took it**: only the window's thread
+    //< reads the parts, and it drops an event no part can take.
+    switch conn.server.hub.take_event(body, arena)
+    case .queued
+        return send(conn, 202, "application/json", "{}", keep, arena)
+    case .refused
+        refuse(conn, 400, "the body is not an event of this page", arena)
+    case .closed
+        refuse(conn, 503, "the program has ended its window", arena)
+    return false
+
+priv fn stream(conn: Conn$@, arena: Arena$@) //< sends a page its frames until the page goes
+    //< **The answer never ends by itself**: it is a body in chunks, each chunk some whole frames.
+    //< It ends when the page closes, when a newer page takes the window, or when the program
+    //< ends. The window's thread is told of the page first and of its end last.
+    hub: = conn.server.hub
+    page: = hub.open_page()
+    if page == 0
+        refuse(conn, 503, "the program has ended its window", arena)
+        return
+    defer hub.page_gone(page)
+    defer $out: = Str()
+    head: = guard
+        .guarded(true,
+        http.headers(arena).add("Content-Type", "text/event-stream")
+        .add("Cache-Control", "no-store")).build()
+    http.format_chunked_head(out@, 200, head) catch _e
+        return
+    conn.stream.write_all_for(out.slice(), WRITE_MS) catch _e
+        return
+    defer $frames: = Str()
+    for
+        frames.clear()
+        $last: = false
+        switch hub.next_frames(page, frames@, STREAM_WAIT_MS)
+        case .frames
+            last = false
+        case .quiet
+            if stopping(conn) || !peer_there(conn)
+                return
+            continue
+        case .moved
+            frames.s(wire.MOVED_FRAME)
+            last = true
+        case .closed
+            frames.s(wire.CLOSED_FRAME)
+            last = true
+        case .stalled
+            return
+        out.clear()
+        http.format_chunk(out@, frames.slice())
+        if last
+            http.format_last_chunk(out@)
+        conn.stream.write_all_for(out.slice(), WRITE_MS) catch _e
+            return
+        if last
+            return
+
+priv fn peer_there(conn: Conn@): Bool //< whether the page still holds its end of the stream
+    //< **A page sends nothing on its stream**, so a read that ends at once with no byte means
+    //< that the page closed. A read that only finds nothing yet means that it is there.
+    $byte: U8[1] = ::{}
+    n: = conn.stream.read_for(U8$[]::byte, 0) catch why
+        switch why
+        case .timed_out
+            return true
+        default
+            return false
+    return n > 0

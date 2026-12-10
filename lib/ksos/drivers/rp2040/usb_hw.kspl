@@ -1,0 +1,126 @@
+import "ksos/drivers/mmio"
+
+// ==========================================
+// Kanso OS — the RP2040 USB controller's register and DPRAM addresses, and the basic operations
+// on them, kept apart from the driver itself (`usb_cdc.kspl`).
+//
+// **It holds no state at all**: every result depends only on the arguments and the addresses, so
+// `usb_cdc.kspl` can import it one-way. Do not add state, and do not move EP0 handling here (it
+// rewrites `stage_*` and `ncm_alt`).
+// The bytes it uses to describe itself are in `usb_desc.kspl`.
+// ==========================================
+const RESET_USBCTRL: U32 = 1U32 << 24
+
+const DPRAM: U32 = 0x50100000
+const DPRAM_SETUP: U32 = 0x50100000
+const DPRAM_EP_CTRL: U32 = 0x50100008 // starts at EP1 IN. EPn dir's control = +8*(n-1)+4*dir
+const DPRAM_BUF_CTRL: U32 = 0x50100080 // starts at EP0 IN. EPn dir's buffer control = +8*n+4*dir
+const DPRAM_EP0_BUF: U32 = 0x50100100
+
+const REGS_ADDR_ENDP: U32 = 0x50110000
+const REGS_MAIN_CTRL: U32 = 0x50110040
+const REGS_SIE_CTRL: U32 = 0x5011004c
+const REGS_SIE_STATUS: U32 = 0x50110050
+const REGS_BUFF_STATUS: U32 = 0x50110058
+const REGS_EP_STALL_ARM: U32 = 0x50110068
+const REGS_MUXING: U32 = 0x50110074
+const REGS_PWR: U32 = 0x50110078
+
+const MAIN_CTRL_CONTROLLER_EN: U32 = 1U32 << 0
+const SIE_CTRL_EP0_INT_1BUF: U32 = 1U32 << 29
+const SIE_CTRL_PULLUP_EN: U32 = 1U32 << 16
+const SIE_STATUS_SETUP_REC: U32 = 1U32 << 17
+const SIE_STATUS_BUS_RESET: U32 = 1U32 << 19
+const MUXING_TO_PHY: U32 = 1U32 << 0
+const MUXING_SOFTCON: U32 = 1U32 << 3
+const PWR_VBUS_DETECT: U32 = 1U32 << 2
+const PWR_VBUS_DETECT_OVERRIDE_EN: U32 = 1U32 << 3
+
+const BUF_CTRL_FULL: U32 = 1U32 << 15
+const BUF_CTRL_LAST: U32 = 1U32 << 14
+const BUF_CTRL_DATA1_PID: U32 = 1U32 << 13
+const BUF_CTRL_STALL: U32 = 1U32 << 11
+const BUF_CTRL_AVAIL: U32 = 1U32 << 10
+
+const STALL_ARM_EP0_IN: U32 = 1U32 << 0
+const STALL_ARM_EP0_OUT: U32 = 1U32 << 1
+
+const EP_CTRL_ENABLE: U32 = 1U32 << 31
+const EP_CTRL_INT_PER_BUF: U32 = 1U32 << 29
+const EP_TYPE_BULK: U32 = 2
+const EP_TYPE_INTERRUPT: U32 = 3
+
+// The endpoints this driver uses, and where their buffers are in DPRAM.
+// EP0 uses 0x100. The other buffers start at 0x180, in steps of 64 bytes.
+const EP1_IN_BUF: U32 = 0x50100180 // ACM's notification (unused, but the standard requires it)
+const EP2_OUT_BUF: U32 = 0x501001c0 // the console: host to device
+const EP2_IN_BUF: U32 = 0x50100200 // the console: device to host
+const EP3_IN_BUF: U32 = 0x50100240 // NCM's notification (without it the link does not come up)
+const EP4_OUT_BUF: U32 = 0x50100280 // NCM: host to device (an NTB)
+const EP4_IN_BUF: U32 = 0x501002c0 // NCM: device to host (an NTB)
+const MAX_PACKET: U32 = 64
+// ==========================================
+// The low-level parts
+// ==========================================
+fn buf_ctrl_addr(ep: U32, is_in: Bool): U32
+    return DPRAM_BUF_CTRL + 8 * ep + (0U32 if is_in else 4U32)
+
+fn ep_ctrl_addr(ep: U32, is_in: Bool): U32
+    return DPRAM_EP_CTRL + 8 * (ep - 1) + (0U32 if is_in else 4U32)
+
+fn copy_to_dpram(dst: U32, src: U8@, len: U32) //<
+    //< Copies len bytes from src into DPRAM at dst
+    //< The descriptors are fixed-length arrays (U8[N]), passed as **a pointer to the first element
+    //< plus a length** (a fixed-length array has no .slice()).
+    for $i: U32 = 0; i < len; i += 1
+        a: = dst + i
+        mmio.write8(a, (src + Sz::i)$)
+
+fn copy_from_dpram(src: U32, dst: U8$[], at: Sz, len: Sz)
+    for i in Range(len)
+        a: = src + U32::i
+        dst[at + i] = mmio.read8(a)
+
+fn recv_len(ep: U32): Sz //< how many bytes actually arrived in the last reception
+    //< The hardware writes it into the buffer control's low 10 bits: **read it after completion**.
+    addr: = buf_ctrl_addr(ep, false)
+    return Sz::(mmio.read32(addr) & 0x3ff)
+
+fn enable_ep(ep: U32, is_in: Bool, ep_type: U32, buf: U32) //< enables an endpoint
+    //< buf is an absolute DPRAM address; the register takes its offset.
+    addr: = ep_ctrl_addr(ep, is_in)
+    mmio.write32(addr, EP_CTRL_ENABLE | EP_CTRL_INT_PER_BUF | (ep_type << 26) | (buf - DPRAM))
+
+fn send(ep: U32, buf: U32, data: U8@, len: U32, pid: U32) //<
+    //< Arms one packet to send (device to host)
+    //< len must be 64 or less.
+    copy_to_dpram(buf, data, len)
+    arm_in(ep, len, pid)
+
+fn arm_in(ep: U32, len: U32, pid: U32) //< hands the packet already in ep's IN buffer to the host
+    //< For a sender that fills the buffer itself (the console's ring, a byte at a time).
+    hand_over(buf_ctrl_addr(ep, true), len | BUF_CTRL_FULL | BUF_CTRL_LAST, pid)
+
+fn arm_recv(ep: U32, pid: U32, len: U32) //< arms one packet to receive (host to device)
+    //< len is the most that can be received. To wait for the status stage (a zero-length OUT),
+    //< pass len = 0.
+    hand_over(buf_ctrl_addr(ep, false), len, pid)
+
+priv const SETTLE_READS: Sz = 6 //<
+    //< How many reads hand_over waits between its two writes: each takes 2 or more clk_sys cycles
+    //< on a Cortex-M0+, so 6 give at least 12. 125 MHz against 48 MHz needs 3; the rest is margin.
+
+priv fn hand_over(addr: U32, fields: U32, pid: U32) //<
+    //< Writes one buffer control word, then sets AVAILABLE in a second write
+    //< Caution: **Never set AVAILABLE in the same write as the length and the PID.** The controller
+    //< runs on clk_usb (48 MHz), slower than clk_sys (125 MHz). It can see AVAILABLE before the
+    //< other fields arrive, and send or take a packet with the old length or PID. The RP2040
+    //< datasheet ("Concurrent access" in the USB chapter) asks for the fields first, a wait of a
+    //< few clk_sys cycles, then AVAILABLE. Every buffer handed to the controller goes through here.
+    $v: U32 = fields
+    if pid != 0
+        v = v | BUF_CTRL_DATA1_PID
+    mmio.write32(addr, v)
+    for _i in Range(SETTLE_READS)
+        _r: = mmio.read32(addr) // a volatile read the compiler cannot drop: the wait
+    mmio.write32(addr, v | BUF_CTRL_AVAIL)

@@ -1,0 +1,218 @@
+import "ksai/block_train" as ai_block_train // Transformer_block's train_forward/backward
+import "ksai/grad" as _ai_grad // Tensor's loss/gradient operations
+import "ksai/model_file" as ai_file
+import "ksai/nn" as ai_nn
+import "ksai/nn_grad" as ai_nn_grad // each layer's backward and its gradients
+import "ksai/optim" as ai_optim
+import "ksai/safetensors" as ai_safetensors
+import "ksai/tensor" { Tensor }
+import "std/io"
+import "std/list" { List }
+import "std/mem" { Arena }
+import "std/prng"
+import "std/str" { Str }
+
+// The names of the weights each block holds, after its prefix `model.layers.{i}`.
+// Caution: **`load_weights` and `save` both walk this one table**, with `block_weights` in the same
+// order. Two lists drift apart, and a saved file then fails to load or loads a weight into the
+// wrong place.
+priv const BLOCK_WEIGHT_KEYS: U8[][8] = ::{ ".self_attn.wq.weight", ".self_attn.wk.weight",
+    ".self_attn.wv.weight", ".self_attn.wo.weight", ".mlp.fc1.weight", ".mlp.fc2.weight",
+    ".input_layernorm.weight", ".post_attention_layernorm.weight" }
+
+struct Mini_llama<|T|>
+    priv token_embed: ai_nn.Embedding<|T|>
+    priv blocks: ai_nn.Transformer_block<|T|>$[]
+    priv norm: ai_nn.Rms_norm<|T|>
+    lm_head: ai_nn.Linear<|T|> //< referenced by main.kspl (the same directory)
+
+priv struct Train_fwd<|T|> //<
+    //< The intermediate values of the training forward pass (every cache the backward pass needs)
+    priv logits: Tensor<|T|> //< [n, vocab]
+    priv norm_h: Tensor<|T|> //< the final RMSNorm output [n, dim]
+    priv h: Tensor<|T|> //< the final block's output [n, dim]
+    priv caches: ai_block_train.Block_train<|T|>$@ //< each block's intermediate values
+    priv nblk: Sz
+
+struct Model_grads<|T|> //< every weight's gradient: one sequence's, or a batch's summed
+    priv token_embed: Tensor<|T|>
+    priv blocks: ai_block_train.Block_grads<|T|>$@ //< one per block
+    priv nblk: Sz
+    priv norm: ai_nn_grad.Rms_norm_grads<|T|>
+    priv head: ai_nn_grad.Linear_grads<|T|>
+
+struct Seq_grads<|T|> //< what one sequence of a batch leaves: its loss, and its gradients
+    loss: F64 //< the mean cross-entropy over its positions
+    grads: Model_grads<|T|>
+
+struct Seq_loss //< a sequence's mean cross-entropy in nats: over every position, and its tail's
+    whole: F64
+    tail: F64
+
+impl<|T|> Model_grads<|T|>
+    fn accumulate(r: Self$@, other: Self$@) //< another sequence's gradients added in, in place
+        r.token_embed.accumulate(other.token_embed)
+        for b in Range(r.nblk)
+            (r.blocks + b).accumulate(other.blocks + b)
+        r.norm.accumulate(other.norm@)
+        r.head.accumulate(other.head@)
+
+impl<|T|> Mini_llama<|T|>
+    fn new(vocab_size: Sz, dim: Sz, hidden: Sz, n_layers: Sz, max_seq_len: Sz,
+        model_arena: Arena$@): Mini_llama<|T|> //<
+            //< Initializes the model (every weight is allocated on model_arena)
+        blocks_ptr: =
+            ai_nn.Transformer_block<|T|>$@::model_arena
+            .alloc(n_layers * sizeof(ai_nn.Transformer_block<|T|>))
+        for i in Range(n_layers)
+            (blocks_ptr + i)$ = ai_nn.Transformer_block<|T|>(dim, hidden, max_seq_len, T::1.0e-5,
+                model_arena)
+
+        return Mini_llama<|T|>::{ .token_embed = ai_nn.Embedding<|T|>(vocab_size, dim, model_arena),
+            .blocks = ai_nn.Transformer_block<|T|>$[]::{ .ptr = blocks_ptr, .len = n_layers },
+            .norm = ai_nn.Rms_norm<|T|>(dim, T::1.0e-5, model_arena),
+            .lm_head = ai_nn.Linear<|T|>(dim, vocab_size, model_arena) }
+    fn randomize(r: Self$@, rng: prng.Prng$@) //<
+        //< The random initialization for training from scratch (breaking the symmetry)
+        //< Matrix weights get uniform random values and the normalization weights 1.0, for training
+        //< without a safetensors file.
+        // Caution: **Do not list the weight tensors one by one** (the reason is at
+        // `Linear.init_uniform` in `lib/ksai/nn.kspl`). With a list, forgetting one when a layer is
+        // added raises no error, and that layer alone keeps a constant value.
+        r.token_embed.init_uniform(rng, 0.1)
+        r.lm_head.init_uniform(rng, 0.1)
+        for i in Range(r.blocks.len)
+            r.blocks[i].init_uniform(rng, 0.1)
+    fn load_weights(r: Self$@, st: ai_safetensors.Safetensors, arena: Arena$@):
+        Void!ai_safetensors.Safetensors_error //<
+            //< Loads the real weights from a safetensors file, as a zero-copy mapping
+            //< **A file whose shapes do not match the dimensions `new` built is rejected here**
+            //< (the reason is at `map_into` in `lib/ksai/safetensors.kspl`).
+        io.err().s("\n[Model] Zero-copy mapping weights from Safetensors...\n")
+
+        st.map_into("model.embed_tokens.weight", r.token_embed.weight@, arena)!
+        st.map_into("model.norm.weight", r.norm.weight@, arena)!
+        st.map_into("lm_head.weight", r.lm_head.weights@, arena)!
+
+        defer $b: = Str()
+
+        for i in Range(r.blocks.len)
+            ws: = r.block_weights(i)
+            for k in Range(BLOCK_WEIGHT_KEYS.len)
+                st.map_into(key(b@, i, BLOCK_WEIGHT_KEYS[k]), ws[k], arena)!
+        io.err().s("[Model] Weight mapping completed successfully!\n\n")
+    fn save(r: Self$@, path: U8[]): Void!ai_safetensors.Safetensors_error //<
+        //< Writes the trained weights to a safetensors file (the same naming as load_weights)
+        $w: = ai_safetensors.Safetensors_writer()
+        w.add("model.embed_tokens.weight", r.token_embed.weight)
+        w.add("model.norm.weight", r.norm.weight)
+        w.add("lm_head.weight", r.lm_head.weights)
+        defer $b: = Str()
+        for i in Range(r.blocks.len)
+            ws: = r.block_weights(i)
+            for k in Range(BLOCK_WEIGHT_KEYS.len)
+                w.add(key(b@, i, BLOCK_WEIGHT_KEYS[k]), ws[k]$)
+        ai_file.save_safetensors(w@, path)!
+    priv fn block_weights(r: Self$@, i: Sz): Tensor<|T|>$@[8] //<
+        //< Block i's weights, in the order of `BLOCK_WEIGHT_KEYS`
+        blk: = r.blocks[i]@
+        return ::{ blk.attention.wq.weights@, blk.attention.wk.weights@,
+            blk.attention.wv.weights@, blk.attention.wo.weights@, blk.ffn.fc1.weights@,
+            blk.ffn.fc2.weights@, blk.attention_norm.weight@, blk.ffn_norm.weight@ }
+    fn forward_hidden(r: Self$@, token_id: I32, start_pos: Sz, compute_arena: Arena$@):
+        Tensor<|T|> //<
+            //< The forward pass up to just before the LM head
+            //< It returns the normalized hidden state (norm_h), the lm_head input LoRA fine-tuning
+            //< needs.
+        $h: = r.token_embed.forward(token_id, compute_arena)
+        for i in Range(r.blocks.len)
+            h = r.blocks[i].forward(h, start_pos)
+        return r.norm.forward(h)
+    fn forward(r: Self$@, token_id: I32, start_pos: Sz, compute_arena: Arena$@): Tensor<|T|> //<
+        //< The forward pass (every intermediate tensor is allocated on compute_arena)
+        return r.lm_head.forward(r.forward_hidden(token_id, start_pos, compute_arena))
+    priv fn embed_sequence(r: Self$@, tokens: List<|I32|>@, arena: Arena$@): Tensor<|T|> //<
+        //< Converts a token sequence into the embedding matrix X:[n, dim] (for training)
+        dim: = r.token_embed.weight.shape[1]
+        n: = tokens.len
+        shp: Sz[2] = ::{ n, dim }
+        x: = Tensor<|T|>(Sz[]::shp, arena)
+        for i in Range(n)
+            e: = r.token_embed.forward(tokens[i], arena) // [1, dim]
+            for j in Range(dim)
+                (x.data + i * dim + j)$ = (e.data + j)$
+        return x
+    priv fn train_forward(r: Self$@, tokens: List<|I32|>$@, arena: Arena$@): Train_fwd<|T|> //<
+        //< The training forward pass from the embedding to lm_head (the whole sequence, causal)
+        $h: = r.embed_sequence(tokens, arena) // [n, dim]
+        nblk: = r.blocks.len
+        caches: =
+            ai_block_train.Block_train<|T|>$@::arena
+            .alloc(nblk * sizeof(ai_block_train.Block_train<|T|>))
+        for b in Range(nblk)
+            (caches + b)$ = r.blocks[b].train_forward(h)
+            h = (caches + b).out
+        norm_h: = r.norm.forward(h) // [n, dim]
+        return Train_fwd<|T|>::{ .logits = r.lm_head.forward(norm_h), .norm_h = norm_h, .h = h,
+            .caches = caches, .nblk = nblk }
+    priv fn grads_of(r: Self$@, cache: Train_fwd<|T|>$@, tokens: List<|I32|>$@,
+        dlogits: Tensor<|T|>, arena: Arena$@): Model_grads<|T|> //<
+            //< Back-propagates dlogits through lm_head → norm → blocks (in reverse) → embedding
+        $g: Model_grads<|T|> = ::{ .nblk = cache.nblk }
+        dnorm_h: = r.lm_head.backward_grads(cache.norm_h, dlogits, g.head@)
+        $dh: = r.norm.backward_grads(cache.h, dnorm_h, g.norm@)
+        g.blocks =
+            ai_block_train.Block_grads<|T|>$@::arena
+            .alloc(cache.nblk * sizeof(ai_block_train.Block_grads<|T|>))
+        for b in Range(cache.nblk).rev()
+            dh = r.blocks[b].backward_grads((cache.caches + b), dh, g.blocks + b)
+        g.token_embed = r.token_embed.backward_seq_grads(tokens.slice(), tokens.len, dh)
+        return g
+    fn apply_grads(r: Self$@, grads: Model_grads<|T|>$@, updater: ai_optim.Updater<|T|>$@) //<
+        //< Moves every weight by `grads`, as one step of `updater`
+        //< **Every gradient first, then every step**: an optimizer with memory (Adam) sees each
+        //< weight once per step, in the same order every step (`Updater`'s pairing).
+        updater.begin_step()
+        updater.update(r.token_embed.weight, grads.token_embed)
+        for b in Range(grads.nblk)
+            r.blocks[b].apply_grads(grads.blocks + b, updater)
+        r.norm.apply_grads(grads.norm@, updater)
+        r.lm_head.apply_grads(grads.head@, updater)
+    fn train_step(r: Self$@, tokens: List<|I32|>$@, target: I32, lr: F64, arena: Arena$@): F64 //<
+        //< One step of end-to-end training (teacher forcing, predicting the final position)
+        //< Every layer back-propagated with SGD so the sequence's next token becomes target; it
+        //< returns the cross-entropy loss.
+        $cache: = r.train_forward(tokens, arena)
+        loss: = cache.logits.cross_entropy_loss(target)
+        defer $u: = ai_optim.Updater<|T|>.sgd(lr)
+        $g: = r.grads_of(cache@, tokens, cache.logits.grad_softmax_cross_entropy(target), arena)
+        r.apply_grads(g@, u@)
+        return loss
+    fn loss_seq(r: Self$@, tokens: List<|I32|>$@, targets: I32$[], from: Sz, arena: Arena$@):
+        Seq_loss //<
+            //< The mean cross-entropy over every position, and over those from `from` on
+            //< The weights stay untouched (a held-out measure). **One forward pass gives both.**
+            //< The tail is the part a caller asks the model to write (a FIM sequence's middle). The
+            //< whole also includes what it was only given.
+        assert(from < targets.len, "loss_seq: the tail starts past the sequence")
+        $cache: = r.train_forward(tokens, arena)
+        $tail: = cache.logits.view_rows(from, targets.len - from, arena) catch
+            panic("loss_seq: the logits are not a row per position")
+        return Seq_loss::{ .whole = cache.logits.cross_entropy_loss_seq(targets),
+            .tail = tail
+            .cross_entropy_loss_seq(I32$[]::{ .ptr = targets.ptr + from,
+            .len = targets.len - from }) }
+    fn grads_seq(r: Self$@, tokens: List<|I32|>$@, targets: I32$[], arena: Arena$@):
+        Seq_grads<|T|> //<
+            //< Every position trained at once (`targets[t]` follows `tokens[t]`); weights only read
+            //< **It writes only to `arena`**, so each thread can take one sequence of a batch; the
+            //< batch's gradient is their sum via `accumulate`.
+        $cache: = r.train_forward(tokens, arena)
+        loss: = cache.logits.cross_entropy_loss_seq(targets)
+        dlogits: = cache.logits.grad_softmax_cross_entropy_seq(targets)
+        return Seq_grads<|T|>::{ .loss = loss,
+            .grads = r.grads_of(cache@, tokens, dlogits, arena) }
+
+priv fn key(builder: Str$@, i: Sz, suffix: U8[]): U8[] //<
+    //< Builds a safetensors weight key ("model.layers.{i}{suffix}")
+    return builder.clear().s("model.layers.\{I32::i\}").s(suffix).slice()

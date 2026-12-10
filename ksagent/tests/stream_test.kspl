@@ -1,0 +1,331 @@
+//< A reply that streams: its pieces joined, a stream cut short, a refused stream, the live file
+import "ksagent/answer"
+import "ksagent/chat"
+import "ksagent/events" { Event_reader }
+import "ksagent/files"
+import "ksagent/model"
+import "ksagent/progress" + { Progress }
+import "ksagent/tests/agent_test"
+import "ksagent/tests/stub"
+import "ksagent/watch"
+import "std/chars"
+import "std/filepath"
+import "std/fs"
+import "std/io"
+import "std/list" { List }
+import "std/mem" { Arena }
+import "std/str" { Str }
+import "std/strfmt" as _strfmt
+import "std/verdict"
+
+fn test_a_streamed_answer_is_checked(work: U8[], arena: Arena$@)
+    verdict.start("[ksagent] a streamed reply is joined piece by piece, and its answer checked")
+    root: = stub.folder(work, "streamed", arena)
+    search: = stub.streamed_call("Let me search the rules.", "search", "{\"text\": \"paid leave\"}",
+        arena)
+    done: = stub.streamed_call("", "answer", stub.leave_args("新入社員は10日です。", arena), arena)
+    s: = stub.start(U8[][]::{ search, done }, arena)
+    a: = agent_test.ask(s, root, "How much paid leave?", arena)
+    verdict.check("the answer joined from pieces keeps its checked source",
+        a.text.equals("新入社員は10日です。") && a.sources.len == 1 && a.removed.len == 0, a.text)
+    verdict.check("the search joined from pieces ran, and the thinking went back to no server",
+        s.bodies.len == 2 && s.bodies.get(1).find_str("rules/leave.md:3:").is_some() &&
+        s.bodies.get(1).find_str("Let me search").is_none(), s.bodies.get(1))
+    stub.release(s)
+
+fn test_a_stream_cut_short_fails(work: U8[], arena: Arena$@)
+    verdict.start("[ksagent] a stream that ends before its reply does is no answer")
+    root: = stub.folder(work, "cut", arena)
+    $b: = List<|U8[]|>(arena)
+    b.push(stub.delta("{\"content\": \"Ten\"}", "", arena))
+    no_end: = stub.sse_raw(b.slice(), "", arena)
+    half: = no_end.sub(0, no_end.len - 5)
+    error: = stub.sse_raw(U8[][]::{ stub.delta("{\"content\": \"Ten\"}", "", arena),
+        "{\"error\": {\"message\": \"the context is full\", \"type\": \"server_error\"}}" }, "",
+        arena)
+    $i: Sz = 0
+    cases: = U8[][]::{ no_end, "ended before the reply did", half, "closed the connection", error,
+        "the context is full" }
+    for i < cases.len
+        s: = stub.start(U8[][]::{ cases[i] }, arena)
+        a: = agent_test.ask(s, root, "How much leave?", arena)
+        ended: = answer.ended_line(a@, arena)
+        verdict.check(arena.text().s("a broken stream says: ").s(cases[i + 1]).take(),
+            ended.find_str("broke off").is_some() &&
+            ended.find_str(cases[i + 1]).is_some(), ended)
+        stub.release(s)
+        i += 2
+
+fn test_a_reply_cut_at_its_length_limit_is_not_used(work: U8[], arena: Arena$@)
+    verdict.start("[ksagent] a reply the length limit cut runs no tool, and is taken for no answer")
+    root: = stub.folder(work, "cut-limit", arena)
+    // The arguments cut before `, "from_line": …` are still valid JSON, as can happen by chance.
+    read: = stub.call("read", "{\"path\": \"rules/leave.md\"}", arena)
+    whole: = stub.calls_ending(U8[][]::{ read }, "length", arena)
+    streamed: = stub.streamed_ending("", "answer", "{\"text\": \"Ten days.\", \"sources\": []}",
+        "length", arena)
+    cases: = U8[][]::{ whole, "a whole reply cut in a read call", streamed,
+        "a streamed reply cut in an answer call" }
+    $i: Sz = 0
+    for i < cases.len
+        s: = stub.start(U8[][]::{ cases[i], cases[i] }, arena)
+        job: = agent_test.job_at(s.port, root, arena)
+        a: = agent_test.ask_on(job, "How much paid leave?", arena)
+        stub.done_asking(s)
+        ended: = answer.ended_line(a@, arena)
+        verdict.check(arena.text().s(cases[i + 1]).s(": the question ends, saying why").take(),
+            s.bodies.len == 1 && a.text.len == 0 &&
+            ended.find_str("length limit").is_some(), ended)
+        stub.release(s)
+        i += 2
+
+fn test_a_refused_stream_is_asked_whole(work: U8[], arena: Arena$@)
+    verdict.start("[ksagent] a server that refuses a stream is asked for whole replies")
+    root: = stub.folder(work, "refused", arena)
+    refusal: =
+        "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: \
+            60\r\n\r\n{\"error\": {\"message\": \"streaming is not supported here.\"}}"
+    cites: = stub.leave_cites(arena)
+    whole: = stub.one_call(stub.answer_call("Ten days.", cites, arena), arena)
+    s: = stub.start(U8[][]::{ refusal, whole, whole }, arena)
+    job: = agent_test.job_at(s.port, root, arena)
+    first: = agent_test.ask_on(job, "How much paid leave?", arena)
+    second: = agent_test.ask_on(job, "And again?", arena)
+    stub.finish(s)
+    verdict.check("the question is answered all the same, and the next one too",
+        first.sources.len == 1 && second.sources.len == 1, first.text)
+    verdict.check("the stream is asked once, then never again",
+        s.bodies.len == 3 && s.bodies.get(0).find_str("\"stream\":true").is_some() &&
+        s.bodies.get(1).find_str("\"stream\":false").is_some() &&
+        s.bodies.get(2).find_str("\"stream\":false").is_some(), "")
+    stub.release(s)
+
+fn test_events_are_read_as_the_standard_has_them()
+    verdict.start("[ksagent] server-sent events: line ends, comments, fields and many data lines")
+    defer $r: = Event_reader()
+    defer $got: = List<|U8[]|>(null)
+    defer arena: = Arena(4096)
+    text: = ":ping\r\n\r\nevent: x\r\ndata: one\r\ndata:two\r\rdata:\n\ndata: three\n\ndata: cut"
+    for i in Range(text.len)
+        r.add(text.sub(i, 1))
+        for
+            data: = r.next(false) catch
+                break
+            got.push(arena.dup_str(data))
+    tail: = r.next(true)
+    verdict.check("each event's data, its lines joined; a comment, empty data and an event cut off \
+        give none",
+        got.len == 2 && got.get(0).equals("one\ntwo") && got.get(1).equals("three") &&
+        tail.is_none(), "")
+
+fn test_a_long_event_line_is_searched_once() //< a count of the bytes searched
+    //< **Counts the bytes searched for a line's end, not the time taken**: a count is the same on
+    //< every machine. Searched again from its start at each 4 KiB piece, a 256 KiB line would be
+    //< searched about 32 times over.
+    verdict.start("[ksagent] a long event line that arrives in many pieces is searched once")
+    defer $text: = Str()
+    text.s("data: ")
+    for text.len < 256 * 1024
+        text.s("x")
+    text.s("\n\n")
+    line: = text.slice()
+    defer $r: = Event_reader()
+    $at: Sz = 0
+    $got: Sz = 0
+    for at < line.len
+        n: = 4096 if line.len - at > 4096 else line.len - at
+        r.add(line.sub(at, n))
+        at += n
+        if data: = r.next(false)
+            got = data.len
+    defer arena: = Arena(4096)
+    verdict.check("the event is read whole, and each byte is searched at most once",
+        got == line.len - "data: \n\n".len && r.searched <= line.len,
+        arena.text().s("\{r.searched\} bytes searched of \{line.len\}").take())
+
+fn test_the_answer_text_grows_as_its_json_arrives()
+    verdict.start("[ksagent] the answer's text is read from arguments cut anywhere")
+    defer arena: = Arena(64 * 1024)
+    args: =
+        "{\"sources\": [{\"quote\": \"a \\\"b\\\"}\"}], \"text\": \"10日 \
+            \\\"x\\\"\\n\\u00e9\\ud83d\\ude00 end\"}"
+    want: = "10日 \"x\"\né😀 end"
+    $grows: = true
+    $last: U8[] = ""
+    defer $reader: = progress.Text_reader()
+    for n in Range(args.len + 1)
+        reader.more(args.sub(0, n))
+        got: = arena.dup_str(reader.out.slice())
+        if !got.starts_with(last)
+            grows = false
+        last = got
+    verdict.check("each cut gives a start of the whole text, and the whole gives all of it",
+        grows && last.equals(want), last)
+    defer $cut: = progress.Text_reader()
+    cut.more("{\"text\": \"ab\\u00")
+    cut.more("{\"text\": \"ab\\u00e9\\ud83d")
+    half: = arena.dup_str(cut.out.slice())
+    cut.more("{\"text\": \"ab\\u00e9\\ud83d\\ude00\"}")
+    verdict.check("an escape cut in two waits for its end; so does a surrogate pair",
+        half.equals("abé") && cut.out.slice().equals("abé😀"), half)
+    defer $lone: = progress.Text_reader()
+    lone.more("{\"text\": \"a\\udc00b\\ud83dc\\u00zzd\\ude00\\ud83d\"}")
+    verdict.check("a surrogate without its other half and a bad digit show as U+FFFD",
+        lone.out.slice().equals("a�b�c�d��"), lone.out.slice())
+    verdict.check("the not-found marker shows nothing while it can still be one",
+        shown_of("NOT_FO", arena).len == 0 && shown_of(" not_found", arena).len == 0 &&
+        shown_of("NOTE", arena).equals("NOTE"), "")
+
+fn test_a_long_streamed_answer_takes_memory_in_step_with_its_length()
+    verdict
+        .start("[ksagent] an answer streamed in many pieces takes memory in step with its length")
+    defer arena: = Arena(64 * 1024)
+    defer $shown: = Progress(false, .en, arena)
+    $partial: = model.Partial::{ .reasoning = Str(), .content = Str(),
+        .calls = List<|model.Growing_call|>(arena) }
+    partial.calls
+        .push(model.Growing_call::{ .id = "call_1", .name = "answer", .arguments = Str() })
+    args: = (partial.calls.ptr + 0).arguments@
+    args.s("{\"text\": \"")
+    for _k in Range(8000)
+        args.s("ab\\n")
+        shown.saw(partial@)
+    used: = arena.get_total_used()
+    whole: = shown.text.len == 8000 * 3
+    args.free()
+    partial.reasoning.free()
+    partial.content.free()
+    verdict.check(arena.text()
+        .s("24 KB in 8000 pieces is shown whole, within 1 MiB (\{used / 1024\} KiB)").take(),
+        whole && used < 1024 * 1024, "")
+
+priv fn shown_of(content: U8[], arena: Arena$@): U8[] //<
+    //< What the growing text shows of a reply that holds this plain text
+    defer $shown: = Progress(false, .en, arena)
+    $partial: = model.Partial::{ .reasoning = Str(), .content = Str(),
+        .calls = List<|model.Growing_call|>(arena) }
+    partial.content.s(content)
+    shown.saw(partial@)
+    out: = arena.dup_str(shown.text.slice())
+    partial.reasoning.free()
+    partial.content.free()
+    return out
+
+fn test_the_live_file_follows_the_answer(work: U8[], arena: Arena$@)
+    verdict.start("[ksagent] a live file shows the answer as it grows, then that it is recorded")
+    root: = stub.folder(work, "live", arena)
+    ask: = filepath.join(root, "team.ask.jsonl", arena)
+    io.write_file(ask, ASKED_LEAVE) catch panic("the ask file can be written")
+    done: = stub.streamed_call("", "answer", stub.leave_args("Ten days.", arena), arena)
+    s: = stub.start(U8[][]::{ done }, arena)
+    wrote: = watch_one(s, root, ask, arena)
+    live: = io.read_file(files.live_path(ask, arena), arena) catch
+        fallback ""
+    recorded: = io.read_file(files.chat_path(ask, arena), arena) catch
+        fallback ""
+    verdict.check("the answer stands in the chat file, checked",
+        wrote &&
+        recorded.find_str("\"state\":\"checked\",\"text\":\"Ten days.\"").is_some(), recorded)
+    verdict.check("the live file ends saying the turn is recorded, and holds no text",
+        live.equals("{\"id\":\"q1\",\"phase\":\"done\"}\n"), live)
+    verdict.check("a chat file is no source: a search passes it over",
+        files
+        .tool_search(files.Folder(root), "Ten days", "", stub.ROOM, stub.GOING, arena)
+        .find_str("team.").is_none(), "")
+
+fn test_a_removed_question_stops_its_answer(work: U8[], arena: Arena$@)
+    verdict.start("[ksagent] a question gone from its ask file while its answer streams stops it")
+    root: = stub.folder(work, "stop", arena)
+    ask: = filepath.join(root, "team.ask.jsonl", arena)
+    io.write_file(ask, ASKED_LEAVE) catch panic("the ask file can be written")
+    slow: = stub.streamed_call("", "answer",
+        stub.leave_args("Ten days, after six months.", arena), arena)
+    s: = stub.start_dripping(U8[][]::{ slow }, ask, "", 100, arena)
+    wrote: = watch_one(s, root, ask, arena)
+    recorded: = io.read_file(files.chat_path(ask, arena), arena) catch
+        fallback ""
+    // **Counted in the bytes the stand-in sent, not in seconds**: ksagent looks at the ask file at
+    // each piece, while the stand-in waits between two. It stops after a few pieces; one that does
+    // not stop takes three quarters of the reply. A busy machine slows both sides alike.
+    sent: = s.sent.load()
+    verdict.check("the stream stops before half of it is sent", wrote && sent < slow.len / 2,
+        arena.text().s("\{sent\} of \{slow.len\} bytes sent").take())
+    verdict.check("the turn is recorded as stopped, saying why",
+        recorded.find_str("\"state\":\"stopped\"").is_some() &&
+        recorded.find_str("the question is no longer in its ask file").is_some(), recorded)
+
+priv fn watch_one(stub_server: stub.Stub$@, root: U8[], ask: U8[], arena: Arena$@): Bool //<
+    //< Answers the pending question of an ask file through the stand-in, as `watch` would, quietly
+    asks: = chat.read_asks(ASKED_LEAVE, arena)
+    none: = chat.read_chat("", arena) catch panic("an empty chat file reads")
+    p: = chat.find_pending(asks@, none@, arena) catch
+        panic("the question is pending")
+    wrote: = watch.answer_one(agent_test.job_at(stub_server.port, root, arena), ask, p, arena)
+    stub.finish(stub_server)
+    stub.release(stub_server)
+    return wrote
+
+priv const ASKED_LEAVE: U8[] =
+    "{\"type\": \"question\", \"id\": \"q1\", \"text\": \"How much paid leave?\"}\n" //<
+        //< an ask file with one question
+
+fn test_a_stopped_answer_stays_marked_unchecked(work: U8[], arena: Arena$@)
+    verdict.start("[ksagent] text shown before a stop stays in the live file, marked stopped")
+    root: = stub.folder(work, "unchecked", arena)
+    ask: = filepath.join(root, "team.ask.jsonl", arena)
+    live: = files.live_path(ask, arena)
+    defer $shown: = Progress.following(ask, live, "q1", .en, false, arena)
+    $partial: = model.Partial::{ .reasoning = Str(), .content = Str(),
+        .calls = List<|model.Growing_call|>(arena) }
+    partial.calls
+        .push(model.Growing_call::{ .id = "call_1", .name = "answer", .arguments = Str() })
+    (partial.calls.ptr + 0).arguments.s("{\"text\": \"Ten days, after")
+    shown.saw(partial@)
+    growing: = io.read_file(live, arena) catch
+        fallback ""
+    shown.ended("the model server broke off", false)
+    text: = io.read_file(live, arena) catch
+        fallback ""
+    (partial.calls.ptr + 0).arguments.free()
+    partial.reasoning.free()
+    partial.content.free()
+    waiting: = "{\"id\":\"q1\",\"phase\":\"waiting\",\"tools\":\"\",\"text\":\"\"}\n"
+    writing: = "{\"id\":\"q1\",\"phase\":\"writing\",\"tools\":\"\",\"text\":\"Ten days, after\"}\n"
+    stopped: =
+        "{\"id\":\"q1\",\"phase\":\"stopped\",\"why\":\"the model server broke off\",\"text\":\"Ten \
+            days, after\"}\n"
+    verdict.check("while it grows, the live file names the question, the phase and the text",
+        growing.equals(waiting) || growing.equals(writing), growing)
+    verdict.check("after the stop, it says stopped and why, beside the text shown",
+        text.equals(stopped), text)
+
+fn test_the_live_file_is_written_again_while_the_work_goes_on(work: U8[], arena: Arena$@)
+    verdict
+        .start("[ksagent] the live file is written again every few seconds while nothing changes")
+    // **So a page can tell a ksagent that works from one stopped by Ctrl+C**, which leaves the
+    // live file as it last was. The time since the last write is set back here, not waited out.
+    root: = stub.folder(work, "kept-live", arena)
+    ask: = filepath.join(root, "team.ask.jsonl", arena)
+    io.write_file(ask, ASKED_LEAVE) catch panic("the ask file can be written")
+    live: = files.live_path(ask, arena)
+    defer $shown: = Progress.following(ask, live, "q1", .en, false, arena)
+    fs.remove_path(live) catch panic("the live file can be removed")
+    soon: = shown.go_on()
+    verdict.check("a look just after a write writes nothing", soon && !fs.exists(live), "")
+    shown.last_live_us -= 6000000I64
+    later: = shown.go_on()
+    again: = io.read_file(live, arena) catch
+        fallback ""
+    verdict.check("a look 6 seconds after the last write writes the live file again",
+        later &&
+        again.equals("{\"id\":\"q1\",\"phase\":\"waiting\",\"tools\":\"\",\"text\":\"\"}\n"), again)
+    // **A search over a very large folder can outlast the page's wait**, so it asks between files.
+    fs.remove_path(live) catch panic("the live file can be removed")
+    shown.last_live_us -= 6000000I64
+    hits: = files.tool_search(files.Folder(root), "paid leave", "", stub.ROOM, shown, arena)
+    verdict.check("a search 6 seconds after the last write writes the live file again",
+        fs.exists(live) && hits.find_str("leave.md").is_some(), hits)
+    shown.stop = "stopped on the page"
+    stopped: = files.tool_search(files.Folder(root), "paid leave", "", stub.ROOM, shown, arena)
+    verdict.check("a search stops once the question is stopped",
+        stopped.equals(files.STOPPED), stopped)

@@ -1,0 +1,624 @@
+//< Generates C99 for statements
+//< It dispatches the control structures by kind_id. Expressions are in expr.kspl, declarations
+//< in decl.kspl.
+import "ksplc/base/ast" { Ast_node }
+import "ksplc/base/ast_ext" as base_ast_ext
+import "ksplc/base/ast_place" as base_ast_place
+import "ksplc/base/ast_spell" as base_ast_spell
+import "ksplc/base/c_name" as base_c_name
+import "ksplc/base/core" as base_core
+import "ksplc/base/mangle" as base_mangle
+import "ksplc/gen/c/ctx" as gen_c_ctx + { Genc_ctx }
+import "ksplc/gen/c/decl" as gen_c_decl
+import "ksplc/gen/c/expr" as gen_c_expr
+import "ksplc/gen/c/literal" as gen_c_literal
+import "ksplc/gen/c/root" as gen_c_root
+import "ksplc/sema/body/binary" as sema_body_binary
+import "ksplc/sema/body/call" as sema_body_call
+import "ksplc/sema/body/large_value" as _sema_body_large_value // `in_place_kind`
+import "ksplc/sema/body/static_init" as _sema_body_static_init // `static_value`
+import "ksplc/sema/decl/eval" as sema_decl_eval
+import "ksplc/sema/type/arc" as _sema_type_arc // `type_is_managed`
+import "ksplc/sema/type/env" as sema_type_env
+import "ksplc/sema/type/naming" as sema_type_naming
+import "ksplc/sema/type/query" as sema_type_query
+import "std/chars"
+import "std/list"
+import "std/str" { Str }
+
+priv fn emit_assign_tail(cg: Genc_ctx$@, left_node: Ast_node$@, dst: U8[], op_text: U8[],
+    right_node: Ast_node$@) //<
+        //< It emits an assignment from its operator on, after the target was emitted
+        //< For `<<=` `>>=` / `/=` `%=` it goes through the binary operators' check
+        //< (emit_shift_amount / emit_divisor / open_signed_div), or run-time values would slip past
+        //< it. dst names the target through its temporary (`*_kspl_dst_N`), empty for the target
+        //< itself.
+    div_op: =
+        op_text.sub(0, 1) if op_text.equals("/=") || op_text.equals("%=") else ""
+    if sema_body_binary.takes_signed_div(cg.sema, div_op, left_node.type_id, right_node)
+        cg.s(" = ")
+        gen_c_expr.open_signed_div(cg, div_op, left_node.type_id)
+        emit_assign_target(cg, left_node, dst)
+        right_node.close_signed_div(cg, left_node.type_id)
+        return
+    if emit_wrapped_compound(cg, left_node, dst, op_text, right_node)
+        return
+    cg.s(" \{op_text\} ")
+    if !cg.env.is_integer(left_node.type_id)
+        right_node.emit_expr(cg)
+        return
+    if op_text.equals("<<=") || op_text.equals(">>=")
+        right_node.emit_shift_amount(cg, left_node.type_id)
+        return
+    if op_text.equals("/=") || op_text.equals("%=")
+        right_node.emit_divisor(cg, left_node.type_id)
+        return
+    right_node.emit_expr(cg)
+
+priv fn emit_wrapped_compound(cg: Genc_ctx$@, left_node: Ast_node$@, dst: U8[], op_text: U8[],
+    right_node: Ast_node$@): Bool //<
+        //< Emits a `+=` `-=` `*=` `<<=` through the unsigned twin; false if the type needs none
+        //< Caution: **Do not leave it as C's `+=`.** KSPL wraps signed overflow (`mod 2^N`), C
+        //< makes it undefined, and the optimizer relies on that: `i += 1` on `i > 0` never ends at
+        //< `-O2`. The binary operators go the same way (wrap_twin in expr.kspl).
+    op: = op_text.sub(0, op_text.len - 1) if op_text.ends_with("=") else ""
+    twin: = gen_c_expr.compound_wrap_twin(cg, op, left_node.type_id)
+    if twin.len == 0
+        return false
+    cg.s(" = (").t(cg.env.strip_const_deep(left_node.type_id)).s(")((\{twin\})(")
+    emit_assign_target(cg, left_node, dst)
+    cg.s(") \{op\} ")
+    if op.equals("<<")
+        right_node.emit_shift_amount(cg, left_node.type_id)
+    else
+        cg.s("(\{twin\})(")
+        right_node.emit_expr(cg)
+        cg.s(")")
+    cg.s(")")
+    return true
+
+priv fn emit_assign_target(cg: Genc_ctx$@, left_node: Ast_node$@, dst: U8[])
+    if dst.len > 0
+        cg.s(dst)
+    else
+        left_node.emit_expr(cg)
+
+priv fn calls_statement_intrinsic(expr: Ast_node$@): Bool //<
+    //< Whether expr calls an intrinsic that returns no value or embeds raw code
+    //< `__kspl_read_volatile` is not one: the value it reads can be discarded with `(void)()`.
+    if expr == null || expr.kind_id != .k_expr_postfix
+        return false
+    recv: = expr.get_postfix_receiver()
+    if recv == null || recv.kind_id != .k_identifier
+        return false
+    intr: = sema_body_call.intrinsic_of(recv.text)
+    return intr != .not_intrinsic && intr != .read_volatile
+
+impl Ast_node
+    fn emit_stmt(r: Self$@, cg: Genc_ctx$@)
+        if r == null
+            return
+
+        kind: = r.kind_id
+        // Caution: **Write it before every statement, not only where the line changes.** The
+        // statements Lower hoists out of one line follow each other there. Without one, each C
+        // line between counts as a source line: `!`'s trace names line 14 for a `!` on line 12.
+        if kind != .k_stmt_block && kind != .k_stmt_label
+            cg.emit_line_directive(r, true)
+
+        switch kind
+        case .k_stmt_block
+            r.emit_block_stmt(cg)
+        case .k_stmt_return
+            r.emit_return_stmt(cg)
+        case .k_decl_const, .k_decl_var
+            r.emit_var_decl(cg)
+        case .k_stmt_if
+            r.emit_if_stmt(cg)
+        case .k_stmt_expr
+            r.emit_assign_stmt(cg)
+        case .k_stmt_for
+            r.emit_loop_stmt(cg)
+        case .k_stmt_switch
+            r.emit_switch_stmt(cg)
+        case .k_stmt_break
+            r.emit_break_stmt(cg)
+        case .k_stmt_continue
+            r.emit_continue_stmt(cg)
+        case .k_stmt_goto
+            r.emit_goto_stmt(cg)
+        case .k_stmt_label
+            r.emit_label_stmt(cg)
+        case .k_stmt_throw
+            r.emit_throw_stmt(cg)
+        case .k_stmt_fallback
+            r.emit_fallback_stmt(cg)
+        case .k_stmt_defer
+            r.emit_defer_stmt(cg)
+        default
+            r.emit_unknown_stmt(cg)
+
+    priv fn emit_unknown_stmt(r: Ast_node$@, _cg: Genc_ctx$@)
+        defer $msg: = Str()
+        msg.s("emit_stmt: unhandled AST kind '").s(r.get_kind_str()).s("' reached Genc")
+        r.ice_panic(msg.slice())
+
+    priv fn emit_block_stmt(r: Ast_node@, cg: Genc_ctx$@)
+        cg.s("{\n")
+        r.emit_block_inline(cg)
+        cg.s("}\n")
+
+    fn emit_fn_body(r: Ast_node$@, cg: Genc_ctx$@) //<
+        //< A function's body, closed by `KSPL_UNREACHABLE()` where a value is returned by no
+        //< `return` at its end
+        //< Sema has checked that no path reaches that end. A C compiler cannot always see it: a
+        //< `#noreturn` call or an exhaustive `switch` needs GNU C's marks, which are empty
+        //< elsewhere, and C then warns that a value may not be returned.
+        cg.s("{\n")
+        r.emit_block_inline(cg)
+        if !sema_type_env.is_void(cg.current_ret_id) && !cg.returns_out &&
+            !r.block_ends_in_jump()
+            cg.s("KSPL_UNREACHABLE();\n")
+        cg.s("}\n")
+    priv fn emit_block_inline(r: Ast_node@, cg: Genc_ctx$@) //<
+        //< It emits only the block's contents (its statements)
+        //< The caller owns the enclosing {} (a switch's case uses it to avoid an extra nested
+        //< block).
+        for child in r.children
+            child.emit(cg)
+    priv fn block_ends_in_jump(r: Ast_node$@): Bool //<
+        //< Whether a block ends in an unconditional jump (return / throw / break / continue / goto)
+        //< Then the following `break;` can be omitted.
+        for $i: = I32::r.children.len - 1; i >= 0; i -= 1
+            switch r.get_child(i).kind_id
+            case .k_stmt_return, .k_stmt_throw, .k_stmt_break, .k_stmt_continue, .k_stmt_goto
+                return true
+            case .k_empty, .k_stmt_label { // skip a trailing empty statement or label
+            } default
+                return false
+        return false
+
+    priv fn dest_runs_code(r: Ast_node$@): Bool //<
+        //< Whether evaluating the assignment target runs code: a subscript's check or a call
+        //< A `.` or `$` only moves on to its receiver; a plain name runs nothing.
+        if r == null || r.kind_id != .k_expr_postfix
+            return false
+        op: = r.get_postfix_op()
+        if op != null && (op.text.equals("[") || op.text.equals("("))
+            return true
+        return r.get_postfix_receiver().dest_runs_code()
+
+    priv fn emit_assign_stmt(r: Ast_node$@, cg: Genc_ctx$@)
+        left_node: = r.get_assign_left()
+        right_node: = r.get_assign_right()
+        if left_node != null && left_node.kind_id == .k_empty
+            return
+
+        if right_node == null
+            // **Wrap only an expression that returns a value.** A `(void)` says "the return value
+            // is discarded"; on everything, the reader could no longer tell where that happens. An
+            // untyped expression (0) is wrapped, the safer guess.
+            real_id: = cg.env.get_real_type(left_node.type_id)
+            needs_void: =
+                !calls_statement_intrinsic(left_node) && !sema_type_env.is_void(real_id)
+            if needs_void
+                cg.s("(void)(")
+            left_node.emit_expr(cg)
+            if needs_void
+                cg.s(")")
+            cg.s(";\n")
+            return
+
+        // Only `(void)(x)` stands for `x = x`, which keeps the variable read: clang warns about the
+        // assignment itself (-Wself-assign), a message the user must not get.
+        if r.is_self_assignment()
+            cg.s("(void)(")
+            left_node.emit_expr(cg)
+            cg.s(");\n")
+            return
+
+        op_node: = r.get_assign_op()
+        op_text: = op_node.text if op_node != null else ""
+        if op_text.equals("=") && r.emit_assign_in_place(cg)
+            return
+
+        // Caution: **Evaluate a compound assignment's target once.** Its C names the target twice
+        // (`x = (T)((U)(x) + ...)`), so a subscript's check or a call in it would run twice. The
+        // order of the two sides is Lower's (`Operand_order` in lower/order.kspl): where it could
+        // show, the value is already a temporary.
+        if !op_text.equals("=") && left_node.dest_runs_code()
+            cg.assign_tmp_seq += 1
+            seq: = cg.assign_tmp_seq
+            // Caution: **Do not use clear_scratch to build a name.** scratch is shared, and a
+            // caller can still be borrowing a name from it while this body is emitted.
+            // **Take the type from the memory, not the target expression**: a KSPL `I32@` can point
+            // at memory genc typed `I32 *`.
+            dst_type: = cg.env.strip_const_deep(left_node.type_id)
+            dst: = base_core.arena.text().s("*_kspl_dst_\{seq\}").take()
+            cg.s("{ ").t(dst_type).s("* _kspl_dst_\{seq\} = &(")
+            left_node.emit_expr(cg)
+            cg.s("); ")
+            emit_assign_target(cg, left_node, dst)
+            emit_assign_tail(cg, left_node, dst, op_text, right_node)
+            cg.s("; }\n")
+            return
+
+        left_node.emit_expr(cg)
+        emit_assign_tail(cg, left_node, "", op_text, right_node)
+        cg.s(";\n")
+
+    priv fn emit_assign_in_place(r: Ast_node$@, cg: Genc_ctx$@): Bool //<
+        //< A large value written into its place with no temporary: whether it applies
+        //< A call returning through a pointer is given the place's address; Lower leaves one only
+        //< in an assignment it made (`BUILDS_IN_PLACE`). `::{}` fills the place with zeros.
+        left_node: = r.get_assign_left()
+        right_node: = r.get_assign_right()
+        if cg.sema.call_returns_through_pointer(right_node)
+            r.ice_assert(r.ival == base_ast_ext.BUILDS_IN_PLACE,
+                "genc: a call returning through a pointer is assigned where Lower made no place")
+            cg.call_dest = left_node
+            right_node.emit_expr(cg)
+            cg.s(";\n")
+            return true
+        if right_node.kind_id != .k_struct_literal ||
+            cg.sema.in_place_kind(right_node) != .zeroed
+            return false
+        cg.helper("kspl_zero_fill").s("(&(")
+        left_node.emit_expr(cg)
+        cg.s("), sizeof(").t(cg.env.strip_const_deep(right_node.type_id)).s("));\n")
+        return true
+
+    priv fn emit_if_stmt(r: Ast_node$@, cg: Genc_ctx$@)
+        cond_node: = r.get_if_cond()
+        then_block: = r.get_if_then_block()
+        else_block: = r.get_if_else_block()
+
+        cg.s("if (")
+        cond_node.emit_expr(cg)
+        cg.s(") ")
+
+        if then_block != null
+            then_block.emit(cg)
+        cg.s("\n")
+        if else_block != null
+            cg.s("else ")
+            else_block.emit(cg)
+
+    priv fn emit_var_decl(r: Ast_node$@, cg: Genc_ctx$@)
+        is_const: = r.kind_id == .k_decl_const
+        id_node: = r.get_var_decl_id()
+        type_node: = r.get_var_decl_type_node()
+        expr_node: = r.get_var_decl_expr()
+        if id_node == null || id_node.kind_id == .k_empty
+            return
+
+        if r.is_callers_place() && r.emit_returned_local(cg)
+            return
+        var_id: = id_node.text
+        inferred_id: =
+            (expr_node.type_id
+            if r.type_id == 0 && expr_node != null && expr_node.kind_id != .k_empty else r.type_id)
+
+        // const_goes_* (gen/c/decl.kspl) decides where C's `const` goes, shared with the forward
+        // declarations. Where the type is not known (inferred_id == 0), it goes before the type
+        // name.
+        $const_before_type: = is_const
+        const_in_declarator: = is_const && type_node.const_goes_in_declarator()
+        if is_const && inferred_id != 0
+            const_before_type = type_node.const_goes_before_type(cg, inferred_id)
+
+        is_typed: = type_node != null && type_node.kind_id != .k_empty
+        has_init: = expr_node != null && expr_node.kind_id != .k_empty
+        // **A global left all zeros gets no initializer**, so C zero-fills it in `.bss`. A
+        // compiler can put any written initializer, `{0}` too, in the data that is copied at start.
+        // The same answer picks the section's kind letter.
+        left_zero: =
+            cg.top_level_var && !is_const && (!has_init || expr_node.fills_with_zeros(cg))
+        // Only a global is a definition a section can hold; a local takes no `#section` (sema).
+        $in_section: = false
+        if cg.top_level_var
+            $kind: = "D"
+            if is_const
+                kind = "C"
+            else if left_zero
+                kind = "B"
+            in_section = r.open_section(cg, kind, var_id)
+            // The open line is between the statement's `#line` and the declaration.
+            if in_section
+                cg.emit_line_directive(r, true)
+        // Caution: Never put a storage word on a local variable (it would make the local `static`).
+        if cg.top_level_var
+            cg.s(cg.global_word(true))
+        if const_before_type
+            cg.s("const ")
+
+        r.emit_attributes(cg)
+
+        filled_by_call: =
+            has_init && !cg.top_level_var && cg.sema.call_returns_through_pointer(expr_node)
+
+        if filled_by_call
+            // **Declared writable, whatever the binding**: the call writes it through a pointer,
+            // and an immutable array's C type is `const`. It is the same struct either way.
+            cg.t(cg.env.strip_const_deep(inferred_id)).s(" ").nm(var_id)
+        else if is_typed
+            type_node.emit_c_decl(cg, var_id, const_in_declarator)
+        else
+            r.ice_assert(inferred_id != 0, "Genc ICE: Variable type missing.")
+            cg.map_c_type_to(inferred_id, cg)
+            cg.s(" ").nm(var_id)
+
+        if left_zero
+            cg.s(";\n")
+        else if filled_by_call
+            // The call writes the new local itself: `T x; f(&x, …);`.
+            cg.s(";\n")
+            cg.call_dest = id_node
+            expr_node.emit_expr(cg)
+            cg.s(";\n")
+        else if has_init && !cg.top_level_var && cg.sema.in_place_kind(expr_node) == .zeroed
+            // Braces, not a compound literal: a compiler that merges no copies builds that on the
+            // stack first.
+            cg.s(" = ")
+            cg.emit_zero_init(inferred_id, r)
+            cg.s(";\n")
+        else if has_init
+            cg.s(" = ")
+            // Caution: **Set the flag for a top-level initializer**, a `const`'s and a `$`
+            // variable's alike (the reason is at Genc_ctx.const_init_depth). A local variable's
+            // initializer is an ordinary expression.
+            if cg.top_level_var
+                cg.const_init_depth += 1
+            // A global's aggregate is plain braces (the reason is at Genc_ctx.brace_init).
+            cg.brace_init = cg.top_level_var
+            expr_node.emit_expr(cg)
+            if cg.top_level_var
+                cg.const_init_depth -= 1
+            cg.s(";\n")
+        else if !is_const
+            cg.s(" = ")
+            cg.emit_zero_init(inferred_id, r)
+            cg.s(";\n")
+        else
+            cg.s(";\n")
+        r.close_section(cg, in_section)
+        // **A local whose name starts with '_' (generated, or unused on purpose) is cast to `void`
+        // once**, so no C compiler warns that it is unused. An attribute would need GNU C.
+        if !cg.top_level_var && var_id.starts_with("_")
+            cg.s("(void)").nm(var_id).s(";\n")
+
+    priv fn fills_with_zeros(r: Ast_node$@, cg: Genc_ctx$@): Bool //<
+        //< Whether a global's initializer is all zeros: `::{}`, or a scalar sema folded to 0
+        //< A floating-point one is left out: `-0.0` compares equal to 0, yet its sign bit is set.
+        if r.kind_id == .k_struct_literal || r.kind_id == .k_expr_compound
+            return r.find_child(.k_expr_field_init) == null
+        switch cg.sema.static_value(r)
+        case .some(v)
+            switch v
+            case .whole(n)
+                return n == 0
+            default
+                return false
+        case .none
+            return false
+
+    priv fn emit_loop_stmt(r: Ast_node$@, cg: Genc_ctx$@)
+        r.ice_assert(r.children.len >= 5, "emit_loop_stmt: stmt_for must have 5 children")
+        init_node: = r.get_for_init()
+        cond_node: = r.get_loop_cond()
+        step_node: = r.get_for_step()
+        block_node: = r.get_loop_block()
+        has_init: = init_node != null && init_node.kind_id != .k_empty
+
+        if has_init
+            cg.s("    {\n")
+            init_node.emit(cg)
+            // The init's lines lie between the loop's own directive and its `for`.
+            cg.emit_line_directive(r, true)
+        cg.s("    for (; ")
+        if cond_node != null && cond_node.kind_id != .k_empty
+            cond_node.emit_expr(cg)
+        cg.s("; ")
+
+        if step_node != null && step_node.kind_id != .k_empty
+            if step_node.kind_id == .k_stmt_expr && step_node.get_assign_right() != null
+                step_left: = step_node.get_assign_left()
+                if step_node.is_self_assignment()
+                    cg.s("(void)(")
+                    step_left.emit_expr(cg)
+                    cg.s(")")
+                else
+                    op_node: = step_node.get_assign_op()
+                    op_text: = op_node.text if op_node != null else ""
+                    step_left.emit_expr(cg)
+                    emit_assign_tail(cg, step_left, "", op_text, step_node.get_assign_right())
+            else
+                step_node.emit_expr(cg)
+        cg.s(") ")
+
+        if block_node != null && block_node.kind_id != .k_empty
+            block_node.emit(cg)
+        else
+            cg.s("{}\n")
+
+        if has_init
+            cg.s("    }\n")
+
+    priv fn emit_switch_stmt(r: Ast_node$@, cg: Genc_ctx$@)
+        cond_node: = r.get_switch_cond()
+        // The switch and its payload bindings write the subject more than once. Anything but a
+        // name would come out as broken C such as `switch (.tag)`. So Lower binds it to a
+        // temporary.
+        if !cond_node.is_plain_name()
+            r.ice_panic("genc: a switch's subject reached the backend as other than a plain name")
+        cond_slice: = cond_node.get_path_or_ident_name()
+        // Caution: **Emit the name as its declaration is emitted**, escaped or made
+        // (`../../base/c_name.kspl`). The plain name here makes **the C compiler say
+        // "undeclared"**. That is no KSPL diagnostic, and it does not say what is wrong. A local
+        // named `near` is declared as `near_kw`, and a `switch (near)` then fails.
+        defer $safe: = cond_slice.c_safe_name()
+        // A `Bool` subject is switched on as an `int`: clang warns on a boolean one
+        // (-Wswitch-bool).
+        is_bool: = cg.env.is_bool(cond_node.type_id)
+        cg.s("    switch (").s("(int)" if is_bool else "").s(safe.slice())
+
+        // The immutability mark stripped: `r$` of an `r: Self@` carries it (as in sema).
+        enum_id: = cg.env.get_clean_real_type(cond_node.type_id)
+        enum_name: = cg.env.get_str(enum_id)
+        // Caution: **Name the enum by its type's mangled name**, as its declaration and a variant's
+        // construction are. Spelled from its canonical string, an instance whose immutability is
+        // dropped (`Pick<|I32|>` of an `enum Pick<|$T|>`) names tags C never declared.
+        defer $mangled_enum_name: = Str()
+        cg.env.mangle_type_id_to(enum_id, mangled_enum_name)
+        safe_enum_name: = mangled_enum_name.slice()
+
+        enum_def_ptr: = cg.env.get_enum_def(enum_name).unwrap_or(null)
+        is_enum: = enum_def_ptr != null
+        is_scalar: = is_enum && enum_def_ptr.is_scalar()
+
+        if is_enum && !is_scalar
+            cg.s(".tag")
+        cg.s(") {\n")
+
+        // Lower grouped the arms and resolved each label (group_switch_arms in lower/root.kspl).
+        $has_default: = false
+        for $i: Sz = 2; i < r.children.len; i += 1
+            arm: = r.get_child(i)
+            arm.ice_assert(arm.kind_id == .k_switch_arm,
+                "genc: a switch reached the backend without its arms grouped")
+            block: = arm.get_arm_block()
+            if arm.is_default_arm()
+                has_default = true
+                cg.s("    default:\n")
+                block.emit(cg)
+                if !block.block_ends_in_jump()
+                    cg.s("        break;\n")
+                continue
+            for $k: Sz = 0; k + 1 < arm.children.len; k += 1
+                arm.get_child(k).emit_case_label(cg, enum_id, safe_enum_name)
+            // The body goes inline inside the case's {}, not in a second block.
+            cg.s("    {\n")
+            block.emit_block_inline(cg)
+            if !block.block_ends_in_jump()
+                cg.s("        break;\n")
+            cg.s("    }\n")
+        // sema (process_switch_exhaustiveness) accepts an enum or Bool switch without an explicit
+        // 'default' only if it covers every value. So this branch is never reached at run time.
+        // But a scalar enum is emitted as its base type (`emit_struct_enum_fwd` in
+        // ksplc/gen/c/decl.kspl), and a Bool as an int. So the C compiler does not know that. Even
+        // for an exhaustive switch, it wrongly concludes "control can reach the function's end" and
+        // warns with -Wreturn-type.
+        if (is_enum || is_bool) && !has_default
+            cg.s("    default: KSPL_UNREACHABLE();\n")
+        cg.s("    }\n")
+    priv fn emit_case_label(r: Ast_node$@, cg: Genc_ctx$@, enum_id: I32, safe_enum_name: U8[]) //<
+        //< One `case` label: the variant Lower resolved (a `case_pattern`), else the value
+        if r.kind_id == .k_case_pattern
+            variant: = cg.env.variant_at(enum_id, r.ival) catch
+                r.ice_panic("genc: a switch label names no variant")
+            defer $mangled_variant: = variant.name.mangle_c_identifier()
+            cg.s("    case kspl_\{safe_enum_name\}_\{mangled_variant.slice()\}:\n")
+            return
+        cg.s("    case ")
+        r.emit_case_value(cg)
+        cg.s(":\n")
+
+    priv fn emit_case_value(r: Ast_node$@, cg: Genc_ctx$@) //<
+        //< A non-enum case label, written as the value sema folded
+        //< Caution: **Do not emit a constant's name.** A C `const` object is no integer constant
+        //< expression. So `case kspl_f_one:` is refused (gcc -O0 says so, -O2 lets it pass).
+        switch cg.sema.try_eval_constexpr_wide(r)
+        case .some(v)
+            cg.cast(r.type_id)
+            gen_c_literal.emit_folded_i64(cg, v)
+        case .none
+            r.emit_expr(cg)
+
+    priv fn emit_return_stmt(r: Ast_node$@, cg: Genc_ctx$@)
+        expr_node: = r.get_return_expr()
+        if expr_node != null && cg.returns_out && r.emit_return_in_place(cg, expr_node)
+            return
+        if expr_node != null
+            cg.open_return()
+            expr_node.emit_expr(cg)
+            cg.close_return()
+        else
+            is_res: = cg.env.is_result(cg.current_ret_id)
+            if is_res
+                cg.open_return().result_open_to(cg.current_ret_id, "ok").s(" }")
+                cg.close_return()
+            else
+                cg.s("    return;\n")
+
+    priv fn emit_return_in_place(r: Ast_node@, cg: Genc_ctx$@, expr_node: Ast_node$@): Bool //<
+        //< A `return` whose value is already in the caller's place, or that a call writes there
+        if expr_node.kind_id == .k_identifier &&
+            (expr_node.text.is_made_out() || expr_node.def_node.is_callers_place())
+            cg.s("    return;\n")
+            return true
+        if !cg.sema.call_returns_through_pointer(expr_node)
+            return false
+        cg.call_dest = Ast_node.build_ident(base_c_name.made_name(base_c_name.MADE_OUT_STEM),
+            expr_node.type_id, r.loc)
+        cg.s("    ")
+        expr_node.emit_expr(cg)
+        cg.s(";\n    return;\n")
+        return true
+
+    priv fn emit_throw_stmt(r: Ast_node$@, cg: Genc_ctx$@)
+        expr_node: = r.get_throw_expr()
+        if expr_node != null
+            is_res: = cg.env.is_result(cg.current_ret_id)
+            if is_res
+                cg
+                    .s("    KSPL_RECORD_TRACE();\n" if r.ival == base_ast_ext.PROPAGATED_ERROR
+                    else "    KSPL_START_TRACE();\n")
+                cg.open_return().result_open_to(cg.current_ret_id, "err")
+                    .s(", .payload.err = { .error = ")
+                expr_node.emit_expr(cg)
+                cg.s(" } }")
+                cg.close_return()
+            else
+                cg.s("    exit(")
+                expr_node.emit_expr(cg)
+                cg.s(");\n")
+
+    priv fn emit_returned_local(r: Ast_node$@, cg: Genc_ctx$@): Bool //<
+        //< The declaration of the returned local, which is the caller's place: it is filled there
+        //< Sema chose it (`mark_callers_place` in `../../sema/body/large_value.kspl`).
+        expr_node: = r.get_var_decl_expr()
+        if expr_node != null && expr_node.kind_id != .k_empty &&
+            cg.sema.call_returns_through_pointer(expr_node)
+            cg.call_dest = r.get_var_decl_id()
+            expr_node.emit_expr(cg)
+            cg.s(";\n")
+            return true
+        if expr_node == null || expr_node.kind_id == .k_empty ||
+            cg.sema.in_place_kind(expr_node) == .zeroed
+            cg.helper("kspl_zero_fill").s("(").s(gen_c_ctx.OUT_PARAM).s(", sizeof(")
+                .t(cg.env.strip_const_deep(cg.current_ret_id)).s("));\n")
+            return true
+        cg.s("*").s(gen_c_ctx.OUT_PARAM).s(" = ")
+        expr_node.emit_expr(cg)
+        cg.s(";\n")
+        return true
+
+    priv fn emit_break_stmt(_r: Ast_node$@, cg: Genc_ctx$@)
+        cg.s("    break;\n")
+    priv fn emit_continue_stmt(_r: Ast_node$@, cg: Genc_ctx$@)
+        cg.s("    continue;\n")
+
+    priv fn emit_goto_stmt(r: Ast_node$@, cg: Genc_ctx$@)
+        label_node: = r.get_goto_label()
+        if label_node != null
+            cg.s("    goto \{label_node.text\};\n")
+
+    priv fn emit_label_stmt(r: Ast_node$@, cg: Genc_ctx$@)
+        label_node: = r.get_goto_label()
+        if label_node != null
+            cg.s("    \{label_node.text\}:\n        ;\n")
+
+    priv fn emit_fallback_stmt(r: Ast_node$@, _cg: Genc_ctx$@)
+        r.ice_panic("Lowering missed: 'stmt_fallback' reached Genc")
+    priv fn emit_defer_stmt(r: Ast_node$@, _cg: Genc_ctx$@)
+        r.ice_panic("Lowering missed: 'stmt_defer' reached Genc")

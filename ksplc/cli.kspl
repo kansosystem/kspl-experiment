@@ -1,0 +1,924 @@
+//< Reading `ksplc`'s command line: which subcommand was asked for, with which options and inputs
+//< **Each subcommand is a row of `FACES` and a variant of `Mode`.** The row declares it to
+//< `std/argparse`, gives its usage line, and says whether it needs a machine; `read_mode` turns it
+//< into a `Mode`. Each option names the subcommands it takes effect on (`only_for`), and argparse
+//< refuses it on any other (Principle 5 in docs/DESIGN-principles.md). The usage text is
+//< `usage.kspl`'s; doing what was asked is `main.kspl`'s.
+import "ksplc/base/core" as base_core
+import "ksplc/base/diag" as base_diag
+import "ksplc/base/lint_codes" as base_lint_codes
+import "ksplc/base/locate" as base_locate
+import "ksplc/base/near" as base_near
+import "ksplc/base/target" as base_target
+import "ksplc/fmt/style" as fmt_style
+import "ksplc/tools/explain" as tools_explain
+import "ksplc/tools/interface" as tools_interface
+import "ksplc/usage"
+import "std/argparse"
+import "std/chars"
+import "std/filepath"
+import "std/fs"
+import "std/io"
+import "std/list" { List }
+import "std/str" { Str }
+import "std/strnum" // `to_i64`
+import "std/sys"
+
+priv const MAX_SPLIT_UNITS: Sz = 256 //< `--split=`'s upper bound
+    //< Each translation unit reads the whole shared header again, so **a split far beyond the core
+    //< count is slower**. The bound catches an accident (a mistyped order of magnitude).
+
+enum Face //< a subcommand
+    //< **A subcommand is named after its variant**, with `_` written `-` (`emit_runtime` is
+    //< `emit-runtime`). So the parser, the usage and every message use one spelling.
+    compile
+    run
+    fmt
+    lint
+    lsp
+    lsp_worker
+    info
+    clean
+    emit_runtime
+    explain
+    doc
+
+priv enum Declared //< how argparse is told of a subcommand
+    default_face //< chosen when no subcommand is named; its name is never typed
+    named
+    trailing //< its target's rest is the script's own (`ksplc run s.kspl --x`)
+    hidden //< left out of the usage: only the language server starts it
+
+priv struct Face_row //< a subcommand, and all ksplc says about it
+    face: Face
+    declared: Declared
+    help: U8[] //< the one line the usage's list of commands shows beside it
+    form: U8[] //< what follows `ksplc <name>` in its usage line
+    lays_out: Bool //<
+        //< Whether it lays values out, and so needs a machine ksplc has widths for
+        //< `fmt` and `doc` parse alone and read no type, so they run on a machine the table lacks.
+
+priv const FACES: Face_row[11] = ::{ Face_row::{ .face = .compile, .declared = .default_face,
+    .help = "", .form = "[options...] <input.kspl> <output>", .lays_out = true },
+    Face_row::{ .face = .run, .declared = .trailing, .help = "build a script and run it",
+    .form = "[options...] <script.kspl> | - | --eval=<source> [args...]", .lays_out = true },
+    Face_row::{ .face = .fmt, .declared = .named, .help = "format the source",
+    .form = "[options...] <input.kspl>...", .lays_out = false },
+    Face_row::{ .face = .lint, .declared = .named, .help = "do the static analysis alone",
+    .form = "[options...] <input.kspl>", .lays_out = true },
+    Face_row::{ .face = .lsp, .declared = .named, .help = "run as the language server", .form = "",
+    .lays_out = true },
+    Face_row::{ .face = .lsp_worker, .declared = .hidden, .help = "", .form = "",
+    .lays_out = true },
+    Face_row::{ .face = .info, .declared = .named, .help = "answer a query", .form = "<subject>",
+    .lays_out = false },
+    Face_row::{ .face = .clean, .declared = .named, .help = "empty the disk cache", .form = "",
+    .lays_out = false },
+    Face_row::{ .face = .emit_runtime, .declared = .named,
+    .help = "write the C runtime's source out as one translation unit",
+    .form = "[options...] <output.c>", .lays_out = false },
+    Face_row::{ .face = .explain, .declared = .named,
+    .help = "print what a diagnostic code means, or list the codes", .form = "[<code>]",
+    .lays_out = false },
+    Face_row::{ .face = .doc, .declared = .named,
+    .help = "print what a file, one entry or a folder publishes, from its source",
+    .form = "<file>[.<name>] | <folder>", .lays_out = false } } //<
+        //< Every subcommand, in the order the usage lists them
+        //< Caution: **Give a new `Face` its row here.** Without one, it is never declared, and its
+        //< name is read as an input file.
+
+impl Face
+    priv fn face_name(r: Self): U8[] //< the subcommand as the command line writes it
+        return r.variant_name().replace("_", "-", base_core.arena)
+
+    priv fn row(r: Self): Face_row //< the subcommand's row in `FACES`
+        for face_row in FACES
+            if face_row.face == r
+                return face_row
+        base_diag.ice_panic("ksplc: a subcommand has no row in FACES (ksplc/cli.kspl)")
+
+    priv fn check_machine(r: Self) //<
+        //< It refuses a machine ksplc has no widths for, or one genllvm cannot lay out
+        //< **Refused, never guessed**: a guess folds sizes the C compiler disagrees with.
+        //< Caution: **The refusal goes to standard error**, the language server's too. Its
+        //< standard output is the protocol, where a line of text reads as a broken message.
+        defer $said: = Str()
+        machine_refusal_to(r.face_name(), base_core.config.machine, base_target.host_name(), said@)
+        if said.len > 0
+            usage.error_exit(said.slice())
+        if !base_core.is_llvm_target()
+            return
+        llvm_name: = base_target.named_name()
+        if found: = base_target.find(llvm_name)
+            if found.llvm_triple.len == 0
+                refusal: = base_core.arena.text()
+                    .s("LLVM IR: the LLVM backend lays out only machines with 8-byte pointers. \
+                        '\{llvm_name\}' is not one. Write C for it (an output ending in .c)\n")
+                    .take()
+                usage.error_exit(refusal)
+
+    priv fn refuse_operands(r: Self, takes: U8[], in_files: List<|U8[]|>@): Void //<
+        //< It exits with the reason, then the subcommand's usage line
+        name: = r.face_name()
+        lead: = base_core.arena.text().s("ksplc \{name\}: it takes \{takes\}").take()
+        usage.command_usage_exit(name, operand_refusal(lead, in_files))
+
+    priv fn only_input(r: Self, in_files: List<|U8[]|>@, takes: U8[]): U8[] //<
+        //< The one input it takes; any other count exits with the reason and its usage line
+        if in_files.len != 1
+            r.refuse_operands(takes, in_files)
+        return in_files.get(0)
+
+    priv fn no_operand(r: Self, in_files: List<|U8[]|>@) //<
+        //< It exits where a subcommand that takes no operand is given one
+        //< **A word after it would change nothing**, so taken silently it would pass as a success.
+        if in_files.len != 0
+            r.refuse_operands("no operand", in_files)
+
+priv fn face_named(name: U8[]): Face //< the subcommand argparse chose, by its name
+    for row in FACES
+        if row.face.face_name().equals(name)
+            return row.face
+    base_diag.ice_panic("ksplc: argparse chose a subcommand FACES does not hold")
+
+enum Mode //< what the tool was asked to do
+    compile(in_path: U8[], out_path: U8[], deps_path: U8[], libs_path: U8[]) //<
+        //< It translates one file
+        //< Where deps_path is not empty, the list of every source read is written there
+        //< (`--emit-deps=`). Where libs_path is not empty, the C files and libraries the program
+        //< names are written there (`--emit-libs=`).
+    fmt(in_files: List<|U8[]|>$@, in_place: Bool, config: fmt_style.Config)
+    lsp
+    lsp_worker
+    lint(in_path: U8[], fail_on: base_diag.Diagnostic_severity?) //<
+        //< It analyses one file and prints the diagnostics
+        //< fail_on is the lightest weight `--fail-on=` counts toward exit code 1; none where it is
+        //< not given.
+    run(script: U8[], script_args: List<|U8[]|>$@) //<
+        //< It builds a script and runs it, with the result cached (ksplc/tools/run.kspl)
+        //< A script of `-` is read from standard input.
+    run_source(source: U8[], script_args: List<|U8[]|>$@) //<
+        //< It builds the program `--eval=` gave and runs it, as `run` does a script
+    executable(in_path: U8[], out_path: U8[], cflags: U8[]) //<
+        //< It builds one executable, with cflags after ksplc's own flags (ksplc/tools/run.kspl)
+    info(topic: usage.Info_topic) //<
+        //< a query (`ksplc info <subject>`). It prints the answer and exits
+    clean //<
+        //< The cleanup (`ksplc clean`): it empties the disk cache
+        //< It is kept apart from the query: on the same subcommand as a subject that only reads, a
+        //< typo could become a deletion.
+    emit_runtime(out_path: U8[]) //<
+        //< It writes the C runtime's source out as one translation unit
+        //< `--to=llvm`'s IR links against it ("The backends (Genc / Genllvm) and the runtime
+        //< ABI" in ksplc/docs/DESIGN-backends.md).
+    explain(code: U8[]) //< it prints one diagnostic code's section of the diagnostics specification
+    doc(target: U8[]) //< it prints what a file, an entry or a folder publishes (`tools/doc.kspl`)
+
+priv struct Cli //< what the command line asked for, before it is checked
+    fmt_in_place: Bool
+    to_name: U8[]
+    fmt_config: fmt_style.Config
+    script_args: List<|U8[]|>$@
+    deps_path: U8[]
+    libs_path: U8[]
+    surface_scope: U8[]
+    style: U8[]
+    std_dir: U8[]
+    pkg_src_dir: U8[]
+    split_units: U8[]
+    diag_format: U8[]
+    cflags: U8[]
+    sanitize: U8[]
+    eval_source: U8[]
+    lint_specs: List<|U8[]|>$@
+    fail_on: U8[]
+
+priv fn declare_faces(parser: argparse.Parser$@, cli: Cli$@) //< it declares every row of `FACES`
+    // A mode is a command rather than a flag, so that argparse sees it set twice. As a flag,
+    // `ksplc fmt --lsp` would pass, and the later one would silently win.
+    for row in FACES
+        name: = row.face.face_name()
+        $help: = row.help
+        if row.face == Face.info
+            help = usage.help_with_topics(row.help, usage.info_topics())
+        switch row.declared
+        case .default_face
+            parser.default_command(name)
+        case .named
+            parser.subcommand(name, help)
+        case .trailing
+            parser.subcommand_trailing(name, help, cli.script_args)
+        case .hidden
+            parser.subcommand_hidden(name)
+        if row.form.len > 0
+            parser.command_form(name, row.form)
+
+priv fn declare_options(parser: argparse.Parser$@, cli: Cli$@) //<
+    //< it declares every subcommand and option
+    //< Caution: **Give every option its `only_for`.** Left out, the option takes effect everywhere,
+    //< and `--help` lists it on the line "on every subcommand".
+    declare_faces(parser, cli)
+    parser.positional("<input.kspl>... [output]")
+    parser.str_list_opt("--define", base_core.config.defines,
+        "define a flag for #cfg() (it can be repeated)")
+    parser.only_for("--define", "compile run lint")
+    parser.str_opt("--emit-deps", cli.deps_path@, "where to write the list of every source read")
+    parser.only_for("--emit-deps", "compile")
+    parser.str_opt("--emit-libs", cli.libs_path@,
+        "where to write the files and libraries the program names (##compile, ##link) as C compiler \
+            arguments")
+    parser.only_for("--emit-libs", "compile")
+    parser.str_opt("--emit-surface", base_core.config.surface_path@,
+        "where to write the published API record for comparing versions")
+    parser.only_for("--emit-surface", "doc")
+    parser.str_opt("--surface-scope", cli.surface_scope@,
+        "what doc shows or --emit-surface writes: pub (default) for the published API, or all for \
+            everything a sibling file can reach. Use all for a package that publishes nothing")
+    parser.only_for("--surface-scope", "doc")
+    parser.str_opt("--machine", base_core.config.machine@,
+        "the machine the output is for, as a triple (the default is the one ksplc runs on)")
+    // Not `run`, nor a compile to an executable (`NOT_FOR_EXECUTABLE`): they compile for the
+    // machine ksplc runs on and start or link the result there. Lint, since a folded size decides a
+    // static `if` and an `##error`.
+    parser.only_for("--machine", "compile lint")
+    parser.str_opt("--std-dir", cli.std_dir@, "where to look for the standard library")
+    parser.only_for("--std-dir", "compile run lint info doc")
+    parser.str_opt("--pkg-src-dir", cli.pkg_src_dir@,
+        "where to look for the source of a package other than std")
+    parser.only_for("--pkg-src-dir", "compile run lint doc")
+    parser.str_opt("--split", cli.split_units@,
+        "the number of translation units to split the generated C into (the default is 1)")
+    parser.only_for("--split", "compile")
+    parser.str_opt("--eval", cli.eval_source@,
+        "run the program written here instead of a script file: --eval='<source>'")
+    // Only `run`: a compile writes a file named after its input, and a source with no file names
+    // none (standard input, `-`, is the compile's way in).
+    parser.only_for("--eval", "run")
+    parser.str_opt("--cflags", cli.cflags@,
+        "flags for the C compiler where the output is an executable, added after ksplc's own so the \
+            last one wins (\"-O0 -g\")")
+    // A compile whose output names C or LLVM IR refuses it (`refuse_for_kind`).
+    parser.only_for("--cflags", "compile")
+    parser.str_opt("--sanitize", cli.sanitize@,
+        "the sanitizers the program is built with, separated by commas: address, thread, memory, \
+            and for an executable undefined (the C compiler's -fsanitize= names)")
+    // Not `run`: it caches one program a script, which a sanitized one would have to be kept apart
+    // from; a compile to an executable makes one. Not `emit-runtime`: the runtime is C, which the C
+    // compiler marks.
+    parser.only_for("--sanitize", "compile")
+    parser.str_opt("--style", cli.style@,
+        "the formatting settings (\"IndentWidth: 4, ColumnLimit: 100\")")
+    parser.only_for("--style", "fmt")
+    parser.str_opt("--to", cli.to_name@,
+        "what a compile's output is written in, c or llvm, where the output's name does not say it \
+            (a device); elsewhere it must agree with the name")
+    // Not `info`: `link-libs` / `exe-flags` follow the C compiler's target triple (`target_kind` in
+    // ksplc/tools/run.kspl), which the language written does not change.
+    parser.only_for("--to", "compile")
+    parser.str_list_opt("--lint", cli.lint_specs, "lint's CODE=off|on|error (it can be repeated)")
+    // A compile too, whose diagnostics it can silence as well.
+    parser.only_for("--lint", "compile lint")
+    parser.str_opt("--fail-on", cli.fail_on@,
+        "end lint with 1 where a diagnostic of this weight or heavier is reported: warning, \
+            information or hint")
+    parser.only_for("--fail-on", "lint")
+    parser.str_opt("--diagnostic-format", cli.diag_format@,
+        "how diagnostics are written: text (the default) or json (one JSON object per line)")
+    parser.only_for("--diagnostic-format", "compile lint")
+    parser.flag("--stats", base_core.config.enable_stats@,
+        "report the time per phase (for fmt, report cache usage)")
+    parser.only_for("--stats", "compile fmt")
+    parser.flag("--freestanding", base_core.config.is_freestanding@,
+        "generate for an environment with no OS")
+    // Caution: **Make it apply to lint too**, or a package built only freestanding (`ksmd/`'s
+    // browser entry point) misses the `#cfg(freestanding)` declarations and cannot be linted.
+    parser.only_for("--freestanding", "compile emit-runtime lint")
+    parser.flag("--program", base_core.config.is_program@,
+        "require main() because the output is a program (run, and a compile to an executable, set \
+            this option)")
+    parser.only_for("--program", "compile")
+    parser.str_list_opt("--library", base_core.config.interface_paths,
+        "build a library and write its interface: .h for C, .kspl for KSPL. Repeat this option for \
+            more interfaces. Only extern functions are externally visible. The library keeps its \
+            own runtime and std")
+    parser.only_for("--library", "compile")
+    parser.str_opt("--closed", base_core.config.closed_package@,
+        "a package whose files must not reach C: no extern, ##link, ##compile, __kspl_ built-in, \
+            #section, #naked or #raw_address. For code the build does not trust")
+    parser.only_for("--closed", "compile")
+    parser.flag("--in-place", cli.fmt_in_place@, "write the formatting result back into the source")
+    parser.only_for("--in-place", "fmt")
+
+priv fn refuse_command_line(error: argparse.Argument_error) //<
+    //< it reports a command line argparse refused, and exits
+    switch error
+    case .help_requested
+        // On run, argparse passes a `--help` after the script to the script, so this one is
+        // ksplc's.
+        usage.print_usage(io.out())
+        sys.exit(0)
+    case .unknown_option(n)
+        // Caution: Never treat an unknown option as an input file name. A typo would be ignored. A
+        // path cut by the shell's word splitting would fail as file names, with the cause unseen.
+        io.err().s("Error: unknown option: \{n\}\n")
+        usage.usage_exit()
+    case .multiple_commands
+        usage.error_exit("Error: Multiple execution modes specified.\n")
+    case .not_for_command(name, face, faces)
+        // Every option names its subcommands, and ksplc has a default, so face is never empty.
+        said: = base_core.arena.text()
+            .s("ksplc \{face\}: '\{name\}' does not take effect on this subcommand. It takes effect \
+                on: \{faces\}\n").take()
+        usage.error_exit(said)
+    default
+        io.err().s("Error: \{error\}\n")
+        usage.usage_exit()
+
+priv fn apply_options(cli: Cli$@, face: Face, kind: Output_kind) //<
+    //< It checks the options every mode shares and puts them into the configuration
+    //< `kind` is what a compile makes (`compile_kind`); `.c` for any other subcommand.
+    // **An unknown name is rejected rather than replaced by the default.** Otherwise a mistyped
+    // scope would write only the published API and look as though it had worked.
+    if cli.surface_scope.equals("all")
+        base_core.config.surface_all = true
+    else if cli.surface_scope.len > 0 && !cli.surface_scope.equals("pub")
+        usage
+            .error_exit(base_core.arena.text().s("--surface-scope: expected pub or all, not ")
+            .s(cli.surface_scope).c('\n').take())
+    // Rejected rather than replaced by text, as `--surface-scope` is: a typo would look like a
+    // tool reading no diagnostics at all.
+    if cli.diag_format.equals("json")
+        base_core.config.diag_json = true
+    else if cli.diag_format.len > 0 && !cli.diag_format.equals("text")
+        usage.error_exit("--diagnostic-format: expected text or json\n")
+    // **The report is text on standard error**, the stream json leaves to its objects.
+    if base_core.config.diag_json && base_core.config.enable_stats
+        usage
+            .error_exit("--stats cannot be combined with --diagnostic-format=json. Its report is \
+                text on standard error, where json writes only JSON objects\n")
+    if kind == Output_kind.llvm
+        base_core.config.target = .llvm
+    face.check_machine()
+    if cli.split_units.len > 0
+        n: = cli.split_units.to_i64() catch 0
+        if n < 1 || n > I64::MAX_SPLIT_UNITS
+            usage.error_exit("--split: expected a number from 1 to 256\n")
+        base_core.config.unit_count = Sz::n
+    // Only the C backend can split. genllvm has no forward-declaration phase ("Genllvm (LLVM IR):
+    // why the structure differs" in ksplc/docs/DESIGN-backends.md), and it emits the string pool at
+    // the end. Accepted without effect, it would break Principle 5.
+    if base_core.config.unit_count > 1 && base_core.is_llvm_target()
+        usage.error_exit("--split: only the C backend can split output into translation units.\n")
+    if base_core.is_library()
+        refuse_with_library()
+        check_interface_paths()
+    if base_core.config.is_freestanding
+        // It ties is_freestanding to cfg(freestanding), so this flag alone enables std/sys's
+        // freestanding panic and the like, with no --define=freestanding to remember.
+        base_core.config.defines.push("freestanding")
+    check_sanitize(cli, kind)
+    // **The IR calls the hosted runtime's helpers** (`kspl_bounds_check` and the like), which no
+    // bare-metal build has; written anyway, every program's IR would name undefined functions.
+    if face == Face.compile && base_core.config.is_freestanding && base_core.is_llvm_target()
+        usage
+            .error_exit("--freestanding: LLVM IR cannot be combined. The LLVM backend has no \
+                freestanding runtime yet. Use the C backend (an output ending in .c)\n")
+    base_core.config.sanitize = cli.sanitize
+    if cli.style.len > 0
+        // fmt_printer holds the name used in the diagnostic. Kept apart from the list of
+        // accepted keys, the two would drift, and a newly added key would be missing from the
+        // diagnostic.
+        bad: = fmt_style.apply_style(cli.style, cli.fmt_config@, base_core.arena)
+        if bad.len > 0
+            usage.error_exit(bad)
+    // Applied one at a time, in order; overwriting would keep only the last (so a
+    // str_list_opt).
+    for spec in cli.lint_specs
+        apply_lint_setting(spec)
+    if cli.std_dir.len > 0
+        base_core.config.std_dir = cli.std_dir
+    if cli.pkg_src_dir.len > 0
+        base_core.config.pkg_src_dir = cli.pkg_src_dir
+
+priv fn operand_refusal(lead: U8[], in_files: List<|U8[]|>@): U8[] //<
+    //< Why a command line is refused whose operands are not the count `lead` says it takes
+    //< It quotes each operand given, so a path cut by the shell's word splitting shows.
+    said: = base_core.arena.text().s(lead).c('.')
+    if in_files.len == 0
+        said.s(" None was given")
+    else
+        said.s(" It was given:")
+        for f in in_files
+            said.s(" '").s(f).c('\'')
+    return said.c('\n').take()
+
+priv fn source_input(path: U8[]): U8[] //<
+    //< A source named on the command line; a name in braces (`.ksplb`) exits
+    //< **Braces are only what the parser reads** ("The indentation notation (`.kspl`)" in
+    //< docs/DESIGN-notation.md). Read as the indentation notation, such a file would fail at its
+    //< first line with an error that does not say why.
+    if path.ends_with(".ksplb")
+        usage
+            .error_exit(base_core.arena.text()
+            .s("\{path\}: a KSPL source is a .kspl file, written in the indentation notation\n")
+            .take())
+    return path
+
+priv fn refuse_output_on_input(command: U8[], input: U8[], outputs: U8[][]) //<
+    //< Exits where a file `ksplc <command>` writes is its input: the write would replace the source
+    //< An empty output is one not asked for. The paths are compared absolute, with `.` and `..`
+    //< folded, so `./a.kspl` and `a.kspl` are one file. **A link to the input is not seen**: that
+    //< needs the filesystem, and `canonical_path` reads the spelling only.
+    if input.equals(base_core.STDIN_NAME)
+        return
+    source: = base_locate.canonical_path(input)
+    for out in outputs
+        if out.len > 0 && base_locate.canonical_path(out).equals(source)
+            msg: = base_core.arena.text()
+                .s("ksplc \{command\}: the output '\{out\}' is the input file, so writing it would \
+                    replace the source. Name another output\n").take()
+            usage.error_exit(msg)
+
+priv fn refuse_shared_output(command: U8[], outputs: U8[][]) //<
+    //< Exits where two of the files `ksplc <command>` writes are one file
+    //< **Each is written whole and renamed into place**, so the file would hold the later one
+    //< alone, and the compile would still end with 0: `--emit-deps=a.c` beside the output `a.c`
+    //< left the list of sources where the C was asked for. The paths are compared as
+    //< `refuse_output_on_input` compares them. An empty output is one not asked for.
+    //< Caution: **A device takes any number of writes** (`/dev/null` named twice discards both).
+    for i in Range(outputs.len)
+        if outputs[i].len == 0 || is_device(outputs[i])
+            continue
+        one: = base_locate.canonical_path(outputs[i])
+        for j in Range(i)
+            if outputs[j].len > 0 && base_locate.canonical_path(outputs[j]).equals(one)
+                msg: = base_core.arena.text()
+                    .s("ksplc \{command\}: the outputs '\{outputs[j]\}' and '\{outputs[i]\}' are \
+                        one file, so one would replace the other. Name a file for each\n").take()
+                usage.error_exit(msg)
+
+priv fn is_device(path: U8[]): Bool //< whether a path names a device or a FIFO that exists
+    info: = fs.stat(path) catch _e
+        return false
+    return info.kind == fs.File_kind.other
+
+enum Output_kind //< what a compile makes, chosen by the output's name
+    c //< C99, for a name ending in `.c`
+    llvm //< LLVM IR, for a name ending in `.ll`
+    executable //< any other name: the C, compiled and linked by the C compiler
+
+impl Output_kind
+    priv fn said(r: Self): U8[] //< the kind as a message names it
+        switch r
+        case .c
+            return "C"
+        case .llvm
+            return "LLVM IR"
+        case .executable
+            return "an executable"
+
+priv struct Unmade_output //< an ending that names a file ksplc does not make
+    ending: U8[] //< in lower case, with its dot
+    what: U8[] //< what such a file is
+    instead: U8[] //< what to write instead
+
+priv const LIBRARY_INSTEAD: U8[] =
+    "Write C with --library=<name>.h and an output ending in .c, then build the library with the C \
+        compiler (2.10.3 in ksplc/docs/SPEC-tools.md)" //<
+            //< What a name ending as a static or shared library is told
+
+priv const UNMADE_OUTPUTS: Unmade_output[13] = ::{ Unmade_output::{ .ending = ".h",
+    .what = "a C header",
+    .instead = "A library's header is written by --library=<name>.h, beside an output ending in .c" },
+    Unmade_output::{ .ending = ".o", .what = "an object file",
+    .instead = "Write C (.c), and compile it with the C compiler's -c" },
+    Unmade_output::{ .ending = ".obj", .what = "an object file",
+    .instead = "Write C (.c), and compile it with the C compiler's -c" },
+    Unmade_output::{ .ending = ".s", .what = "assembly",
+    .instead = "Write C (.c) or LLVM IR (.ll), and give it to the C compiler with -S" },
+    Unmade_output::{ .ending = ".asm", .what = "assembly",
+    .instead = "Write C (.c) or LLVM IR (.ll), and give it to the C compiler with -S" },
+    Unmade_output::{ .ending = ".a", .what = "a library", .instead = LIBRARY_INSTEAD },
+    Unmade_output::{ .ending = ".lib", .what = "a library", .instead = LIBRARY_INSTEAD },
+    Unmade_output::{ .ending = ".so", .what = "a library", .instead = LIBRARY_INSTEAD },
+    Unmade_output::{ .ending = ".dylib", .what = "a library", .instead = LIBRARY_INSTEAD },
+    Unmade_output::{ .ending = ".dll", .what = "a library", .instead = LIBRARY_INSTEAD },
+    Unmade_output::{ .ending = ".libs", .what = "the list of C files and libraries a program names",
+    .instead = "--emit-libs=<file> writes it, beside an output ending in .c" },
+    Unmade_output::{ .ending = ".kspl", .what = "a KSPL source",
+    .instead = "Name the output after what it holds: .c, .ll, or an executable" },
+    Unmade_output::{ .ending = ".ksplb", .what = "a KSPL source",
+    .instead = "Name the output after what it holds: .c, .ll, or an executable" } } //<
+        //< The endings refused as an output, each with what to write instead
+        //< **A name that suggests another kind of file is refused, not built as an executable**: a
+        //< program named `x.o` or `x.so` would be found where an object or a library was expected.
+
+priv const NOT_FOR_EXECUTABLE: U8[][11] = ::{ "--emit-deps", "--emit-libs", "--machine", "--split",
+    "--lint", "--diagnostic-format", "--stats", "--freestanding", "--program", "--library",
+    "--closed" } //<
+        //< A compile's options that an executable output refuses (Principle 5)
+        //< The executable is built for the machine ksplc runs on, as one unit, with `main`
+        //< required. Its compile takes only `--define`, `--std-dir` and `--pkg-src-dir`
+        //< (`append_child_ksplc` in `tools/run.kspl`), so each of these would change nothing there.
+
+priv fn kind_by_name(path: U8[]): Output_kind //<
+    //< What an output's name asks for; a name ksplc makes nothing for exits with what to write
+    //< **The ending is compared ignoring letter case**: Windows and macOS read `OUT.C` as `out.c`.
+    //< Read as an executable, its C would be written to `OUT.c`, the same file there.
+    //< **A name ending in a separator names a folder**: it has no file name to build beside.
+    if filepath.get_file_name(path).len == 0
+        usage
+            .error_exit(base_core.arena.text()
+            .s("ksplc: the output '\{path\}' names a folder. Name the file to write in it\n").take())
+    ending: = filepath.last_ext(path)
+    if ending.equals_ignore_case(".c")
+        return .c
+    if ending.equals_ignore_case(".ll")
+        return .llvm
+    for row in UNMADE_OUTPUTS
+        if ending.equals_ignore_case(row.ending)
+            refusal: = base_core.arena.text()
+                .s("ksplc: the output '\{path\}' names \{row.what\}, which ksplc does not make. \
+                    \{row.instead\}\n").take()
+            usage.error_exit(refusal)
+    return .executable
+
+priv fn output_kind(path: U8[], to_name: U8[]): Output_kind //<
+    //< What a compile writes to `path`; `to_name` is `--to`'s value, empty where none is given
+    //< **`--to` and the name must agree**: one silently winning would hide a typo in either.
+    //< **A device has no name to read** (`/dev/null`), so it takes `--to`'s kind, or C.
+    $asked: Output_kind? = .none
+    if to_name.equals("c")
+        asked = .some(.c)
+    else if to_name.equals("llvm")
+        asked = .some(.llvm)
+    else if to_name.len > 0
+        usage.error_exit("--to: a compile writes 'c' or 'llvm'\n")
+    if is_device(path)
+        return asked.unwrap_or(.c)
+    kind: = kind_by_name(path)
+    if wanted: = asked
+        if wanted != kind
+            refusal: = base_core.arena.text()
+                .s("ksplc: --to=\{to_name\} writes \{wanted.said()\}, but the output '\{path\}' \
+                    names \{kind.said()\}. Leave --to out, or name an output that agrees with it\n")
+                .take()
+            usage.error_exit(refusal)
+    return kind
+
+priv fn read_mode(parser: argparse.Parser$@, face: Face, kind: Output_kind,
+    in_files: List<|U8[]|>$@, cli: Cli$@): Mode //<
+        //< The mode the subcommand names, with its inputs checked
+    switch face
+    case .fmt
+        if in_files.len == 0
+            face.refuse_operands("one or more input files", in_files)
+        for f in in_files
+            source_input(f)
+        // **Standard input is formatted alone, to standard output**: it has no file to write back.
+        if in_files.get(0).equals(base_core.STDIN_NAME) &&
+            (in_files.len > 1 || cli.fmt_in_place)
+            usage
+                .error_exit("ksplc fmt: `-` formats standard input to standard output, so it takes \
+                    no other file and no --in-place\n")
+        return .fmt(in_files, cli.fmt_in_place, cli.fmt_config)
+    case .lsp
+        face.no_operand(in_files)
+        return .lsp
+    case .lsp_worker
+        face.no_operand(in_files)
+        return .lsp_worker
+    case .lint
+        input: = source_input(face.only_input(in_files, "one input file"))
+        return .lint(input, read_fail_on(cli.fail_on))
+    case .info
+        if in_files.len != 1
+            why: = operand_refusal("ksplc info: it takes one subject", in_files)
+            usage
+                .error_exit(base_core.arena.text().s(why)
+                .s(usage.usage_for_topics(face.face_name(), usage.info_topics())).take())
+        topic: = usage.parse_info_topic(in_files.get(0))
+        usage.refuse_unread_std_dir(parser, topic)
+        return .info(topic)
+    case .clean
+        // **It takes no subject**: there is one thing to clean.
+        face.no_operand(in_files)
+        return .clean
+    case .emit_runtime
+        return .emit_runtime(face.only_input(in_files, "one output file"))
+    case .explain
+        // **No code lists every code.**
+        if in_files.len == 0
+            return .explain("")
+        asked: = face.only_input(in_files, "at most one code")
+        code: = tools_explain.canonical_code(asked, base_core.arena)
+        // An error has no code, so a message the reader wants explained may well have none.
+        if !base_lint_codes.is_known(code)
+            msg: = base_core.arena.text().s("ksplc explain: '").s(asked)
+                .s("' is not a diagnostic code. Only warnings, information diagnostics and hints \
+                    carry codes; `ksplc explain` lists them. An error's message explains the \
+                    error.\n").take()
+            usage.error_exit(msg)
+        return .explain(code)
+    case .doc
+        return .doc(source_input(face.only_input(in_files, "one file or folder")))
+    case .run
+        // The program is the option's, so every argument after the options is the program's own.
+        if parser.saw("--eval")
+            args: = List<|U8[]|>.create(base_core.arena)
+            args.push_all(in_files.slice())
+            args.push_all(cli.script_args.slice())
+            return .run_source(cli.eval_source, args)
+        if in_files.len == 0
+            face.refuse_operands("a script", in_files)
+        // `--to=llvm` / `--freestanding` / `--library` are not valid for run, and argparse has
+        // already refused them (`only_for` in `declare_options`).
+        return .run(source_input(in_files.get(0)), cli.script_args)
+    case .compile
+        if kind == Output_kind.executable
+            refuse_output_on_input(face.face_name(), in_files.get(0),
+                U8[][]::{ in_files.get(1) })
+            return .executable(source_input(in_files.get(0)), in_files.get(1), cli.cflags)
+        // **Every file the compile writes**, an interface `--library=` names included: a
+        // `--library=a.kspl` beside the input `a.kspl` replaced the source with its interface.
+        outputs: = List<|U8[]|>.create(base_core.arena)
+        outputs.push(in_files.get(1))
+        outputs.push(cli.deps_path)
+        outputs.push(cli.libs_path)
+        outputs.push_all(base_core.config.interface_paths.slice())
+        refuse_output_on_input(face.face_name(), in_files.get(0), outputs.slice())
+        refuse_shared_output(face.face_name(), outputs.slice())
+        return .compile(source_input(in_files.get(0)), in_files.get(1), cli.deps_path,
+            cli.libs_path)
+
+priv fn compile_kind(parser: argparse.Parser$@, in_files: List<|U8[]|>@, cli: Cli@): Output_kind //<
+    //< What a compile makes, once its operands and the options its kind refuses are checked
+    refuse_missed_subcommand(in_files)
+    if in_files.len != 2
+        // It rejects "too many" as well as "too few". Suppose it silently used the first two.
+        // Then a path cut by the shell's word splitting (one containing a space) would compile an
+        // unrelated file for no clear reason.
+        if in_files.len > 2
+            io.err().s("Error: too many input files (expected <input.kspl> <output>):\n")
+            for f in in_files
+                io.err().s("  ").s(f).c('\n')
+        else
+            why: =
+                operand_refusal("ksplc: a compile takes an input and an output ('ksplc <input.kspl> \
+                    <output>')", in_files)
+            io.err().s(why)
+        usage.usage_exit()
+    out: = in_files.get(1)
+    kind: = output_kind(out, cli.to_name)
+    if kind == Output_kind.executable
+        // The C compiler reads the C from a file beside the executable, which a program on standard
+        // input has none of a name for.
+        if in_files.get(0).equals(base_core.STDIN_NAME)
+            usage
+                .error_exit("ksplc: an executable is built from a source file. Standard input ('-') \
+                    is read where the output is C (.c) or LLVM IR (.ll)\n")
+        for name in NOT_FOR_EXECUTABLE
+            if parser.saw(name)
+                refusal: = base_core.arena.text()
+                    .s("ksplc: '\{name\}' does not take effect where the output is an executable \
+                        ('\{out\}'). It takes effect where the output is C (.c) or LLVM IR (.ll)\n")
+                    .take()
+                usage.error_exit(refusal)
+    else if parser.saw("--cflags")
+        refusal: = base_core.arena.text()
+            .s("ksplc: '--cflags' takes effect only where the output is an executable, which the C \
+                compiler builds. '\{out\}' names \{kind.said()\}\n").take()
+        usage.error_exit(refusal)
+    return kind
+
+priv fn refuse_missed_subcommand(in_files: List<|U8[]|>@) //<
+    //< Exits with one line where a compile's inputs show a subcommand left out or misspelled
+    //< **`ksplc hello.kspl` meant `run`, and `ksplc lnt a.kspl` meant `lint`**, which otherwise
+    //< read as a compile's inputs, whatever their count. The whole usage after the error would bury
+    //< its one line, so the line names the likely command and points at `--help`.
+    if in_files.len == 0
+        return
+    first: = in_files.get(0)
+    $said: U8[] = ""
+    // **No subcommand builds an executable**: the output's name asks for one. Read as a compile,
+    // `ksplc build a.kspl a` would refuse three operands without saying why.
+    if first.equals("build")
+        usage
+            .error_exit("ksplc: 'build' is not a subcommand. 'ksplc <input.kspl> <output>' builds \
+                an executable where the output's name ends in neither .c nor .ll\n")
+    if first.ends_with(".kspl") && in_files.len == 1
+        said = base_core.arena.text()
+            .s("ksplc: a compile takes an input and an output ('ksplc <input.kspl> <output>'). Did \
+                you mean 'ksplc run \{first\}'?").take()
+    else if near: = nearest_face(first)
+        said = base_core.arena.text()
+            .s("ksplc: '\{first\}' is not a subcommand. Did you mean 'ksplc \{near\}'?").take()
+    if said.len > 0
+        usage
+            .error_exit(base_core.arena.text().s(said)
+            .s(" 'ksplc --help' lists the subcommands and options.\n").take())
+
+priv fn nearest_face(written: U8[]): U8[]? //<
+    //< The subcommand whose name is near `written` (`Nearest` in `base/near.kspl`)
+    //< **A file's name is never one**: a path or an extension shows it is meant as an input.
+    if written.find_str(".").is_some() || written.find_str("/").is_some() ||
+        written.find_str("\\").is_some()
+        return .none
+    $near: = base_near.nearest_to(written)
+    for row in FACES
+        if row.declared == Declared.named || row.declared == Declared.trailing
+            near.offer(row.face.face_name())
+    return near.found()
+
+impl Mode
+    fn new(): Self //< the mode the process's command line asks for; a refused line exits
+        base_core.config.defines = List<|U8[]|>.create(base_core.arena)
+        base_core.config.interface_paths = List<|U8[]|>.create(base_core.arena)
+        base_core.config.target = .c
+        $o: = Cli::{ .fmt_in_place = false, .to_name = "",
+            .fmt_config = fmt_style.Config.default_fmt(),
+            .script_args = List<|U8[]|>.create(base_core.arena), .deps_path = "", .libs_path = "",
+            .surface_scope = "", .style = "", .std_dir = "", .pkg_src_dir = "", .split_units = "",
+            .diag_format = "", .cflags = "", .sanitize = "", .eval_source = "",
+            .lint_specs = List<|U8[]|>.create(base_core.arena), .fail_on = "" }
+        p: = argparse.Parser.create("ksplc", "", base_core.arena)
+        // Kept so print_usage can build the usage list from the declarations.
+        usage.cli = p
+        declare_options(p, o@)
+        // Caution: **argparse refuses an option on a subcommand it does not take effect on while
+        // parsing**, before any option is applied. Checked after, an option that has no effect
+        // would still have its side effects (a cfg, a setting).
+        p.parse() catch e
+            refuse_command_line(e)
+
+        in_files: = p.rest
+        // The default subcommand (compile) is declared, so argparse always chooses one.
+        face: = face_named(p.command.unwrap_or(""))
+        // Caution: **A bare `-` is standard input only as the source of a compile, a run, a lint
+        // or a format.** argparse passes it on as "standard input"; anywhere else it is an accident
+        // of word splitting.
+        for i in Range(in_files.len)
+            reads_stdin: =
+                i == 0 &&
+                (face == Face.compile || face == Face.run || face == Face.lint || face == Face.fmt)
+            if in_files.get(i).equals(base_core.STDIN_NAME) && !reads_stdin
+                io.err().s("Error: unknown option: -\n")
+                usage.usage_exit()
+        usage.refuse_empty_values(p)
+        $kind: = Output_kind.c
+        if face == Face.compile
+            kind = compile_kind(p, in_files, o@)
+        apply_options(o@, face, kind)
+        return read_mode(p, face, kind, in_files, o@)
+
+fn machine_refusal_to(face: U8[], named: U8[], host: U8[], out: Str$@) //<
+    //< Why the subcommand cannot lay values out for the machine, onto `out`; nothing where it can
+    //< `named` is `--machine`'s (empty where none is given), `host` the machine ksplc runs on.
+    //< **Every subcommand whose row says `lays_out` asks this before it starts**: a machine left
+    //< unasked reaches the layout and stops ksplc with an internal error, naming no fix.
+    if !face_named(face).row().lays_out
+        return
+    name: = named if named.len > 0 else host
+    if _known: = base_target.find(name)
+        return
+    if named.len > 0
+        out.s("--machine: '\{name\}' is not a machine ksplc knows.")
+    else
+        out
+            .s("ksplc \{face\}: the machine ksplc runs on ('\{host\}') is not in its table of \
+                machines. ksplc therefore has no widths for laying out values. A compile or a lint \
+                names the machine the output is for with --machine=<triple>.")
+    out.s(" The machines it knows: ")
+    base_target.known_names_to(out)
+    out.c('\n')
+
+priv fn refuse_with_library() //<
+    //< It refuses an option `--library` cannot work with
+    //< Each needs a symbol of the library visible outside it, which `--library` makes `static`
+    //< ("How linkage is chosen" in ksplc/docs/DESIGN-backends.md).
+    if base_core.config.is_program
+        usage
+            .error_exit("--library: --program cannot be combined. A library has no main(). Its \
+                'extern' functions are its entry points\n")
+    if base_core.config.unit_count > 1
+        usage
+            .error_exit("--library: --split cannot be combined. The units reach each other's \
+                functions, which a library makes static. Build a library as one unit\n")
+    if base_core.is_llvm_target()
+        usage
+            .error_exit("--library: LLVM IR cannot be combined. The IR links its runtime from \
+                another file, but a library needs its own runtime. Build a library as C (an output \
+                ending in .c)\n")
+    if base_core.config.is_freestanding
+        usage
+            .error_exit("--library: --freestanding cannot be combined. The C compiler calls \
+                bare-metal runtime helpers, such as __aeabi_memcpy, by name from any object. These \
+                helpers cannot be private. A bare-metal image is built from source\n")
+
+priv const SANITIZER_NAMES: U8[][4] = ::{ "address", "thread", "memory", "undefined" } //<
+    //< The sanitizers `--sanitize=` takes, by the names the C compiler's `-fsanitize=` takes
+    //< The first three are LLVM's function attributes too (`sanitize_<name>`). `undefined` is not:
+    //< its checks are written by clang's front end, so only C takes it.
+
+priv fn check_sanitize(cli: Cli@, kind: Output_kind) //<
+    //< It refuses `--sanitize` where it cannot take effect, and `-fsanitize=` in `--cflags`
+    //< **One way to ask** (Principle 6): a compile to an executable hands its C compiler
+    //< `-fsanitize=` from `--sanitize`, so the same word in `--cflags` would be a second. Which
+    //< machine has which sanitizer is the C compiler's to say: it refuses `-fsanitize=thread` for
+    //< Windows itself.
+    if kind == Output_kind.executable
+        for w in cli.cflags.split(' ', base_core.arena)
+            if w.starts_with("-fsanitize=")
+                usage
+                    .error_exit("--cflags: name the sanitizers with --sanitize=<names>, which hands \
+                        the C compiler its -fsanitize=\n")
+    if cli.sanitize.len == 0
+        return
+    if base_core.config.is_freestanding
+        usage
+            .error_exit("--sanitize: --freestanding cannot be combined. A sanitizer's runtime uses \
+                the OS to map shadow memory and write reports. No sanitizer runtime is built for \
+                bare metal\n")
+    if kind == Output_kind.c
+        usage
+            .error_exit("--sanitize: the C compiler instruments generated C. Give that compiler \
+                -fsanitize=<names>, or name an executable as the output, and ksplc hands it \
+                -fsanitize=. When compiling to LLVM, --sanitize marks the IR because it does not \
+                pass through a front end\n")
+    for name in cli.sanitize.split(',', base_core.arena)
+        if !(U8[][]::SANITIZER_NAMES).contains(name)
+            said: = base_core.arena.text().s("--sanitize: '").s(name)
+                .s("' is not a sanitizer ksplc knows:")
+            for i in Range(SANITIZER_NAMES.len)
+                said.s(", " if i > 0 else " ").s(SANITIZER_NAMES[i])
+            usage.error_exit(said.c('\n').take())
+        if name.equals("undefined") && base_core.is_llvm_target()
+            usage
+                .error_exit("--sanitize=undefined: its checks are written into C by clang's front \
+                    end, which LLVM IR does not pass through. KSPL's own checks stop an index, a \
+                    shift, a divisor or an enum's tag out of range in either backend. For the \
+                    remaining checks, build an executable through C (ksplc --sanitize=undefined \
+                    <input.kspl> <output>)\n")
+
+priv fn check_interface_paths() //<
+    //< It refuses a `--library=` interface that cannot be written
+    //< The form follows the extension, so any other name would leave the reader guessing what was
+    //< meant; a path named twice would be written twice.
+    paths: = base_core.config.interface_paths
+    for i in Range(paths.len)
+        path: = paths.get(i)
+        switch tools_interface.form_of(path)
+        case .none
+            why: = base_core.arena.text().s("--library: '").s(path)
+                .s("' names neither form of interface. End it in .h for C, or in .kspl for KSPL\n")
+                .take()
+            usage.error_exit(why)
+        default {}
+        for j in Range(i)
+            if paths.get(j).equals(path)
+                why: = base_core.arena.text().s("--library: '").s(path).s("' is named twice\n")
+                    .take()
+                usage.error_exit(why)
+
+priv fn read_fail_on(word: U8[]): base_diag.Diagnostic_severity? //<
+    //< The lightest weight `--fail-on=` counts; none where it is not given, and a wrong word exits
+    //< **`error` is refused**: an error ends a lint with 1 already, so the word would change
+    //< nothing.
+    if word.len == 0
+        return .none
+    switch base_diag.Diagnostic_severity.from_variant_name(word)
+    case .some(weight)
+        if weight != .error
+            return .some(weight)
+    case .none {}
+    why: = base_core.arena.text()
+        .s("--fail-on: expected warning, information or hint, not '\{word\}'. An error ends ksplc \
+            lint with 1 already\n").take()
+    usage.error_exit(why)
+    return .none
+
+priv fn apply_lint_setting(spec: U8[]) //< it applies one `--lint=CODE=level`
+    //< Both the code and the level are checked against the registry, and an unknown one is an
+    //< error. So a typo cannot silently do nothing (the same rule as `##lint`).
+    $eq: Sz = 0
+    switch spec.find_char('=')
+    case .some(at)
+        eq = at
+    case .none
+        usage.error_exit("--lint expects CODE=level (for example --lint=I0307=off)\n")
+    code: = spec.sub(0, eq)
+    level_name: = spec.sub_from(eq + 1)
+    if !base_lint_codes.is_known(code)
+        why: = base_lint_codes.unknown_code_msg(code)
+        usage.error_exit(base_core.arena.text().s("--lint: \{why\}\n").take())
+    switch base_lint_codes.Lint_level.from_variant_name(level_name)
+    case .some(level)
+        base_lint_codes.set_global_level(code, level)
+        // Raising it to an error also means "run that check" (the intent must be to reject it in an
+        // ordinary build too).
+        switch level
+        case .error
+            base_core.config.cli_raises_lint = true
+        default {}
+    case .none
+        usage.error_exit("--lint: unknown level (expected 'off', 'on', or 'error')\n")

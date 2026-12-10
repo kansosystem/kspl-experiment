@@ -1,0 +1,201 @@
+//< The state one lowering walk carries, and the helpers that collect what a node hoists
+//< `Lowering_ctx` belongs to the walk. It holds the statements hoisted before the one being lowered
+//< (`pre_stmts`) and the numbering of temporaries and labels. It also holds the stacks of cleanups
+//< (`defer` and ARC's releases) and jump targets that each way out reads. The walk itself is in
+//< `root.kspl`; every file of `lower/` receives this context.
+import "ksplc/base/ast" as base_ast + { Ast_node }
+import "ksplc/base/c_name" as base_c_name
+import "ksplc/base/core" as base_core
+import "ksplc/sema/session/ctx" { Sema_ctx }
+import "ksplc/sema/type/scope" { Sema_symbol, Sym_kind }
+import "std/list" { List }
+import "std/map" { Map }
+import "std/str" { Str }
+
+struct Jump_ctx
+    cleanup_depth: Sz
+    continue_label: U8[]
+    continue_used: Bool
+    break_label: U8[]
+    break_used: Bool
+    jump_label: U8[]
+    is_loop: Bool
+
+impl Jump_ctx
+    fn new(cleanup_depth: Sz, cont_label: U8[], brk_label: U8[], jump_label: U8[], is_loop: Bool):
+        Jump_ctx
+        return Jump_ctx::{
+            .cleanup_depth = cleanup_depth,
+            .continue_label = cont_label,
+            .continue_used = false,
+            .break_label = brk_label,
+            .break_used = false,
+            .jump_label = jump_label,
+            .is_loop = is_loop,
+        }
+
+struct Fallback_ctx
+    target: U8[]
+    label: U8[]
+    label_used: Bool
+    depth: Sz
+    lasting: List<|Ast_node$@|>$@ //<
+        //< Where the storage a `fallback`'s value points into is declared (`lasting_decls`)
+
+struct Lowering_ctx
+    sema: Sema_ctx$@
+    pre_stmts: List<|Ast_node$@|>$@
+    tmp_counter: I32
+    fb: Fallback_ctx
+    cleanup_stack: List<|List<|Ast_node$@|>$@|>$@
+    jump_stack: List<|Jump_ctx|>$@
+    arc_scope_pending: List<|Ast_node$@|>$@ //<
+        //< The releases waiting for the next block's cleanup scope
+        //< They are those of a function's managed arguments and of a switch arm's managed bindings.
+        //< lower_decl_fn and lower_stmt_switch push them, and the next lower_block flushes them.
+        //< There they are released like the local variables, both at the normal exit and on an
+        //< early return (see ksplc/lower/arc.kspl).
+    lower_depth: Sz
+    in_fn_body: Bool //<
+        //< Whether the walk is inside a function's body, where statements run in order
+        //< A top-level initializer runs nothing at run time, and a temporary hoisted out of one
+        //< would land at file scope.
+    arc_helpers: Map<|U8[], Ast_node$@|>$@ //<
+        //< The per-type helper functions for the ARC chain's retain/release
+        //< They are the drop glue in ksplc/lower/arc.kspl. arc_helpers maps
+        //< "<method>:<mangled type name>" to the generated decl_fn, and arc_helper_decls lists them
+        //< for adding to root afterwards.
+    arc_helper_decls: List<|Ast_node$@|>$@
+    relocating: I32 //<
+        //< How many lowerings under way move the statements they hoist into a block of their own
+        //< A ternary's branch, a short-circuit operand, a catch's substitute, a loop's condition
+        //< and step, an `else if`'s condition and a cleanup's body. A temporary declared there is
+        //< out of scope where the enclosing block's cleanups run, so it is declared in `stmt_decls`
+        //< instead (arc_hoist_owned). lower_block starts each block at 0.
+    stmt_decls: List<|Ast_node$@|>$@ //<
+        //< Declarations that go before the statement being lowered, in its own block
+        //< lower_block puts them ahead of that statement's pre_stmts.
+    lasting_decls: List<|Ast_node$@|>$@ //<
+        //< Where an array literal is declared when a slice of it leaves the block it is built in
+        //< A ternary's branch, a catch's substitute and a `fallback` assign their value inside a
+        //< block of their own. C ends a compound literal's life with that block, so a slice made
+        //< from it would point at dead storage (lower_lasting_array). The array goes into a
+        //< temporary declared here, at the level of the statement that uses the value. Null where
+        //< no such block is open: lower_block sets it so, as a block's own statements end with it.
+    building: Ast_node$@ //<
+        //< The value that a place takes fresh, where a call returning through a pointer stays
+        //< A new local's value, a `return`'s and a Lower-made fill of a field (`BUILDS_IN_PLACE` in
+        //< `../base/ast_ext.kspl`). Such a call anywhere else goes into a temporary first.
+    returns_out: Bool //< whether the function being lowered returns through a pointer
+    returns_place: Bool //<
+        //< Whether one of its locals is the caller's place, so no `return` writes that place
+    block_stmt: Ast_node$@ //< the statement lower_block is lowering now, its block's own
+    following: List<|Ast_node$@|>$@ //<
+        //< Statements that go right after the one being lowered, in its block
+        //< A new local's literal, written field by field, puts the fields' writes here.
+
+impl Lowering_ctx
+    fn new(ctx: Sema_ctx$@): Lowering_ctx$@
+        pre_stmts: = base_ast.new_ast_node_list()
+        cleanup_stack: = List<|List<|Ast_node$@|>$@|>.create(base_core.arena)
+        jump_stack: = List<|Jump_ctx|>.create(base_core.arena)
+        arc_scope_pending: = base_ast.new_ast_node_list()
+        arc_helpers: = base_core.arena.create(Map<|U8[], Ast_node$@|>(base_core.arena))
+        arc_helper_decls: = base_ast.new_ast_node_list()
+        stmt_decls: = base_ast.new_ast_node_list()
+        fb: = Fallback_ctx::{ .target = "", .label = "", .label_used = false, .depth = 0,
+            .lasting = null }
+        lctx: = Lowering_ctx::{ .sema = ctx, .pre_stmts = pre_stmts, .tmp_counter = 0, .fb = fb,
+            .cleanup_stack = cleanup_stack, .jump_stack = jump_stack,
+            .arc_scope_pending = arc_scope_pending, .lower_depth = 0, .in_fn_body = false,
+            .arc_helpers = arc_helpers, .arc_helper_decls = arc_helper_decls, .relocating = 0,
+            .stmt_decls = stmt_decls, .lasting_decls = null, .building = null, .returns_out = false,
+            .returns_place = false, .block_stmt = null,
+            .following = base_ast.new_ast_node_list() }
+        return base_core.arena.create(lctx)
+
+    fn open_lasting(r: Self$@, gives_value: Bool): List<|Ast_node$@|>$@ //<
+        //< The level a branch's arrays are declared at, made `lasting_decls`: an enclosing one's
+        //< A new list where none encloses it, which close_lasting puts before the statement. Null
+        //< where the branch gives no value. **Never `stmt_decls` itself**: a block inside the
+        //< branch would take what its own statements pushed there.
+        if r.lasting_decls == null && gives_value
+            r.lasting_decls = base_ast.new_ast_node_list()
+        return r.lasting_decls
+
+    fn close_lasting(r: Self$@, outer: List<|Ast_node$@|>$@, lasting: List<|Ast_node$@|>$@) //<
+        //< Gives `lasting_decls` back to outer; a level open_lasting made goes into `stmt_decls`
+        r.lasting_decls = outer
+        if lasting != null && outer == null
+            r.stmt_decls.push_all(lasting.slice())
+
+    fn can_own_temporaries(r: Self@): Bool //<
+        //< Whether a temporary hoisted now can be released by the enclosing block's cleanups
+        return r.in_fn_body && r.cleanup_stack.len > 0
+
+    fn push_jump_ctx(r: Self$@, cont_label: U8[], brk_label: U8[], user_label: U8[], is_loop: Bool) //<
+        //< The jump-target registration shared by if / for / switch / labeled_block
+        //< cleanup_depth is always the current cleanup_stack depth.
+        jc: = Jump_ctx(r.cleanup_stack.len, cont_label, brk_label, user_label, is_loop)
+        r.jump_stack.push(jc)
+
+    fn pop_jump_ctx(r: Self$@): Jump_ctx //< the pop matching push_jump_ctx
+        //< Its break/continue flags tell the caller whether wrapping is needed.
+        last_idx: = r.jump_stack.len - 1
+        jc: = r.jump_stack.get(last_idx)
+        r.jump_stack.truncate(r.jump_stack.len - 1)
+        return jc
+
+    fn flush_pre_stmts_to_list(r: Self$@, start_idx: Sz, dest: List<|Ast_node$@|>$@)
+        for $i: = start_idx; i < r.pre_stmts.len; i += 1
+            dest.push(r.pre_stmts.get(i))
+        r.pre_stmts.truncate(start_idx)
+
+    fn flush_pre_stmts_to_node(r: Self$@, start_idx: Sz, dest: Ast_node$@)
+        for $i: = start_idx; i < r.pre_stmts.len; i += 1
+            dest.add_child(r.pre_stmts.get(i))
+        r.pre_stmts.truncate(start_idx)
+
+    fn gen_indexed_name(r: Self$@, prefix: U8[]): U8$[] //<
+        //< A new temporary name: prefix followed by a serial number
+        //< prefix is only read, so it is a `U8[]`; as `U8$[]` a `.rodata` string could not be
+        //< passed.
+        r.tmp_counter += 1
+        defer $s: = Str()
+        s.s(prefix).s("\{r.tmp_counter\}")
+        name: = base_core.arena.dup_str(s.slice())
+        return name
+
+    fn gen_tmp_name(r: Self$@): U8$[] //< a temporary's name, in the made names' space
+        return base_core.arena
+            .dup_str(base_c_name.made_name(r.gen_indexed_name(base_c_name.MADE_TEMP_STEM)))
+    fn gen_label_name(r: Self$@): U8$[]
+        return r.gen_indexed_name("_mir_label_")
+
+    fn build_let_decl(r: Self$@, name: U8[], type_id: I32, expr: Ast_node$@, loc: base_ast.Loc):
+        Ast_node$@
+        decl: = Ast_node.build_var_decl(name, r.sema.env.get_str(type_id), type_id, loc)
+            .add_child(expr)
+        kw: = decl.find_child(.k_keyword)
+        if kw != null
+            kw.text = "let"
+        return decl
+
+fn register_synth_symbol(decl: Ast_node$@, kind: Sym_kind, name: U8[], type_id: I32) //<
+    //< It gives a declaration Lower synthesizes (a helper, a thunk, a vtable) its symbol
+    //< The name is already the C one. is_premangled says so, and keeps genc and genllvm from
+    //< putting a second prefix on. It is not is_export, since only KSPL calls these, under the
+    //< internal ABI (see is_premangled in sema/decl/scope.kspl).
+    sym: = Sema_symbol(kind, name, decl)
+    sym.type_id = type_id
+    sym.flags.is_premangled = true
+    decl.sym_ptr = Void$@::sym
+
+impl Ast_node
+    fn hoist_to_tmp(r: Ast_node$@, lctx: Lowering_ctx$@, loc: base_ast.Loc): Ast_node$@ //<
+        //< It copies expression r into a temporary and returns an identifier node for it
+        //< The statement that copies it is pushed onto pre_stmts.
+        //< It does not lower r; the caller does.
+        tmp_name: = lctx.gen_tmp_name()
+        lctx.pre_stmts.push(lctx.build_let_decl(tmp_name, r.type_id, r, loc))
+        return Ast_node.build_ident(tmp_name, r.type_id, loc)

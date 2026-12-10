@@ -1,0 +1,628 @@
+//< The gradients of the weights being trained, matched against a finite difference
+import "ksai/attention_train" as ai_attn_train
+import "ksai/block_train" as ai_block_train
+import "ksai/grad" as ai_grad
+import "ksai/lora" as ai_lora
+import "ksai/nn" as ai_nn
+import "ksai/nn_grad" as ai_nn_grad
+import "ksai/optim" as ai_optim
+import "ksai/sampler" as ai_sampler
+import "ksai/tensor" { Tensor }
+import "ksai/tests/grad_test"
+import "std/math"
+import "std/mem" + { Arena }
+import "std/prng"
+import "std/str"
+import "std/verdict"
+
+// ==========================================
+// Matches the gradients of the weights being trained against a finite difference.
+// Caution: **The dX tests do not check any weight's gradient.** dW can be wrong where dX is
+// right. So a `grad_matmul_weight` with rows and columns swapped, or a dW missing its
+// coefficient, passes those tests.
+// **Do not add a way to return only the gradient.** The code under test and the code training
+// uses would diverge, leaving **the path training actually uses untested**.
+// ==========================================
+
+priv const FD_EPS: F64 = 1.0e-5 //< the finite difference's step
+    //< It is a central difference, so the truncation error scales as eps^2.
+priv const PROBE_LR: F64 = 1.0e-2 //< the SGD step used to recover the analytic gradient
+    //< **If it is too small, the difference is lost in rounding.**
+
+fn spread(values: Tensor<|F64|>, seed: Sz) //<
+    //< Sets one weight to deterministic, **non-uniform** values
+    //< Caution: **Do not fill it with the same value.** `nn.Linear.new`'s default is 0.1 in every
+    //< element, and then every output unit gets the same value. **A gradient with rows and columns
+    //< swapped then matches anyway**, so the mistake cannot be found.
+    for i in Range(values.size)
+        k: = (i * 7 + seed * 13) % 11
+        (values.data + i)$ = 0.09 * (F64::k) - 0.4
+
+priv fn grad_from_step(weights: Tensor<|F64|>, before: Tensor<|F64|>, arena: Arena$@):
+    Tensor<|F64|> //<
+        //< Recovers the gradient from how far SGD moved the weight, then restores the weight
+        //< Caution: **Restore it.** Otherwise the finite difference after this measures the
+        //< gradient at a different point.
+    g: = Tensor<|F64|>(weights.shape, arena)
+    for i in Range(weights.size)
+        (g.data + i)$ = ((before.data + i)$ - (weights.data + i)$) / PROBE_LR
+        (weights.data + i)$ = (before.data + i)$
+    return g
+
+priv fn ones_like(like: Tensor<|F64|>, arena: Arena$@): Tensor<|F64|> //<
+    //< A dout filled with 1
+    //< The loss is L = Σ out, so the output-side gradient is 1 everywhere.
+    d: = Tensor<|F64|>(like.shape, arena)
+    d.fill(1.0)
+    return d
+
+priv struct Param //< one weight to match
+    //< The name is there only to show which weight failed.
+    name: U8[]
+    w: Tensor<|F64|>
+    before: Tensor<|F64|> //< the weight as it was before the step
+    g: Tensor<|F64|> //< the gradient the step took (`recover`); until then the weight itself
+
+priv fn snap(name: U8[], $weights: Tensor<|F64|>, work: Arena$@): Param //<
+    //< A weight to match, with its value kept from before the step
+    return Param::{ .name = name, .w = weights, .before = weights.dup(work), .g = weights }
+
+priv fn recover(ps: Param$[], work: Arena$@) //<
+    //< each weight's gradient, from how far the step moved it
+    for i in Range(ps.len)
+        ps[i].g = grad_from_step(ps[i].w, ps[i].before, work)
+
+priv fn check_all(ps: Param[], tol: F64, loss: Callable1<|Sz, F64|>) //<
+    //< Checks the listed weights, one at a time
+    //< Caution: **Do not write the loss out separately for each weight.** Every weight of one model
+    //< uses the same loss; with separate copies, one using another model goes unnoticed.
+    for p in ps
+        gap: = grad_test.max_gap(p.w, p.g, FD_EPS, loss)
+        assert(gap < tol, p.name)
+
+fn test_linear_weight_grad()
+    verdict.start("[NN] Linear's weight gradient matches a finite difference...")
+    defer work: = Arena(4 * 1024 * 1024)
+    in_d: Sz = 3
+    out_d: Sz = 4
+    rows: Sz = 2
+    $lin: = ai_nn.Linear<|F64|>(in_d, out_d, work)
+    spread(lin.weights, 1)
+    x_shape: Sz[2] = ::{ rows, in_d }
+    x: = Tensor<|F64|>(Sz[]::x_shape, work)
+    spread(x, 2)
+
+    lp: = lin@
+    $ps: Param[1] = ::{ snap("Linear: dW", lin.weights, work) }
+    dy: = ones_like(lin.forward(x), work)
+    defer $sgd: = ai_optim.Updater<|F64|>.sgd(PROBE_LR)
+    $g: ai_nn_grad.Linear_grads<|F64|> = ::{}
+    lin.backward_grads(x, dy, g@)
+    lin.apply_grads(g@, sgd@)
+    recover(Param$[]::ps, work)
+
+    check_all(Param[]::ps, 1.0e-6, fn(_i; lp, x) { return grad_test.tsum_f64(lp.forward(x)) })
+    verdict.pass("")
+
+fn test_rmsnorm_weight_grad()
+    verdict.start("[NN] RMSNorm's weight gradient matches a finite difference...")
+    defer work: = Arena(4 * 1024 * 1024)
+    n: Sz = 4
+    rows: Sz = 3
+    $rn: = ai_nn.Rms_norm<|F64|>(n, 1.0e-5, work)
+    spread(rn.weight, 3)
+    x_shape: Sz[2] = ::{ rows, n }
+    x: = Tensor<|F64|>(Sz[]::x_shape, work)
+    spread(x, 4)
+
+    rp: = rn@
+    $ps: Param[1] = ::{ snap("RMSNorm: dW", rn.weight, work) }
+    dy: = ones_like(rn.forward(x), work)
+    defer $sgd: = ai_optim.Updater<|F64|>.sgd(PROBE_LR)
+    $g: ai_nn_grad.Rms_norm_grads<|F64|> = ::{}
+    rn.backward_grads(x, dy, g@)
+    rn.apply_grads(g@, sgd@)
+    recover(Param$[]::ps, work)
+
+    check_all(Param[]::ps, 1.0e-6, fn(_i; rp, x) { return grad_test.tsum_f64(rp.forward(x)) })
+    verdict.pass("")
+
+fn test_mlp_weight_grad()
+    verdict.start("[NN] the MLP's two weight gradients match a finite difference...")
+    defer work: = Arena(8 * 1024 * 1024)
+    d: Sz = 3
+    hidden: Sz = 4
+    rows: Sz = 2
+    $mlp: = ai_nn.Mlp<|F64|>(d, hidden, d, work)
+    spread(mlp.fc1.weights, 5)
+    spread(mlp.fc2.weights, 6)
+    x_shape: Sz[2] = ::{ rows, d }
+    x: = Tensor<|F64|>(Sz[]::x_shape, work)
+    spread(x, 7)
+
+    mp: = mlp@
+    $ps: Param[2] = ::{ snap("MLP: fc1's dW", mlp.fc1.weights, work),
+        snap("MLP: fc2's dW", mlp.fc2.weights, work) }
+    dy: = ones_like(mlp.forward(x), work)
+    defer $sgd: = ai_optim.Updater<|F64|>.sgd(PROBE_LR)
+    $g: ai_nn_grad.Mlp_grads<|F64|> = ::{}
+    mlp.backward_grads(x, dy, g@)
+    mlp.apply_grads(g@, sgd@)
+    recover(Param$[]::ps, work)
+
+    check_all(Param[]::ps, 1.0e-6, fn(_i; mp, x) { return grad_test.tsum_f64(mp.forward(x)) })
+    verdict.pass("")
+
+fn test_attention_weight_grad()
+    verdict.start("[Attn] Wq/Wk/Wv/Wo's gradients match a finite difference...")
+    defer work: = Arena(32 * 1024 * 1024)
+    seqn: Sz = 3
+    d: Sz = 4
+    $att: = ai_nn.Self_attention<|F64|>(d, seqn, work)
+    spread(att.wq.weights, 1)
+    spread(att.wk.weights, 2)
+    spread(att.wv.weights, 3)
+    spread(att.wo.weights, 4)
+    x_shape: Sz[2] = ::{ seqn, d }
+    x: = Tensor<|F64|>(Sz[]::x_shape, work)
+    spread(x, 5)
+
+    ap: = att@
+    $ps: Param[4] = ::{ snap("Attn: dWq", att.wq.weights, work),
+        snap("Attn: dWk", att.wk.weights, work), snap("Attn: dWv", att.wv.weights, work),
+        snap("Attn: dWo", att.wo.weights, work) }
+    $c: = att.train_forward(x)
+    dout: = ones_like(c.out, work)
+    defer $sgd: = ai_optim.Updater<|F64|>.sgd(PROBE_LR)
+    $g: ai_attn_train.Attention_grads<|F64|> = ::{}
+    att.backward_grads(c@, dout, g@)
+    att.apply_grads(g@, sgd@)
+    recover(Param$[]::ps, work)
+
+    check_all(Param[]::ps, 1.0e-5, fn(_i; ap, x) {
+        return grad_test.tsum_f64(ap.train_forward(x).out);
+    })
+    verdict.pass("")
+
+fn test_block_weight_grad()
+    verdict.start("[Block] the whole block's eight weight gradients match a finite difference...")
+    defer work: = Arena(64 * 1024 * 1024)
+    seqn: Sz = 2
+    // **Keep it even.** RoPE rotates adjacent elements in pairs, so `apply_rope`
+    // (`lib/ksai/tensor.kspl`) rejects an odd width.
+    d: Sz = 4
+    hidden: Sz = 4
+    $blk: = ai_nn.Transformer_block<|F64|>(d, hidden, seqn, 1.0e-5, work)
+    spread(blk.attention_norm.weight, 1)
+    spread(blk.attention.wq.weights, 2)
+    spread(blk.attention.wk.weights, 3)
+    spread(blk.attention.wv.weights, 4)
+    spread(blk.attention.wo.weights, 5)
+    spread(blk.ffn_norm.weight, 6)
+    spread(blk.ffn.fc1.weights, 7)
+    spread(blk.ffn.fc2.weights, 8)
+    x_shape: Sz[2] = ::{ seqn, d }
+    x: = Tensor<|F64|>(Sz[]::x_shape, work)
+    spread(x, 9)
+
+    bp: = blk@
+    $ps: Param[8] = ::{ snap("Block: attention_norm's dW", blk.attention_norm.weight, work),
+        snap("Block: dWq", blk.attention.wq.weights, work),
+        snap("Block: dWk", blk.attention.wk.weights, work),
+        snap("Block: dWv", blk.attention.wv.weights, work),
+        snap("Block: dWo", blk.attention.wo.weights, work),
+        snap("Block: ffn_norm's dW", blk.ffn_norm.weight, work),
+        snap("Block: fc1's dW", blk.ffn.fc1.weights, work),
+        snap("Block: fc2's dW", blk.ffn.fc2.weights, work) }
+
+    $c: = blk.train_forward(x)
+    dout: = ones_like(c.out, work)
+    defer $sgd: = ai_optim.Updater<|F64|>.sgd(PROBE_LR)
+    $g: ai_block_train.Block_grads<|F64|> = ::{}
+    blk.backward_grads(c@, dout, g@)
+    blk.apply_grads(g@, sgd@)
+
+    recover(Param$[]::ps, work)
+
+    check_all(Param[]::ps, 1.0e-5, fn(_i; bp, x) {
+        return grad_test.tsum_f64(bp.train_forward(x).out);
+    })
+    verdict.pass("")
+
+// ==========================================
+// The LoRA's A/B. **This is the only path for on-device training** (the base stays frozen and
+// only A and B move).
+// Caution: **Do not leave `b` at 0.** `Lora.new`'s initial value is `b = 0`, and then
+// `dA = x^T·(dy·B^T)` is all zeros. Comparing 0 with 0 proves nothing.
+// ==========================================
+fn test_lora_weight_grad()
+    verdict.start("[LoRA] A/B's gradients match a finite difference...")
+    defer work: = Arena(4 * 1024 * 1024)
+    in_d: Sz = 4
+    out_d: Sz = 3
+    rank: Sz = 2
+    rows: Sz = 2
+    $rng: = prng.Prng(21U64)
+    $lo: = ai_lora.Lora<|F64|>(in_d, out_d, rank, 4.0, rng@, work)
+    spread(lo.a, 1)
+    spread(lo.b, 2)
+    x_shape: Sz[2] = ::{ rows, in_d }
+    x: = Tensor<|F64|>(Sz[]::x_shape, work)
+    spread(x, 3)
+
+    op: = lo@
+    $ps: Param[2] = ::{ snap("LoRA: dA", lo.a, work), snap("LoRA: dB", lo.b, work) }
+    dy: = ones_like(lo.forward(x), work)
+    defer $sgd: = ai_optim.Updater<|F64|>.sgd(PROBE_LR)
+    $g: ai_lora.Grads<|F64|> = ::{}
+    lo.backward_grads(x, dy, g@)
+    lo.apply_grads(g@, sgd@)
+    recover(Param$[]::ps, work)
+
+    check_all(Param[]::ps, 1.0e-6, fn(_i; op, x) { return grad_test.tsum_f64(op.forward(x)) })
+    verdict.pass("")
+
+fn test_attention_lora_weight_grad()
+    verdict.start("[Attn+LoRA] the inserted A/B's gradients match a finite difference...")
+    defer work: = Arena(32 * 1024 * 1024)
+    seqn: Sz = 3
+    d: Sz = 4
+    rank: Sz = 2
+    $att: = ai_nn.Self_attention<|F64|>(d, seqn, work)
+    spread(att.wq.weights, 1)
+    spread(att.wk.weights, 2)
+    spread(att.wv.weights, 3)
+    spread(att.wo.weights, 4)
+    $rng: = prng.Prng(33U64)
+    $ql: = ai_lora.Lora<|F64|>(d, d, rank, 4.0, rng@, work)
+    $vl: = ai_lora.Lora<|F64|>(d, d, rank, 4.0, rng@, work)
+    spread(ql.a, 5)
+    spread(ql.b, 6)
+    spread(vl.a, 7)
+    spread(vl.b, 8)
+    x_shape: Sz[2] = ::{ seqn, d }
+    x: = Tensor<|F64|>(Sz[]::x_shape, work)
+    spread(x, 9)
+
+    ap: = att@
+    qp: = ql@
+    vp: = vl@
+    wq_before: = att.wq.weights.dup(work)
+    $ps: Param[4] = ::{ snap("Attn+LoRA: q_lora's dA", ql.a, work),
+        snap("Attn+LoRA: q_lora's dB", ql.b, work),
+        snap("Attn+LoRA: v_lora's dA", vl.a, work),
+        snap("Attn+LoRA: v_lora's dB", vl.b, work) }
+    $c: = att.train_forward_lora(x, qp, vp)
+    dout: = ones_like(c.out, work)
+    att.backward_lora(c@, dout, PROBE_LR, qp, vp)
+    // Caution: **Also check that the base stays frozen.** If it is not, the loss still goes down
+    // but the training is no longer LoRA, and since the loss goes down, nobody notices.
+    for i in Range(att.wq.weights.size)
+        assert((att.wq.weights.data + i)$ == (wq_before.data + i)$,
+            "Attn+LoRA: not one element of the base Wq may move")
+    recover(Param$[]::ps, work)
+
+    check_all(Param[]::ps, 1.0e-5, fn(_i; ap, x, qp, vp) {
+        return grad_test.tsum_f64(ap.train_forward_lora(x, qp, vp).out);
+    })
+    verdict.pass("")
+
+fn test_block_lora_weight_grad() //< LoRA over the whole block
+    //< **The MLP side's A/B (fc1/fc2) go through different code from the attention side's**
+    //< (`Mlp.backward_lora_grads` in `lib/ksai/nn_grad.kspl`). So this can be wrong even where the
+    //< attention side is right.
+    verdict.start("[Block+LoRA] the four adapters' A/B gradients match a finite difference...")
+    defer work: = Arena(64 * 1024 * 1024)
+    seqn: Sz = 2
+    d: Sz = 4
+    hidden: Sz = 4
+    rank: Sz = 2
+    $blk: = ai_nn.Transformer_block<|F64|>(d, hidden, seqn, 1.0e-5, work)
+    spread(blk.attention_norm.weight, 1)
+    spread(blk.attention.wq.weights, 2)
+    spread(blk.attention.wk.weights, 3)
+    spread(blk.attention.wv.weights, 4)
+    spread(blk.attention.wo.weights, 5)
+    spread(blk.ffn_norm.weight, 6)
+    spread(blk.ffn.fc1.weights, 7)
+    spread(blk.ffn.fc2.weights, 8)
+    $rng: = prng.Prng(55U64)
+    $ql: = ai_lora.Lora<|F64|>(d, d, rank, 4.0, rng@, work)
+    $vl: = ai_lora.Lora<|F64|>(d, d, rank, 4.0, rng@, work)
+    $f1l: = ai_lora.Lora<|F64|>(d, hidden, rank, 4.0, rng@, work)
+    $f2l: = ai_lora.Lora<|F64|>(hidden, d, rank, 4.0, rng@, work)
+    spread(ql.a, 1)
+    spread(ql.b, 2)
+    spread(vl.a, 3)
+    spread(vl.b, 4)
+    spread(f1l.a, 5)
+    spread(f1l.b, 6)
+    spread(f2l.a, 7)
+    spread(f2l.b, 8)
+    x_shape: Sz[2] = ::{ seqn, d }
+    x: = Tensor<|F64|>(Sz[]::x_shape, work)
+    spread(x, 9)
+
+    bp: = blk@
+    qp: = ql@
+    vp: = vl@
+    f1p: = f1l@
+    f2p: = f2l@
+    fc1_before: = blk.ffn.fc1.weights.dup(work)
+    $ps: Param[8] = ::{ snap("Block+LoRA: q_lora's dA", ql.a, work),
+        snap("Block+LoRA: q_lora's dB", ql.b, work),
+        snap("Block+LoRA: v_lora's dA", vl.a, work),
+        snap("Block+LoRA: v_lora's dB", vl.b, work),
+        snap("Block+LoRA: fc1_lora's dA", f1l.a, work),
+        snap("Block+LoRA: fc1_lora's dB", f1l.b, work),
+        snap("Block+LoRA: fc2_lora's dA", f2l.a, work),
+        snap("Block+LoRA: fc2_lora's dB", f2l.b, work) }
+
+    $c: = blk.train_forward_lora(x, qp, vp, f1p, f2p)
+    dout: = ones_like(c.out, work)
+    blk.backward_lora(c@, dout, PROBE_LR, qp, vp, f1p, f2p)
+    // Caution: **Also check that the base stays frozen** (the reason is on the attention side).
+    for i in Range(blk.ffn.fc1.weights.size)
+        assert((blk.ffn.fc1.weights.data + i)$ == (fc1_before.data + i)$,
+            "Block+LoRA: not one element of the base fc1 may move")
+    recover(Param$[]::ps, work)
+
+    check_all(Param[]::ps, 1.0e-5, fn(_i; bp, x, qp, vp, f1p, f2p) {
+        return grad_test.tsum_f64(bp.train_forward_lora(x, qp, vp, f1p, f2p).out);
+    })
+    verdict.pass("")
+
+// ==========================================
+// LoRA fine-tuning: freezes the base linear layer and trains only the low-rank adapter
+// ==========================================
+fn test_lora_finetune(arena: Arena$@)
+    verdict.start("[LoRA] frozen base + low-rank adapter fine-tuning...")
+    in_dim: Sz = 4
+    out_dim: Sz = 4
+    target: I32 = 0
+    x_shape: Sz[2] = ::{ 1, in_dim }
+    x: = Tensor<|F32|>(Sz[]::x_shape, arena)
+    (x.data + 0)$ = F32::0.7
+    (x.data + 1)$ = F32::0.2
+    (x.data + 2)$ = -(F32::0.5)
+    (x.data + 3)$ = F32::0.4
+    // the base linear layer to freeze (initialized to 0.1)
+    $base: = ai_nn.Linear<|F32|>(in_dim, out_dim, arena)
+    $base_sum_before: = 0.0
+    for i in Range(base.weights.size)
+        base_sum_before += (base.weights.data + i)$
+    // the LoRA adapter (rank=2)
+    $rng: = prng.Prng(123U64)
+    $lora: = ai_lora.Lora<|F32|>(in_dim, out_dim, 2, 4.0, rng@, arena)
+
+    $loss0: = 0.0
+    defer $sgd: = ai_optim.Updater<|F32|>.sgd(0.3)
+    for step in Range(300)
+        base_out: = base.forward(x) // the frozen base [1,4]
+        delta: = lora.forward(x) // the adapter's contribution [1,4]
+        $logits: = base_out + delta
+        loss: = logits.cross_entropy_loss(target)
+        if step == 0
+            loss0 = loss
+        dlogits: = logits.grad_softmax_cross_entropy(target)
+        $g: ai_lora.Grads<|F32|> = ::{}
+        lora.backward_grads(x, dlogits, g@)
+        lora.apply_grads(g@, sgd@) // only A and B updated (the base stays frozen)
+    // What is checked: the base weights unchanged, the loss lower, the prediction matching target
+    $base_sum_after: = 0.0
+    for i in Range(base.weights.size)
+        base_sum_after += (base.weights.data + i)$
+    base_drift: = base_sum_after - base_sum_before
+    base_drift_abs: = math.abs(base_drift)
+    assert(base_drift_abs < 1.0e-9, "LoRA: base weights must stay frozen")
+
+    base_out: = base.forward(x)
+    delta: = lora.forward(x)
+    $final_logits: = base_out + delta
+    loss_final: = final_logits.cross_entropy_loss(target)
+    pred: = ai_sampler.argmax(final_logits)
+    assert(pred == target, "LoRA: fine-tuned model must predict the target class")
+    assert(loss_final < loss0 * 0.5, "LoRA: fine-tuning must reduce the loss")
+    verdict
+        .pass(arena.text()
+        .s("with the body left frozen, only the low-rank difference is trained and the loss falls ")
+        .s("(loss \{loss0\} -> \{loss_final\})").take())
+// ==========================================
+// On-device learning with Self-Attention + LoRA on Q and V: train_forward_lora/backward_lora
+// checked numerically. The base (wq/wk/wv/wo) is frozen, and only the LoRA's A and B are trained.
+// ==========================================
+fn test_attention_lora_grad(arena: Arena$@)
+    verdict.start("[Attn+LoRA] frozen base + Q/V LoRA backward numerical gradient check (F64)...")
+    seqn: Sz = 3
+    d: Sz = 4
+    $att: = ai_nn.Self_attention<|F64|>(d, seqn, arena)
+    $rng: = prng.Prng(7U64)
+    $q_lora: = ai_lora.Lora<|F64|>(d, d, 2, 4.0, rng@, arena)
+    $v_lora: = ai_lora.Lora<|F64|>(d, d, 2, 4.0, rng@, arena)
+    x_shape: Sz[2] = ::{ seqn, d }
+    x: = Tensor<|F64|>(Sz[]::x_shape, arena)
+    for i in Range(x.size)
+        (x.data + i)$ = 0.1 * (F64::i) - 0.5 // a deterministic input that varies
+    // the analytic gradient (lr=0 freezes the LoRA too; only dX is checked)
+    $c: = att.train_forward_lora(x, q_lora@, v_lora@)
+    dout: = Tensor<|F64|>(c.out.shape, arena)
+    dout.fill(1.0)
+    dx: = att.backward_lora(c@, dout, 0.0, q_lora@, v_lora@)
+
+    ap: = att@
+    qp: = q_lora@
+    vp: = v_lora@
+    gap: = grad_test.max_gap(x, dx, FD_EPS, fn(_i; ap, x, qp, vp) {
+        return grad_test.tsum_f64(ap.train_forward_lora(x, qp, vp).out);
+    })
+    assert(gap < 1.0e-4, "Attn+LoRA: dX must match finite difference")
+    // A snapshot of the base weight (wq), to check it is still frozen after training
+    $wq_sum_before: = 0.0
+    for i in Range(att.wq.weights.size)
+        wq_sum_before += (att.wq.weights.data + i)$
+    // L=Σout decreases under gradient descent (the LoRA-only backward pass and update together)
+    before: = grad_test.tsum_f64(att.train_forward_lora(x, q_lora@, v_lora@).out)
+    for _step in Range(20)
+        $cc: = att.train_forward_lora(x, q_lora@, v_lora@)
+        d1: = Tensor<|F64|>(cc.out.shape, arena)
+        d1.fill(1.0)
+        att.backward_lora(cc@, d1, 0.01, q_lora@, v_lora@)
+    after: = grad_test.tsum_f64(att.train_forward_lora(x, q_lora@, v_lora@).out)
+    assert(after < before, "Attn+LoRA: SGD must reduce the sum-of-outputs loss")
+
+    $wq_sum_after: = 0.0
+    for i in Range(att.wq.weights.size)
+        wq_sum_after += (att.wq.weights.data + i)$
+    drift: = wq_sum_after - wq_sum_before
+    drift_abs: = math.abs(drift)
+    assert(drift_abs < 1.0e-9, "Attn+LoRA: base wq must stay frozen during LoRA training")
+    said: = arena.text()
+        .s("the backward pass of an Attention with LoRA on Q and V matches numerical \
+            differentiation ").s("(F64) (Σout \{before\} -> \{after\})").take()
+    verdict.pass(said)
+// ==========================================
+// Transformer_block + LoRA: the block version of the Attn+LoRA check. The whole block
+// is frozen, and only the LoRA on Attention's Q/V and the MLP's fc1/fc2 is trained.
+// ==========================================
+fn test_block_lora_grad(arena: Arena$@)
+    verdict
+        .start("[Block+LoRA] frozen base + Q/V/fc1/fc2 LoRA backward numerical gradient check \
+            (F64)...")
+    seqn: Sz = 3
+    d: Sz = 4
+    hidden: Sz = 8
+    $blk: = ai_nn.Transformer_block<|F64|>(d, hidden, seqn, 1.0e-5, arena)
+    $rng: = prng.Prng(11U64)
+    $q_lora: = ai_lora.Lora<|F64|>(d, d, 2, 4.0, rng@, arena)
+    $v_lora: = ai_lora.Lora<|F64|>(d, d, 2, 4.0, rng@, arena)
+    $fc1_lora: = ai_lora.Lora<|F64|>(d, hidden, 2, 4.0, rng@, arena)
+    $fc2_lora: = ai_lora.Lora<|F64|>(hidden, d, 2, 4.0, rng@, arena)
+
+    x_shape: Sz[2] = ::{ seqn, d }
+    x: = Tensor<|F64|>(Sz[]::x_shape, arena)
+    for i in Range(x.size)
+        (x.data + i)$ = 0.07 * (F64::i) - 0.4
+
+    // the analytic gradient (lr=0 freezes the LoRA too; only dX is checked)
+    $c: = blk.train_forward_lora(x, q_lora@, v_lora@, fc1_lora@, fc2_lora@)
+    dout: = Tensor<|F64|>(c.out.shape, arena)
+    dout.fill(1.0)
+    dx: = blk.backward_lora(c@, dout, 0.0, q_lora@, v_lora@, fc1_lora@, fc2_lora@)
+
+    bp: = blk@
+    qp: = q_lora@
+    vp: = v_lora@
+    f1p: = fc1_lora@
+    f2p: = fc2_lora@
+    gap: = grad_test.max_gap(x, dx, FD_EPS, fn(_i; bp, x, qp, vp, f1p, f2p) {
+        return grad_test.tsum_f64(bp.train_forward_lora(x, qp, vp, f1p, f2p).out);
+    })
+    assert(gap < 1.0e-3, "Block+LoRA: dX must match finite difference")
+
+    // Snapshots of the base weights (attention.wq / attention_norm / ffn.fc1), one from each path,
+    // to check they stay frozen.
+    wq_before: = grad_test.tsum_f64(blk.attention.wq.weights)
+    norm_before: = grad_test.tsum_f64(blk.attention_norm.weight)
+    fc1_before: = grad_test.tsum_f64(blk.ffn.fc1.weights)
+
+    // L=Σout decreases under gradient descent (the LoRA-only backward pass and update together)
+    fwd_before: = blk.train_forward_lora(x, q_lora@, v_lora@, fc1_lora@, fc2_lora@)
+    before: = grad_test.tsum_f64(fwd_before.out)
+    for _step in Range(20)
+        $cc: = blk.train_forward_lora(x, q_lora@, v_lora@, fc1_lora@, fc2_lora@)
+        d1: = Tensor<|F64|>(cc.out.shape, arena)
+        d1.fill(1.0)
+        blk.backward_lora(cc@, d1, 0.01, q_lora@, v_lora@, fc1_lora@, fc2_lora@)
+    fwd_after: = blk.train_forward_lora(x, q_lora@, v_lora@, fc1_lora@, fc2_lora@)
+    after: = grad_test.tsum_f64(fwd_after.out)
+    assert(after < before, "Block+LoRA: SGD must reduce the sum-of-outputs loss")
+
+    wq_drift_raw: = grad_test.tsum_f64(blk.attention.wq.weights) - wq_before
+    wq_drift: = math.abs(wq_drift_raw)
+    norm_drift_raw: = grad_test.tsum_f64(blk.attention_norm.weight) - norm_before
+    norm_drift: = math.abs(norm_drift_raw)
+    fc1_drift_raw: = grad_test.tsum_f64(blk.ffn.fc1.weights) - fc1_before
+    fc1_drift: = math.abs(fc1_drift_raw)
+    assert(wq_drift < 1.0e-9, "Block+LoRA: attention.wq must stay frozen")
+    assert(norm_drift < 1.0e-9, "Block+LoRA: attention_norm must stay frozen")
+    assert(fc1_drift < 1.0e-9, "Block+LoRA: ffn.fc1 must stay frozen")
+    said: = arena.text()
+        .s("the backward pass of a Transformer_block with LoRA on Q/V/fc1/fc2 matches numerical ")
+        .s("differentiation (F64) (Σout \{before\} -> \{after\})").take()
+    verdict.pass(said)
+// ==========================================
+// Persisting a LoRA adapter (save_raw/load_raw), with no heap: an arena-only build has none.
+// ==========================================
+fn test_lora_raw_persist()
+    verdict.start("[LoRA] save_raw/load_raw: the raw-byte persistence round trip test...")
+    storage: Sz[4096] = ::{}
+    $sa: = Arena.from_buffer(Void$@::storage@, sizeof(Sz) * 4096)
+    heap_before: = mem.heap_requested_total_bytes()
+
+    $rng: = prng.Prng(3U64)
+    $lora: = ai_lora.Lora<|F32|>(4, 6, 2, 4.0, rng@, sa@)
+    // Makes B non-zero, imitating a trained state (a fresh initialization has B=0 and so delta=0)
+    for i in Range(lora.b.size)
+        (lora.b.data + i)$ = (F32::0.01) * (F32::i + F32::1.0)
+
+    flash_sim: U8[256] = ::{} // a static byte array standing in for flash/NVRAM
+    assert(lora.raw_size() <= 256, "test buffer too small for Lora.raw_size()")
+    lora.save_raw(Void$@::flash_sim@)
+
+    // Rebuilt from the raw bytes alone, with no link to the original, as after a restart
+    $reloaded: = ai_lora.Lora<|F32|>.load_raw(Void$@::flash_sim@, 4, 6, 2, sa@)
+    after_roundtrip: = mem.heap_requested_total_bytes()
+    assert(after_roundtrip == heap_before, "Lora.save_raw/load_raw must never call libc.malloc")
+
+    x_shape: Sz[2] = ::{ 1, 4 }
+    x: = Tensor<|F32|>(Sz[]::x_shape, sa@)
+    for i in Range(x.size)
+        (x.data + i)$ = (F32::0.1) * (F32::i)
+    out0: = lora.forward(x)
+    out1: = reloaded.forward(x)
+    for i in Range(out0.size)
+        diff: = (out0.data + i)$ - (out1.data + i)$
+        ad: = math.abs(diff)
+        assert(ad < 1.0e-9, "Lora.load_raw output must exactly match the original after round-trip")
+    verdict
+        .pass(sa.text().s("(raw_size=\{I32::lora.raw_size()\} bytes, 0 libc.malloc calls)").take())
+// ==========================================
+// Adding one sequence's gradients into another's (`accumulate`), field by field.
+// Caution: **A field left out of an `accumulate` still lowers the loss**, only more slowly. So a
+// test that watches the loss lets it through; this test checks each field's sum.
+// ==========================================
+priv fn grad_of(count: Sz, value: F64, arena: Arena$@): Tensor<|F64|> //<
+    //< a vector of `count`, every element `value`
+    //< Each field gets its own length. Then a field added into the wrong one is refused by
+    //< `Tensor.accumulate`'s size check.
+    shape: Sz[1] = ::{ count }
+    t: = Tensor<|F64|>(Sz[]::shape, arena)
+    t.fill(value)
+    return t
+
+priv fn block_grads_of(value: F64, arena: Arena$@): ai_block_train.Block_grads<|F64|> //<
+    //< A block's gradients with every element of every field set to `value`
+    return ai_block_train.Block_grads<|F64|>::{ .attention_norm = ai_nn_grad.Rms_norm_grads<|F64|>::{ .dw
+        = grad_of(2, value, arena) },
+        .attention = ai_attn_train.Attention_grads<|F64|>::{ .wq = grad_of(3, value, arena),
+        .wk = grad_of(4, value, arena), .wv = grad_of(5, value, arena),
+        .wo = grad_of(6, value, arena) },
+        .ffn_norm = ai_nn_grad.Rms_norm_grads<|F64|>::{ .dw = grad_of(7, value, arena) },
+        .ffn = ai_nn_grad.Mlp_grads<|F64|>::{ .fc1 = ai_nn_grad.Linear_grads<|F64|>::{ .dw =
+        grad_of(8, value, arena) },
+        .fc2 = ai_nn_grad.Linear_grads<|F64|>::{ .dw = grad_of(9, value, arena) } } }
+
+fn test_block_grads_accumulate(arena: Arena$@) //<
+    //< `Block_grads.accumulate` adds every field, through each smaller gradient's `accumulate`
+    verdict.start("[Grads] accumulate adds every field of a block's gradients...")
+    $sum: = block_grads_of(1.0, arena)
+    $more: = block_grads_of(2.0, arena)
+    sum.accumulate(more@)
+    // Every field of `Block_grads` and of the gradients inside it, one entry each.
+    fields: Tensor<|F64|>[8] = ::{ sum.attention_norm.dw, sum.attention.wq, sum.attention.wk,
+        sum.attention.wv, sum.attention.wo, sum.ffn_norm.dw, sum.ffn.fc1.dw, sum.ffn.fc2.dw }
+    for f in Range(8)
+        t: = fields[f]
+        for i in Range(t.size)
+            assert((t.data + i)$ == 3.0, "accumulate: a field of Block_grads is not 1.0 + 2.0")
+    verdict.pass("all eight fields hold 1.0 + 2.0 in every element")

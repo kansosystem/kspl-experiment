@@ -1,0 +1,802 @@
+//< `textDocument/hover`: what the name, literal or label under the caret stands for, as Markdown
+//< **A declaration is shown as written, not as its last instantiation**: `Self` stays `Self`, and a
+//< member is named by its owner's path, never by its file. At a call, the type arguments shown are
+//< the ones called. A literal shows the type it took. In a range a `#cfg()` dropped, the answer is
+//< why it is not analysed (`send_cfg_inactive_hover`).
+import "ksplc/base/ast" { Ast_node, anon_slot_pos }
+import "ksplc/base/ast_ext" as base_ast_ext
+import "ksplc/base/ast_place" as _base_ast_place // `is_value_literal`, `is_member_access`
+import "ksplc/base/ast_spell" as base_ast_spell
+import "ksplc/base/cfg_inactive" as base_cfg_inactive
+import "ksplc/base/core" as base_core
+import "ksplc/base/mangle" as base_mangle
+import "ksplc/lsp/const_value" as lsp_const_value
+import "ksplc/lsp/msg" as lsp_msg
+import "ksplc/lsp/nav" as lsp_nav
+import "ksplc/lsp/position" as lsp_position
+import "ksplc/lsp/spell" as lsp_spell
+import "ksplc/lsp/state" { Doc_state }
+import "ksplc/sema/session/ctx" { Sema_ctx }
+import "ksplc/sema/type/def" as sema_type_def
+import "ksplc/sema/type/display" as sema_type_display
+import "ksplc/sema/type/env" as sema_type_env
+import "ksplc/sema/type/query" as sema_type_query
+import "ksplc/sema/type/scope" as sema_type_scope + { Sema_symbol }
+import "std/chars"
+import "std/json" + { Json_builder }
+import "std/list" { List }
+import "std/mem" { Arena }
+import "std/str" { Str }
+
+fn handle(state: Doc_state$@, params: json.Value, id_val: json.Value, arena: Arena$@) //<
+    //< It answers a hover request
+    //< Caution: **Check the ranges dropped by `#cfg()` first**, or the file looks as though the
+    //< editor's features are dead (the reason is at `send_cfg_inactive_hover`).
+    if send_cfg_inactive_hover(state, params, id_val, arena)
+        return
+    defer path: = lsp_position.find_path_at_params(state, params, arena)
+    if path.len == 0
+        lsp_msg.send_null_response(id_val, arena)
+        return
+    answer_at(state, path, path.get(path.len - 1), id_val, arena)
+
+priv fn send_cfg_inactive_hover(state: Doc_state@, params: json.Value, id_val: json.Value,
+    arena: Arena$@): Bool //<
+        //< It sends, as the hover, the reason a `#cfg()` left the range unanalysed
+        //< It returns true where it sent the reason; elsewhere it sends nothing and returns false.
+        //< Caution: **Do not silently return null.** A dropped declaration leaves nothing in the
+        //< AST. Without the reason, the editor's features look dead on that file alone ("How code
+        //< covered by `#cfg()` is handled" in ksplc/docs/SPEC-tools.md).
+    offset: = lsp_msg.offset_at(state.src_perm, params, arena)
+    // By the logical name the range was recorded under, not the URI: a copy under another folder
+    // name (`alone/log.kspl` for `ksdb/log`) shares no tail with it.
+    if region: = base_cfg_inactive.find_cfg_inactive(state.mod_name_perm, offset)
+        defer $md: = Str()
+        md.s("`#cfg(")
+        if region.is_neg
+            md.c('!')
+        md.s("\{region.flag\})` is not satisfied, so this declaration is **not analyzed**")
+        md.s(" (the compiler drops it the same way).\n\n")
+        if region.is_neg
+            md.s("Remove `\{region.flag\}` from ")
+        else
+            md.s("Add `\{region.flag\}` to ")
+        md.s("`kspl.defines` (VS Code) or `KSPLC_DEFINES` to inspect it.")
+        send_markdown(id_val, md.slice(), arena)
+        return true
+    return false
+
+priv fn send_markdown(id_val: json.Value, md: U8[], arena: Arena$@) //<
+    //< It answers the hover with that Markdown as its contents
+    $b: = Json_builder(arena)
+    content: = b.obj().set("kind", b.str_val("markdown")).set("value", b.str_val(md)).build()
+    lsp_msg.send_response(id_val, b.obj().set("contents", content).build(), arena)
+
+priv enum Hover_shape //< what a hover's first line shows
+    fn_head //< a function's signature
+    type_head //< a type's declaration
+    file //< an imported file, shown as a type with `file`
+    constant //< `const name: type`
+    other //< `name: type`
+
+priv struct Hover_ctx
+    type_id: I32
+    shape: Hover_shape
+    def_node: Ast_node$@
+    fallback_str: Str
+// The type a method or associated function belongs to, "" for a free function.
+//
+// Caution: **Prefer the declared type over an instantiation.** A generic's method node is reached
+// from the template's entry and every instance's. An instance's `str_repr` is the internal
+// name, so otherwise whichever comes first names the owner.
+priv fn find_owner_of_fn(state: Doc_state$@, def_node: Ast_node$@, keep_args: Bool): U8[]
+    // keep_args tells the two questions apart: at a **call** of an instantiated generic the
+    // arguments are the answer, on the **declaration** they are not.
+    $from_instance: U8[] = ""
+    for i in Range(state.sema.env.id_to_type.len)
+        entry: = state.sema.env.id_to_type.get(i)
+        if entry == null || !owns_fn(entry, def_node)
+            continue
+        // An instance's record names its template, the type the declaration belongs to.
+        template: = state.sema.env.instance_base(I32::i)
+        if template.len == 0
+            return entry.str_repr
+        if from_instance.len == 0
+            from_instance = entry.str_repr if keep_args else template
+    if from_instance.len > 0
+        return from_instance
+    return find_owner_in_tree(state.sema, state.root_file, def_node)
+
+priv fn find_owner_in_tree(ctx: Sema_ctx$@, root: Ast_node@, def_node: Ast_node$@): U8[] //<
+    //< The owner's full name read from the tree, for a generic trait or impl nothing instantiated
+    //< Such a declaration has no entry among the types.
+    //<
+    //< A member is a direct child of its declaration (`build_trait_registry` in
+    //< `../sema/decl/registry.kspl` reads them that way), so searching the top level is enough.
+    if root == null
+        return ""
+    for top in root.children
+        decl: = top.unwrap_top_level()
+        if decl.kind_id != .k_decl_trait && decl.kind_id != .k_decl_impl
+            continue
+        for kid in decl.children
+            if kid == def_node
+                return owner_name_of(ctx, decl)
+    return ""
+
+priv fn owner_name_of(ctx: Sema_ctx$@, decl: Ast_node$@): U8[] //<
+    //< The full name of the type that declaration is about, or "" where none resolved
+    //< It is "" where the analysis resolved no type from its header.
+    //<
+    //< A generic's arguments, the declaration's own parameters, are left off.
+    //< Caution: **Take an impl's owner from what its header names, not from the spelling.** The
+    //< spelling is the file's own (`nn.Linear`, through an import's alias), and the type need not
+    //< be in the impl's file: `impl<|T|> nn.Linear<|T|>` in `lib/ksai/nn_grad.kspl` belongs to
+    //< `ksai.nn.Linear`. A type with no path of its own (`impl U8[]`) is shown as written.
+    $owner: Ast_node$@ = decl
+    if decl.kind_id == .k_decl_impl
+        type_node: = decl.get_decl_type_node()
+        named: = named_decl(type_node) catch
+            return shown_type(ctx, type_node)
+        owner = named
+    id_n: = owner.find_child(.k_identifier)
+    if id_n == null
+        return ""
+    defer $b: = Str()
+    lsp_nav.write_full_name(id_n.text, owner.loc.file(), b@)
+    return base_core.arena.dup_str(b.slice())
+
+priv fn named_decl(type_node: Ast_node$@): Ast_node$@? //<
+    //< The declaration a header's type names (the analysis leaves it on the path)
+    if path: = type_node.bare_type_path()
+        if path.def_node != null
+            return .some(path.def_node)
+    return .none
+
+priv fn shown_type(ctx: Sema_ctx$@, type_node: Ast_node@): U8[] //<
+    //< The type a header names, as displayed, or "" where the analysis resolved none
+    if ctx == null || type_node == null || type_node.type_id == 0
+        return ""
+    shown: = ctx.env.display(type_node.type_id)
+    return base_core.arena.dup_str(shown)
+
+priv fn owns_fn(entry: sema_type_def.Entry$@, def_node: Ast_node@): Bool //<
+    //< Whether that entry's table (`Entry.methods` in `../sema/type/def`) holds the declaration
+    //< **A trait's requirements are not here.** They belong to the trait's own definition
+    //< (`add_trait_method` in `../sema/decl/trait_check.kspl`), so this answers false for them.
+    //< Then find_owner_of_fn falls through to the tree, which covers a generic trait as well.
+    if entry.methods == null
+        return false
+    for m in entry.methods.items()
+        if m.value != null && m.value.node == def_node
+            return true
+    return false
+
+priv fn find_parent_type_name(state: Doc_state$@, def_node: Ast_node$@, keep_args: Bool): U8[] //<
+    //< The type name (str_repr) of the struct or enum def_node belongs to, or ""
+    if state.sema == null
+        return ""
+    if def_node.is_fn_decl()
+        // Caution: **Build no deferred method table here.** Only an instance's methods are put
+        // off, and a method instance is made after its owner's table was looked up, so the scan
+        // finds every one that exists. Building them would make new instances whose tables are
+        // put off again (`Keep<|Keep<|…|>|>` in `std/list`). Each hover would then add a level.
+        return find_owner_of_fn(state, def_node, keep_args)
+    for entry in state.sema.env.id_to_type
+        if declares(entry, def_node)
+            return entry.str_repr
+    return ""
+
+priv fn declares(entry: sema_type_def.Entry$@, def_node: Ast_node$@): Bool //<
+    //< Whether the type declares def_node: a struct's field, an enum's variant or payload field
+    is_field: = def_node.kind_id == .k_struct_field
+    switch entry.info
+    case .struct_type(s_def)
+        if is_field
+            for field in s_def.fields_list
+                if field.node == def_node
+                    return true
+    case .enum_type(e_def)
+        if !is_field
+            for vv in e_def.variants_list
+                if declares_in_variant(vv, def_node)
+                    return true
+    default {}
+    return false
+
+priv fn declares_in_variant(vv: sema_type_def.Enum_variant$@, def_node: Ast_node$@): Bool //<
+    //< Whether def_node is the variant itself, or, for a payload's field, one of its fields
+    if def_node.kind_id != .k_enum_field
+        return vv.node == def_node
+    for pfield in vv.payload_fields
+        if pfield.node == def_node
+            return true
+    return false
+priv fn append_enum_variant_hover(hover_text: Str$@, hover: Hover_ctx$@, state: Doc_state$@) //<
+    //< For an enum variant, it appends the payload `(name: T, ...)` and the tag value to the hover
+    if hover.def_node == null || hover.def_node.kind_id != .k_enum_variant
+        return
+    id_n: = hover.def_node.find_child(.k_identifier)
+    if id_n == null || hover.type_id == 0 || state.sema == null
+        return
+    // A variant built through an alias is typed by the alias; the definition is the enum's.
+    real_id: = state.sema.env.get_real_type(hover.type_id)
+    enum_def: sema_type_def.Enum_def$@ =
+        state.sema.env.get_enum_def(state.sema.env.get_str(real_id)) catch
+            return
+    variant_def: sema_type_def.Enum_variant$@ = enum_def.get_variant(id_n.text) catch
+        return
+    if variant_def.payload_fields.len > 0
+        hover_text.s("(")
+        for i in Range(variant_def.payload_fields.len)
+            if i > 0
+                hover_text.s(", ")
+            field: = variant_def.payload_fields.get(i)
+            hover_text.s("\{field.name\}: ")
+            t_str: = state.sema.env.display(field.type_id)
+            hover_text.s(t_str)
+        hover_text.s(")")
+    hover_text.s(" = \{variant_def.tag_value\}")
+
+priv fn is_label_name(path: List<|Ast_node$@|>@, target_node: Ast_node$@): Bool //<
+    //< Whether the hovered name is a label
+    //< It is where one is written, or where a `break` / `continue` names it.
+    if path.len < 2 || target_node.kind_id != .k_identifier
+        return false
+    parent: = path.get(path.len - 2)
+    switch parent.kind_id
+    case .k_label
+        return true
+    case .k_stmt_break, .k_stmt_continue
+        return parent.get_jump_label() == target_node
+    case .k_stmt_if
+        return parent.get_if_label() == target_node
+    case .k_stmt_for
+        return parent.get_loop_label() == target_node
+    case .k_stmt_switch
+        return parent.get_switch_label() == target_node
+    default
+        return false
+
+priv fn answer_at(state: Doc_state$@, path: List<|Ast_node$@|>$@, $target_node: Ast_node$@,
+    id_val: json.Value, arena: Arena$@)
+    // Hovering the ':' after a declarator (absorbed in normalization) targets the declaration node.
+    // Its .text is the internal marker "let" / "var". Take its declared name instead, or
+    // get_fqn_name shows the marker. A declaration's `const` stands for it too.
+    if target_node.is_keyword("const") && path.len >= 2 &&
+        path.get(path.len - 2).kind_id == .k_decl_const
+        path.truncate(path.len - 1)
+        target_node = path.get(path.len - 1)
+    if target_node.kind_id == .k_decl_var || target_node.kind_id == .k_decl_const
+        id_n: = target_node.get_var_decl_id()
+        if id_n != null
+            path.push(id_n)
+            target_node = id_n
+    // **A label is not a value**, so it has no type to show. Left to the classification below, it
+    // would read as a variable typed by its own name (`with_setup: with_setup`).
+    if is_label_name(path, target_node)
+        defer $md_label: = Str()
+        md_label.s("```kspl\nlabel ").s(target_node.text).s("\n```")
+        send_markdown(id_val, md_label.slice(), arena)
+        return
+
+    if target_node.is_value_literal()
+        send_literal_type(state, target_node, id_val, arena)
+        return
+
+    $hover: = Hover_ctx::{ .type_id = 0, .shape = .type_head, .def_node = null,
+        .fallback_str = Str() }
+    defer hover.fallback_str.free()
+
+    resolve_hover_target(state, path, target_node, hover@)
+
+    if (hover.type_id == 0 || state.sema == null) && hover.fallback_str.len == 0
+        lsp_msg.send_null_response(id_val, arena)
+        return
+    defer $formatted_name: = Str()
+    write_shown_type(state, hover@, formatted_name@)
+    defer $def_code: = Str()
+    build_hover_def_code(state, hover@, def_code@)
+    defer $fqn_name: = Str()
+    get_fqn_name(state, hover@, target_node, fqn_name@)
+    f_name_slice: =
+        formatted_name.slice() if formatted_name.len > 0 else hover.fallback_str.slice()
+    defer $hover_text: = Str()
+    write_hover_head(state, hover@, def_code.slice(), fqn_name.slice(), f_name_slice, hover_text@)
+    append_enum_variant_hover(hover_text@, hover@, state)
+    // **A constant shows what it stands for**: as written, then the value it folds to.
+    if hover.def_node != null && hover.def_node.kind_id == .k_decl_const && state.sema != null
+        lsp_const_value.append_lines(state.sema, hover.def_node, hover.type_id, hover_text@)
+    defer $md_str: = Str()
+    md_str.s("```kspl\n\{hover_text.slice()\}\n\n```")
+    // **The description goes below the fence**, or the editor shows it as part of the signature.
+    doc: = lsp_nav.linked_doc(state.sema, state.root_file, hover.def_node)
+    if doc.len > 0
+        md_str.s("\n\{doc\}")
+    send_markdown(id_val, md_str.slice(), arena)
+
+priv fn write_shown_type(state: Doc_state$@, hover: Hover_ctx$@, out: Str$@) //<
+    //< The type a hover shows: the analysed type (a variant's as `Enum.variant`), else the fallback
+    if hover.type_id == 0 || state.sema == null
+        out.s(hover.fallback_str.slice())
+        return
+    out.s(state.sema.env.display(hover.type_id))
+    if hover.def_node != null && hover.def_node.kind_id == .k_enum_variant
+        id_n: = hover.def_node.find_child(.k_identifier)
+        out.c('.').s(id_n.text if id_n != null else "")
+
+priv fn write_hover_head(state: Doc_state$@, hover: Hover_ctx$@, def_code: U8[], fqn: U8[],
+    shown: U8[], out: Str$@) //<
+        //< The hover's first line: a function's signature, a type's declaration, or `name: type`
+    if hover.shape == .fn_head
+        write_fn_head(state, hover, def_code, fqn, shown, out)
+        return
+    if hover.shape == .type_head || hover.shape == .file
+        out.s(type_decl_keyword(hover)).s(fqn)
+        return
+    $decl_keyword: U8[] = "const " if hover.shape == .constant else ""
+    if hover.def_node != null
+        k: = hover.def_node.kind_id
+        if k == .k_decl_const
+            decl_keyword = "const "
+        else if k == .k_struct_field || k == .k_enum_field
+            decl_keyword = "field "
+    out.s(decl_keyword).s(fqn)
+    if hover.def_node == null || hover.def_node.kind_id != .k_enum_variant
+        out.s(": ").s(shown)
+
+priv fn type_decl_keyword(hover: Hover_ctx$@): U8[] //< the word a type's hover opens with
+    if hover.def_node == null
+        return "type "
+    switch hover.def_node.kind_id
+    case .k_decl_struct
+        return "struct "
+    case .k_decl_enum
+        return "enum "
+    case .k_decl_typedef
+        return "typedef "
+    case .k_decl_trait
+        return "trait "
+    default
+        return "file " if hover.shape == .file else "type "
+
+priv fn write_fn_head(state: Doc_state$@, hover: Hover_ctx$@, def_code: U8[], fqn: U8[],
+    shown: U8[], out: Str$@) //<
+        //< A function's hover line, from its declaration where there is one
+    if hover.def_node.is_fn_decl()
+        is_pub: = hover.def_node.get_visibility() == sema_type_scope.Visibility.public
+        // **`extern` is shown**: it says C reaches the function by the name written.
+        out.s("pub " if is_pub else "")
+            .s("extern fn " if hover.def_node.publishes_to_c() else "fn ").s(fqn)
+        // With the source, a parameter's `//<` sits on its own line; without it, it is one line.
+        sig_src: U8[] =
+            (base_core.source_of(state.sema.source_map, hover.def_node.loc.file())
+            if state.sema != null else "")
+        defer $sig_str: = lsp_spell.format_fn_sig(state.sema, hover.def_node, sig_src)
+        out.s(sig_str.slice())
+        return
+    if def_code.len == 0
+        out.s("fn \{fqn\}()")
+        if hover.type_id != 0 && state.sema != null &&
+            !state.sema.env.get_str(hover.type_id).equals("Void")
+            out.s(": \{shown\}")
+        return
+    fn_idx: Sz =
+        (3 if def_code.starts_with("fn ") else 7 if def_code.starts_with("pub fn ")
+        else 8 if def_code.starts_with("priv fn ") else 0)
+    if fn_idx == 0
+        out.s(def_code)
+        return
+    out.s(def_code.sub(0, fn_idx)).s(fqn)
+    p_pos: = def_code.find_char_out('(')
+    if p_pos >= 0
+        out.s(def_code.sub_from(p_pos))
+    else
+        out.s("()")
+
+priv fn send_literal_type(state: Doc_state$@, literal: Ast_node@, id_val: json.Value,
+    arena: Arena$@) //<
+        //< It answers a hover on a literal with the type the analysis gave it, and nothing else
+        //< **The type is the one that literal took in its place** (`4` in `x: Sz = 4` is `Sz`),
+        //< not one guessed from its spelling. Where nothing was analysed there, it answers nothing.
+        //< **No name goes with it**: a literal declares nothing, and `type 4` read as one.
+    if state.sema == null || literal.type_id == 0
+        lsp_msg.send_null_response(id_val, arena)
+        return
+    shown: = state.sema.env.display(literal.type_id)
+    defer $md: = Str()
+    md.s("```kspl\n").s(shown).s("\n```")
+    send_markdown(id_val, md.slice(), arena)
+
+priv fn resolve_hover_target(state: Doc_state$@, path: List<|Ast_node$@|>$@,
+    target_node: Ast_node$@, hover: Hover_ctx$@)
+    def_res: = lsp_nav.resolve_def_node(state.sema, path, target_node)
+    hover.def_node = def_res.def_node
+
+    if hover.def_node != null
+        classify_def_node(state, hover.def_node, def_res.enum_node, hover)
+        // **In a generic function, a parameter or a local shows the type written** (`items: T[]`),
+        // not one instance's (`U8[][]`): the body read is an instance's copy.
+        if written_in_generic(path, hover.def_node)
+            // The instance's tree has the type arguments put in; the template's has `T`.
+            // **A type a function literal leaves out is shown as found**: its template writes
+            // only the made parameter that stands for it.
+            if twin: = template_twin(state.root_file, hover.def_node)
+                if anon_slot_pos(twin.get_decl_type_node().text) == 0
+                    hover.def_node = twin
+                    hover.type_id = 0
+    // Set where the declaration's own type is spelt out (a field's `a: I32`, which carries no id).
+    $spelt_from_def: = false
+    if hover.type_id == 0
+        if hover.def_node != null
+            classify_def_fallback(state.sema, path, hover.def_node, hover)
+            spelt_from_def = hover.fallback_str.len > 0
+        if hover.type_id == 0 && hover.fallback_str.len == 0 &&
+            (target_node.kind_id == .k_identifier || target_node.kind_id == .k_primitive_type) &&
+            !classify_identifier(state, path, target_node, hover)
+            return
+    // **A keyword answers only through what it stands for** (the `const` of a declaration, the
+    // declaration). Its spelling is no name, so the walk would label the enclosing declaration's
+    // type with it: `priv` read `type priv`.
+    // Caution: **Borrow no type over one the declaration spelt.** The node around a field's name
+    // in `Pair::{ .a = 1 }` is the struct literal, so `.a` read `field a: Pair`.
+    if hover.type_id == 0 && target_node.kind_id != .k_keyword && !spelt_from_def
+        walk_path_for_type(path, target_node, hover)
+priv fn template_twin(root: Ast_node$@, def: Ast_node$@): Ast_node$@? //<
+    //< The node of a generic function's template at `def`'s place, of `def`'s kind
+    //< **An instance borrows its template's places**, so the template's own node stands there.
+    for top in root.children
+        if top.kind_id != .k_decl_fn
+            continue
+        params: = top.find_child(.k_type_gen_params)
+        if params == null || params.children.len == 0
+            continue
+        if found: = twin_below(top, def)
+            return .some(found)
+    return .none
+
+priv fn twin_below(node: Ast_node$@, def: Ast_node$@): Ast_node$@? //<
+    //< A node under `node` of `def`'s kind at `def`'s place
+    for ch in node.children
+        if ch.kind_id == def.kind_id && ch.loc.offset == def.loc.offset &&
+            ch.loc.file_id == def.loc.file_id
+            return .some(ch)
+        if found: = twin_below(ch, def)
+            return .some(found)
+    return .none
+
+priv fn written_in_generic(path: List<|Ast_node$@|>$@, def: Ast_node$@): Bool //<
+    //< Whether `def` is a parameter or a local with its type written, in a generic function
+    if (def.kind_id != .k_fn_param && def.kind_id != .k_decl_var &&
+        def.kind_id != .k_decl_var_item) || def.get_decl_type_node() == null
+        return false
+    for n in path.slice()
+        if n.kind_id == .k_decl_fn &&
+            (n.find_child(.k_type_gen_params) != null ||
+            (n.sym_ptr != null && (Sema_symbol$@::n.sym_ptr).flags.is_generated_instance))
+            return true
+    return false
+
+priv fn classify_def_node(state: Doc_state$@, node: Ast_node$@, parent_enum_in: Ast_node$@,
+    hover: Hover_ctx$@) //<
+        //< It decides the type and shape from a definition node's kind (the first classification)
+    if classify_decl(node, hover)
+        return
+    $parent_enum: = parent_enum_in
+    switch node.kind_id
+    case .k_enum_variant
+        if node.sym_ptr != null
+            sym: = Sema_symbol$@::node.sym_ptr
+            hover.type_id = sym.type_id
+        else if parent_enum == null
+            if pe: = lsp_nav.find_parent_enum(state.root_file, node)
+                parent_enum = pe
+        if hover.type_id == 0 && parent_enum != null && parent_enum.type_id != 0
+            hover.type_id = parent_enum.type_id
+        else if hover.type_id == 0
+            hover.type_id = node.type_id
+        hover.shape = .other
+    case .k_identifier
+        // **A name that is its own declaration is a binding** (`catch e`, `.some(v)`, the `v` of
+        // `if v: = opt`); left to the default, `e` read `type e`.
+        hover.type_id = node.type_id
+        hover.shape = .other
+    case .k_decl_import
+        hover.type_id = 0
+        hover.shape = .file
+    default
+        if node.type_id != 0
+            hover.type_id = node.type_id
+priv fn classify_decl(node: Ast_node$@, hover: Hover_ctx$@): Bool //<
+    //< The type and shape of a declaration whose kind alone decides them; false for another kind
+    //< **A method is in the symbol table only as `Foo.bar`.** So its declaration's own name reaches
+    //< here through the path walk too (`walk_path_for_type`), not through the symbol table.
+    switch node.kind_id
+    case .k_decl_fn, .k_decl_fn_proto
+        sig: = node.find_child(.k_type_fn_sig)
+        if sig != null
+            ret_type: = sig.find_child(.k_type_expr)
+            hover.type_id =
+                (ret_type.type_id if ret_type != null && ret_type.type_id != 0
+                else I32::sema_type_env.Builtin_type_id.void_type)
+        hover.shape = .fn_head
+    case .k_struct_field, .k_enum_field
+        hover.type_id = node.type_id
+        hover.shape = .other
+    case .k_fn_param
+        hover.type_id = node.type_id
+        hover.shape = .other
+    case .k_decl_var, .k_decl_var_item
+        hover.type_id = node.type_id
+        hover.shape = .other
+    case .k_decl_const
+        hover.type_id = node.type_id
+        hover.shape = .constant
+    default
+        return false
+    return true
+priv fn set_ident_fallback(node: Ast_node$@, hover: Hover_ctx$@) //<
+    //< It takes the identifier's name (else the node's text) as the fallback string
+    id_n: = node.find_child(.k_identifier)
+    hover.fallback_str.s(id_n.text if id_n != null else node.text)
+priv fn classify_def_fallback(ctx: Sema_ctx$@, path: List<|Ast_node$@|>$@, node: Ast_node$@,
+    hover: Hover_ctx$@) //<
+        //< The fallback classification for a definition node with no type ID (it spells the type)
+    switch node.kind_id
+    case .k_struct_field, .k_enum_field
+        hover.shape = .other
+        type_n: = node.get_decl_type_node()
+        // Caution: **Get the type through the display here too** (`write_type_of` in
+        // `spell.kspl`). The node holds the desugared spelling and the path's last name is the
+        // element, so a `U8[][]` would read `U8` — a different type, not another spelling.
+        if type_n == null
+            hover.fallback_str.s("Unresolved")
+        else
+            lsp_spell.write_type_of(ctx, type_n, 0, hover.fallback_str@)
+    case .k_fn_param
+        hover.shape = .other
+        type_n: = node.get_decl_type_node()
+
+        self_spelt: = type_n.self_type_spelling()
+
+        if self_spelt.len > 0
+            hover.fallback_str.s(self_spelt)
+            target: = enclosing_impl_target(path)
+            if target.len > 0
+                hover.fallback_str.s(" (").s(target).c(')')
+        else if type_n != null && !type_n.text.equals(base_core.UNKNOWN_TYPE_NAME)
+            lsp_spell.write_type_of(ctx, type_n, 0, hover.fallback_str@)
+        else
+            hover.fallback_str.s("Unresolved")
+    case .k_decl_struct
+        hover.shape = .type_head
+        set_ident_fallback(node, hover)
+    case .k_decl_trait
+        hover.shape = .type_head
+        set_ident_fallback(node, hover)
+    case .k_decl_fn, .k_decl_fn_proto
+        hover.shape = .fn_head
+        set_ident_fallback(node, hover)
+    case .k_type_gen_param
+        hover.shape = .other
+        set_ident_fallback(node, hover)
+    case .k_decl_var, .k_decl_var_item, .k_decl_const
+        hover.shape = .other if node.kind_id != .k_decl_const else .constant
+        type_n: = node.get_decl_type_node()
+        // Taken through the display, as a field's is (the caution in the branch above).
+        if type_n == null
+            hover.fallback_str.s("Inferred / Unresolved")
+        else
+            lsp_spell.write_type_of(ctx, type_n, 0, hover.fallback_str@)
+    case .k_decl_import
+        hover.shape = .file
+        path_opt: = node.get_import_path_text()
+        if !path_opt.is_none()
+            hover.fallback_str.s_path_as_dots(path_opt.unwrap_or(""))
+        else
+            // A path that is not a plain string is shown as written.
+            path_n: = node.find_child(.k_string)
+            if path_n != null
+                hover.fallback_str.s(path_n.text)
+            else
+                hover.fallback_str.s("Unknown File")
+    case .k_enum_variant
+        hover.shape = .other
+        set_ident_fallback(node, hover)
+    default {}
+priv fn classify_identifier(state: Doc_state$@, path: List<|Ast_node$@|>$@,
+    target_node: Ast_node$@, hover: Hover_ctx$@): Bool //<
+        //< How an identifier or primitive type name resolves (as a type, a symbol, or unresolved)
+        //< False for a name used as a value that names nothing: **the hover then shows nothing**.
+        //< Its own name, or a type borrowed from the expression around it, would read as a
+        //< declaration that does not exist (`qq: qq`, or `b: I32` from `a + b`).
+    // An error found before the types are checked (a format spec, a closure's capture) leaves
+    // no analysis to read.
+    if state.sema == null
+        return false
+    t_id: = state.sema.env.type_to_id.get(target_node.text).unwrap_or(0)
+    if t_id != 0
+        hover.type_id = t_id
+        hover.shape = .type_head
+        return true
+    sym: = state.sema.symtab.resolve(target_node.text).unwrap_or(null)
+    if (sym == null || sym.node == null) && is_value_use(path, target_node)
+        return false
+    if sym != null && sym.node != null
+        if sym.node.kind_id == .k_decl_struct
+            hover.shape = .type_head
+        else if sym.node.is_fn_decl()
+            hover.shape = .fn_head
+        else
+            hover.shape = .other
+        hover.def_node = sym.node
+    else
+        hover.shape = unresolved_shape(path, target_node)
+    hover.fallback_str.s(target_node.text)
+    return true
+priv fn is_value_use(path: List<|Ast_node$@|>@, target_node: Ast_node@): Bool //<
+    //< Whether the name is written as a value (`a` in `a + 1`), not as a declaration's own name
+    if path.len < 2 || target_node.kind_id != .k_identifier
+        return false
+    return path.get(path.len - 2).kind_id == .k_expr_path
+priv fn unresolved_shape(path: List<|Ast_node$@|>@, target_node: Ast_node@): Hover_shape //<
+    //< It guesses an unresolved identifier's shape from the node that precedes it
+    //< A name at the head of a postfix expression is taken as a file (the `fs` of `fs.read`).
+    if path.len < 2
+        return .other
+    p: = path.get(path.len - 2)
+    is_mod: =
+        p.kind_id == .k_expr_postfix && p.children.len >= 1 && p.get_child(0) == target_node
+    return .file if is_mod else .other
+priv fn is_field_def(node: Ast_node$@): Bool //<
+    //< Whether the definition found is a field (a struct's or an enum payload's)
+    return node != null &&
+        (node.kind_id == .k_struct_field || node.kind_id == .k_enum_field)
+
+priv fn walk_path_for_type(path: List<|Ast_node$@|>@, target_node: Ast_node$@, hover: Hover_ctx$@) //<
+    //< From the path's tail, the type and shape of the first node with a type ID or definition
+    for $idx: = path.len; idx > 0; idx -= 1
+        p: = path.get(idx - 1)
+        // **A name in an array's length is a value, not the array type around it**: borrowed,
+        // `ADDR_TEXT_MAX` of `U8[net.ADDR_TEXT_MAX]` read `ADDR_TEXT_MAX: U8$[46]`.
+        if idx < path.len && is_length_of(p, path.get(idx))
+            break
+        if p.type_id != 0
+            hover.type_id = p.type_id
+            if hover.def_node != null && hover.def_node.kind_id == .k_enum_variant
+                break
+            // Caution: **A member access is not always a call.** A field's `j.argv` reaches here
+            // too. Treated as a function, the display takes it from the source. That span stops
+            // short on a desugared type, so a `U8[][]` field reads `U8`: a different type.
+            if p.is_member_access() && !is_field_def(hover.def_node)
+                hover.shape = .fn_head
+            break
+
+        is_target: = target_node.def_node == p || target_node == p.find_child(.k_identifier)
+        if !is_target
+            continue
+
+        if !classify_decl(p, hover)
+            switch p.kind_id
+            case .k_type_gen_param
+                hover.shape = .other
+            case .k_enum_variant
+                hover.type_id = p.type_id
+                hover.shape = .other
+            case .k_decl_impl {}
+            default
+                continue
+        hover.def_node = p
+        break
+
+priv fn is_length_of(node: Ast_node$@, child: Ast_node@): Bool //<
+    //< Whether child is the length written in `node`, an array type's postfix (`[N]` or `$[N]`)
+    return node.kind_id == .k_type_postfix &&
+        node.text.strip_prefix("$").starts_with("[") && node.children.len > 0 &&
+        node.get_child(0) == child
+
+priv fn build_hover_def_code(state: Doc_state$@, hover: Hover_ctx$@, def_code: Str$@)
+    if hover.def_node == null
+        return
+    def_file: = hover.def_node.loc.file()
+    def_src: = base_core.source_of(state.sema.source_map, def_file)
+
+    if def_src.len == 0
+        return
+    snippet: = def_src.sub(hover.def_node.loc.offset, hover.def_node.get_span_length())
+    $last_was_space: = false
+    for c_char in snippet.sub(0, 150)
+        if c_char == '{' || c_char == ';'
+            break
+        if c_char.is_space()
+            if !last_was_space
+                def_code.c(' ')
+                last_was_space = true
+            continue
+        def_code.c(c_char)
+        last_was_space = false
+    if snippet.len > 150
+        def_code.s("...")
+
+priv fn write_owner_prefix(state: Doc_state$@, def_node: Ast_node$@, keep_args: Bool, out: Str$@):
+    Bool //<
+        //< It writes `Owner.` for a member, the owner as the source spells it; false where none is
+        //< **The owner's name is already complete**, with its own module. The member's file is not
+        //< the owner's where an `impl` is in a different file from its type.
+    parent_name: = find_parent_type_name(state, def_node, keep_args)
+    if parent_name.len == 0
+        return false
+    // The parent can be an instantiated type too, so it goes through the display as well.
+    defer $shown: = state.sema.env.display_str_named(parent_name)
+    out.s(shown.slice())
+    out.c('.')
+    return true
+
+priv fn enclosing_impl_target(path: List<|Ast_node$@|>@): U8[] //<
+    //< The name of the type the innermost enclosing `impl` is for, or ""
+    for $k: = path.len; k > 0; k -= 1
+        n: = path.get(k - 1)
+        if n.kind_id != .k_decl_impl
+            continue
+        $tp: = n.find_child(.k_type_path)
+        if tp == null
+            tp = n.find_child(.k_type_expr)
+        return tp.get_path_name() if tp != null else ""
+    return ""
+
+priv fn get_fqn_name(state: Doc_state$@, hover: Hover_ctx$@, target_node: Ast_node@,
+    fqn_name: Str$@)
+    $orig_name: = target_node.text
+    $sym: Sema_symbol$@ = null
+
+    if hover.def_node != null
+        id_n: = hover.def_node.find_child(.k_identifier)
+        if id_n != null
+            orig_name = id_n.text
+        if hover.def_node.sym_ptr != null
+            sym = Sema_symbol$@::hover.def_node.sym_ptr
+            d_kind: = hover.def_node.kind_id
+            if d_kind != .k_struct_field && d_kind != .k_enum_variant && d_kind != .k_enum_field
+                orig_name = sym.name
+
+    if sym != null
+        // Caution: **Do not build the name here.** An instantiated type is shown in the source
+        // notation, which only display_type_to in sema/type/env.kspl produces.
+        // orig_name points into this content, so keep this binding alive to the end of the
+        // function.
+        defer $shown_sb: = Str()
+        // **Do not use `type_id` for a function.** It is **the return type**, so the return type
+        // would stand where the name goes; the owner is the signature's first argument.
+        is_fn_def: = hover.def_node.is_fn_decl()
+        if sym.flags.is_generated_instance && is_fn_def && target_node.text.len > 0
+            orig_name = target_node.text
+        else if sym.flags.is_generated_instance && state.sema != null
+            src: = state.sema.env.display(sym.type_id)
+            shown_sb.s(src)
+            orig_name = shown_sb.slice()
+
+        d_kind: = hover.def_node.kind_id
+        // **An instantiated function goes through here too**, getting its owner as a non-generic
+        // method does (`out.probe.Point.area`). A non-generic one only while its name is bare: an
+        // impl's already reads `out.probe.Point.area` (twice doubles the owner); a trait
+        // requirement's does not.
+        owner_missing: = is_fn_def && orig_name.find_char('.').is_none()
+        inst_fn: = sym.flags.is_generated_instance && is_fn_def
+        if d_kind == .k_struct_field || d_kind == .k_enum_variant || d_kind == .k_enum_field ||
+            inst_fn || owner_missing
+            if write_owner_prefix(state, hover.def_node, inst_fn, fqn_name)
+                fqn_name.s(orig_name)
+                return
+
+        declared_in: = sym.get_defined_in() if sym.flags.is_global else ""
+        lsp_nav.write_full_name(orig_name, declared_in, fqn_name)
+        return
+
+    // **A generic trait's requirement carries no symbol** (`add` in `trait Add<|Rhs, Output|>`), so
+    // the owner is read from the tree, together with its module.
+    if hover.def_node != null
+        owner: = find_owner_in_tree(state.sema, state.root_file, hover.def_node)
+        if owner.len > 0
+            fqn_name.s(owner).s(".").s(orig_name)
+            return
+    fqn_name.s(orig_name)

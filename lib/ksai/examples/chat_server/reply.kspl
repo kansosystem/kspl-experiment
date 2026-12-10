@@ -1,0 +1,528 @@
+//< The generated text as the client reads it: its thinking, plain content, and its tool calls
+//< Qwen3-Instruct-2507 writes a tool call as `<tool_call>{"name": ..., "arguments": ...}`, then
+//< `</tool_call>`. Qwen3.5 writes `<function=...>` and a `<parameter=...>` block per argument
+//< inside the tags. Each block becomes one entry of the OpenAI-style `message.tool_calls`.
+//< **One reading serves a whole answer and a stream** (`read_text`): a stream sends what each
+//< reading adds to the last, so its pieces put together are the whole answer.
+import "ksai/examples/chat_server/engine" { Finish }
+import "ksai/examples/chat_server/template" { Kind }
+import "std/chars"
+import "std/json" + { Json_builder }
+import "std/list" { List }
+import "std/mem" { Arena }
+import "std/str" { Str }
+
+priv const OPEN_TAG: U8[] = "<tool_call>"
+priv const CLOSE_TAG: U8[] = "</tool_call>"
+priv const THINK_END: U8[] = "</think>"
+priv const FUNCTION_OPEN: U8[] = "<function="
+priv const FUNCTION_CLOSE: U8[] = "</function>"
+priv const PARAMETER_OPEN: U8[] = "<parameter="
+priv const PARAMETER_CLOSE: U8[] = "</parameter>"
+
+struct Call_out //< one tool call the model made
+    name: U8[]
+    arguments: U8[] //< the arguments as JSON text, as the protocol sends them
+
+struct Parsed //< the generated text, split
+    reasoning: U8[] //< the model's thinking, its ends trimmed; empty where it did not think
+    content: U8[] //< the text outside the calls, its ends trimmed; empty where there is none
+    calls: List<|Call_out|>
+
+fn split_calls( //< the thinking, the tool-call blocks of a whole generated text, and the rest
+    text: U8[],
+    kind: Kind, //< which model wrote it, and so how it writes a call
+    tools: List<|json.Value|>@, //< the request's tools, whose parameters say each argument's type
+    thinking: Bool, //< whether the prompt ended inside the model's thinking
+    arena: Arena$@,
+): Parsed
+    return read_text(text, true, kind, tools, thinking, arena)
+
+priv struct Reading //< one reading of a generated text, and what it has found so far
+    t: U8[] //< the text read: all of it once done, else up to its last whole character
+    done: Bool
+    kind: Kind
+    tools: List<|json.Value|>@
+    raw: Str$@ //< the content, its ends not trimmed yet
+    calls: List<|Call_out|>
+    arena: Arena$@
+
+priv enum Head //< what the start of a block says it is
+    call(name: U8[], from: Sz) //< a call; its arguments start at `from` in the block
+    no //< no call the start can tell; Qwen3-Instruct-2507's whole block decides
+    unsure //< too little has arrived to tell
+
+fn read_text( //< what a generated text says so far: its thinking, its content and its calls
+    //< **Where `done` is false, only what no later text can change is read**: a tail that can
+    //< still become a tag, white space at an end, a part of a character. So each reading is a
+    //< prefix of the next, field by field. **A block is a call once its start reads as one**:
+    //< `{"name": "...", "arguments": {` or `<function=...>`. Its arguments then grow with the
+    //< text, and stay cut where the text ends first, as a client of the protocol must expect.
+    text: U8[],
+    done: Bool, //< whether the text is whole; false holds back what can still change
+    kind: Kind,
+    tools: List<|json.Value|>@,
+    thinking: Bool, //< whether the prompt ended inside the model's thinking
+    arena: Arena$@,
+): Parsed
+    t: = text if done else text.utf8_complete()
+    defer $raw: = Str()
+    $r: = Reading::{ .t = t, .done = done, .kind = kind, .tools = tools, .raw = raw@,
+        .calls = List<|Call_out|>(arena), .arena = arena }
+    $at: Sz = 0
+    $reasoning: U8[] = ""
+    if thinking
+        // The thinking runs to `</think>`, or to the first call, as `llama-server` reads it.
+        stop: = t.find_str(THINK_END).unwrap_or(t.len)
+        call: = t.find_str(OPEN_TAG).unwrap_or(t.len)
+        end: = stop if stop < call else call
+        if end == t.len
+            cut: = t.len if done else safe_end(t, 0, THINK_END, OPEN_TAG)
+            return Parsed::{ .reasoning = arena.dup_str(t.sub(0, cut).trim_spaces()), .content = "",
+                .calls = r.calls }
+        reasoning = arena.dup_str(t.sub(0, end).trim_spaces())
+        at = end + THINK_END.len if stop < call else end
+    r.read_rest(at)
+    return Parsed::{ .reasoning = reasoning,
+        .content = arena.dup_str(raw.slice().trim_spaces()), .calls = r.calls }
+
+impl Reading
+    priv fn read_rest(r: Self$@, from: Sz) //< reads the content and the blocks after `from`
+        t: = r.t
+        $at: = from
+        for
+            open: = find_from(t, OPEN_TAG, at) catch
+                end: = t.len if r.done else safe_end(t, at, OPEN_TAG, OPEN_TAG)
+                r.raw.s(t.sub(at, end - at))
+                return
+            r.raw.s(t.sub(at, open - at))
+            inner: = open + OPEN_TAG.len
+            close: = find_from(t, CLOSE_TAG, inner)
+            closed: = close.is_some() || r.done
+            body_end: = close.unwrap_or(t.len)
+            block_end: = body_end + CLOSE_TAG.len if close.is_some() else t.len
+            body: = t.sub(inner, body_end - inner)
+            switch r.head(body)
+            case .call(name, args_at)
+                r.calls
+                    .push(Call_out::{ .name = r.arena.dup_str(name),
+                    .arguments = r.arguments(body, name, args_at, closed, close.is_some()) })
+            case .no
+                if r.kind == Kind.qwen35
+                    // A block no call can open stays in the content as written.
+                    end: = block_end if closed else safe_end(t, open, CLOSE_TAG, CLOSE_TAG)
+                    r.raw.s(t.sub(open, end - open))
+                else if closed
+                    if c: = read_call(body, r.arena)
+                        r.calls.push(c)
+                    else
+                        r.raw.s(t.sub(open, block_end - open))
+            case .unsure
+                if closed
+                    r.raw.s(t.sub(open, block_end - open))
+            if !closed
+                return
+            at = block_end
+
+    priv fn head(r: Self$@, body: U8[]): Head //< whether a block's start reads as a call
+        switch r.kind
+        case .instruct_2507
+            return head_2507(body)
+        case .qwen35
+            $c: = Cursor::{ .s = body, .at = 0 }
+            c.skip_spaces()
+            switch c.expect(FUNCTION_OPEN)
+            case .yes {}
+            case .no
+                return .no
+            case .short
+                return .unsure
+            from: = c.at
+            close: = find_from(body, ">", from) catch
+                return .unsure
+            if close == from
+                return .no
+            return .call(body.sub(from, close - from), close + 1)
+
+    priv fn arguments( //< a call's arguments as JSON text, as far as the block has come
+        r: Self$@,
+        body: U8[],
+        name: U8[],
+        from: Sz,
+        closed: Bool, //< whether no more text comes to the block
+        tagged: Bool, //< whether `</tool_call>` closed it
+    ): U8[]
+        switch r.kind
+        case .instruct_2507
+            return r.arena.dup_str(raw_value(body, from, closed))
+        case .qwen35
+            defer $out: = Str()
+            write_parameters(out@, body, from, closed, tagged, parameters_of(r.tools, name),
+                r.arena)
+            return r.arena.dup_str(out.slice())
+
+priv fn find_from(text: U8[], tag: U8[], from: Sz): Sz? //< where `tag` stands at or after `from`
+    at: = text.sub_from(from).find_str(tag) catch
+        return .none
+    return .some(from + at)
+
+priv fn safe_end(text: U8[], from: Sz, open_tag: U8[], close_tag: U8[]): Sz //<
+    //< Where the text stops before a tail that could still grow into `open_tag` or `close_tag`
+    $n: = text.len - from
+    if n > open_tag.len - 1 && n > close_tag.len - 1
+        n = open_tag.len - 1 if open_tag.len > close_tag.len else close_tag.len - 1
+    for n > 0
+        tail: = text.sub_from(text.len - n)
+        if open_tag.starts_with(tail) || close_tag.starts_with(tail)
+            return text.len - n
+        n -= 1
+    return text.len
+
+// ==========================================
+// The start of a block, read a little at a time
+// ==========================================
+
+priv enum Match //< whether the text at a cursor holds what was expected
+    yes
+    no
+    short //< the text ends inside it; more can still match
+
+priv struct Cursor //< a place in a block, moved forward as its parts are read
+    s: U8[]
+    at: Sz
+
+impl Cursor
+    priv fn skip_spaces(r: Self$@)
+        for r.at < r.s.len && r.s[r.at].is_space()
+            r.at += 1
+
+    priv fn expect(r: Self$@, word: U8[]): Match //< moves past `word` where it stands next
+        rest: = r.s.sub_from(r.at)
+        if rest.starts_with(word)
+            r.at += word.len
+            return .yes
+        if word.starts_with(rest)
+            return .short
+        return .no
+
+priv fn head_2507(body: U8[]): Head //< whether a block opens `{"name": "...", "arguments": {`
+    //< Another order, or arguments given as text, is read once the block is whole (`.no`).
+    $c: = Cursor::{ .s = body, .at = 0 }
+    $name: U8[] = ""
+    for step in U8[][]::{ "{", "\"name\"", ":", "\"", ",", "\"arguments\"", ":", "{" }
+        c.skip_spaces()
+        if step.equals("\"")
+            start: = c.at
+            end: = string_end(body, start) catch
+                return .unsure if c.at == body.len || body[c.at] == '"' else .no
+            doc: = json.parse(body.sub(start, end - start), null) catch
+                return .no
+            name = body.sub(start + 1, end - start - 2)
+            text_ok: =
+                doc.val.as_str().is_some() && name.find_char('\\').is_none()
+            doc.free()
+            if !text_ok || name.len == 0
+                return .no
+            c.at = end
+            continue
+        switch c.expect(step)
+        case .yes {}
+        case .no
+            return .no
+        case .short
+            return .unsure
+    return .call(name, c.at - 1)
+
+priv fn string_end(text: U8[], open: Sz): Sz? //< past the JSON string opening at `open`, once whole
+    if open >= text.len || text[open] != '"'
+        return .none
+    $at: = open + 1
+    for at < text.len
+        if text[at] == '\\'
+            at += 2
+            continue
+        if text[at] == '"'
+            return .some(at + 1)
+        at += 1
+    return .none
+
+priv fn raw_value(body: U8[], from: Sz, closed: Bool): U8[] //<
+    //< The JSON value at `from` as the model wrote it, as far as it has come
+    //< It ends where its outer bracket closes; what follows it in the block is not the call's.
+    $depth: Sz = 0
+    $in_text: = false
+    $at: = from
+    for at < body.len
+        ch: = body[at]
+        if in_text
+            if ch == '\\'
+                at += 1
+            else if ch == '"'
+                in_text = false
+        else if ch == '"'
+            in_text = true
+        else if ch == '{' || ch == '['
+            depth += 1
+        else if ch == '}' || ch == ']'
+            depth -= 1
+            if depth == 0
+                return body.sub(from, at + 1 - from)
+        at += 1
+    end: = body.len if closed else safe_end(body, from, CLOSE_TAG, CLOSE_TAG)
+    return body.sub(from, end - from)
+
+// ==========================================
+// Qwen3.5's parameters, written as a JSON object as they arrive
+// ==========================================
+
+priv fn write_parameters(out: Str$@, body: U8[], from: Sz, closed: Bool, tagged: Bool,
+    params: json.Value, arena: Arena$@) //<
+        //< Writes `{"key":value,...}` for the `<parameter=key>` blocks after `from`
+        //< A text parameter's value grows as it arrives; any other waits for its closing tag.
+        //< **A parameter given twice keeps its first value**: the first is sent already. The
+        //< object closes at `</function>`, or where the block ends after a whole parameter.
+        //< **A block `tagged` by `</tool_call>` always gives whole JSON**: a value still open runs
+        //< to the tag, and text between parameters is no argument. Only a cut text stays cut.
+    out.c('{')
+    $seen: = List<|U8[]|>(arena)
+    $at: = from
+    for
+        $c: = Cursor::{ .s = body, .at = at }
+        c.skip_spaces()
+        rest: = body.sub_from(c.at)
+        if rest.starts_with(FUNCTION_CLOSE)
+            out.c('}')
+            return
+        if !rest.starts_with(PARAMETER_OPEN)
+            if closed && rest.len == 0
+                out.c('}')
+                return
+            break
+        key_end: = rest.find_char('>') catch
+            break
+        key: = rest.sub(PARAMETER_OPEN.len, key_end - PARAMETER_OPEN.len)
+        $v: = c.at + key_end + 1
+        if v < body.len && body[v] == '\n'
+            v += 1
+        else if v == body.len && !closed
+            return
+        types: = params.get(key).get("type")
+        first: = !seen.contains(key)
+        if first
+            seen.push(key)
+        close: = find_from(body, PARAMETER_CLOSE, v)
+        if end: = close
+            $text: = body.sub(v, end - v)
+            if text.ends_with("\n")
+                text = text.sub(0, text.len - 1)
+            if first
+                write_key(out, key, seen.len)
+                typed(text, types, arena).dump(out)
+            at = end + PARAMETER_CLOSE.len
+            continue
+        if first && tagged
+            $text: = body.sub_from(v)
+            if text.ends_with("\n")
+                text = text.sub(0, text.len - 1)
+            write_key(out, key, seen.len)
+            typed(text, types, arena).dump(out)
+        else if first && is_text(types)
+            stop: = body.len if closed else safe_end(body, v, PARAMETER_CLOSE, CLOSE_TAG)
+            $part: = body.sub(v, stop - v)
+            if !closed && part.ends_with("\n")
+                part = part.sub(0, part.len - 1)
+            write_key(out, key, seen.len)
+            out.c('"').escape_and_append(part)
+        break
+    if tagged
+        out.c('}')
+
+priv fn write_key(out: Str$@, key: U8[], nth: Sz) //< `"key":`, after a comma but the first
+    if nth > 1
+        out.c(',')
+    out.c('"').escape_and_append(key).s("\":")
+
+priv fn parameters_of(tools: List<|json.Value|>@, name: U8[]): json.Value //<
+    //< The `properties` the request's tools give function `name`; null where none
+    for i in Range(tools.len)
+        f: = tools.get(i).get("function")
+        if f.get("name").as_str().unwrap_or("").equals(name)
+            return f.get("parameters").get("properties")
+    return .null_val
+
+priv fn is_text(types: json.Value): Bool //< whether a parameter takes text alone
+    only: = types.as_str() catch
+        return false
+    return only.equals("string")
+
+priv fn typed(text: U8[], types: json.Value, arena: Arena$@): json.Value //<
+    //< An argument's value as the type its parameter gives it, as `llama-server` reads it
+    //< A text-only parameter keeps the text. Any other is read as JSON first, and stays text
+    //< where it does not read.
+    if is_text(types)
+        return .str_val(arena.dup_str(text))
+    doc: = json.parse(text, arena) catch
+        return .str_val(arena.dup_str(text))
+    return doc.val
+
+priv fn read_call(body: U8[], arena: Arena$@): Call_out? //<
+    //< The call a whole block holds, read as one JSON object: a `name` and, unless empty, its
+    //< `arguments`. It serves a block whose start is not the usual one, such as arguments first.
+    //< The arguments can come as an object or as JSON text; both go out as text.
+    doc: = json.parse(body.trim_spaces(), arena) catch
+        return .none
+    name: = doc.val.get("name").as_str().unwrap_or("")
+    if name.len == 0
+        return .none
+    $args: U8[] = "{}"
+    if found: = doc.val.find("arguments")
+        if text: = found.as_str()
+            args = text
+        else if is_object(found)
+            defer $b: = Str()
+            found.dump(b@)
+            args = arena.dup_str(b.slice())
+        else
+            return .none
+    return .some(Call_out::{ .name = arena.dup_str(name), .arguments = args })
+
+priv fn is_object(value: json.Value): Bool //< whether the value is a JSON object
+    switch value
+    case .obj_val
+        return true
+    default
+        return false
+
+// ==========================================
+// The answer as JSON: whole, or as the pieces of a stream
+// ==========================================
+
+struct Answer_ids //< the names one answer carries, unique for the server's life
+    id: U8[] //< the answer's own, `chatcmpl-<n>`
+    first_call: Sz //< the number of its first call's `call_<n>`; the rest count on
+    created: I64 //< when it was made, in seconds since 1970
+    model: U8[] //< the model it names
+
+struct Usage //< the token counts the answer reports
+    prompt: Sz
+    completion: Sz
+    cached: Sz //< prompt tokens whose cache rows were kept from an earlier request
+
+fn finish_reason(parsed: Parsed@, finish: Finish): U8[] //< `length`, `tool_calls` or `stop`
+    //< **A limit gives `length` even where a call was read**, as `llama-server` gives it: the last
+    //< call can be cut, and `tool_calls` would tell the client that every call is whole.
+    if finish == Finish.length
+        return "length"
+    if parsed.calls.len > 0
+        return "tool_calls"
+    return "stop"
+
+fn answer_json(parsed: Parsed@, finish: Finish, ids: Answer_ids, use: Usage, arena: Arena$@): U8[] //<
+    //< The whole `chat.completion` object, with the fields the OpenAI protocol names
+    $b: = Json_builder(arena)
+    $msg: = b.obj().set("role", b.str_val("assistant"))
+    msg = msg.set("content",
+        b.null_val() if parsed.content.len == 0 && parsed.calls.len > 0
+        else b.str_val(parsed.content))
+    if parsed.reasoning.len > 0
+        msg = msg.set("reasoning_content", b.str_val(parsed.reasoning))
+    if parsed.calls.len > 0
+        $calls: = b.arr()
+        for i in Range(parsed.calls.len)
+            c: = parsed.calls.get(i)
+            f: = b.obj().set("name", b.str_val(c.name))
+                .set("arguments", b.str_val(c.arguments)).build()
+            calls = calls
+                .push(b.obj().set("id", b.str_val(call_id(ids, i, arena)))
+                .set("type", b.str_val("function")).set("function", f).build())
+        msg = msg.set("tool_calls", calls.build())
+    choice: = b.obj().set("index", b.int_val(0)).set("message", msg.build())
+        .set("finish_reason", b.str_val(finish_reason(parsed, finish))).build()
+    top: = top_of(b@, ids, "chat.completion")
+        .set("choices", b.arr().push(choice).build()).set("usage", usage_of(b@, use)).build()
+    return dumped(top, arena)
+
+priv fn call_id(ids: Answer_ids, i: Sz, arena: Arena$@): U8[] //< the id of the answer's call i
+    return arena.text().s("call_\{ids.first_call + i\}").take()
+
+priv fn top_of(builder: Json_builder$@, ids: Answer_ids, object: U8[]): json.Object_builder //<
+    //< The fields every answer and every piece of a stream opens with
+    return builder.obj().set("id", builder.str_val(ids.id))
+        .set("object", builder.str_val(object)).set("created", builder.int_val(ids.created))
+        .set("model", builder.str_val(ids.model))
+
+priv fn usage_of(builder: Json_builder$@, use: Usage): json.Value //< the token counts, as `usage`
+    details: = builder.obj().set("cached_tokens", builder.int_val(use.cached)).build()
+    return builder.obj().set("prompt_tokens", builder.int_val(use.prompt))
+        .set("completion_tokens", builder.int_val(use.completion))
+        .set("total_tokens", builder.int_val(use.prompt + use.completion))
+        .set("prompt_tokens_details", details).build()
+
+fn dumped(value: json.Value, arena: Arena$@): U8[] //< a value as JSON text
+    defer $out: = Str()
+    value.dump(out@)
+    return arena.dup_str(out.slice())
+
+struct Sent //< how much of the answer a stream has sent
+    reasoning: Sz //< bytes of the thinking
+    content: Sz //< bytes of the content
+    calls: Sz //< calls whose first piece went out
+    arguments: Sz //< bytes of the last of those calls' arguments
+
+fn chunk(ids: Answer_ids, delta: json.Value, finish: U8[], arena: Arena$@): U8[] //<
+    //< One `chat.completion.chunk` as JSON text: a delta, and the finish reason or null
+    $b: = Json_builder(arena)
+    reason: = b.null_val() if finish.len == 0 else b.str_val(finish)
+    choice: = b.obj().set("index", b.int_val(0)).set("delta", delta).set("finish_reason", reason)
+        .build()
+    return dumped(top_of(b@, ids, "chat.completion.chunk")
+        .set("choices", b.arr().push(choice).build()).build(), arena)
+
+fn first_chunk(ids: Answer_ids, arena: Arena$@): U8[] //< the piece that opens a stream: the role
+    $b: = Json_builder(arena)
+    return chunk(ids,
+        b.obj().set("role", b.str_val("assistant")).set("content", b.null_val()).build(), "", arena)
+
+fn usage_chunk(ids: Answer_ids, use: Usage, arena: Arena$@): U8[] //<
+    //< The piece after the last one that carries the token counts, with no choice
+    $b: = Json_builder(arena)
+    return dumped(top_of(b@, ids, "chat.completion.chunk").set("choices", b.arr().build())
+        .set("usage", usage_of(b@, use)).build(), arena)
+
+fn new_chunks(parsed: Parsed@, sent: Sent$@, ids: Answer_ids, arena: Arena$@): List<|U8[]|> //<
+    //< The pieces a reading adds to what the stream has sent, each as a chunk's JSON text
+    //< **Each reading extends the last** (`read_text`), so the new part is what lies past the
+    //< length sent. A call opens with its id, type and name; later pieces carry its arguments.
+    $out: = List<|U8[]|>(arena)
+    $b: = Json_builder(arena)
+    if parsed.reasoning.len > sent.reasoning
+        text: = parsed.reasoning.sub_from(sent.reasoning)
+        delta: = b.obj().set("reasoning_content", b.str_val(text)).build()
+        out.push(chunk(ids, delta, "", arena))
+        sent.reasoning = parsed.reasoning.len
+    if parsed.content.len > sent.content
+        text: = parsed.content.sub_from(sent.content)
+        out
+            .push(chunk(ids, b.obj().set("content", b.str_val(text)).build(), "", arena))
+        sent.content = parsed.content.len
+    $i: = sent.calls - 1 if sent.calls > 0 else 0
+    for i < parsed.calls.len
+        c: = parsed.calls.get(i)
+        $f: = b.obj()
+        $call: = b.obj().set("index", b.int_val(i))
+        $from: = sent.arguments
+        opens: = i >= sent.calls
+        if opens
+            call = call.set("id", b.str_val(call_id(ids, i, arena)))
+                .set("type", b.str_val("function"))
+            f = f.set("name", b.str_val(c.name))
+            sent.calls = i + 1
+            from = 0
+        if opens || c.arguments.len > from
+            f = f.set("arguments", b.str_val(c.arguments.sub_from(from)))
+            call = call.set("function", f.build())
+            delta: = b.obj().set("tool_calls", b.arr().push(call.build()).build()).build()
+            out.push(chunk(ids, delta, "", arena))
+        sent.arguments = c.arguments.len
+        i += 1
+    return out

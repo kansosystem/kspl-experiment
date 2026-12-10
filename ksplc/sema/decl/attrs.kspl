@@ -1,0 +1,432 @@
+//< Checks the attributes (`#name` / `#name(...)`) and the directives (`##name(...)`)
+//< An attribute passes when its name is known, it takes effect at that position, and the backend
+//< can emit it. Only what passes is read later (sema/decl/registry.kspl, gen/c and gen/llvm).
+//< **An attribute that can be written but does nothing is an error** (Principle 5 of
+//< docs/DESIGN-principles.md). Silently ignored, its intent and the real behaviour diverge.
+import "ksplc/base/ast" { Ast_node }
+import "ksplc/base/ast_ext" as base_ast_ext
+import "ksplc/base/ast_place" as _base_ast_place // `has_keyword`
+import "ksplc/base/cache" as base_cache
+import "ksplc/base/core" as base_core
+import "ksplc/base/locate" as base_locate
+import "ksplc/base/package" as base_package
+import "ksplc/sema/session/ctx" { Sema_ctx }
+import "std/io"
+import "std/list"
+import "std/str" // `arena.text()`
+
+priv fn is_known_attribute(name: U8[]): Bool //<
+    //< The complete list of the attributes the compiler interprets
+    //< Caution: Add an attribute to docs/SPEC-programming-language.md's table and .vscode's
+    //< colouring too (`make test-conventions` compares them). The directives have their own list
+    //< (`directive_shape` below).
+    return name.equals("cfg") || name.equals("ends_views") || name.equals("gives_view") ||
+        name.equals("inline") || name.equals("naked") || name.equals("noinline") ||
+        name.equals("noreturn") || name.equals("raw_address") || name.equals("section")
+
+// ==========================================
+// The check on directives (`##name(...)`)
+// ==========================================
+
+enum Directive_shape //< the shape of the arguments a directive takes
+    unknown //< a name not in this list
+    assertion //< a translation-time assertion: one foldable expression and an optional message
+    settings //< a diagnostic's level setting: a list of `CODE = level`
+    libraries //< the libraries the file's `extern` declarations are found in: one string each
+    sources //< the C files the file needs compiled into the program: one path each
+
+fn directive_shape(name: U8[]): Directive_shape //<
+    //< The complete list of the directives the compiler interprets
+    //< **It is the canonical source of which names exist.** The grammar accepts any name, so a name
+    //< not rejected here can be written and does nothing (Principle 5 of
+    //< docs/DESIGN-principles.md).
+    //< Note: The names are kept in line with docs/SPEC-programming-language.md's table and
+    //< .vscode's colouring (`make test-conventions`).
+    if name.equals("error")
+        return .assertion
+    if name.equals("lint")
+        return .settings
+    if name.equals("link")
+        return .libraries
+    if name.equals("compile")
+        return .sources
+    return .unknown
+
+priv const DIRECTIVE_NAMES: U8[] = "##compile ##error ##lint ##link" //< the list a diagnostic shows
+    //< Caution: **Keep it in line with `directive_shape` above.**
+
+fn directive_name(directive: Ast_node$@): U8[] //< a directive's name with the `##` stripped
+    //< **Empty if absent.** The name is part of the one `Directive_prefix` token; there is no
+    //< name-only child.
+    if directive == null
+        return ""
+    prefix: = directive.find_child(.k_directive_prefix)
+    if prefix == null || prefix.text.len <= 2
+        return ""
+    return prefix.text.sub_from(2)
+
+fn is_assertion_directive(node: Ast_node$@): Bool //<
+    //< Whether it is an assertion directive (`##error`)
+    if node.kind_id != .k_decl_directive
+        return false
+    switch directive_shape(directive_name(node))
+    case .assertion
+        return true
+    case .unknown, .settings, .libraries, .sources {}
+    return false
+
+priv struct Directive_args //<
+    //< A directive's argument count, and how many arguments have the `CODE = level` shape
+    count: Sz
+    settings: Sz
+    msg_is_string: Bool //< whether the second argument is a string (the assertion's message)
+
+priv fn scan_directive_args(directive: Ast_node@): Directive_args //<
+    //< Scans a directive's arguments; **the name is not counted** (`Directive_prefix`'s child)
+    $out: = Directive_args::{ .count = 0, .settings = 0, .msg_is_string = false }
+    for ch in directive.children
+        if ch.kind_id == .k_literal || ch.kind_id == .k_keyword ||
+            ch.kind_id == .k_directive_prefix
+            continue
+        out.count += 1
+        if ch.kind_id == .k_lint_setting
+            out.settings += 1
+        if out.count == 2 && ch.kind_id == .k_string
+            out.msg_is_string = true
+    return out
+
+fn check_directive(directive: Ast_node$@, ctx: Sema_ctx$@): Directive_shape //<
+    //< Checks a directive's name and the shape of its arguments, and returns the shape
+    //< On rejection it returns `.unknown`.
+    //< Caution: **Do not silently accept a shape that does not fit.** The grammar lets
+    //< `##error(I0305 = off)` and `##lint(sizeof(Sz) == 8)` reach here; if accepted, the first
+    //< loses its assertion and the second its level setting.
+    name: = directive_name(directive)
+    shape: = directive_shape(name)
+    switch shape
+    case .unknown
+        ctx.clear_scratch().s("unknown directive '##").s(name).s("' (known: ").s(DIRECTIVE_NAMES)
+            .s(")")
+        // An attribute's name written with `##` gets a hint with the right spelling.
+        if is_known_attribute(name)
+            ctx.scratch.s(". '").s(name).s("' is an attribute. Write '#").s(name).s("'")
+        ctx.err(directive, ctx.scratch.slice())
+        return .unknown
+    case .assertion
+        args: = scan_directive_args(directive)
+        if args.settings > 0
+            ctx.clear_scratch().s("'##").s(name)
+                .s("' takes a compile-time expression, not 'CODE = level'")
+            ctx.err(directive, ctx.scratch.slice())
+            return .unknown
+        if args.count > 2 || (args.count == 2 && !args.msg_is_string)
+            ctx.clear_scratch().s("'##").s(name).s("(cond)' or '##").s(name)
+                .s("(cond, \"message\")'")
+            ctx.err(directive, ctx.scratch.slice())
+            return .unknown
+        return .assertion
+    case .settings
+        args: = scan_directive_args(directive)
+        if args.settings != args.count
+            ctx.clear_scratch().s("'##").s(name)
+                .s("' takes 'CODE = level' settings, not an expression")
+            ctx.err(directive, ctx.scratch.slice())
+            return .unknown
+        return .settings
+    case .libraries
+        return check_link_directive(directive, ctx)
+    case .sources
+        return check_compile_directive(directive, ctx)
+
+priv fn check_link_directive(directive: Ast_node@, ctx: Sema_ctx$@): Directive_shape //<
+    //< Checks `##link("name", …)`: one or more library names, each as `-l` takes it
+    //< **Each argument is checked on its own** (the rule is `is_library_name` in
+    //< ksplc/base/ast_ext.kspl), so the message points at the one that is not a name. A flag or a
+    //< path would make the source carry one machine's link line.
+    // The grammar gives a directive at least one argument.
+    $ok: = true
+    for ch in directive.children
+        if ch.kind_id == .k_literal || ch.kind_id == .k_keyword ||
+            ch.kind_id == .k_directive_prefix
+            continue
+        if ch.link_name().len > 0
+            continue
+        ok = false
+        ctx.clear_scratch()
+            .s("'##link' takes library names, each as a string. For example, '##link(\"openblas\")' \
+                links as '-lopenblas' does. A name is letters, digits and '_' '+' '.' '-', \
+                beginning with a letter, a digit or '_'. It is not a flag, a path or a file name. \
+                Where the linker looks stays with the environment (LIBRARY_PATH, LIB)")
+        ctx.err(ch, ctx.scratch.slice())
+    return .libraries if ok else .unknown
+
+priv fn check_compile_directive(directive: Ast_node@, ctx: Sema_ctx$@): Directive_shape //<
+    //< Checks `##compile("path.c", …)`: one or more C or assembly files of this file's package
+    //< **Each argument is checked on its own** (`refused_compile` in ksplc/base/package.kspl), so
+    //< the message points at the one refused. One that passes is read now, so `--emit-deps`
+    //< lists its bytes as those of a source.
+    // The grammar gives a directive at least one argument.
+    $ok: = true
+    file: = directive.loc.file()
+    for ch in directive.children
+        if ch.kind_id == .k_literal || ch.kind_id == .k_keyword ||
+            ch.kind_id == .k_directive_prefix
+            continue
+        why: = base_package.refused_compile(file, ch.compile_path())
+        if why.len > 0
+            ok = false
+            ctx.err(ch, why)
+            continue
+        path: = base_locate
+            .embed_disk_path(base_package.compile_source(file, ch.compile_path()))
+        data: = io.read_file(path, base_core.arena) catch
+            ok = false
+            ctx.err(ch,
+                base_core.arena.text().s("cannot read the file '\{path\}'").take())
+            continue
+        base_cache.note_read(path, data)
+        base_locate.note_input(path)
+    return .sources if ok else .unknown
+
+priv enum Attr_owner //< the kind of declaration an attribute is on, by where it is read
+    fn_decl //<
+        //< A `fn` body or prototype (including an extern's, a trait's, and a method in an impl)
+    value_decl //<
+        //< A declaration making one value: `const` / `var` / `let` / `embed`, a local variable too
+    type_decl //<
+        //< A `struct` (its `extern` form too), an `enum`, a `trait` or a `typedef`
+        //< Only `#cfg` takes effect there.
+    group_decl //<
+        //< Syntax that groups declarations: `import` / an `impl` block
+    stmt //<
+        //< A statement, where any attribute is a violation
+        //< Only `#cfg` takes effect, and normalization has consumed it (elide_attributed_stmt in
+        //< parse/normalize.kspl).
+    other //< none of the above (a position that cannot hold an attribute)
+
+priv fn classify_owner(decl: Ast_node$@): Attr_owner
+    switch decl.kind_id
+    case .k_decl_fn, .k_decl_fn_proto
+        return .fn_decl
+    case .k_decl_var, .k_decl_const, .k_decl_embed
+        return .value_decl
+    case .k_decl_struct, .k_decl_extern_struct, .k_decl_enum, .k_decl_trait, .k_decl_typedef
+        return .type_decl
+    case .k_decl_import, .k_decl_impl
+        return .group_decl
+    case .k_stmt_block, .k_stmt_labeled_block, .k_stmt_return, .k_stmt_throw, .k_stmt_fallback,
+        .k_stmt_break, .k_stmt_continue, .k_stmt_defer, .k_stmt_if, .k_stmt_for, .k_stmt_switch,
+        .k_stmt_expr
+        return .stmt
+    default
+        return .other
+
+priv const VIEW_ATTRIBUTES: U8[][2] = ::{ "gives_view", "ends_views" } //<
+    //< The attributes that say what a method does to the views into its receiver ([W0111])
+
+priv struct Attr_rule //< where one attribute takes effect
+    owners: U32 //< the positions it takes effect at, one bit per Attr_owner (Attr_owner.bit)
+    targets: U8[] //< "where it can be written", for a diagnostic
+
+impl Attr_owner
+    priv fn bit(r: Self): U32 //< this position's bit in Attr_rule's masks
+        return 1U32 << U32::r
+
+priv fn attr_rule(name: U8[]): Attr_rule //<
+    //< The positions and the diagnostic's text of a known attribute, in one place
+    //< Caution: **Allow a position only where it takes effect.** Widened, it lets through an
+    //< attribute that does nothing there; first confirm it reaches its reader (genc / genllvm /
+    //< apply_attributes in scope.kspl). **Both backends emit every attribute**: one that only one
+    //< backend could emit would do nothing on the other (Principle 5).
+    fn_b: = Attr_owner.fn_decl.bit()
+    value_b: = Attr_owner.value_decl.bit()
+    // `#cfg` drops the declaration itself, so it takes effect at every position (should_drop_by_cfg
+    // in parse/normalize.kspl ignores the kind).
+    if name.equals("cfg")
+        return Attr_rule::{ .owners = 0xFFFFFFFFU32, .targets = "" }
+    if name.equals("inline") || name.equals("noinline") || name.equals("noreturn") ||
+        name.equals("naked")
+        return Attr_rule::{ .owners = fn_b, .targets = "functions" }
+    // Read by the [W0111] lint (`sema/flow/view.kspl`), on a method alone (see
+    // check_attribute_combination).
+    if name.equals("gives_view") || name.equals("ends_views")
+        return Attr_rule::{ .owners = fn_b, .targets = "methods" }
+    // Read by `check_pointer_cast_source` in sema/body/postfix.kspl, through `Fn_ctx.raw_address`.
+    // A local takes none: the function it is in is what is marked.
+    if name.equals("raw_address")
+        return Attr_rule::{ .owners = fn_b | value_b,
+            .targets = "functions, and top-level variables and constants" }
+    if name.equals("section")
+        return Attr_rule::{ .owners = fn_b | value_b,
+            .targets = "functions, variables, and constants" }
+    return Attr_rule::{ .owners = 0, .targets = "" }
+
+priv fn check_cfg_attribute(decl: Ast_node$@, ctx: Sema_ctx$@) //<
+    //< Checks the shape of `#cfg(...)`'s argument
+    //< **There is no logical combination (`all(a, b)` / `a && b`) and no comparison.** Silently
+    //< accepted, `cfg(all(a, b))` would read as a flag named `all`, and the declaration would
+    //< vanish.
+    $is_neg: = false
+    if decl.cfg_flag_name(is_neg@).len > 0
+        return
+    // Caution: Name the alternative; a bare rejection leaves no way to test a translation-time
+    // value.
+    ctx.clear_scratch()
+        .s("'#cfg' takes exactly one flag name, optionally negated: '#cfg(flag)' or '#cfg(!flag)'. \
+            There is no 'all'/'any'/'&&' and no comparison. Combine flags on the build side. \
+            Alternatively, use '##error(cond, msg)' to assert on a compile-time value")
+    ctx.err(decl, ctx.scratch.slice())
+
+priv fn check_section_attribute(decl: Ast_node$@, ctx: Sema_ctx$@) //< checks `#section("name")`
+    //< **One name, of letters, digits, `_` and `.`** (the rule is `is_section_name` in
+    //< ksplc/base/ast_ext.kspl). It reaches the C and the assembler as written.
+    if decl.section_name().len > 0
+        return
+    ctx.clear_scratch()
+        .s("'#section' takes one section name, as a plain string. For example: \
+            '#section(\".ram_text\")'. The name is letters, digits, '_' and '.', with no escape or \
+            interpolation. The name reaches C and the assembler as written. A quote or a ';' would \
+            end it early")
+    ctx.err(decl, ctx.scratch.slice())
+
+priv fn check_one_attribute(attr: Ast_node$@, owner: Attr_owner, ctx: Sema_ctx$@)
+    id_node: = attr.find_child(.k_attribute_prefix)
+    if id_node == null
+        return
+    name: = attr.attribute_name()
+    if !is_known_attribute(name)
+        ctx.clear_scratch()
+            .s("unknown attribute '#\{name\}'. The compiler would silently ignore it")
+        ctx.err(id_node, ctx.scratch.slice())
+        return
+    rule: = attr_rule(name)
+    if (rule.owners & owner.bit()) == 0
+        ctx.clear_scratch()
+            .s("attribute '#\{name\}' does nothing here. It applies to \{rule.targets\}")
+        ctx.err(id_node, ctx.scratch.slice())
+        return
+    if name.equals("cfg")
+        check_cfg_attribute(attr, ctx)
+    else if name.equals("section")
+        check_section_attribute(attr, ctx)
+
+priv fn privately_declared(decl: Ast_node$@): Bool //<
+    //< Whether `priv` is written, for checking how one declaration's attributes fit together
+    //< Caution: **Do not silently resolve a conflicting pair one way** (Principle 5). For `priv`,
+    //< **look at both places**, as `get_visibility` in `sema/type/scope.kspl` does, or the check
+    //< passes or not depending on the spelling.
+    if decl.has_keyword("priv")
+        return true
+    attrs: = decl.find_child(.k_attribute_list)
+    return attrs != null && attrs.has_keyword("priv")
+
+priv fn check_linkage(decl: Ast_node$@, node: Ast_node$@, owner: Attr_owner, in_impl: Bool,
+    ctx: Sema_ctx$@) //<
+        //< Checks an `extern` (`node`) on a declaration (`decl`): what it stands before, and where
+        //< One without a body or a value is already a `decl_extern` (`settle_top_level` in
+        //< `parse/normalize_decl.kspl`), so what is left publishes a definition.
+        //< **No string is taken.** Every machine KSPL builds for has one C calling convention, so a
+        //< string could only repeat it or name what is not so (Principle 5 of
+        //< docs/DESIGN-principles.md).
+    if node.find_child(.k_string) != null
+        ctx.clear_scratch()
+            .s("'extern' takes no string. Write 'extern fn …', 'extern struct …' or 'extern $x: …': \
+                every machine KSPL builds for has one C calling convention")
+        ctx.err(node, ctx.scratch.slice())
+        return
+    if owner != Attr_owner.fn_decl && owner != Attr_owner.value_decl
+        ctx.clear_scratch()
+            .s("'extern' does nothing here. With a body or a value it publishes a function, a \
+                variable or a constant to C under its own name. Without one it brings C's in, as \
+                does 'extern struct Name' with no fields. This declaration makes no symbol either \
+                way")
+        ctx.err(node, ctx.scratch.slice())
+        return
+    // **It does not take effect on a `priv`.**
+    // Caution: **Do not treat becoming `static` as the whole reason**: the name's uniqueness
+    // decides that (`has_program_unique_c_name` in `sema/type/scope.kspl`), so a method is not
+    // `static`.
+    if privately_declared(decl)
+        ctx.clear_scratch()
+            .s("'extern' with a body has no effect on a 'priv' declaration. 'priv' says nothing \
+                outside this file can use it. A free function or variable is emitted as C 'static' \
+                (internal linkage). Nothing outside can link to the name that 'extern' kept \
+                unmangled. On wasm32, the name also does not appear among the exports. 'extern' \
+                controls the symbol name. Visibility controls whether anything can link to it. \
+                Remove 'priv' (unit-wide visibility is enough for the C and wasm boundary), or \
+                remove 'extern'")
+        ctx.err(node, ctx.scratch.slice())
+    // **It cannot be written on a method.** A method's name is not unique without its type (`bump`
+    // per type), so it cannot be the symbol as written; wrap it in a free function. C++ forbids
+    // `extern` on a member function likewise.
+    if in_impl && decl.is_fn_decl()
+        ctx.clear_scratch()
+            .s("'extern' cannot be written on a method. 'extern' keeps the name unmangled so C can \
+                call the function, or names C's. A method's name is not unique across types. Every \
+                type can have its own 'bump', so there is no unique name to keep. Wrap the call in \
+                a free function. Write 'extern' on that function")
+        ctx.err(node, ctx.scratch.slice())
+
+priv fn check_attribute_combination(decl: Ast_node$@, owner: Attr_owner, in_impl: Bool,
+    ctx: Sema_ctx$@)
+    // **An `embed` holds a file's bytes**, made by no expression, so `#raw_address` on it does
+    // nothing.
+    if decl.has_attribute("raw_address") && decl.kind_id == .k_decl_embed
+        ctx.clear_scratch()
+            .s("attribute '#raw_address' does nothing here. It applies to functions, and top-level \
+                variables and constants")
+        ctx.err(decl, ctx.scratch.slice())
+    if owner != Attr_owner.fn_decl
+        return
+    // **A view is into a method's receiver**, so a free function has nothing to mark.
+    for name in VIEW_ATTRIBUTES
+        if decl.has_attribute(name) && !in_impl
+            ctx.clear_scratch()
+                .s("attribute '#\{name\}' does nothing here. It applies to methods: it says what a \
+                    call does to the memory its receiver owns")
+            ctx.err(decl, ctx.scratch.slice())
+    if decl.has_attribute("inline") && decl.has_attribute("noinline")
+        ctx.clear_scratch()
+            .s("attributes '#inline' and '#noinline' contradict each other. Keep only the one you \
+                intend")
+        ctx.err(decl, ctx.scratch.slice())
+        return
+    // **A function's `#section` does not take effect unless paired with `#noinline`.** An
+    // optimizing C compiler may inline the body into its callers and **nothing is left** in the
+    // named section. A variable's or a `const`'s `#section` has nothing to inline.
+    if decl.has_attribute("section") && !decl.has_attribute("noinline")
+        ctx.clear_scratch()
+            .s("attribute '#section' on a function needs '#noinline' as well. Otherwise the body \
+                can be inlined into its callers, and nothing is left in the named section")
+        ctx.err(decl, ctx.scratch.slice())
+
+fn check_attributes(root: Ast_node$@, ctx: Sema_ctx$@) //< walks the tree and checks the attributes
+    //< One walk picks up every position (declaration, formal parameter, field).
+    //< Caution: **Always check an attribute from the node it is attached to.** Checking the name
+    //< alone cannot check the position.
+    check_attributes_under(root, false, false, ctx)
+
+priv fn check_attributes_under(node: Ast_node$@, in_impl: Bool, in_body: Bool, ctx: Sema_ctx$@) //<
+    //< Checks the attributes of node and of every declaration under it
+    //< Caution: **Pass down whether it is inside an `impl` / `trait`, and inside a function.** A
+    //< method and a free function are both `decl_fn`, and a local and a top-level `var` are both
+    //< `decl_var`; `classify_owner` does not see the position in the tree. A local is a statement,
+    //< where only `#cfg` takes effect.
+    if node == null
+        return
+    $owner: = classify_owner(node)
+    if in_body && owner == Attr_owner.value_decl
+        owner = .stmt
+    attr_list: = node.find_child(.k_attribute_list)
+    if attr_list != null
+        for attr in attr_list.children
+            if attr.kind_id == .k_attribute
+                check_one_attribute(attr, owner, ctx)
+        check_attribute_combination(node, owner, in_impl, ctx)
+    // **Not under the attribute list alone**: `extern` is written without one.
+    if l: = node.linkage_of()
+        check_linkage(node, l, owner, in_impl, ctx)
+    inside: = in_impl || node.kind_id == .k_decl_impl || node.kind_id == .k_decl_trait
+    body: = in_body || node.kind_id == .k_decl_fn
+    for child in node.children
+        check_attributes_under(child, inside, body, ctx)

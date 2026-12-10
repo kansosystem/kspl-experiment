@@ -1,0 +1,160 @@
+//< Which values the generated code moves by their address rather than by a copy: the large ones
+//< A value larger than `LARGE_VALUE_BYTES` is returned through a pointer the caller passes, and is
+//< built in the place that receives it. A C compiler that merges no copies (CC-RX) otherwise puts
+//< each temporary on the stack. Lower, both backends and the stack lint read the decisions here,
+//< so they agree. The design is "A large value is built where it is received" in
+//< `../../docs/DESIGN-backends.md`.
+import "ksplc/base/ast" { Ast_node }
+import "ksplc/base/ast_ext" as base_ast_ext
+import "ksplc/sema/body/call" as sema_body_call
+import "ksplc/sema/decl/layout" as _sema_decl_layout // `type_layout`
+import "ksplc/sema/session/ctx" { Sema_ctx }
+import "ksplc/sema/type/arc" as _sema_type_arc // `type_is_managed`
+import "ksplc/sema/type/env" as sema_type_env
+import "ksplc/sema/type/query" as _sema_type_query // `is_pointer`, `is_array`
+import "ksplc/sema/type/scope" { Sema_symbol }
+import "std/list" // `equals`
+
+const LARGE_VALUE_BYTES: Sz = 256 //<
+    //< The size above which a value is returned through a pointer and built in place
+    //< Below it a copy is cheap, and a C compiler passes it in registers. Above it the copy is a
+    //< block of stack the size of the value.
+
+priv const MAX_RETURN_WALK: Sz = 1000 //< how deep `collect_returned_local` follows a body
+
+enum In_place //< how a value standing where it is received gets there
+    copied //< it is computed, then copied: what any small value does
+    zeroed //< an empty literal `::{}`: the place is filled with zeros
+    by_field //< a literal: the place is zeroed, then each field is written in turn
+    by_call //< a call returning through a pointer: the place's address is passed to it
+
+impl Sema_ctx
+    fn is_large_value(r: Self$@, type_id: I32): Bool //<
+        //< Whether a value of the type is larger than `LARGE_VALUE_BYTES` on the target machine
+        //< A scalar and a pointer never are, so only an aggregate is measured, once per type.
+        real_id: = r.env.get_clean_real_type(type_id)
+        if sema_type_env.is_unknown(real_id) || sema_type_env.is_void(real_id) ||
+            sema_type_env.is_builtin(real_id) || r.env.is_pointer(real_id) ||
+            r.env.is_fn_ptr(real_id)
+            return false
+        if known: = r.layout.large.get(real_id)
+            return known
+        large: = r.type_layout(real_id).size > LARGE_VALUE_BYTES
+        r.layout.large.set(real_id, large)
+        return large
+
+    fn fn_returns_through_pointer(r: Self$@, fn_decl: Ast_node$@): Bool //<
+        //< Whether the declared function returns its value through the pointer its caller passes
+        //< A function C calls or one that calls C keeps C's own convention (`uses_c_abi`).
+        if fn_decl == null || fn_decl.sym_ptr == null
+            return false
+        if (Sema_symbol$@::fn_decl.sym_ptr).uses_c_abi()
+            return false
+        ret: = fn_decl.get_decl_type_node()
+        return ret != null && r.is_large_value(ret.type_id)
+
+    fn call_returns_through_pointer(r: Self$@, call: Ast_node$@): Bool //<
+        //< Whether the call passes the address of the place its value goes to
+        //< An intrinsic is no call, and a C function keeps C's convention. A call through a
+        //< function value or a trait's method table uses KSPL's: a function value holds a KSPL
+        //< function.
+        if call == null || call.kind_id != .k_expr_postfix ||
+            !call.postfix_op_text().equals("(")
+            return false
+        callee: = call.get_postfix_receiver()
+        if callee == null
+            return false
+        if callee.kind_id == .k_identifier &&
+            sema_body_call.intrinsic_of(callee.text) != .not_intrinsic
+            return false
+        if callee.kind_id != .k_method_access && sema_body_call.resolves_to_named_fn(callee) &&
+            callee.def_node.sym_ptr != null &&
+            (Sema_symbol$@::callee.def_node.sym_ptr).uses_c_abi()
+            return false
+        return r.is_large_value(call.type_id)
+
+    fn in_place_kind(r: Self$@, value: Ast_node$@): In_place //<
+        //< How the value reaches a place that takes it fresh: a new local, a `return`, or a field
+        //< of a literal built field by field
+        //< A literal of a type ARC manages is copied: writing its fields one by one would release
+        //< what the zeroed place never held. So is an array's literal with elements.
+        if value == null
+            return .copied
+        if r.call_returns_through_pointer(value)
+            return .by_call
+        if value.kind_id != .k_struct_literal || !r.is_large_value(value.type_id) ||
+            r.env.type_is_managed(value.type_id)
+            return .copied
+        $has_fields: = false
+        for child in value.children
+            if child.kind_id == .k_expr_field_init
+                has_fields = true
+        if !has_fields
+            return .zeroed
+        if r.env.is_array(value.type_id)
+            return .copied
+        return .by_field
+
+    fn mark_callers_place(r: Self$@, fn_decl: Ast_node$@, block: Ast_node$@) //<
+        //< Marks the local that every `return` of a function returning through a pointer names
+        //< That local is then the caller's place itself, so building it builds the returned value,
+        //< and it takes no stack. **No cleanup may run in the function**: a `defer` or an ARC
+        //< release runs after the `return`, and could change the local, which is now the value
+        //< returned. So a `defer`, or any value or parameter of a type ARC manages, keeps the copy.
+        //< It is read on the body before Lower, so Lower adds no cleanup either.
+        if block == null || !r.fn_returns_through_pointer(fn_decl)
+            return
+        for p in base_ast_ext.Param_cursor(fn_decl.get_fn_params(), false)
+            if r.env.type_is_managed(p.param_type_id())
+                return
+        $found: Ast_node$@ = null
+        if !r.collect_returned_local(block, found@, 0) || found == null
+            return
+        sym: = Sema_symbol$@::found.sym_ptr
+        ret_id: = fn_decl.get_decl_type_node().type_id
+        if r.env.strip_const_deep(sym.type_id) != r.env.strip_const_deep(ret_id)
+            return
+        sym.flags.is_callers_place = true
+        (Sema_symbol$@::fn_decl.sym_ptr).flags.returns_callers_place = true
+
+    priv fn collect_returned_local(r: Self$@, node: Ast_node$@, found: Ast_node$@$@, depth: Sz):
+        Bool //<
+            //< Walks the body; false where a `return` names something else, or a cleanup may run
+        if node == null
+            return true
+        if depth >= MAX_RETURN_WALK || node.kind_id == .k_stmt_defer ||
+            node.type_id != 0 && r.env.type_is_managed(node.type_id)
+            return false
+        if node.kind_id == .k_stmt_return
+            value: = node.get_return_expr()
+            // Before Lower, a name alone is a path.
+            if value == null ||
+                value.kind_id != .k_identifier && value.kind_id != .k_expr_path ||
+                !may_be_callers_place(value.def_node) ||
+                found$ != null && found$ != value.def_node
+                return false
+            found$ = value.def_node
+            return true
+        for c in node.children
+            if !r.collect_returned_local(c, found, depth + 1)
+                return false
+        return true
+
+impl Ast_node
+    fn returns_callers_place(r: Self$@): Bool //<
+        //< Whether one of a function's locals is the caller's place (`mark_callers_place`)
+        return r != null && r.sym_ptr != null &&
+            (Sema_symbol$@::r.sym_ptr).flags.returns_callers_place
+
+    fn is_callers_place(r: Self$@): Bool //<
+        //< Whether a local's declaration is the caller's place (`mark_callers_place`)
+        return r != null && r.kind_id == .k_decl_var && r.sym_ptr != null &&
+            (Sema_symbol$@::r.sym_ptr).flags.is_callers_place
+
+priv fn may_be_callers_place(decl: Ast_node$@): Bool //<
+    //< Whether the declaration is a local the writer named: no global, and no binding the
+    //< compiler made (a `for` item, a `case` payload)
+    if decl == null || decl.kind_id != .k_decl_var || decl.sym_ptr == null
+        return false
+    sym: = Sema_symbol$@::decl.sym_ptr
+    return !sym.flags.is_global && !sym.flags.is_made_binding

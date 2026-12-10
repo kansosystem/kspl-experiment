@@ -1,0 +1,660 @@
+//< The language server's supervisor, which passes every editor message to a worker process
+//< It owns the stdio with the editor; the worker is `worker.kspl`.
+//<
+//< A worker that crashes or hangs is killed and restarted, and handed the open documents' texts
+//< without analysing them. Each is analysed again before the first request naming it, or while the
+//< editor is idle. So the first answer after a recovery waits for one document, not for all. A
+//< document that crashes that analysis is quarantined. The analysis never runs here, so no fault in
+//< it takes down the editor's connection.
+//<
+//< A change that a later change to the same document, already waiting, replaces is not analysed
+//< (`Waiting`).
+// ==========================================
+// Caution: **Do not write your own wrapper for talking to a child process.** `Piped_child` in
+// `std/subproc` is the only one (declared twice, the timeout's guarantee or the cleanup steps
+// would change on one side only).
+// ==========================================
+import "kspeg/engine" as kspeg
+import "ksplc/lsp/msg" as lsp_msg
+import "ksplc/lsp/state" { Doc_store }
+import "ksplc/lsp/worker" as lsp_worker
+import "std/channel"
+import "std/chars"
+import "std/io"
+import "std/json" + { Json_builder }
+import "std/jsonrpc"
+import "std/list" { List }
+import "std/map" { Map }
+import "std/mem" + { Arena, dealloc }
+import "std/str" { Str }
+import "std/strnum" // `to_i64`, for the silence the environment sets
+import "std/subproc"
+import "std/sys"
+import "std/thread"
+
+priv const WORKER_TIMEOUT_MS: I32 = 10000 // the hang-detection timeout (a first analysis is slow)
+priv const SILENCE_ENV: U8[] = "KSPLC_LSP_SILENCE_MS" //<
+    //< the variable that sets that timeout instead
+
+priv const MAX_SILENCE_MS: I64 = 600000I64 //< the longest timeout the variable may set: ten minutes
+
+priv fn worker_timeout_ms(): I32 //< how long the worker may send nothing before it counts as hung
+    //< `KSPLC_LSP_SILENCE_MS` where it holds whole milliseconds, 1 to ten minutes; else 10 s
+    //< **For a test that runs the server under a sanitizer** beside other programs: there a live
+    //< worker can fall silent past 10 s, and a restart would read as a fault. An editor sets none.
+    if given: = sys.get_env(SILENCE_ENV)
+        ms: = given.to_i64() catch
+            fallback 0I64
+        if ms > 0I64 && ms <= MAX_SILENCE_MS
+            return I32::ms
+    return WORKER_TIMEOUT_MS
+
+priv fn relay_stripping_alive(src: U8[], out: Str$@) //<
+    //< It copies into out while removing the liveness markers
+    //< Without this the markers reach the editor unchanged and break the LSP's framing.
+    tag: = lsp_msg.WORKER_ALIVE_TAG
+    $i: Sz = 0
+    for i < src.len
+        at: = lsp_msg.marker_at(src, i, tag)
+        end: = src.len if at < 0 else Sz::at
+        out.s(src.sub(i, end - i))
+        if at < 0
+            return
+        i = end + lsp_msg.marker_len(tag)
+priv enum Worker_end //< the reason a worker was given up on
+    //< Caution: **Do not merge the cases.** The editor sees the same null response for all of them.
+    //< But the fix differs entirely: a hang means the analysis is too heavy, and exited means the
+    //< worker crashes. Merged, they can only look like "it stops working after a while", which
+    //< cannot be traced from this side either.
+    done //< it read as far as the completion marker
+    hang //< not one byte came for worker_timeout_ms
+    exited //< the pipe closed (the worker crashed)
+    write_failed //< the request could not be written to the worker
+    read_error //< the read itself failed
+
+impl Worker_end
+    priv fn worker_end_text(r: Self): U8[]
+        switch r
+        case .done
+            return "done"
+        case .hang
+            return "no output within the watchdog window (hang)"
+        case .exited
+            return "pipe closed (the worker exited)"
+        case .write_failed
+            return "could not write the request to the worker"
+        case .read_error
+            return "read from the worker failed"
+
+    priv fn log_worker_giveup(r: Self, method: U8[], restores: Sz) //<
+        //< It prints why it gave up to stderr, on one line, and how many documents it restores
+        //< **Never to stdout**, the JSON-RPC channel to the editor; mixing breaks the protocol.
+        //< **The count says how much is analysed again** after the restart. Each document is
+        //< analysed once, one at a time, before the first request naming it or while the editor is
+        //< idle. A request waits for at most one other document's analysis besides its own.
+        io.err()
+            .s("ksplc lsp: worker request failed while handling '\{method\}': \
+                \{r.worker_end_text()\}. Restarting the worker. Open documents to restore: \
+                \{restores\}\n")
+
+priv fn log_silence(sent: Sz, started_us: I64, window_ms: I32) //<
+    //< It says on stderr what the worker did before it fell silent, so a stall reads apart
+    //< **A worker that sent nothing at all never got going** (a stalled machine, a start that
+    //< failed); one that sent signs of life for a while stopped in the middle of its work.
+    worked_ms: = (sys.mono_us() - started_us) / 1000I64 - I64::window_ms
+    io.err()
+        .s("ksplc lsp: the worker sent \{sent\} bytes in its first \{worked_ms\} ms on this \
+            message, then nothing for \{window_ms\} ms\n")
+
+priv fn pump_worker_output(worker: subproc.Piped_child@, arena: Arena$@): Worker_end //<
+    //< It reads the worker's output up to the completion marker and relays what precedes it
+    //< Nothing is relayed before the marker comes, so a partial message never breaks the protocol.
+    cap: Sz = 65536
+    rbuf: = U8$@::arena.alloc(cap)
+    defer $acc: = Str()
+    $ok: = Worker_end.exited
+    // Each search resumes marker-length-1 before where the last found none. So a marker crossing a
+    // chunk boundary is still found. Re-walking the whole buffer per chunk is quadratic in an
+    // output that can reach tens of MB.
+    tag: = lsp_msg.WORKER_DONE_TAG
+    overlap: = lsp_msg.marker_len(tag) - 1
+    $scanned: Sz = 0
+    window_ms: = worker_timeout_ms()
+    started_us: = sys.mono_us()
+    for
+        got: = worker.read(U8$[]::{ .ptr = rbuf, .len = cap }, window_ms) catch e
+            switch e
+            case .timed_out
+                ok = .hang
+                log_silence(acc.slice().len, started_us, window_ms)
+            case .closed
+                ok = .exited
+            case .failed
+                ok = .read_error
+            break
+        acc.s(U8$[]::{ .ptr = rbuf, .len = got })
+        search_from: = 0 if scanned < overlap else scanned - overlap
+        idx: = lsp_msg.marker_at(acc.slice(), search_from, tag)
+        if idx >= 0
+            if idx > 0
+                defer $clean: = Str()
+                relay_stripping_alive(acc.slice().sub(0, idx), clean@)
+                io.out().s(clean.slice())
+                io.out().flush()
+            ok = .done
+            break
+        scanned = acc.slice().len
+    return ok
+
+priv fn spawn_worker(): subproc.Piped_child? //< it starts one worker
+    //< **A failed start is `none`, not 0.** The worker is restarted on the next round, and without
+    //< "not there yet" in the type, a write to a missing worker would be accepted. This is the only
+    //< place that holds the name `lsp-worker`.
+    // Caution: **Share standard error, the editor's log; do not pipe it.** Nothing here would read
+    // the pipe: once full it stops the worker, and holds why the worker died
+    // (`../docs/DESIGN-tools.md`).
+    cmd_args: = sys.args()
+    child: =
+        subproc.spawn_piped_shared_err(U8[][]::{ cmd_args[0], "lsp-worker" }, "") catch
+            return .none
+    return .some(child)
+
+priv fn exchange(child: subproc.Piped_child?@, frame: U8[], arena: Arena$@): Worker_end //<
+    //< It writes one framed message to the worker and relays what it answers, up to the marker
+    //< **The worker is lent, not handed over**: the caller still kills it.
+    // Caution: **Bound the write by the watchdog too.** A worker stuck in an analysis reads
+    // nothing, and once the pipe is full an unbounded write would hang the editor's server with it.
+    if c: = child$
+        c.write(frame, worker_timeout_ms()) catch
+            return .write_failed
+        return pump_worker_output(c@, arena)
+    return .write_failed
+priv struct Lsp_docs //< the open documents' texts, and what the worker has made of them
+    //< It restores a restarted worker's state, sends each document's analysis again, and
+    //< quarantines a document that crashes reproducibly.
+    store: Doc_store //< uri -> the latest text, raw (the worker converts its own copy)
+    quarantine: Map<|U8[], I32|>$@ //< the poisoned uris, on store's arena
+    unchecked: Map<|U8[], I32|>$@ //<
+        //< The documents the current worker holds but has not analysed since it started
+        //< Keyed by the store's own keys. Until one is analysed, the editor shows the diagnostics
+        //< an earlier worker published for it.
+    first: U8[] //<
+        //< The document the message lost in the restart named, analysed first while idle
+        //< Empty for none. Its diagnostics were never published for its current text, and it is the
+        //< likeliest to crash again. A store key, so it outlives the message.
+
+impl Lsp_docs
+    priv fn new(): Lsp_docs
+        store: = Doc_store()
+        quarantine: = store.arena.create(Map<|U8[], I32|>(store.arena))
+        unchecked: = store.arena.create(Map<|U8[], I32|>(store.arena))
+        return Lsp_docs::{ .store = store, .quarantine = quarantine, .unchecked = unchecked,
+            .first = "" }
+
+    priv fn observe(r: Self$@, method: U8[], params: json.Value) //<
+        //< It records the text on didOpen / didChange and discards it on didClose
+        //< **Each of the three settles the document's analysis**: the worker analyses the new text
+        //< itself, or the document is gone. So none is sent again. A change unsettles the other
+        //< open documents (`recheck_others`). So does a close: the others now read that file from
+        //< the disk, which may differ from the text the editor discarded. A file changed on disk
+        //< (`workspace/didChangeWatchedFiles`) unsettles every open document.
+        if method.equals("workspace/didChangeWatchedFiles")
+            r.recheck_others("")
+            return
+        td: = params.get("textDocument")
+        uri: = td.get("uri").as_str().unwrap_or("")
+        if uri.len == 0
+            return
+        if method.equals("textDocument/didClose")
+            r.store.close(uri)
+            r.recheck_others(uri)
+        else if method.equals("textDocument/didOpen")
+            r.store.put(uri, td.get("text").as_str().unwrap_or(""))
+        else if method.equals("textDocument/didChange")
+            r.store
+                .put(uri,
+                params.get("contentChanges").get_at(0).get("text").as_str().unwrap_or(""))
+            r.recheck_others(uri)
+        else
+            return
+        _settled: = r.unchecked.remove(uri)
+        r.quarantine.remove(uri) // a new edit lifts the poison mark (once fixed, it is analysed again)
+
+    priv fn recheck_others(r: Self$@, uri: U8[]) //<
+        //< It marks every open document but `uri` unchecked, so the idle analysis refreshes it
+        //< **An edit can change another document's diagnostics**: one that imports the edited one,
+        //< directly or through a third. The supervisor reads no imports, so it marks every open
+        //< document. Each is analysed once, while the editor is idle, so a request waits for one
+        //< at most.
+        for e in r.store.map.items()
+            if e.value.is_open && !e.key.equals(uri) && !r.is_poison(e.key)
+                r.unchecked.set(e.key, 1)
+
+    priv fn poison(r: Self$@, uri: U8[])
+        _settled: = r.unchecked.remove(uri)
+        r.quarantine.set(r.store.arena.dup_str(uri), 1)
+
+    priv fn is_poison(r: Self@, uri: U8[]): Bool
+        return r.quarantine.get(uri).unwrap_or(0) != 0
+
+    priv fn restores(r: Self@, uri: U8[], is_open: Bool): Bool //<
+        //< whether a restart hands it to the new worker
+        //< Caution: **Do not send a closed document.** The entry remains, so without checking
+        //< is_open a document already closed by didClose is reopened on every worker restart.
+        return is_open && !r.is_poison(uri)
+
+    priv fn restore_count(r: Self$@): Sz //< how many documents a restart hands over
+        $n: Sz = 0
+        for e in r.store.map.items()
+            if r.restores(e.key, e.value.is_open)
+                n += 1
+        return n
+
+    priv fn is_unchecked(r: Self@, uri: U8[]): Bool //< whether its analysis is still to be sent
+        return uri.len > 0 && r.unchecked.get(uri).unwrap_or(0) != 0
+
+    priv fn next_unchecked(r: Self$@): U8[] //< the document to analyse while idle; empty for none
+        if r.is_unchecked(r.first)
+            return r.first
+        for e in r.store.map.items()
+            if r.is_unchecked(e.key)
+                return e.key
+        return ""
+
+// It owns memory and releases it with `free()` (why it must conform: `Manual_free` in
+// std/lang.kspl). [W0107] checks only `pub` methods, so nothing warns if this one, with `priv fn
+// free`, is missing.
+impl Lsp_docs: Manual_free
+    priv fn free(r: Self$@)
+        r.store.free()
+priv fn build_doc_frame(method: U8[], uri: U8[], text: U8[], arena: Arena$@): Str //<
+    //< It builds a message (framed) carrying one document's cached text: a didOpen or a restore
+    $b: = Json_builder(arena)
+    td: = b.obj().set("uri", b.str_val(uri)).set("languageId", b.str_val("kspl"))
+        .set("version", b.int_val(1)).set("text", b.str_val(text)).build()
+    params: = b.obj().set("textDocument", td).build()
+    $frame: = Str()
+    jsonrpc.frame_into(frame@, jsonrpc.encode(method, params, -1, arena))
+    return frame
+
+priv fn quarantine(docs: Lsp_docs$@, uri: U8[], end: Worker_end) //<
+    //< It marks a document whose analysis brought the worker down, and says so
+    //< Caution: **Name a quarantined document explicitly.** Only that document loses hover and
+    //< jump-to-definition, and nothing shows it on the editor's side.
+    io.err().s("ksplc lsp: quarantining '\{uri\}': \{end.worker_end_text()\}\n")
+    docs.poison(uri) // this text crashes it every time -> quarantine
+
+priv fn restart_worker(docs: Lsp_docs$@, lost_uri: U8[], arena: Arena$@): subproc.Piped_child? //<
+    //< It starts a worker and hands it every unquarantined open document's text, unanalysed
+    //< **Nothing is analysed here**, so the next request waits for its own document alone.
+    //< Each handed document is marked unchecked, to be analysed later (`check_doc`): the
+    //< diagnostics on screen came from a worker that has just failed. `lost_uri` names the
+    //< document of the message lost in the restart, which goes first. None where no worker
+    //< could take the texts; the next message starts one again.
+    for
+        w: = spawn_worker()
+        if w.is_none()
+            return w
+        handed: = hand_over(docs, w@, lost_uri, arena)
+        switch handed
+        case .done
+            return w
+        default {}
+        // Caution: **Start again from the first document, never carry on in a new worker.** The
+        // documents handed over so far went down with the old one, and would be missing from
+        // the new: their requests would answer nothing.
+        stop_worker(w)
+        switch handed
+        case .write_failed
+            return .none
+        default {}
+
+priv fn stop_worker(worker: subproc.Piped_child?) //< kills the worker and reaps it, if there is one
+    //< Every caller drops or replaces its own handle next, so only the child's end matters here.
+    if c: = worker
+        $child: = c
+        child.kill()
+
+priv fn hand_over(docs: Lsp_docs$@, child: subproc.Piped_child?@, lost_uri: U8[], arena: Arena$@):
+    Worker_end //<
+        //< It hands a new worker each document `restart_worker` restores; done where all went over
+        //< A document whose text alone brings the worker down (its conversion fails on it every
+        //< time) is quarantined.
+    docs.first = ""
+    for e in docs.store.map.items()
+        if !docs.restores(e.key, e.value.is_open)
+            continue
+        mark: = arena.save()
+        $frame: =
+            build_doc_frame(lsp_msg.RESTORE_METHOD, e.key, e.value.text.slice(), arena)
+        handed: = exchange(child, frame.slice(), arena)
+        frame.free()
+        arena.restore(mark)
+        switch handed
+        case .done
+            docs.unchecked.set(e.key, 1)
+            if e.key.equals(lost_uri)
+                docs.first = e.key
+        case .write_failed
+            return handed // gone before the text reached it: nothing points at the document
+        default
+            quarantine(docs, e.key, handed)
+            return handed
+    return .done
+
+priv fn check_doc(docs: Lsp_docs$@, worker: subproc.Piped_child?, uri: U8[], arena: Arena$@):
+    subproc.Piped_child? //<
+        //< It has the worker analyse one unchecked document, as a didOpen of its text
+        //< The worker publishes the document's diagnostics, which replace those on screen. A
+        //< document that brings the worker down is quarantined and the worker restarted.
+    text: = docs.store.open_text(uri).unwrap_or("")
+    defer $frame: = build_doc_frame("textDocument/didOpen", uri, text, arena)
+    end: = exchange(worker@, frame.slice(), arena)
+    switch end
+    case .done
+        _checked: = docs.unchecked.remove(uri)
+        return worker
+    case .write_failed
+        // Gone before the document reached it: nothing points at the document.
+        end.log_worker_giveup("textDocument/didOpen", docs.restore_count())
+    default
+        quarantine(docs, uri, end)
+    stop_worker(worker)
+    return restart_worker(docs, "", arena)
+
+priv fn message_of(body: U8[], arena: Arena$@): json.Value //<
+    //< the message; null if it does not parse
+    doc: = json.parse(body, arena) catch
+        return .null_val
+    return doc.val
+
+priv fn asks_answer(id_val: json.Value): Bool //< whether a message with this id is a request
+    switch id_val
+    case .null_val
+        return false
+    default
+        return true
+
+priv fn named_uri(params: json.Value): U8[] //< the document a message names; empty for none
+    //< A call hierarchy's second step names it in `item`, every other request in `textDocument`.
+    td_uri: = params.get("textDocument").get("uri").as_str().unwrap_or("")
+    if td_uri.len > 0
+        return td_uri
+    return params.get("item").get("uri").as_str().unwrap_or("")
+
+// ==========================================
+// Reading the editor on a thread of its own
+// **The supervisor must know whether the editor has sent something** before it starts a
+// document's analysis nobody asked for. So a request never waits for more than one such. Standard
+// input offers no "is anything there" that works on every OS and sees past the C library's
+// buffer. So one thread reads it and hands the messages over.
+// ==========================================
+
+priv const INBOX_CAPACITY: Sz = 1024 //< how many messages the reader holds before it waits
+    //< **While the channel is full, the reader reads no more.** The pipe then fills, and the
+    //< editor's own writes wait: nothing is lost or refused. The room covers the burst an editor
+    //< sends while the supervisor waits on a slow worker (up to `WORKER_TIMEOUT_MS`), at the cost
+    //< of one empty builder per slot.
+
+priv struct Editor_reader //< the thread reading the editor's messages, and what it hands over
+    inbox: channel.Channel<|Str|> //<
+        //< each message's body, in its own memory and the order it came
+        //< The reader closes it at `exit` or the end of input; the supervisor closes it when it
+        //< stops taking messages.
+    reading: thread.Thread
+    broken: Bool //<
+        //< Whether the reading stopped at a header it could not read, so the server ends with 1
+        //< Set before the reader closes `inbox`, so the supervisor reads it once that is closed.
+
+priv enum Inbound //< what the editor has for the supervisor now
+    message(body: U8[]) //< the next message, in the order they came
+    idle //< nothing yet (asked without waiting)
+    ended //< nothing more will come
+
+extern fn ksplc_lsp_read_editor(reader: Editor_reader$@): Void$@ //<
+    //< The reading thread: each message the editor sends, sent on as a body of its own
+    //< Caution: **Stop at `exit`, not only at the end of input.** A client can keep the pipe open
+    //< after `exit`. A thread left blocked in the C library's read holds standard input's lock. The
+    //< C library's exit waits for that lock, so the process would never end.
+    //< **Once the supervisor has closed the channel, a body is let go and the reading goes on**
+    //< to `exit`. So a send never waits on a supervisor that takes no more.
+    defer arena: = Arena(64 * 1024)
+    base: = arena.save()
+    for
+        arena.restore(base)
+        $body: = Str()
+        $got: = true
+        lsp_msg.read_message(body@) catch e
+            got = false
+            if e == .format_error
+                lsp_msg.report_broken_header()
+                reader.broken = true
+        // A cheap look first: only a body naming `exit` is parsed here.
+        $last: = !got
+        if got && body.slice().find_str("\"exit\"").is_some()
+            last = message_of(body.slice(), arena).get("method").as_str().unwrap_or("")
+                .equals("exit")
+        // A body the end of input cut to nothing is no message.
+        if got && body.len > 0
+            reader.inbox.send(body) catch e
+                switch e
+                case .closed(v)
+                    let_go_body(v)
+                case .timed_out(v)
+                    let_go_body(v)
+        else
+            body.free()
+        if last
+            reader.inbox.close()
+            break
+    return null
+
+priv fn let_go_body($body: Str) //< frees a body the channel did not take
+    body.free()
+
+priv fn start_editor_reader(): Editor_reader$@? //<
+    //< It starts the reading thread; none where the OS gives no thread or lock
+    inbox: = channel.Channel<|Str|>(INBOX_CAPACITY, null) catch
+        return .none
+    r: = mem.new(Editor_reader::{ .inbox = inbox, .broken = false })
+    r.reading = thread.Thread.spawn(ksplc_lsp_read_editor, r) catch
+        r.let_go()
+        return .none
+    return .some(r)
+
+impl Editor_reader
+    priv fn next(r: Self@, wait: Bool, arena: Arena$@): Inbound //<
+        //< The editor's next message, copied onto `arena`; without `wait`, idle where none is there
+        $body: = r.take(wait) catch e
+            return .ended if e == .closed else .idle
+        text: = U8[]::arena.dup_str(body.slice())
+        body.free()
+        return .message(text)
+
+    priv fn take(r: Self@, wait: Bool): Str!channel.Receive_end //<
+        //< the next body; without `wait`, it looks once
+        if wait
+            return r.inbox.receive()!
+        return r.inbox.receive_for(0)!
+
+    priv fn let_go(r: Self$@) //< lets go the bodies left, the channel and the block
+        //< The thread must have stopped, or never started, and the channel be closed or empty.
+        for
+            $body: = r.inbox.receive_for(0) catch
+                break
+            body.free()
+        r.inbox.free()
+        dealloc(Void$@::r)
+
+    priv fn stop(r: Self$@): Bool //<
+        //< Waits for the thread to stop, at `exit` or the end of input, and lets everything go
+        //< Returns whether the reading stopped at a header it could not read. **It is read only
+        //< after the wait**: after `shutdown` the thread still reads, up to `exit`.
+        r.inbox.close()
+        r.reading.free()
+        broken: = r.broken
+        r.let_go()
+        return broken
+
+impl Editor_reader: Manual_free
+    priv fn free(r: Self$@) //< `stop`, for a caller that does not ask why the reading stopped
+        _broken: = r.stop()
+
+// ==========================================
+// Skipping a change that a later one replaces
+// **An editor that sends each keystroke sends changes faster than one is analysed.** A change
+// carries the whole text (`textDocumentSync` is Full), so only the newest counts. Before a change
+// is relayed, the messages waiting are taken; a later change to the same document skips it. The
+// numbers are in "The language server runs as two processes" in `../docs/DESIGN-tools.md`.
+// ==========================================
+
+priv struct Held //< one message taken from the editor before its turn
+    body: U8[] //< on the waiting list's arena
+    method: U8[]
+    uri: U8[] //< the document it names (`named_uri`); empty for none
+    asks: Bool //< whether it is a request, which owes an answer
+
+priv struct Waiting //< the messages taken from the editor before their turn, oldest first
+    //< Caution: **Hand all of them on before reading the editor again**, or their order changes.
+    arena: Arena$@ //< holds them; rewound once the last is handed on, so it holds one burst
+    empty: mem.Arena_state //< the arena's mark while it holds nothing
+    held: List<|Held|>
+    head: Sz //< the next to hand on
+
+impl Waiting
+    priv fn new(): Waiting
+        a: = Arena(64 * 1024)
+        return Waiting::{ .arena = a, .empty = a.save(), .held = List<|Held|>(a), .head = 0 }
+
+    priv fn next(r: Self$@, reader: Editor_reader@, wait: Bool, arena: Arena$@): Inbound //<
+        //< The oldest message taken before its turn, copied onto `arena`; else the reader's next
+        if r.head >= r.held.len
+            return reader.next(wait, arena)
+        body: = U8[]::arena.dup_str(r.held.get(r.head).body)
+        r.head += 1
+        if r.head >= r.held.len
+            r.held = List<|Held|>(r.arena)
+            r.head = 0
+            r.arena.restore(r.empty)
+        return .message(body)
+
+    priv fn replaced(r: Self$@, reader: Editor_reader@, uri: U8[], arena: Arena$@): Bool //<
+        //< Whether a later change to `uri` waits, with nothing between that must see this one
+        //< **A request between them keeps this change**, as does any other message naming `uri`
+        //< (a close, a save). A request is answered against the text the editor had when it
+        //< asked, and in the order asked.
+        $at: = r.head
+        for
+            for at < r.held.len
+                h: = r.held.get(at)
+                at += 1
+                if h.asks
+                    return false
+                if h.uri.equals(uri)
+                    return h.method.equals("textDocument/didChange")
+            if !r.take_waiting(reader, arena)
+                return false
+
+    priv fn take_waiting(r: Self$@, reader: Editor_reader@, arena: Arena$@): Bool //<
+        //< It takes every message the reader holds now, without waiting; false where none was there
+        //< `arena` holds only the parse each needs, and is rewound after it.
+        before: = r.held.len
+        for
+            switch reader.next(false, r.arena)
+            case .message(body)
+                mark: = arena.save()
+                msg: = message_of(body, arena)
+                method: = r.arena.dup_str(msg.get("method").as_str().unwrap_or(""))
+                uri: = r.arena.dup_str(named_uri(msg.get("params")))
+                r.held
+                    .push(Held::{ .body = body, .method = method, .uri = uri,
+                    .asks = asks_answer(msg.get("id")) })
+                arena.restore(mark)
+            default
+                break
+        return r.held.len > before
+
+impl Waiting: Manual_free
+    priv fn free(r: Self$@)
+        r.arena.free()
+
+fn run_lsp_supervisor(base_parser: kspeg.Target$@): Void
+    // Where no worker or no reading thread can be started, it runs in-process instead.
+    // Caution: **Start the reading thread last, once a worker is.** Once started it takes standard
+    // input, which the in-process analysis would then never see.
+    worker: = spawn_worker()
+    if worker.is_some()
+        if reader: = start_editor_reader()
+            supervise(reader, worker)
+            return
+        stop_worker(worker)
+    lsp_worker.run_lsp_worker(base_parser)
+
+priv fn supervise(reader: Editor_reader$@, first_worker: subproc.Piped_child?) //<
+    //< It relays the editor's messages to the worker until `shutdown` or the end of input
+    //< It stops the reader itself, at the end (`stop`).
+    $worker: = first_worker
+    defer $docs: = Lsp_docs()
+    defer $waiting: = Waiting()
+    defer arena: = Arena(8 * 1024 * 1024)
+    base: = arena.save()
+
+    for
+        arena.restore(base)
+        // **A document nobody asked for is analysed only while the editor is silent**, one at a
+        // time. So a request waits for at most one of them.
+        idle_work: = worker.is_some() && docs.next_unchecked().len > 0
+        $msg_body: U8[] = ""
+        switch waiting.next(reader, !idle_work, arena)
+        case .message(body)
+            msg_body = body
+        case .idle
+            worker = check_doc(docs@, worker, docs.next_unchecked(), arena)
+            continue
+        case .ended
+            break
+
+        msg: = message_of(msg_body, arena)
+        method: = msg.get("method").as_str().unwrap_or("")
+        id_val: = msg.get("id")
+        params: = msg.get("params")
+        docs.observe(method, params)
+        named: = named_uri(params)
+        // **A change a later one replaces is recorded but not analysed.** The store holds its text
+        // all the same, and the later change is analysed in its place.
+        if method.equals("textDocument/didChange") && named.len > 0 &&
+            waiting.replaced(reader, named, arena)
+            continue
+        // **The document a request names is analysed first**, as a didOpen. So its diagnostics
+        // come too, and a crash in that analysis is told from a crash in answering.
+        if docs.is_unchecked(named)
+            worker = check_doc(docs@, worker, named, arena)
+        // forward to the worker (rebuilt with a proper header)
+        defer $frame: = Str()
+        jsonrpc.frame_into(frame@, msg_body)
+        end: = exchange(worker@, frame.slice(), arena)
+        $handled: = false
+        switch end
+        case .done
+            handled = true
+        default {}
+
+        if !handled
+            end.log_worker_giveup(method, docs.restore_count())
+            // A crash or a hang: kill, restart and hand every document over. Only a document that
+            // crashes its own analysis is quarantined, none in advance.
+            stop_worker(worker)
+            worker = restart_worker(docs@, named, arena)
+            // A request awaiting an answer gets an empty one, so the editor is not left waiting.
+            if asks_answer(id_val)
+                lsp_msg.send_null_response(id_val, arena)
+
+        if method.equals("shutdown")
+            break
+
+    stop_worker(worker)
+    // **A header that could not be read ends the server with 1**, said on standard error by the
+    // reader. Caution: **Stop the reader before `sys.exit`**, which runs no `defer`. A thread
+    // still running then is a leak to the race gate, and its `broken` is not yet final.
+    if reader.stop()
+        sys.exit(1)

@@ -1,0 +1,322 @@
+//< Spelling a node back as text: a type's name, a path, a function's signature
+//< The accessors (`ast_ext.kspl`) say which child is what. This file instead walks the tree into
+//< a string, with its own depth limit. **Spellings are built here and nowhere else.** A mangled
+//< name, a diagnostic and the generated C's type names must agree, so do not rebuild one in the
+//< caller.
+import "ksplc/base/ast" as base_ast + { Ast_node }
+import "ksplc/base/ast_ext" as base_ast_ext
+import "ksplc/base/ast_place" as _base_ast_place // `is_negative_number`
+import "ksplc/base/core" as base_core
+import "std/chars"
+import "std/io"
+import "std/list" { List }
+import "std/str" { Str }
+import "std/sys"
+
+// last_path_segment_node, like the find_child family in ksplc/base/ast.kspl, is a tree-walking
+// primitive that keeps its promise to return null.
+##lint(H0701 = off)
+
+priv const MAX_EXTRACT_TYPE_NAME_DEPTH: Sz = 1000 //<
+    //< The depth limit for extract_type_name_to's walk down a postfix chain
+    //< Caution: A postfix chain (`I32@@@@...@`) escapes the parser's max_parse_depth. It could
+    //< overflow extract_type_name_to's native stack (max_mangle_depth in sema/type/naming.kspl
+    //< too).
+
+fn mentions_ident(text: U8[], name: U8[]): Bool //<
+    //< Whether `name` appears as one identifier word inside a type's spelling `text`
+    //< Caution: Do not match by substring: a `T` is found inside `Total` or `List`. It lives in one
+    //< place so the capture copying (`parse/desugar.kspl`) and an impl's type-argument check
+    //< (`sema/decl/collect.kspl`) share it.
+    if name.len == 0 || text.len < name.len
+        return false
+    for $at: Sz = 0; at + name.len <= text.len; at += 1
+        if !text.sub(at, name.len).equals(name)
+            continue
+        if at > 0 && text[at - 1].is_alnum()
+            continue
+        after: = at + name.len
+        if after < text.len && text[after].is_alnum()
+            continue
+        return true
+    return false
+
+struct Sig_part //< one piece of a function's signature: a parameter, or the return type
+    //< **The name is empty on the return type**, and on the `...` of a C variadic, which has no
+    //< type node either.
+    name: U8[]
+    type_node: Ast_node$@
+    type_id: I32 //< the parameter's resolved type, or 0 (the return type is read from its node)
+    default_text: U8[] //< the default argument as written (one literal), or empty
+    is_rest: Bool //< the `...` of a C variadic
+
+fn write_sig_part(part: Sig_part, spell: Callable2<|Sig_part, Str$@, Bool|>, out: Str$@): Bool //<
+    //< One parameter, `name: Type = default` or `...`, its type written by `spell`
+    //< It returns false where `spell` could not write the type.
+    if part.is_rest
+        out.s("...")
+        return true
+    out.s(part.name).s(": ")
+    if !spell.call(part, out)
+        return false
+    if part.default_text.len > 0
+        out.s(" = ").s(part.default_text)
+    return true
+
+fn write_sig(fn_node: Ast_node$@, spell: Callable2<|Sig_part, Str$@, Bool|>, out: Str$@): Bool //<
+    //< A function's signature on one line, `(a: I32, b: I32 = 2): I32`, types spelt by `spell`
+    //< **Only this function decides what a signature holds** (which children are parameters,
+    //< the `...`, the defaults, the return type). So the editor's hover and its completion list
+    //< show one signature. Only a type's spelling is up to the caller. It returns false where
+    //< `spell` could not.
+    //< Caution: **Do not drop a default.** Without it, a reader takes the parameter for one
+    //< every call must pass.
+    defer $parts: = List<|Sig_part|>(null)
+    fn_node.sig_parts(parts@)
+    write_sig_gen_params(fn_node, out)
+    out.c('(')
+    for i in Range(parts.len)
+        if i > 0
+            out.s(", ")
+        if !write_sig_part(parts.get(i), spell, out)
+            return false
+    out.c(')')
+    return write_sig_ret(fn_node, spell, out)
+
+fn write_sig_gen_params(fn_node: Ast_node$@, out: Str$@) //<
+    //< The type parameters the function writes, as `<|$T: Area + Copy, const N: Sz|>`
+    //< Nothing where it writes none. **Each bound is kept**: it says which types a call may pass.
+    //< Caution: **Leave out an impl's type parameters.** `collect.kspl` copies them in front of the
+    //< name of a method that has none. The method's source does not write them there.
+    params: = fn_node.find_child(.k_type_gen_params)
+    id_n: = fn_node.find_child(.k_identifier)
+    if params == null || id_n == null || params.loc.offset < id_n.loc.offset
+        return
+    out.s("<|")
+    $first: = true
+    for p in params.children
+        if p.kind_id != .k_type_gen_param && p.kind_id != .k_identifier
+            continue
+        if !first
+            out.s(", ")
+        first = false
+        if p.kind_id == .k_identifier
+            out.s(p.text)
+            continue
+        for part in p.children
+            write_gen_param_part(part, out)
+    out.s("|>")
+
+priv fn write_gen_param_part(part: Ast_node$@, out: Str$@) //<
+    //< One piece of a type parameter: `const`, `$`, its name, `:`, or its bound
+    switch part.kind_id
+    case .k_keyword
+        out.s(part.text).c(' ')
+    case .k_literal
+        out.s(": " if part.text.equals(":") else part.text)
+    case .k_type_constraint
+        // The `+` between the traits is not kept as a node.
+        $first: = true
+        for t in part.children
+            if !first
+                out.s(" + ")
+            first = false
+            t.extract_type_name_to(out, 0)
+    case .k_type_expr
+        part.extract_type_name_to(out, 0)
+    default
+        out.s(part.text)
+
+fn write_sig_ret(fn_node: Ast_node$@, spell: Callable2<|Sig_part, Str$@, Bool|>, out: Str$@): Bool //<
+    //< The return type as `: T`, written by `spell`, or nothing where the function returns none
+    ret: = fn_node.get_decl_type_node()
+    if ret == null
+        return true
+    out.s(": ")
+    return spell.call(Sig_part::{ .name = "", .type_node = ret, .type_id = 0, .default_text = "",
+        .is_rest = false }, out)
+
+impl Ast_node
+    fn get_import_path_text(r: Self$@): U8[]? //<
+        //< An import path's contents (the spelling without its quotes)
+        //< `.none` where it is not a plain `"..."`.
+        //< Caution: **Strip the quotes here and nowhere else.** An import's path can be any
+        //< `String`, interpolated (`"a\{x\}"`) or raw (`"""a"""`), and counting by hand silently
+        //< reads `""a""`.
+        node: = r.get_import_path()
+        if node == null || node.text.len < 2 || node.text.starts_with("\"\"\"")
+            return .none
+        return .some(node.text.sub(1, node.text.len - 2))
+    // The selective import list of `import "path" { A, B };`; null where absent (the plain
+    // `as alias` is read by sema/collect.kspl through r.get_child(2)).
+
+    fn sig_parts(r: Self$@, out: List<|Sig_part|>$@) //<
+        //< A function's parameters in order, including the `...` of a C variadic
+        //< Caution: **Do not walk the parameter list by hand.** Its children include the `(`, `,`
+        //< and `)` literals, and `Param_cursor` (ast_ext.kspl) skips the `...`.
+        list: = r.get_fn_params()
+        if list == null
+            return
+        for p in list.children
+            if p.kind_id == .k_fn_param
+                name: = p.get_decl_id_text()
+                d: = p.get_param_default()
+                $default_text: = d.text if d != null else ""
+                // A negative default's node is the minus; its digits are the child's.
+                if d != null && d.is_negative_number()
+                    default_text = base_core.arena.text().s("-").s(d.get_unary_target().text).take()
+                out
+                    .push(Sig_part::{ .name = name if name.len > 0 else "?",
+                    .type_node = p.get_decl_type_node(), .type_id = p.type_id,
+                    .default_text = default_text, .is_rest = false })
+            else if p.kind_id == .k_keyword && p.text.equals("...")
+                out
+                    .push(Sig_part::{ .name = "", .type_node = null, .type_id = 0,
+                    .default_text = "", .is_rest = true })
+
+    fn get_decl_id_text(r: Self$@): U8[]
+        if r.kind_id == .k_decl_var || r.kind_id == .k_decl_const ||
+            r.kind_id == .k_decl_var_item
+            id_n: = r.get_var_decl_id()
+            if id_n != null
+                return id_n.text
+        id_node: = r.find_child(.k_identifier)
+        return id_node.text if id_node != null else ""
+
+    priv fn last_path_segment_node(r: Self$@): Ast_node$@ //<
+        //< A path node's trailing segment, before any `type_args`
+        //< The path node is an expr_path, a type_path or a generic_path.
+        //< null without children. get_path_name shares it.
+        len: = r.children.len
+        if len == 0
+            return null
+        last: = r.last_child()
+        return r.get_child(len - 2) if last.kind_id == .k_type_args && len >= 2 else last
+
+    fn get_path_name(r: Self$@): U8[]
+        if !(r.kind_id == .k_expr_path || r.kind_id == .k_type_path)
+            return r.text
+        seg: = r.last_path_segment_node()
+        return seg.text if seg != null else r.text
+
+    fn get_path_or_ident_name(r: Self$@): U8[]
+        return r.get_path_name() if r.kind_id != .k_identifier else r.text
+
+    fn get_full_path_str_to(r: Self$@, out: Writer)
+        r.ice_assert(r != null, "get_full_path_str_to: node is null")
+        res: = out
+        if r.kind_id == .k_expr_path || r.kind_id == .k_type_path || r.kind_id == .k_generic_path
+            $is_first: = true
+            for child in r.children
+                if child.kind_id == .k_type_args
+                    res.s(child.text)
+                else
+                    if !is_first
+                        res.c('.')
+                    res.s(child.text)
+                    is_first = false
+        else
+            res.s(r.text)
+
+    fn get_full_path_str(r: Self$@): U8[] //< the full path, kept in the compiler's arena
+        res: = base_core.arena.text()
+        r.get_full_path_str_to(res)
+        return res.take()
+
+    priv fn extract_type_name_to(r: Self$@, out: Writer, depth: Sz)
+        res: = out
+        if r == null
+            return
+        if depth >= MAX_EXTRACT_TYPE_NAME_DEPTH
+            io.err()
+                .s("\nfatal: type expression nesting too deep to extract a name. A chain of \
+                    pointers, arrays or slices may be unbounded.\n")
+            sys.exit(1)
+
+        if r.kind_id == .k_type_expr || r.kind_id == .k_type_postfix || r.kind_id == .k_type_arg
+            if r.kind_id == .k_type_postfix && r.text.len > 0
+                // A `$` is not part of a type name (it says what can be written, not which type).
+                // So it is dropped. If it were kept, `impl U8$[]` would not register as
+                // `impl U8[]`, and nothing would find it.
+                res.s(r.text.strip_prefix("$"))
+            for c in r.children
+                c.extract_type_name_to(res, depth + 1)
+            if r.children.len == 0 && r.text.len > 0 && r.kind_id != .k_type_postfix
+                res.s(r.text)
+        else if r.kind_id == .k_type_atom
+            $has_output: = false
+            for c in r.children
+                if c == null
+                    continue
+                has_output = true
+                if c.text.equals("<") || c.text.equals(">")
+                    res.s(c.text)
+                else if c.text.equals(",")
+                    res.s(", ")
+                else
+                    c.extract_type_name_to(res, depth + 1)
+            if !has_output && r.text.len > 0
+                res.s(r.text)
+        else if r.kind_id == .k_expr_path || r.kind_id == .k_type_path ||
+            r.kind_id == .k_identifier || r.kind_id == .k_type_args ||
+            r.kind_id == .k_type_gen_params
+            if r.text.len > 0
+                res.s(r.text)
+            else
+                r.get_full_path_str_to(res)
+        else
+            res.s(r.text)
+
+    fn extract_type_name(r: Self$@): Str
+        $res: = Str()
+        r.extract_type_name_to(res, 0)
+        return res
+
+    fn mentions_self_type(r: Self@): Bool //<
+        //< whether a `Self` appears anywhere in a type expression
+        //< `Self` / `Self$@` / `Self[]` / `Foo<|Self|>` all give true. It runs before name
+        //< resolution, so matching the spelling is enough.
+        if r == null
+            return false
+        if r.text.equals("Self")
+            return true
+        for c in r.children
+            if c.mentions_self_type()
+                return true
+        return false
+
+    fn names_self_type(r: Self$@): Bool //<
+        //< Whether the type expression **is** `Self` itself (possibly with a `@` / `$@` postfix)
+        //< Caution: **Do not confuse it with `mentions_self_type`**, which is true for
+        //< `Wrap<|Self|>` too: "is the implementing type" versus "contains it somewhere".
+        if r == null
+            return false
+        defer $spelled: = r.extract_type_name()
+        base: = spelled.slice()
+        return base.equals("Self") || base.equals("Self@") || base.equals("Self$@")
+
+    fn self_type_spelling(r: Self$@): U8[] //<
+        //< How a type that is `Self` itself is written (`Self`, `Self@`, `Self$@`), or ""
+        //< Caution: **Keep the `$`.** extract_type_name drops it (a type's name says nothing about
+        //< writing through it). Shown without it, a receiver written `Self$@` reads as one that
+        //< cannot be written through.
+        if !r.names_self_type()
+            return ""
+        for c in r.children
+            if c.kind_id == .k_type_postfix
+                return "Self$@" if c.text.starts_with("$") else "Self@"
+        return "Self"
+
+    fn flatten_to_identifier(r: Self$@, c_name: U8[])
+        r.ice_assert(r != null, "flatten_to_identifier: node is null")
+        r.morph(.k_identifier, c_name)
+
+    fn extract_case_variant(r: Self$@): base_ast.Case_variant_info //<
+        //< The variant a `case` pattern names in its one form, `.quit` or `.click(x, y)`
+        //< Any other pattern is a value (`case 1`). Sema refuses one on an enum subject.
+        if r == null || r.children.len == 0 || !r.get_child(0).is_literal(".")
+            return .not_variant
+        return .variant(r.get_child(1), 2) if r.children.len > 1 else .variant(null, 1)
+
+    // Whether a subscript (`a[i]`) goes through an operator trait; a built-in one holds no
+    // def_node.

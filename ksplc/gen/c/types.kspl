@@ -1,0 +1,220 @@
+//< Generates C99 for struct / enum / trait declarations
+//< Field layouts, tagged unions (enums), vtable types and a trait's wrapper struct. The thunks are
+//< synthesized in ksplc/lower/root.kspl as ordinary decl_fn / decl_const. Forward declarations
+//< are in decl.kspl; expressions and statements in expr.kspl / stmt.kspl.
+import "ksplc/base/ast" { Ast_node }
+import "ksplc/base/ast_ext" as base_ast_ext
+import "ksplc/base/ast_place" as _base_ast_place // `has_vtable_slot`
+import "ksplc/base/ast_spell" as base_ast_spell
+import "ksplc/base/core" as base_core
+import "ksplc/base/mangle" as base_mangle
+import "ksplc/gen/c/ctx" { Genc_ctx }
+import "ksplc/gen/c/decl" as gen_c_decl
+import "ksplc/gen/c/literal" as gen_c_literal
+import "ksplc/gen/c/root" as gen_c_root
+import "ksplc/lower/prune" as lower_prune
+import "ksplc/sema/body/large_value" as _sema_body_large_value // `is_large_value`
+import "ksplc/sema/type/def" as sema_type_def
+import "ksplc/sema/type/env" as sema_type_env
+import "ksplc/sema/type/query" as sema_type_query
+import "std/list"
+
+priv fn emit_enum_tag_macros(cg: Genc_ctx$@, name: U8[], e_def: sema_type_def.Enum_def@) //<
+    //< A scalar enum's tags as macros of its own type, for tags past a C `int`
+    for v in e_def.variants_list
+        cg.clear_scratch()
+        v.name.mangle_c_identifier_to(cg.scratch)
+        cg.s("#define kspl_\{name\}_\{cg.scratch.slice()\} ((\{name\})")
+        if cg.env.is_unsigned(e_def.base_type_id)
+            cg.s("\{U64::v.tag_value\}ULL)\n")
+        else
+            gen_c_literal.emit_folded_i64(cg, v.tag_value)
+            cg.s(")\n")
+    cg.s("\n")
+
+impl Ast_node
+    fn emit_enum_decl(r: Ast_node$@, cg: Genc_ctx$@)
+        cg.emit_line_directive(r)
+        name: = r.find_text(.k_identifier)
+        r.ice_assert(name.len > 0, "emit_node: enum_decl missing identifier")
+
+        is_scalar: = cg.env.is_scalar_enum(r.type_id)
+        found: = cg.env
+            .get_enum_def(cg.env.get_str(cg.env.get_clean_real_type(r.type_id)))
+        e_def: = found catch
+            r.ice_panic("emit_enum_decl: the enum has no definition")
+        // Caution: **Write each tag as the value sema folded**, never the expression. A name or a
+        // cast written there is not C, and a tag that C counts itself drifts from sema's count.
+        // A C99 enumerator is an `int`. So a scalar enum with a tag past it (a `U32`'s top bit, an
+        // `I64`) names its tags as macros of its own type instead. Both are constant expressions.
+        if is_scalar && !e_def.tags_fit_i32()
+            emit_enum_tag_macros(cg, name, e_def)
+            return
+        cg.s("enum {\n" if is_scalar else "typedef enum {\n")
+        for v in e_def.variants_list
+            cg.clear_scratch()
+            v.name.mangle_c_identifier_to(cg.scratch)
+            cg.s("    kspl_\{name\}_\{cg.scratch.slice()\} = \{v.tag_value\},\n")
+
+        if is_scalar
+            cg.s("};\n\n")
+            return
+
+        // The tag field is the base type, as sema lays it out (`enum E: U8` holds a one-byte tag);
+        // a C enum type would be an `int`.
+        cg.s("} kspl_\{name\}_Tag;\n\nstruct \{name\} {\n    ").t(e_def.base_type_id).s(" tag;\n")
+
+        if r.holds_a_payload(cg)
+            cg.s("    union {\n")
+            for child2 in r.children
+                if child2.kind_id == .k_enum_variant
+                    child2.emit_variant_payload(cg)
+            cg.s("    } payload;\n")
+        cg.s("};\n\n")
+
+    priv fn holds_a_payload(r: Ast_node@, cg: Genc_ctx$@): Bool //<
+        //< Whether any variant of the enum declaration holds a field that is not `Void`
+        for v in r.children
+            if v.kind_id == .k_enum_variant && v.payload_fields_held(cg) > 0
+                return true
+        return false
+
+    priv fn payload_fields_held(r: Ast_node$@, cg: Genc_ctx$@): Sz //<
+        //< How many of the variant's payload fields hold something (a `Void` one holds nothing)
+        f_list: = r.find_child(.k_enum_payload)
+        if f_list == null
+            return 0
+        $n: Sz = 0
+        for f_node in f_list.children
+            if f_node.kind_id == .k_enum_field && !is_void_field(f_node, cg)
+                n += 1
+        return n
+
+    priv fn emit_variant_payload(r: Ast_node$@, cg: Genc_ctx$@) //<
+        //< A variant's payload as a struct member of the enum's union, named after the variant
+        //< A variant with no payload, or only `Void` fields, writes nothing: C has no empty struct.
+        if r.payload_fields_held(cg) == 0
+            return
+        f_list: = r.find_child(.k_enum_payload)
+        cg.s("        struct {\n")
+        for f_node in f_list.children
+            if f_node.kind_id != .k_enum_field || is_void_field(f_node, cg)
+                continue
+            f_name_node: = f_node.get_enum_field_name_node()
+            f_name: = f_name_node.text if f_name_node != null else ""
+            cg.s("            ")
+            f_node.get_enum_field_type_node().emit_resolved_type(cg, false)
+            cg.s(" ").nm(f_name).s(";\n")
+        // The member is named as every read and write of it names it (`nm`): a variant called
+        // `float` or `errno` would otherwise collide with C.
+        cg.s("        } ").nm(r.get_child(0).text).s(";\n")
+
+    priv fn emit_vtable_param(r: Ast_node$@, cg: Genc_ctx$@, pi: Sz) //<
+        //< It writes one argument of a vtable's function pointer
+        //< pi is the argument's position. **The first (pi==0) is always a `void*`**: the receiver's
+        //< type differs per implementation.
+        p_name: = r.get_decl_id_text()
+        t_node: = r.get_decl_type_node()
+        if pi > 0 && t_node != null && t_node.kind_id != .k_empty &&
+            !t_node.text.equals(base_core.UNKNOWN_TYPE_NAME)
+            t_node.emit_resolved_type(cg, false)
+            cg.s(" ").nm(p_name)
+            return
+        // No type annotation: the inferred type, where there is one.
+        if pi > 0 && !sema_type_env.is_unknown(r.type_id) &&
+            !sema_type_env.is_void(r.type_id)
+            cg.t(r.type_id).s(" ").nm(p_name)
+            return
+        cg.s("void* ").nm(p_name)
+
+    fn emit_trait_decl(r: Ast_node$@, cg: Genc_ctx$@) //<
+        //< It emits a trait's C struct and the struct of its vtable
+        //< Note: The walk of a vtable's function pointers is like emit_param_list in
+        //< gen/c/decl.kspl, but the two cannot be merged. This one always makes the first argument
+        //< (the receiver) a void* (the pi==0 branch).
+        cg.emit_line_directive(r)
+        name: = r.find_text(.k_identifier)
+        cg
+            .s("struct \{name\} {\n    void *obj;\n    const struct kspl_vtable_\{name\} \
+                *vtable;\n};\n\nstruct kspl_vtable_\{name\} {\n")
+
+        $slots: Sz = 0
+        for c in r.children
+            if c.has_vtable_slot()
+                c.emit_vtable_slot(cg)
+                slots += 1
+        // **A trait with no slot (a marker such as `Move_only`) still gets a member.** C99 has no
+        // empty struct (6.7.2.1), and its vtable constant is still written where one is upcast.
+        if slots == 0
+            cg.s("    char kspl_no_slot;\n")
+        cg.s("};\n\n")
+
+    priv fn emit_vtable_slot(r: Ast_node$@, cg: Genc_ctx$@) //<
+        //< One method's function pointer in a trait's vtable struct
+        type_node: = r.get_decl_type_node()
+        // A large result goes through a pointer, the first argument, as in every KSPL function.
+        out_id: =
+            (type_node.type_id
+            if type_node != null && cg.sema.is_large_value(type_node.type_id) else 0)
+        cg.s("    ")
+        if type_node != null && out_id == 0
+            type_node.emit_resolved_type(cg, true)
+            cg.s(" (*")
+        else
+            cg.s("void (*")
+        // A method name is emitted plain as the vtable struct's member. So it gets the suffix here,
+        // just as at the call (`vtable->` in gen/c/expr.kspl).
+        cg.nm(r.find_text(.k_identifier)).s(")(")
+        param_list: = r.get_fn_params()
+        $is_first: = true
+        if out_id != 0
+            cg.out_param(out_id, false)
+            is_first = false
+        if param_list != null
+            for pi in Range(param_list.children.len)
+                item: = param_list.get_child(pi)
+                is_rest: = item.kind_id == .k_literal && item.text.equals("...")
+                if item.kind_id != .k_fn_param && !is_rest
+                    continue
+                if !is_first
+                    cg.s(", ")
+                is_first = false
+                if is_rest
+                    cg.s("...")
+                else
+                    item.emit_vtable_param(cg, pi)
+        // Caution: **Write the `void` for a method that takes nothing** (a trait's `fn dtype():
+        // U8[]`), as emit_param_list does: `f()` declares no prototype in C.
+        if is_first
+            cg.s("void")
+        cg.s(");\n")
+
+    fn emit_impl_decl(r: Ast_node$@, cg: Genc_ctx$@)
+        cg.emit_line_directive(r)
+        target_node: = r.get_decl_type_node()
+        r.ice_assert(target_node != null, "emit_node: impl_decl missing target type_expr")
+
+        for child in r.children
+            if child.kind_id == .k_decl_fn && child.is_emittable()
+                child.emit(cg)
+
+    fn emit_struct_decl(r: Ast_node$@, cg: Genc_ctx$@)
+        cg.emit_line_directive(r)
+        name: = r.find_text(.k_identifier)
+        r.ice_assert(name.len > 0, "emit_node: struct_decl missing Identifier")
+
+        cg.s("struct \{name\} {\n")
+        for c in r.children
+            if c.kind_id == .k_struct_field
+                current_field: = c.find_text(.k_identifier)
+                type_node: = c.get_decl_type_node()
+                if current_field.len > 0 && type_node != null && type_node.kind_id != .k_empty
+                    cg.s("    ")
+                    type_node.emit_c_decl(cg, current_field, false)
+                    cg.s(";\n")
+        cg.s("};\n\n")
+
+priv fn is_void_field(f_node: Ast_node@, cg: Genc_ctx@): Bool //<
+    //< Whether a payload field resolved to `Void`, which the variant does not carry
+    return cg.env.get_clean_real_type(f_node.type_id) == I32::sema_type_env.Builtin_type_id
+        .void_type

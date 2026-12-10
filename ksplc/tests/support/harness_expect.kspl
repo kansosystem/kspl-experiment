@@ -1,0 +1,268 @@
+//< The shared way to run the fixtures that carry expectation marks (not a suite)
+//< The fixtures in [`../negative`](../negative) and [`../lint`](../lint) are one mechanism: a
+//< source whose opening comment holds `// EXPECT:` / `// EXPECT-NOT:` / `// ARGS:`, compiled once
+//< and its output matched. A file may hold several such sources, each opened by a line
+//< `// ==== case <name>` (`CASE_HEAD`).
+//< Caution: **Do not use one entry point split by argument.** Only the input and ksplc decide
+//< `ksplc run`'s directory, so the same script run **at the same time** with other arguments
+//< contends for it (as `make -j test-suites` does).
+import "ksplc/tests/support/harness"
+import "ksplc/tests/support/harness_grow"
+import "ksplc/tests/support/harness_markers"
+import "std/chars"
+import "std/filepath"
+import "std/fs"
+import "std/io"
+import "std/list" { List }
+import "std/mem" { Arena }
+import "std/str"
+import "std/strfmt" as _strfmt
+import "std/subproc"
+import "std/verdict"
+
+priv const FIXTURE_EXTS: U8[][_] = ::{ ".kspl", ".ksplb" } //< the fixtures' extensions
+    //< `.ksplb` is the parser's input in braces (`tests/parse/`), handed to the parser alone.
+
+priv fn fixture_ext(name: U8[]): U8[] //< a fixture's extension, empty for any other name
+    for ext in FIXTURE_EXTS
+        if name.ends_with(ext)
+            return ext
+    return ""
+
+priv fn strip_fixture_ext(name: U8[]): U8[] //< drops a fixture's extension from a name
+    return name.strip_suffix(fixture_ext(name))
+
+priv const CASE_HEAD: U8[] = "// ==== case " //< opens one case, at the start of its line
+    //< **A case is the text from the line after its head to the next head.** So it reads as the
+    //< file it would be alone: a line number in a mark counts from its head. Its name names the
+    //< file it is compiled as, in the suite's working directory.
+
+struct Fixture //< one source as it is compiled
+    label: U8[] //< its name in the verdict: the file, then the case if the file holds several
+    path: U8[] //< the source handed to the compiler
+    stem: U8[] //< the source's name without the extension, which names its generated C too
+    body: U8[]
+
+priv fn case_starts(body: U8[], arena: Arena$@): List<|Sz|> //< where each case's head begins
+    $at: = List<|Sz|>(arena)
+    $p: Sz = 0
+    for p < body.len
+        if body.sub_from(p).starts_with(CASE_HEAD)
+            at.push(p)
+        nl: = body.sub_from(p).find_char('\n') catch
+            break
+        p += nl + 1
+    return at
+
+priv fn is_case_name(name: U8[]): Bool //< lower case letters, digits and `_`, at least one
+    for c in name
+        if !(c.is_lower() || c.is_digit() || c == '_')
+            return false
+    return name.len > 0
+
+priv fn take_name(stem: U8[], taken: List<|U8[]|>$@): Bool //< claims a name; false if taken
+    //< **A name is one file in `work`**, the source and its generated C. A second case under it
+    //< would overwrite the first, and one case's result would be read as the other's.
+    if taken.any(fn(name: U8[]@; stem: U8[]): Bool { return name.equals(stem) })
+        return false
+    taken.push(stem)
+    return true
+
+priv fn gather(name: U8[], path: U8[], body: U8[], work: U8[], into: List<|Fixture|>$@,
+    taken: List<|U8[]|>$@, arena: Arena$@): U8[] //<
+        //< Adds a file's cases, and returns why it cannot where it cannot
+        //< **A file with no case head is one case, compiled where it stands.** Each case of the
+        //< others is written into `work` under its own name and compiled there.
+        //< Caution: **Refuse a mark before the first head**: it belongs to no case, so it would
+        //< check nothing.
+    file: = filepath.get_file_name(path)
+    starts: = case_starts(body, arena)
+    if starts.len == 0
+        if !take_name(strip_fixture_ext(file), taken)
+            return "another fixture of this suite has the same name"
+        into
+            .push(Fixture::{ .label = arena.text().s("\{name\}/\{file\}").take(), .path = path,
+            .stem = strip_fixture_ext(file), .body = body })
+        return ""
+    lead: = harness_markers.markers(body.sub(0, starts.get(0)))
+    if lead.expect.len + lead.deny.len + lead.args.len > 0
+        return "a mark stands before the first case, where it belongs to none"
+    for i in Range(starts.len)
+        head: = body.sub_from(starts.get(i))
+        nl: = head.find_char('\n').unwrap_or(head.len)
+        stem: = head.sub(CASE_HEAD.len, nl - CASE_HEAD.len).trim_spaces()
+        if !is_case_name(stem)
+            return arena.text()
+                .s("the case head '\{head.sub(0, nl)\}' names no case (lower case letters, digits \
+                    and `_`)").take()
+        if !take_name(stem, taken)
+            return arena.text().s("another fixture of this suite is named \{stem\} too").take()
+        end: = starts.get(i + 1) if i + 1 < starts.len else body.len
+        from: = starts.get(i) + nl + 1 if nl < head.len else body.len
+        text: = body.sub(from, end - from) if from < end else ""
+        written: = filepath.join(work,
+            arena.text().s(stem).s(fixture_ext(file)).take(), arena)
+        io.write_file(written, text) catch
+            return arena.text().s("the case \{stem\} cannot be written to \{written\}").take()
+        into
+            .push(Fixture::{ .label = arena.text().s("\{name\}/\{file\}: \{stem\}").take(),
+            .path = written, .stem = stem, .body = text })
+    return ""
+
+priv fn fixtures(subdir: U8[], arena: Arena$@): List<|U8[]|> //<
+    //< Gathers the sources under a folder of this package, in lexicographic order
+    dir: = filepath.absolute(subdir, arena) catch
+        return List<|U8[]|>(arena)
+    files: = fs.walk_files(dir, fs.skip_none, arena) catch
+        return List<|U8[]|>(arena)
+    return files.where(fn(file: U8[]@; ): Bool { return strip_fixture_ext(file$).len < file.len })
+        .to_list(arena)
+
+priv fn self_contradictory(out: U8[], arena: Arena$@): U8[] //<
+    //< Searches for a diagnostic whose "expected" and "got" strings are the same
+    //< **Such a diagnostic tells the reader nothing.** It appears where the types differ at a level
+    //< with no written notation (a type's outermost immutability and the like). A case's
+    //< EXPECT cannot catch it, so every case is checked.
+    head: = "expected '"
+    mid: = "', but got '"
+    $rest: = out
+    for
+        at: Sz = rest.find_str(head) catch
+            break
+        tail: = rest.sub_from(at + head.len)
+        rest = tail
+        end: Sz = tail.find_char('\'') catch
+            break
+        want: = tail.sub(0, end)
+        after: = tail.sub_from(end)
+        if !after.starts_with(mid)
+            continue
+        got_all: = after.sub_from(mid.len)
+        if close: = got_all.find_char('\'')
+            if want.equals(got_all.sub(0, close))
+                return arena.text()
+                    .s("a diagnostic with the same string on both sides came out: expected \
+                        '\{want\}', but got '\{want\}'").take()
+    return ""
+
+priv fn unforeseen_errors(out: U8[], expect: U8[][], arena: Arena$@): U8[] //<
+    //< The error lines that no EXPECT names, or empty where every one is named
+    //< **An error the case does not foresee can stop the check an EXPECT-NOT is about.** Sema
+    //< skips the rest of a body's analysis after an error in it. The EXPECT-NOT then holds
+    //< whatever the compiler does. So a case with an EXPECT-NOT names every error it reports.
+    b: = arena.text()
+        .s("an EXPECT-NOT case reports an error no EXPECT names, which may have stopped the check \
+            the EXPECT-NOT is about:\n")
+    $found: = 0
+    for ln in out.lines(arena)
+        if ln.find_str(": error: ").is_none()
+            continue
+        $named: = false
+        for want in expect
+            named = named || ln.find_str(want).is_some()
+        if !named
+            b.s(ln).s("\n")
+            found += 1
+    text: = b.take()
+    return text if found > 0 else ""
+
+priv fn fixture_argv(path: U8[], out_c: U8[], args: U8[][], lint_mode: Bool, arena: Arena$@,
+    parser_exe: U8[]): U8[][] //<
+        //< One fixture's argv. The lint suite prefixes `lint` and does not write the generated C
+        //< The parser probe (`tests/prog/parse_probe.kspl`) runs in its `raw` mode.
+    $list: = List<|U8[]|>(arena)
+    if parser_exe.len > 0
+        list.push(parser_exe)
+        list.push("raw")
+        list.push(path)
+        return list.slice()
+    if lint_mode
+        list.push("lint")
+    list.push_all(args)
+    list.push(path)
+    if !lint_mode
+        list.push(out_c)
+    return harness.ksplc_argv(list.slice())
+
+fn gather_files(name: U8[], files: U8[][], work: U8[], arena: Arena$@): List<|Fixture|> //<
+    //< Every case of the files, each where it is compiled
+    //< A file that cannot be read or split is reported as a failure under its own name. It is left
+    //< out, so its cases are never counted as passing.
+    $all: = List<|Fixture|>(arena)
+    $taken: = List<|U8[]|>(arena)
+    for path in files
+        label: = arena.text().s("\{name\}/\{filepath.get_file_name(path)\}").take()
+        body: = io.read_file(path, null) catch
+            verdict.check(label, false, "the fixture cannot be read")
+            continue
+        why: = gather(name, path, body, work, all@, taken@, arena)
+        if why.len > 0
+            verdict.check(label, false, why)
+    return all
+
+fn run_suite(name: U8[], subdir: U8[], want_failure: Bool, lint_mode: Bool, grow: Bool,
+    arena: Arena$@, parser_exe: U8[] = "") //<
+        //< Runs one suite, the generated C kept apart per fixture
+        //< The fixtures run side by side. `grow` adds the fixtures built just before the run.
+        //< Caution: **Fail where a fixture could not be built.** Skipped quietly, it goes green
+        //< without testing one of the limits' safety valves.
+    $files: = fixtures(subdir, arena)
+    if files.len == 0
+        verdict.check(arena.text().s("there are fixtures in \{subdir\}").take(), false,
+            "there is not one")
+        return
+    work: = harness.sandbox(arena.text().s("expect_\{name\}").take())
+    if grow
+        $made: = harness_grow.write_all(work, arena)
+        if !verdict.check(arena.text().s("\{name\}: the depth material can be assembled").take(),
+            made.len == harness_grow.count(),
+            arena.text().s("\{made.len\} / \{harness_grow.count()\} items").take())
+            return
+        files.push_all(made.slice())
+    $all: = gather_files(name, files.slice(), work, arena)
+    io.out().s("# \{name\}: \{all.len\} items (parallelism \{verdict.jobs()\})\n")
+    $cases: = List<|U8[]|>(arena)
+    $marks: = List<|harness_markers.Markers|>(arena)
+    $jobs: = List<|subproc.Job|>(arena)
+    for f in all.slice()
+        $m: = harness_markers.markers(f.body)
+        // **The output's name chooses the language** (2.1 of `../../docs/SPEC-tools.md`), so a
+        // case that asks for LLVM IR writes to a name ending in `.ll`.
+        ending: = ".ll" if m.args.slice().contains("--to=llvm") else ".c"
+        out: = filepath.join(work, arena.text().s(f.stem).s(ending).take(), arena)
+        jobs
+            .push(subproc.Job::{ .argv =
+            fixture_argv(f.path, out, m.args.slice(), lint_mode, arena, parser_exe), .cwd = work })
+        cases.push(f.label)
+        marks.push(m)
+    outs: = harness.run_all(jobs.slice(), name)
+    for i in Range(cases.len)
+        case_name: = cases.get(i)
+        r: = outs.get(i)
+        $m: = marks.get(i)
+        // Caution: Do not accept a fixture with no mark. A case matching nothing becomes a green
+        // line.
+        if m.expect.len == 0 && m.deny.len == 0
+            verdict.check(case_name, false, "there is no EXPECT / EXPECT-NOT mark")
+            continue
+        if want_failure && r.exited_with(0)
+            verdict.check(case_name, false, "the compiler ended with 0 (a failure was expected)")
+            continue
+        // Caution: **In a suite that does not expect a failure, check the exit code too.**
+        // Otherwise EXPECT's string passes a fixture that stopped compiling (many diagnostics come
+        // before the body's analysis).
+        if !want_failure && !r.exited_with(0)
+            verdict.check(case_name, false,
+                arena.text()
+                .s("the compiler failed (this suite's premise is that it passes)\n\{r.out\}").take())
+            continue
+        same: = self_contradictory(r.out, arena)
+        if same.len > 0
+            verdict.check(case_name, false, same)
+            continue
+        stray: =
+            unforeseen_errors(r.out, m.expect.slice(), arena) if m.deny.len > 0 else ""
+        if stray.len > 0
+            verdict.check(case_name, false, stray)
+            continue
+        harness_markers.check(case_name, m.expect.slice(), m.deny.slice(), r.out)

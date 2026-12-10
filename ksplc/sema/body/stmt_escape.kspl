@@ -1,0 +1,972 @@
+//< The check that stops a frame's memory escaping outward
+//< It rejects a pointer the compiler synthesizes into the frame. The forms are a slice cast from a
+//< frame's array and a trait upcast of a frame's value (a closure among them). Such a pointer must
+//< not leave by `return` or `throw`, or by a store into a global, behind a pointer, or into a
+//< local of a block outside the one that holds its storage. It also rejects a written `@` of the
+//< frame's storage leaving by `return` or `throw`. **This asks a different question from type
+//< inference**: not whether the types agree but whether the lifetime holds.
+// ==========================================
+// Caution: **Where it cannot be decided, lean to the safe side (false).** Wrongly deciding "not
+// escaped" lets a use-after-free pass with zero diagnostics.
+// ==========================================
+import "ksplc/base/ast" { Ast_node, is_anon_env_type }
+import "ksplc/base/ast_ext" as base_ast_ext
+import "ksplc/base/ast_place" as base_ast_place
+import "ksplc/base/ast_spell" as base_ast_spell
+import "ksplc/base/core" as base_core
+import "ksplc/sema/body/call" as sema_body_call
+import "ksplc/sema/decl/name" as _sema_decl_name
+import "ksplc/sema/session/ctx" { Sema_ctx }
+import "ksplc/sema/type/display" as _sema_type_display
+import "ksplc/sema/type/query" as sema_type_query
+import "ksplc/sema/type/scope" { Sema_symbol }
+import "std/chars"
+import "std/list" { List }
+
+priv fn is_frame_binding(ctx: Sema_ctx$@, node: Ast_node$@): Bool //<
+    //< Whether the name refers to **the current frame's memory**
+    //< A global is in the static area, so false.
+    //< Caution: **Do not copy this test.** Taking an address and returning an array both
+    //< need the same answer; fix one copy and the two disagree on which names pass.
+    sym: = ctx.read_written_name(node).sym
+    if sym == null
+        return false
+    return !sym.flags.is_global && sym.kind.is_value()
+
+fn is_frame_storage(ctx: Sema_ctx$@, node: Ast_node$@): Bool //<
+    //< Whether node's storage lies in **the current frame**, so an address taken of it dies there
+    //< A name uses is_frame_binding, and a struct literal is a frame temporary. A field or an
+    //< array's element follows its receiver. Behind a pointer or a slice is not the frame: `r.buf`
+    //< (`r: Self$@`) lives where `r` points. See "Which pointers into a frame are stopped from
+    //< leaving it" in docs/DESIGN-programming-language.md. Counted, `Panic_msg.slice()` is refused.
+    if node == null
+        return false
+    if node.kind_id == .k_struct_literal
+        return true
+    if node.is_path_or_ident()
+        return is_frame_binding(ctx, node)
+    if node.kind_id == .k_expr_primary && node.children.len > 0
+        return is_frame_storage(ctx, node.get_primary_inner_expr())
+    op: = node.postfix_op_text() if node.kind_id == .k_expr_postfix else ""
+    if node.kind_id == .k_method_access || op.equals(".") || op.starts_with("[")
+        // An element follows its receiver only in a fixed-length array: a slice's lies behind it.
+        recv: = node.get_postfix_receiver()
+        if recv == null || ctx.env.is_pointer(recv.type_id) ||
+            (op.starts_with("[") &&
+            !ctx.env.is_array(ctx.env.get_real_type(recv.type_id)))
+            return false
+        return is_frame_storage(ctx, recv)
+    return false
+
+fn outlives_frame(ctx: Sema_ctx$@, place: Ast_node$@): Bool //<
+    //< Whether a place surely outlives the current frame: it lies behind a pointer or a slice, or
+    //< in a global, following its fields and fixed-length arrays' elements
+    //< A view over it made unseen can then leave the frame, so a slice method may be called on an
+    //< array there with no cast written (view_array_receiver in `dot.kspl`). Unknown counts as no.
+    if pointer_under_place(ctx, place).is_some()
+        return true
+    $at: = place
+    for at != null
+        if at.kind_id == .k_expr_primary && at.children.len > 0
+            at = at.get_primary_inner_expr()
+            continue
+        if at.is_path_or_ident()
+            sym: = ctx.read_written_name(at).sym
+            return sym != null && sym.flags.is_global && sym.kind.is_value()
+        if at.kind_id != .k_expr_postfix
+            return false
+        op: = at.postfix_op_text()
+        if !op.equals(".") && !op.starts_with("[")
+            return false
+        at = at.get_postfix_receiver()
+    return false
+
+priv fn frame_depth(ctx: Sema_ctx@, depth: I32): I32 //<
+    //< A scope depth, where every depth up to the function's own block counts as that block
+    //< A parameter's scope and the function's block both live until the function returns
+    //< (Fn_ctx.body_depth).
+    return depth if depth > ctx.fn_ctx.body_depth else ctx.fn_ctx.body_depth
+
+priv fn storage_depth(ctx: Sema_ctx$@, node: Ast_node$@): I32 //<
+    //< The depth of the block whose end ends node's storage, where is_frame_storage holds
+    //< A name's is its declaration's. A field or an element follows its receiver (storage_local),
+    //< as in is_frame_storage. Anything else, such as a struct literal or a closure, is a
+    //< temporary of the block the statement stands in.
+    if sym: = storage_local(ctx, node)
+        return frame_depth(ctx, sym.scope_depth)
+    return frame_depth(ctx, I32::ctx.symtab.scope_stack.len)
+
+priv enum Frame_escape //< what a value leaving the frame carries of the frame's memory
+    none
+    slice(src: Ast_node$@) //< a slice cast from a frame's array, blamed on the array
+    upcast(src: Ast_node$@) //< an interface value upcast from a frame's value
+    local(name: Ast_node$@) //< a local binding set from one of these (holds_frame_pointer)
+    address(at: Ast_node$@) //< a written `@` of the frame's storage
+    local_address(name: Ast_node$@) //< a local binding set from one (holds_frame_address)
+    through(read: Ast_node$@, held: Sema_symbol$@) //<
+        //< a value read through a pointer to a local, held, set from a made pointer
+    through_address(read: Ast_node$@, held: Sema_symbol$@) //<
+        //< a value read through a pointer to a local, held, set from a written `@`
+
+priv fn find_in_each(ctx: Sema_ctx$@, nodes: Ast_node@, with_address: Bool, deeper_than: I32):
+    Frame_escape //< the first of find_frame_escape's finds among nodes' children, or none
+    if nodes != null
+        for child in nodes.children
+            found: = find_frame_escape(ctx, child, with_address, deeper_than)
+            switch found
+            case .none {}
+            default
+                return found
+    return .none
+
+priv fn find_frame_escape(ctx: Sema_ctx$@, expr_node: Ast_node$@, with_address: Bool,
+    deeper_than: I32): Frame_escape //<
+        //< What in expr_node points into a block deeper than deeper_than: a made pointer, or a `@`
+        //< `return`, `throw` and a store that outlives the frame pass 0, so every block counts.
+        //< Two forms synthesize one, with no `@` in the source. One is a slice cast from a frame's
+        //< array (`U8[]::a`, `U8[]::{ … }`). The other is a trait upcast of a frame's value (the
+        //< pair {obj, vtable}, emit_upcast_expr in gen/c/expr.kspl). A local set from a form
+        //< carries it on. A written `@` counts only with with_address, which `return` / `throw`
+        //< pass (docs/DESIGN-principles.md, the section named at is_frame_storage).
+    if expr_node == null
+        return .none
+    $target: = expr_node
+    if target.kind_id == .k_expr_primary && target.children.len > 0
+        target = target.get_primary_inner_expr()
+    if target == null
+        return .none
+    if target.is_path_or_ident()
+        return local_escape(ctx, target, "", with_address, deeper_than)
+    // A field's value is checked too. **Skipping it misses the case that matters most**: a returned
+    // struct holding a closure, as a lazy chain does. An enum's payload is the same (`.view(s)`),
+    // and so is a `T!Err` returned (result_wrap) and each branch of a ternary.
+    switch target.kind_id
+    case .k_struct_literal
+        for child in target.children
+            if child.kind_id == .k_expr_field_init && child.children.len > 0
+                found: =
+                    find_frame_escape(ctx, child.last_child(), with_address, deeper_than)
+                switch found
+                case .none {}
+                default
+                    return found
+        return .none
+    case .k_enum_init_call
+        return find_in_each(ctx, target.find_child(.k_expr_args), with_address, deeper_than)
+    case .k_result_wrap
+        return find_frame_escape(ctx, target.get_result_wrap_inner(), with_address, deeper_than)
+    case .k_expr_ternary
+        found: =
+            find_frame_escape(ctx, target.get_ternary_true(), with_address, deeper_than)
+        switch found
+        case .none
+            return find_frame_escape(ctx, target.get_ternary_false(), with_address, deeper_than)
+        default
+            return found
+    case .k_expr_catch_chain
+        // **The value is the subject's success, or what the `catch` gives in its place**: the
+        // substitute (`catch x@`) or a `fallback` in its block. Each is checked as the value.
+        found: =
+            find_frame_escape(ctx, target.get_catch_chain_expr(), with_address, deeper_than)
+        switch found
+        case .none {}
+        default
+            return found
+        catch_node: = target.get_catch_chain_catch()
+        if catch_node == null
+            return .none
+        for ch in catch_node.children
+            if ch.kind_id == .k_stmt_block
+                in_block: = find_in_fallbacks(ctx, ch, with_address, deeper_than)
+                switch in_block
+                case .none {}
+                default
+                    return in_block
+            else if ch.kind_id != .k_keyword && ch.kind_id != .k_identifier
+                substitute: = find_frame_escape(ctx, ch, with_address, deeper_than)
+                switch substitute
+                case .none {}
+                default
+                    return substitute
+        return .none
+    case .k_expr
+        // A pointer stepped by an integer (`a[0]@ + 1`) still points where its operand did.
+        if !ctx.env.is_pointer(target.type_id) || target.children.len != 3
+            return .none
+        found: =
+            find_frame_escape(ctx, target.get_binary_left(), with_address, deeper_than)
+        switch found
+        case .none
+            return find_frame_escape(ctx, target.get_binary_right(), with_address, deeper_than)
+        default
+            return found
+    default {}
+    // **A part read out of a value carries what the value holds** (`h.s`, `s.ptr`, `arr[0]` of a
+    // fixed-length array): checked as the value would be. A number holds no pointer, so `h.n` and
+    // `s.len` pass. A step through a pointer or a slice reads memory elsewhere.
+    if value_part_receiver(ctx, target)
+        if holds_no_pointer(ctx, target.type_id)
+            return .none
+        root: = part_root(ctx, target)
+        if root.name != null
+            return local_escape(ctx, root.name, root.field, with_address, deeper_than)
+        return find_frame_escape(ctx, target.get_postfix_receiver(), with_address, deeper_than)
+    // **A value read through a pointer or a slice carries what the local it reads holds**: `pp$`
+    // after `pp: = p@` reads `p`, and `hp.p` after `hp: = h@` reads `h.p`. Where the receiver
+    // points is followed through locals only (frame_points_at); elsewhere it is not known.
+    if via: = read_through_receiver(ctx, target)
+        if holds_no_pointer(ctx, target.type_id)
+            return .none
+        field: =
+            target.get_postfix_member().text if target.postfix_op_text().equals(".") else ""
+        if read_locals: = points_into(ctx, via)
+            for held in read_locals
+                found: = held_escape(target, held, field, with_address, deeper_than)
+                switch found
+                case .none {}
+                default
+                    return found
+        return .none
+    // **An address behind a pointer or a slice points where that one does** (`s[1]@`, `p.f@`).
+    if target.kind_id == .k_expr_postfix && target.postfix_op_text().equals("@")
+        if via: = pointer_under_place(ctx, target.get_postfix_receiver())
+            return find_frame_escape(ctx, via, with_address, deeper_than)
+    if with_address && target.kind_id == .k_expr_postfix &&
+        target.postfix_op_text().equals("@") &&
+        is_frame_storage(ctx, target.get_postfix_receiver()) &&
+        storage_depth(ctx, target.get_postfix_receiver()) > deeper_than
+        return .address(target)
+    if target.kind_id == .k_expr_upcast
+        // **A slice's trait value keeps the descriptor's address**, as any value's does, not the
+        // address its elements lie at. A descriptor that is no place (`"ab"`, a call's result) is
+        // a temporary of the block the statement stands in. **A pointer's trait value keeps that
+        // pointer**, so it is checked as the pointer would be (`return c@` as a trait value).
+        inner: = target.get_upcast_inner()
+        if inner == null
+            return .none
+        if ctx.env.is_pointer(inner.type_id)
+            return find_frame_escape(ctx, inner, with_address, deeper_than)
+        held: =
+            is_frame_storage(ctx, inner) ||
+            (ctx.env.is_slice(inner.type_id) && !ctx.env.is_place_expr(inner))
+        if !held || storage_depth(ctx, inner) <= deeper_than
+            return .none
+        return .upcast(inner)
+    // **A method whose every `return` gives back its receiver hands back the address it was called
+    // on** (`s.s("a")`, a builder's chain), so the call is checked as that address is.
+    if recv: = handed_back_receiver(ctx, target)
+        if ctx.env.is_pointer(recv.type_id)
+            return find_frame_escape(ctx, recv, with_address, deeper_than)
+        if with_address && is_frame_storage(ctx, recv) && storage_depth(ctx, recv) > deeper_than
+            return .address(target)
+        return .none
+    // **A method's result of its receiver's own type is a view of the receiver** (lent_argument),
+    // so it carries what the receiver carries: `(U8[]::a).sub(0, 2)` holds `a`'s storage as
+    // `U8[]::a` does.
+    if lent: = lent_argument(ctx, target)
+        return find_frame_escape(ctx, lent, with_address, deeper_than)
+    // Caution: Do not check any other call's result (`b.slice()` / `arena.alloc()`, `run(argv)`).
+    // Where it points is unknown, and rejecting it would forbid legitimately returning memory it
+    // allocated.
+    if !target.is_explicit_cast() ||
+        !(ctx.env.is_slice(target.type_id) || ctx.env.is_pointer(target.type_id))
+        return .none
+    src: = target.get_postfix_receiver()
+    if src == null
+        return .none
+    // Only an array makes a new pointer; a cast between pointers or slices carries the source's on.
+    if !ctx.env.is_slice(target.type_id) ||
+        !ctx.env.is_array(ctx.env.get_real_type(src.type_id))
+        return find_frame_escape(ctx, src, with_address, deeper_than)
+    if !is_frame_storage(ctx, src) || storage_depth(ctx, src) <= deeper_than
+        return .none
+    return .slice(src)
+
+priv fn handed_back_receiver(ctx: Sema_ctx$@, call: Ast_node$@): Ast_node$@? //<
+    //< The `x` of a call `x.m(…)` whose result is surely `x`'s own address, or `x` itself
+    //< That is a method returning a pointer whose body, as written, returns only its receiver.
+    if call.kind_id != .k_expr_postfix || !call.postfix_op_text().equals("(") ||
+        !ctx.env.is_pointer(call.type_id)
+        return .none
+    callee: = call.get_postfix_receiver()
+    if callee == null || callee.kind_id != .k_method_access || !callee.def_node.is_fn_decl()
+        return .none
+    recv: = callee.get_postfix_receiver()
+    block: = callee.def_node.find_child(.k_stmt_block)
+    if recv == null || block == null
+        return .none
+    for param in base_ast_ext.Param_cursor(callee.def_node.get_fn_params(), false)
+        // A `$` receiver can be given another value before the `return`.
+        $returns: Sz = 0
+        if !param.has_mut_binding_marker() &&
+            returns_only(block, null, param.find_text(.k_identifier), returns@) && returns > 0
+            return .some(recv)
+        break
+    return .none
+
+priv fn lent_argument(ctx: Sema_ctx$@, call: Ast_node$@): Ast_node$@? //<
+    //< The receiver of a method call whose result is read as a view of it, or none
+    //< **A method that returns its receiver's own type gives a view of the receiver**:
+    //< `s.sub(0, 2)`, `s.trim_spaces()`, `s.strip_prefix("a")` (an optional or a `T!E` of it
+    //< counts). The signature alone says so, as Rust's lifetime elision reads `&self` -> `&Self`.
+    //< The type must hold a pointer and be none itself: a method returning a pointer is read by
+    //< handed_back_receiver. Any other call's result stays unknown ("Which pointers into a frame
+    //< are stopped from leaving it" in docs/DESIGN-programming-language.md).
+    if call.kind_id != .k_expr_postfix || !call.postfix_op_text().equals("(")
+        return .none
+    callee: = call.get_postfix_receiver()
+    if callee == null || callee.kind_id != .k_method_access
+        return .none
+    recv: = callee.get_postfix_receiver()
+    if recv == null || holds_no_pointer(ctx, recv.type_id) ||
+        ctx.env.is_pointer(recv.type_id)
+        return .none
+    $got: = ctx.env.strip_result(call.type_id)
+    if ctx.env.is_option(got)
+        args: = ctx.env.instance_args(got)
+        if args.len == 1
+            got = ctx.env.get_clean_real_type(args[0])
+    if got != ctx.env.get_clean_real_type(recv.type_id)
+        return .none
+    return .some(recv)
+
+priv fn returns_only(node: Ast_node$@, parent: Ast_node$@, name: U8[], returns: Sz$@): Bool //<
+    //< Whether each `return` under node gives back the bare name, which nothing under node hides
+    //< **Unknown counts as no**, since a refusal rests on the answer. The name is allowed only as
+    //< a path read (`k_expr_path`); anywhere else it can be a new binding of that name (a
+    //< declaration, a `case` binding, a `catch`'s error). A closure's returns are its own.
+    if node == null || node.kind_id == .k_expr_fn_lit || node.kind_id == .k_decl_fn
+        return true
+    if node.kind_id == .k_identifier && node.text.equals(name)
+        return parent != null && parent.kind_id == .k_expr_path
+    if node.kind_id == .k_stmt_return
+        value: = node.get_return_expr()
+        if value == null || value.kind_id != .k_expr_path ||
+            !value.get_path_name().equals(name)
+            return false
+        returns$ += 1
+    for child in node.children
+        if !returns_only(child, node, name, returns)
+            return false
+    return true
+
+priv fn find_in_fallbacks(ctx: Sema_ctx$@, node: Ast_node$@, with_address: Bool, deeper_than: I32):
+    Frame_escape //<
+        //< find_frame_escape's first find among the values the `fallback` statements in node give
+        //< A `catch` nested in node has its own `fallback` statements, which give its value, so
+        //< they are not searched.
+    if node == null || node.kind_id == .k_expr_catch_chain || node.kind_id == .k_expr_fn_lit
+        return .none
+    if node.kind_id == .k_stmt_fallback
+        return find_frame_escape(ctx, node.get_fallback_expr(), with_address, deeper_than)
+    for child in node.children
+        found: = find_in_fallbacks(ctx, child, with_address, deeper_than)
+        switch found
+        case .none {}
+        default
+            return found
+    return .none
+
+priv fn value_part_receiver(ctx: Sema_ctx@, node: Ast_node$@): Bool //<
+    //< Whether node reads a field or an element held inside its receiver's own value
+    //< That is a `.` on a value (a slice's `.ptr` among them), or a `[` on a fixed-length array.
+    if node.kind_id != .k_expr_postfix
+        return false
+    op: = node.postfix_op_text()
+    recv: = node.get_postfix_receiver()
+    if recv == null || ctx.env.is_pointer(recv.type_id)
+        return false
+    if op.equals(".")
+        return node.get_postfix_member() != null
+    return op.starts_with("[") &&
+        ctx.env.is_array(ctx.env.get_real_type(recv.type_id))
+
+priv fn read_through_receiver(ctx: Sema_ctx$@, node: Ast_node$@): Ast_node$@? //<
+    //< The pointer or slice node reads through: `p` of `p$`, `p.f` and `p[i]`, `s` of `s[i]`
+    if node.kind_id != .k_expr_postfix
+        return .none
+    op: = node.postfix_op_text()
+    recv: = node.get_postfix_receiver()
+    if recv == null
+        return .none
+    if op.equals("$")
+        return .some(recv)
+    if op.equals(".") && node.get_postfix_member() != null &&
+        ctx.env.is_pointer(recv.type_id)
+        return .some(recv)
+    if op.starts_with("[") &&
+        (ctx.env.is_pointer(recv.type_id) || ctx.env.is_slice(recv.type_id))
+        return .some(recv)
+    return .none
+
+priv fn points_into(ctx: Sema_ctx$@, node: Ast_node$@): List<|Sema_symbol$@|>@? //<
+    //< The locals whose storage the pointer or slice node points into, as far as locals tell
+    //< A local answers its frame_points_at, and `x@` or `U8[]::a` its own operand's local. A part
+    //< read out of a local answers the whole local's. A read through one answers what the locals
+    //< it reads point into.
+    if node == null
+        return .none
+    if node.kind_id == .k_expr_primary && node.children.len > 0
+        return points_into(ctx, node.get_primary_inner_expr())
+    if node.is_path_or_ident()
+        sym: = ctx.read_written_name(node).sym
+        if sym == null || sym.flags.is_global || sym.frame_points_at == null
+            return .none
+        return .some(sym.frame_points_at)
+    if node.kind_id == .k_expr_postfix && node.postfix_op_text().equals("@")
+        return one_local(ctx, node.get_postfix_receiver())
+    // A pointer stepped by an integer (`s.ptr + i`) points into what its pointer operand does. A
+    // `for … in` over a slice reads each item so (build_index_loop in for_in.kspl).
+    if node.kind_id == .k_expr && node.children.len == 3 &&
+        ctx.env.is_pointer(node.type_id)
+        left: = node.get_binary_left()
+        if ctx.env.is_pointer(left.type_id)
+            return points_into(ctx, left)
+        return points_into(ctx, node.get_binary_right())
+    if node.is_explicit_cast()
+        src: = node.get_postfix_receiver()
+        if src != null && ctx.env.is_array(ctx.env.get_real_type(src.type_id))
+            return one_local(ctx, src)
+        return points_into(ctx, src)
+    if value_part_receiver(ctx, node)
+        return points_into(ctx, part_root(ctx, node).name)
+    if via: = read_through_receiver(ctx, node)
+        if read_locals: = points_into(ctx, via)
+            $out: = List<|Sema_symbol$@|>(base_core.arena)
+            for held in read_locals
+                if held.frame_points_at != null
+                    for at in held.frame_points_at
+                        out.push(at)
+            if out.len > 0
+                return .some(base_core.arena.create(out))
+    return .none
+
+priv fn one_local(ctx: Sema_ctx$@, place: Ast_node$@): List<|Sema_symbol$@|>@? //<
+    //< The local of this frame place lies in, as a list of one, or none
+    if !is_frame_storage(ctx, place)
+        return .none
+    if sym: = storage_local(ctx, place)
+        $out: = List<|Sema_symbol$@|>(base_core.arena)
+        out.push(sym)
+        return .some(base_core.arena.create(out))
+    return .none
+
+priv fn held_escape(read: Ast_node$@, held: Sema_symbol$@, field: U8[], with_address: Bool,
+    deeper_than: I32): Frame_escape //<
+        //< What a value read through a pointer to the local held, or its field, carries
+        //< The same marks as local_escape reads, of the local the pointer points into.
+    if (held.flags.holds_frame_pointer || names_field(held.frame_pointer_fields, field)) &&
+        held.frame_pointer_depth > deeper_than
+        return .through(read, held)
+    if with_address &&
+        (held.flags.holds_frame_address || names_field(held.frame_address_fields, field))
+        return .through_address(read, held)
+    return .none
+
+priv struct Part_root //< the local a part of a value is read out of
+    name: Ast_node$@ //< the local's name, or null where the value is no local's
+    field: U8[] //< the local's field the path steps into first; empty for the whole local
+
+priv fn part_root(ctx: Sema_ctx$@, node: Ast_node$@): Part_root //<
+    //< The local a part (`h.s`, `h.a.b`, `arr[0].s`) is read out of, and its field stepped into
+    //< An element of a local array is the whole local: its fields are not told apart by element.
+    $at: = node
+    $field: U8[] = ""
+    for at != null
+        if at.kind_id == .k_expr_primary && at.children.len > 0
+            at = at.get_primary_inner_expr()
+            continue
+        if at.is_path_or_ident()
+            return Part_root::{ .name = at, .field = field }
+        if !value_part_receiver(ctx, at)
+            break
+        field =
+            at.get_postfix_member().text if at.postfix_op_text().equals(".") else ""
+        at = at.get_postfix_receiver()
+    return Part_root::{ .name = null, .field = "" }
+
+priv fn names_field(fields: List<|U8[]|>@, field: U8[]): Bool //<
+    //< Whether a local's marked fields hold field, or hold any where field is empty (the whole)
+    if fields == null
+        return false
+    if field.len == 0
+        return fields.len > 0
+    for f in fields
+        if f.equals(field)
+            return true
+    return false
+
+priv fn local_escape(ctx: Sema_ctx$@, name: Ast_node$@, field: U8[], with_address: Bool,
+    deeper_than: I32): Frame_escape //<
+        //< What a local, or its field (empty for the whole), carries of the frame's memory
+    sym: = ctx.read_written_name(name).sym
+    if sym == null
+        return .none
+    if (sym.flags.holds_frame_pointer || names_field(sym.frame_pointer_fields, field)) &&
+        sym.frame_pointer_depth > deeper_than
+        return .local(name)
+    if with_address &&
+        (sym.flags.holds_frame_address || names_field(sym.frame_address_fields, field))
+        return .local_address(name)
+    return .none
+
+priv fn holds_no_pointer(ctx: Sema_ctx@, type_id: I32): Bool //<
+    //< Whether a value of type_id surely holds no pointer: a number, a `Bool`, an enum with no payload
+    return ctx.env.is_numeric(type_id) || ctx.env.is_bool(type_id) ||
+        ctx.env.is_scalar_enum(type_id)
+
+priv fn pointer_under_place(ctx: Sema_ctx$@, place: Ast_node$@): Ast_node$@? //<
+    //< The pointer or slice a place lies behind, following its fields and array elements
+    //< None where the place lies in a value all the way (is_frame_storage answers for that).
+    $at: = place
+    for at != null
+        if at.kind_id == .k_expr_primary && at.children.len > 0
+            at = at.get_primary_inner_expr()
+            continue
+        if at.kind_id != .k_expr_postfix
+            return .none
+        op: = at.postfix_op_text()
+        recv: = at.get_postfix_receiver()
+        if recv == null ||
+            (!op.equals(".") && !op.equals("$") && !op.starts_with("["))
+            return .none
+        if op.equals("$") || ctx.env.is_pointer(recv.type_id) ||
+            (op.starts_with("[") && ctx.env.is_slice(recv.type_id))
+            return .some(recv)
+        at = recv
+    return .none
+
+fn note_frame_pointer(ctx: Sema_ctx$@, id_node: Ast_node$@, expr_node: Ast_node$@) //<
+    //< Marks a local binding set from a value carrying a pointer into the frame
+    //< A declaration's initializer and a plain `x = …` both set it, so `s: = I32[]::a; t: = s;
+    //< return t` is refused. **The mark is never cleared**: `s = heap_slice` after it still refuses
+    //< `return s`, the safe side of a check that follows names, not control flow.
+    //< The local also keeps the deepest block its pointers reach (frame_pointer_depth), for a
+    //< store of it into a local of an outer block.
+    note_frame_part(ctx, id_node, "", expr_node)
+
+fn note_frame_payload(ctx: Sema_ctx$@, bind_var: Ast_node$@, subject: Ast_node$@) //<
+    //< Marks a `case .v(p)` binding, or an `if p: = o` one, as the subject it reads out
+    //< **The binding holds a copy of a part of the subject**, so it carries what the subject holds,
+    //< as `p: = o` would. The variants are not told apart, as an array's elements are not. A
+    //< binding that holds no pointer (a number) carries nothing, so `case .n(k)` still returns k.
+    sym: = ctx.read_written_name(bind_var).sym
+    if sym == null || holds_no_pointer(ctx, sym.type_id)
+        return
+    note_frame_part(ctx, bind_var, "", subject)
+
+priv fn note_frame_part(ctx: Sema_ctx$@, id_node: Ast_node$@, field: U8[], expr_node: Ast_node$@) //<
+    //< note_frame_pointer for one field of the local (empty for the whole)
+    //< **A struct literal marks each field apart**, so reading out a field that holds no frame
+    //< pointer passes (`r.calls` of a `Reading` whose `raw` is a frame's `@`).
+    sym: = ctx.read_written_name(id_node).sym
+    if sym == null || sym.flags.is_global
+        return
+    if field.len == 0 && expr_node != null && expr_node.kind_id == .k_struct_literal
+        for child in expr_node.children
+            if child.kind_id == .k_expr_field_init && child.children.len > 0
+                // **An element has no field name, so it marks the whole local**
+                // (`arr: I32@[1] = ::{ x@ }`): its elements are not told apart.
+                switch child.get_field_init_name()
+                case .some(f_name)
+                    note_frame_part(ctx, id_node, f_name.text, child.last_child())
+                case .none
+                    note_frame_part(ctx, id_node, "", child.last_child())
+        return
+    // Each round finds a pointer into a deeper block than the last, so it ends at the deepest.
+    $depth: I32 = 0
+    for
+        found: = find_frame_escape(ctx, expr_node, false, depth)
+        switch found
+        case .none
+            break
+        default {}
+        if field.len == 0
+            sym.flags.holds_frame_pointer = true
+        else
+            sym.frame_pointer_fields = with_field(sym.frame_pointer_fields, field)
+        note_points_at(ctx, sym, found)
+        depth = escape_depth(ctx, found)
+        if depth > sym.frame_pointer_depth
+            sym.frame_pointer_depth = depth
+    found_address: = find_frame_escape(ctx, expr_node, true, 0)
+    switch found_address
+    case .none {}
+    default
+        if field.len == 0
+            sym.flags.holds_frame_address = true
+        else
+            sym.frame_address_fields = with_field(sym.frame_address_fields, field)
+        note_points_at(ctx, sym, found_address)
+
+priv fn note_points_at(ctx: Sema_ctx$@, sym: Sema_symbol$@, found: Frame_escape) //<
+    //< Adds to sym's frame_points_at the locals whose storage what was found points into
+    switch found
+    case .slice(src)
+        add_points_at(sym, storage_local(ctx, src))
+    case .upcast(inner)
+        add_points_at(sym, storage_local(ctx, inner))
+    case .address(at)
+        add_points_at(sym, storage_local(ctx, at.get_postfix_receiver()))
+    case .local(name)
+        add_each_points_at(sym, ctx.read_written_name(name).sym)
+    case .local_address(name)
+        add_each_points_at(sym, ctx.read_written_name(name).sym)
+    case .through(_read, held)
+        add_each_points_at(sym, held)
+    case .through_address(_read, held)
+        add_each_points_at(sym, held)
+    case .none {}
+
+priv fn add_each_points_at(sym: Sema_symbol$@, from: Sema_symbol$@) //<
+    //< Adds to sym's frame_points_at each local from's points into
+    if from == null || from.frame_points_at == null
+        return
+    for at in from.frame_points_at
+        add_one_points_at(sym, at)
+
+priv fn add_points_at(sym: Sema_symbol$@, local: Sema_symbol$@?) //<
+    //< adds local, where there is one, to sym's frame_points_at
+    switch local
+    case .some(at)
+        add_one_points_at(sym, at)
+    case .none {}
+
+priv fn add_one_points_at(sym: Sema_symbol$@, at: Sema_symbol$@) //<
+    //< adds at to sym's frame_points_at
+    if at == null || at == sym
+        return
+    if sym.frame_points_at == null
+        sym.frame_points_at = base_core.arena
+            .create(List<|Sema_symbol$@|>(base_core.arena))
+    for have in sym.frame_points_at
+        if have == at
+            return
+    sym.frame_points_at.push(at)
+
+priv fn storage_local(ctx: Sema_ctx$@, node: Ast_node$@): Sema_symbol$@? //<
+    //< The local whose storage node lies in, following a field or an element to its receiver
+    //< None where node lies in no local of this frame (a temporary, a global).
+    $at: = node
+    for at != null
+        if at.is_path_or_ident()
+            sym: = ctx.read_written_name(at).sym
+            if sym == null || sym.flags.is_global
+                return .none
+            return .some(sym)
+        if at.kind_id == .k_expr_primary && at.children.len > 0
+            at = at.get_primary_inner_expr()
+            continue
+        op: = at.postfix_op_text() if at.kind_id == .k_expr_postfix else ""
+        if at.kind_id != .k_method_access && !op.equals(".") && !op.starts_with("[")
+            return .none
+        at = at.get_postfix_receiver()
+    return .none
+
+priv fn with_field(fields: List<|U8[]|>$@, field: U8[]): List<|U8[]|>$@ //<
+    //< fields with field added, made on the arena where there was none
+    $out: = fields
+    if out == null
+        out = base_core.arena.create(List<|U8[]|>(base_core.arena))
+    if !names_field(out, field)
+        out.push(field)
+    return out
+
+fn check_frame_escape(ctx: Sema_ctx$@, expr_node: Ast_node$@, verb: U8[]) //<
+    //< Rejects a pointer into the frame leaving by return / throw, a written `@` among them
+    //< **A store of a written `@` is not refused** (check_frame_store). Real code keeps a local's
+    //< address in a longer-lived place and takes it back before the function returns.
+    report_frame_escape(ctx, find_frame_escape(ctx, expr_node, true, 0), verb,
+        "This function's frame dies here.",
+        "Return storage that outlives the call (an arena or a heap allocation), or take the \
+            destination as a parameter.", "")
+
+priv fn escape_depth(ctx: Sema_ctx$@, found: Frame_escape): I32 //<
+    //< The depth of the block whose storage what find_frame_escape found points into
+    switch found
+    case .slice(src)
+        return storage_depth(ctx, src)
+    case .upcast(inner)
+        return storage_depth(ctx, inner)
+    case .address(at)
+        return storage_depth(ctx, at.get_postfix_receiver())
+    case .local(name)
+        return ctx.read_written_name(name).sym.frame_pointer_depth
+    case .through(_read, held)
+        return held.frame_pointer_depth
+    default
+        return frame_depth(ctx, I32::ctx.symtab.scope_stack.len)
+
+priv enum Store_place //< where an assignment's target lies, seen from the frame's lifetime
+    frame //< in this frame, or not known to lie outside it
+    local(name: Ast_node$@) //< in a local of this frame, or a field or element of one
+    global(name: Ast_node$@) //< in a global, or a field or element of one
+    behind_pointer //< behind a pointer or a slice: a parameter's pointee, `p$`, `s[i]`
+
+priv fn store_place(ctx: Sema_ctx$@, left: Ast_node$@): Store_place //<
+    //< Whether an assignment's target can outlive the frame, following its fields and elements
+    //< A field of a value, or an element of a fixed-length array, lies where its receiver lies. A
+    //< step through a pointer or a slice leaves the frame's own storage. Where it points is not
+    //< known, so it is taken as outliving (a pointer to a local of this frame is refused too).
+    if left == null
+        return .frame
+    if left.kind_id == .k_expr_primary && left.children.len > 0
+        return store_place(ctx, left.get_primary_inner_expr())
+    if left.is_path_or_ident()
+        sym: = ctx.read_written_name(left).sym
+        if sym != null && sym.flags.is_global
+            return .global(left)
+        return .local(left) if sym != null else .frame
+    $op: = ""
+    if left.kind_id == .k_method_access
+        op = "."
+    else if left.kind_id == .k_expr_postfix
+        op = left.postfix_op_text()
+    if op.equals("$")
+        return .behind_pointer
+    if !op.equals(".") && !op.starts_with("[")
+        return .frame
+    recv: = left.get_postfix_receiver()
+    if recv == null
+        return .frame
+    if ctx.env.is_pointer(recv.type_id) ||
+        (op.starts_with("[") && ctx.env.is_slice(recv.type_id))
+        return .behind_pointer
+    return store_place(ctx, recv)
+
+fn check_frame_store(ctx: Sema_ctx$@, left: Ast_node$@, right: Ast_node$@) //<
+    //< Rejects a synthesized pointer into the frame stored where it outlives the frame
+    //< The forms are find_frame_escape's synthesized ones, anywhere inside the stored value. A
+    //< written `@` is the writer's (check_frame_escape says why). The places are a global, what
+    //< lies behind a pointer or a slice (store_place), and a local of a block outside the one
+    //< whose storage the pointer points into. A store dangles there as a `return` does.
+    //< **A store into a local, or into its field or element, marks that local**
+    //< (note_frame_pointer), so `h.s = U8[]::a; return h` is refused as `h: = …; return h` is.
+    place: = store_place(ctx, left)
+    switch place
+    case .local(name)
+        note_frame_part(ctx, name, part_root(ctx, left).field, right)
+    default {}
+    $found: = find_frame_escape(ctx, right, false, 0)
+    switch found
+    case .none
+        return
+    default {}
+    $fate: = ""
+    switch place
+    case .frame
+        return
+    case .local(name)
+        // A local of an outer block outlives the inner block, whose storage dies at its end.
+        sym: = ctx.read_written_name(name).sym
+        found = find_frame_escape(ctx, right, false, frame_depth(ctx, sym.scope_depth))
+        switch found
+        case .none
+            return
+        default {}
+        local_name: = name.get_path_or_ident_name()
+        ctx.clear_scratch()
+            .s("It would be stored into '\{local_name\}', a local of an outer block, and outlive \
+                the block whose end frees what it points at.")
+        fate = base_core.arena.dup_str(ctx.scratch.slice())
+        ctx.clear_scratch()
+            .s("Declare '\{local_name\}' in that block, or make the value in the block that \
+                declares '\{local_name\}'.")
+        fix: = base_core.arena.dup_str(ctx.scratch.slice())
+        report_frame_escape(ctx, found, "store", fate, fix, fix)
+        return
+    case .global(name)
+        ctx.clear_scratch()
+            .s("It would be stored into the global '\{name.get_path_or_ident_name()\}', which \
+                outlives this function's frame.")
+        fate = base_core.arena.dup_str(ctx.scratch.slice())
+    case .behind_pointer
+        fate = "It would be stored behind a pointer, where it can outlive this function's frame."
+    report_frame_escape(ctx, found, "store", fate,
+        "Store a pointer to storage that outlives the call instead (an arena, a heap allocation or \
+            a global). Or keep the value in a local and pass it down as an argument.", "")
+
+fn check_frame_kept_by_call(ctx: Sema_ctx$@, recv: Ast_node$@, def_node: Ast_node$@,
+    args_node: Ast_node@) //<
+        //< A value into the frame handed to a container's method that may keep it ([W0110])
+        //< The method takes `Self$@`, and the argument's type is a type argument of the receiver's:
+        //< a store. The value is a local's trait value (`xs.push(sq)`) or holds a slice over a
+        //< local array or a run. A container in a local of the value's block or a deeper one marks
+        //< that local; elsewhere it is a warning ("Which pointers into a frame are stopped from
+        //< leaving it" in docs/DESIGN-programming-language.md).
+    if recv == null || args_node == null
+        return
+    need: = ctx.env.method_receiver_permission(def_node) catch
+        return
+    if !need.mut_ptr
+        return
+    held: = ctx.env.instance_args(ctx.env.receiver_base_id(recv.type_id))
+    if held.len == 0
+        return
+    for arg in args_node.children
+        if arg.is_literal(",") || !holds_type(ctx, held, arg.type_id)
+            continue
+        found: = find_frame_escape(ctx, arg, false, 0)
+        switch found
+        case .none
+            continue
+        default {}
+        a_trait: = is_trait_type(ctx, arg.type_id)
+        $place: = Store_place.behind_pointer
+        if !ctx.env.is_pointer(recv.type_id)
+            place = store_place(ctx, recv)
+        $fate: = ""
+        switch place
+        case .frame
+            continue
+        case .local(name)
+            sym: = ctx.read_written_name(name).sym
+            switch find_frame_escape(ctx, arg, false, frame_depth(ctx, sym.scope_depth))
+            case .none
+                // **Only a trait value marks the container**, so returning it is refused. A
+                // slice is often a key a call only reads (`m.remove(U8[]::buf)`), and a refusal
+                // on that guess would stop correct code; outside the block it is a warning.
+                if a_trait
+                    note_frame_part(ctx, name, part_root(ctx, recv).field, arg)
+                continue
+            default {}
+            ctx.clear_scratch()
+                .s("'\{name.get_path_or_ident_name()\}', a local of an outer block, which outlives \
+                    the block whose end frees it")
+            fate = base_core.arena.dup_str(ctx.scratch.slice())
+        case .global(name)
+            ctx.clear_scratch()
+                .s("the global '\{name.get_path_or_ident_name()\}', which outlives this function's \
+                    frame")
+            fate = base_core.arena.dup_str(ctx.scratch.slice())
+        case .behind_pointer
+            fate = "a container behind a pointer, which can outlive this function's frame"
+        // **Every compile prints it, not `ksplc lint` alone**, as a memory finding: what it
+        // warns of reads freed memory at run time ("5.2 The diagnostics' four weights" in
+        // `../../docs/SPEC-tools.md`).
+        ctx.clear_scratch()
+        // The advice follows the argument's type: a trait value reached through a local is no
+        // slice.
+        if a_trait
+            ctx.scratch
+                .s("[W0110] This call can keep a trait value made from local storage in \{fate\}. \
+                    The trait value keeps the address of the local; the compiler makes that \
+                    address, so no '@' appears. Keep the value as long as the container: make it in \
+                    the container's arena (`arena.create(…)`) and pass that pointer, or make the \
+                    container hold the concrete type in place of \
+                    '\{ctx.env.display(arg.type_id)\}'.")
+        else
+            ctx.scratch
+                .s("[W0110] This call can keep a slice over local storage in \{fate\}. The slice \
+                    points at a local array, or at the array a run of elements (`T[]::{ … }`) \
+                    makes. That array ends with its block, and a loop's next pass writes over it. \
+                    The compiler makes the pointer, so no '@' appears. Copy the elements where the \
+                    container's memory is: push them into a `List` made with the container's arena, \
+                    and keep its `slice()`.")
+        ctx.warn(arg, ctx.scratch.slice())
+
+priv fn is_trait_type(ctx: Sema_ctx@, type_id: I32): Bool //< whether type_id is a trait type
+    switch ctx.env.get_info(ctx.env.get_clean_real_type(type_id))
+    case .trait_type
+        return true
+    default
+        return false
+
+priv fn holds_type(ctx: Sema_ctx@, held: I32[], type_id: I32): Bool //<
+    //< Whether type_id is found in held, the receiver type's type arguments
+    clean: = ctx.env.get_clean_real_type(type_id)
+    for h in held
+        if ctx.env.get_clean_real_type(h) == clean
+            return true
+    return false
+
+priv fn report_frame_escape(ctx: Sema_ctx$@, found: Frame_escape, verb: U8[], fate: U8[],
+    fix: U8[], upcast_fix: U8[]) //< reports what find_frame_escape found leaving: by verb, and how (fate)
+        //< An upcast (a closure among them) takes upcast_fix where it is not empty, and its own
+        //< advice otherwise; the other forms take fix.
+    switch found
+    case .none {}
+    case .upcast(inner)
+        ctx.clear_scratch()
+        $advice: = upcast_fix
+        if is_anon_env_type(ctx.env.get_str(ctx.env.strip_const_deep(inner.type_id)))
+            if advice.len == 0
+                advice =
+                    "A closure can only be passed down as an argument. To keep the values longer, \
+                        put them in a struct and keep that."
+            ctx.scratch
+                .s("cannot \{verb\} a closure: it keeps pointers to its captured variables, which \
+                    live in this function's frame. \{fate\} \{advice\}")
+        else
+            if advice.len == 0
+                advice = "Upcast a pointer to storage that outlives the call instead."
+            ctx.scratch
+                .s("cannot \{verb\} a trait value built from local storage. The trait value keeps a \
+                    pointer to it. The compiler makes that address, so no '@' appears. \{fate\} \
+                    \{advice\}")
+        ctx.err(inner, ctx.scratch.slice())
+    case .slice(src)
+        ctx.clear_scratch()
+            .s("cannot \{verb\} a slice built from local storage. The compiler makes the \
+                descriptor's pointer, so no '@' appears in the source. \{fate\} \{fix\}")
+        ctx.err(src, ctx.scratch.slice())
+    case .local(name)
+        ctx.clear_scratch()
+            .s("cannot \{verb\} '\{name.get_path_or_ident_name()\}': it was set from a slice or a \
+                trait value built from local storage. Its pointer points into this function's \
+                frame. The compiler makes that pointer, so no '@' appears. \{fate\} \{fix\}")
+        ctx.err(name, ctx.scratch.slice())
+    case .address(at)
+        $root: = at.get_postfix_receiver()
+        for root != null && !root.is_path_or_ident() && root.children.len > 0
+            if root.kind_id == .k_expr_primary
+                root = root.get_primary_inner_expr()
+            else
+                root = root.get_postfix_receiver()
+        ctx.clear_scratch().s("cannot \{verb\} the address of local storage: ")
+        // A call here is one that hands back its receiver (handed_back_receiver).
+        if at.postfix_op_text().equals("(")
+            ctx.scratch.s("this call returns the address it was called on, and ")
+        if root != null && root.is_path_or_ident()
+            ctx.scratch.s("'\{root.get_path_or_ident_name()\}'")
+        else
+            ctx.scratch.s("a temporary")
+        ctx.scratch.s(" lives in this function's frame. \{fate\} \{fix\}")
+        ctx.err(at, ctx.scratch.slice())
+    case .local_address(name)
+        ctx.clear_scratch()
+            .s("cannot \{verb\} '\{name.get_path_or_ident_name()\}': it was set from the address of \
+                local storage, which points into this function's frame. \{fate\} \{fix\}")
+        ctx.err(name, ctx.scratch.slice())
+    case .through(read, held)
+        ctx.clear_scratch()
+            .s("cannot \{verb\} this value: it is read through a pointer to '\{held.name\}', which \
+                was set from a slice or a trait value built from local storage. Its pointer points \
+                into this function's frame. \{fate\} \{fix\}")
+        ctx.err(read, ctx.scratch.slice())
+    case .through_address(read, held)
+        ctx.clear_scratch()
+            .s("cannot \{verb\} this value: it is read through a pointer to '\{held.name\}', which \
+                was set from the address of local storage. That address points into this function's \
+                frame. \{fate\} \{fix\}")
+        ctx.err(read, ctx.scratch.slice())
+
+fn check_fn_value_binding(ctx: Sema_ctx$@, id_node: Ast_node$@, expr_node: Ast_node$@): Bool //<
+    //< Rejects binding a variadic function's name with no type annotation (`f: = log_all;`)
+    //< **A declaration with no type takes the function type of the function a name names**
+    //< (own_type_of_name in sema/decl/name.kspl). A variadic one has none, since no function type
+    //< holds its `...`. It keeps the mark generic_fn_value_type_id, which no C type spells.
+    // **Only a bare name counts**: `x: = f(1);` resolves to the same function, so without checking
+    // the node's kind every call's result would be rejected.
+    if expr_node == null || expr_node.type_id != ctx.env.generic_fn_value_type_id()
+        return false
+    is_bare_path: = expr_node.kind_id == .k_identifier || expr_node.kind_id == .k_expr_path
+    if !is_bare_path || !sema_body_call.resolves_to_named_fn(expr_node)
+        return false
+    ctx.clear_scratch()
+        .s("cannot infer the type of '\{id_node.text\}' from function \
+            '\{expr_node.get_path_name()\}': it is variadic, and a function type holds no '...'\n  \
+            Hint: call it where it is needed, or wrap the call in a function with fixed parameters \
+            and bind that.")
+    ctx.err(id_node, ctx.scratch.slice())
+    return true

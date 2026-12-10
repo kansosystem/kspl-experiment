@@ -1,0 +1,740 @@
+//< Lowers an expression: what a C expression cannot hold is hoisted before its statement
+//< A short-circuit `&&` / `||`, a `!`, a `catch` chain with its `fallback`, a user operator or
+//< cast, and a conditional value each become temporaries and plain statements in `pre_stmts`.
+import "ksplc/base/ast" as base_ast + { Ast_node }
+import "ksplc/base/ast_ext" as base_ast_ext
+import "ksplc/base/ast_place" as base_ast_place
+import "ksplc/base/ast_spell" as base_ast_spell
+import "ksplc/base/c_name" as base_c_name
+import "ksplc/base/core" as base_core
+import "ksplc/lower/abi" as lower_abi
+import "ksplc/lower/arc" as lower_arc
+import "ksplc/lower/ctx" { Lowering_ctx }
+import "ksplc/lower/defer" as lower_defer
+import "ksplc/lower/order" as lower_order + { Operand_order }
+import "ksplc/lower/root" as lower_root
+import "ksplc/sema/body/call_defaults" as sema_body_call_defaults
+import "ksplc/sema/body/large_value" as _sema_body_large_value // `call_returns_through_pointer`
+import "ksplc/sema/body/static_init" as sema_body_static_init
+import "ksplc/sema/type/arc" as sema_type_arc
+import "ksplc/sema/type/env" as sema_type_env
+import "ksplc/sema/type/query" as sema_type_query
+import "std/list"
+
+struct Unwrap_ctx
+    res_name: U8[]
+    res_type_id: I32
+    val_type_id: I32
+    err_type_id: I32
+    is_void: Bool
+    is_err_expr: Ast_node$@
+    then_block: Ast_node$@
+
+priv fn setup_result_unwrap(lhs: Ast_node$@, val_type_id: I32, lctx: Lowering_ctx$@,
+    loc: base_ast.Loc): Unwrap_ctx
+    lctx.building = lhs
+    lhs.lower(lctx)
+    res_type_id: = lhs.type_id
+    err_type_id: = lctx.sema.env.get_result_err_id(res_type_id)
+    res_name: = lhs.hoist_to_tmp(lctx, loc).text
+
+    bool_id: = I32::sema_type_env.Builtin_type_id.bool_type
+    is_err_expr: = Ast_node.build_result_access(res_name, res_type_id, .is_err, bool_id, loc)
+    then_block: = Ast_node.build_block(loc)
+
+    return Unwrap_ctx::{ .res_name = res_name, .res_type_id = res_type_id,
+        .val_type_id = val_type_id, .err_type_id = err_type_id,
+        .is_void = (sema_type_env.is_void(val_type_id) || val_type_id == 0),
+        .is_err_expr = is_err_expr, .then_block = then_block }
+
+fn build_linked_method_call(recv: Ast_node$@, method_node: Ast_node$@, args: Ast_node$@,
+    res_type_id: I32, loc: base_ast.Loc): Ast_node$@
+    method_name: = method_node.get_decl_id_text()
+    call_node: = Ast_node.build_method_call(recv, method_name, args, res_type_id, loc)
+    m_acc: = call_node.get_child(0)
+    m_acc.def_node = method_node
+    m_acc.get_child(1).def_node = method_node
+    return call_node
+priv fn gen_result_placeholder(lctx: Lowering_ctx$@, type_id: I32, is_void: Bool,
+    loc: base_ast.Loc): U8$[] //<
+        //< It declares the temporary that holds the expression's result
+        //< Where the expression is void, it declares nothing and returns an unused empty string.
+    if is_void
+        return ""
+    name: = lctx.gen_tmp_name()
+    // The branches assign to this temporary, so its type is writable even for a read-only
+    // expression (with const, C rejects the assignment). A fixed-length array drops its **element**
+    // qualifier too (as binding_value_type does).
+    decl_type_id: = lctx.sema.env.copy_value_type(type_id)
+    empty_node: = Ast_node.build_empty(loc)
+    let_decl: = lctx.build_let_decl(name, decl_type_id, empty_node, loc)
+    lctx.pre_stmts.push(let_decl)
+    return name
+priv fn lower_substitute(expr_node: Ast_node$@, lctx: Lowering_ctx$@, gives_value: Bool): Bool //<
+    //< It lowers a catch's substitute (`catch <expr>`, or a `fallback`), and says if it was dropped
+    //< Where the catch gives a value, the substitute hands over a count of its own, as a ternary's
+    //< branch does. Where it gives none, a fresh managed one is released at once (lower_stmt_expr).
+    discard: = !gives_value && expr_node != null && expr_node.is_arc_fresh(lctx)
+    if expr_node == null
+        return false
+    take: = lower_arc.Arc_take.decide(expr_node if gives_value else null, lctx)
+    expr_node.lower(lctx)
+    take.retain(expr_node, lctx)
+    if discard
+        lower_arc.arc_release_now(expr_node, lctx)
+    return discard
+
+priv fn append_result_or_expr(block: Ast_node$@, name: U8$[], type_id: I32,
+    value_node: Ast_node$@, is_void: Bool, loc: base_ast.Loc) //<
+        //< It evaluates a void expression as a stmt_expr and assigns any other into the temporary
+        //< Caution: **Never turn a call that does not return into an assignment.** The fallback of
+        //< `x: = f() catch panic(…)` stays Void (is_noreturn_call in base/ast_place.kspl), and
+        //< as an assignment it gives C that reads `T x = <Void>`.
+    if is_void || sema_type_env.is_void(value_node.type_id)
+        block.add_child(Ast_node(.k_stmt_expr, "expr", loc).add_child(value_node))
+    else
+        ident: = Ast_node.build_ident(name, type_id, loc)
+        block.add_child(Ast_node.build_assign_stmt(ident, value_node, loc))
+
+priv fn lower_into_block(lctx: Lowering_ctx$@, node: Ast_node$@, loc: base_ast.Loc): Ast_node$@ //<
+    //< It lowers a branch's value and returns a new block holding the statements lowering hoisted
+    //< A managed value leaves the branch with a count of its own: a place it reads is retained
+    //< there. So a ternary is a fresh value whichever way it went.
+    start: = lctx.pre_stmts.len
+    lctx.relocating += 1
+    take: = lower_arc.Arc_take.decide(node, lctx)
+    node.lower(lctx)
+    take.retain(node, lctx)
+    lctx.relocating -= 1
+    block: = Ast_node.build_block(loc)
+    lctx.flush_pre_stmts_to_node(start, block)
+    return block
+
+impl Ast_node
+    priv fn finish_call_as_tmp(r: Self$@, lctx: Lowering_ctx$@, tmp_name: U8$[], recv: Ast_node$@,
+        method_node: Ast_node$@, args: Ast_node$@, res_type_id: I32, loc: base_ast.Loc) //<
+            //< It synthesizes a method call, binds it to a temporary and becomes a reference to it
+            //< lower_postfix_index_operator and lower_user_operator share it.
+            //< The caller passes tmp_name in: the order of temporary numbering shows in the C
+            //< output, so the caller decides it.
+        call_node: = build_linked_method_call(recv, method_node, args, res_type_id, loc)
+        lctx.pre_stmts.push(lctx.build_let_decl(tmp_name, res_type_id, call_node, loc))
+        r.morph(.k_identifier, tmp_name)
+        r.type_id = res_type_id
+
+    priv fn finalize_or_void(r: Self$@, name: U8$[], type_id: I32, is_void: Bool) //<
+        //< It turns itself into an empty node where void, else into a reference to the temporary
+        if is_void
+            r.morph(.k_empty, "")
+            r.type_id = I32::sema_type_env.Builtin_type_id.void_type
+        else
+            r.morph(.k_identifier, name)
+            r.type_id = type_id
+
+    priv fn lower_logical_op(r: Self$@, lctx: Lowering_ctx$@, is_and: Bool)
+        lhs: = r.get_binary_left()
+        rhs: = r.get_binary_right()
+        loc: = r.loc
+        bool_id: = I32::sema_type_env.Builtin_type_id.bool_type
+
+        lhs.lower(lctx)
+        then_block: = lower_into_block(lctx, rhs, loc)
+        // **Where the right side hoists nothing, C's own operator keeps the order**: the left side
+        // first, the right side only if needed. The expansion below cost the C compiler about 3% of
+        // its work on the seed. genllvm has no short-circuit of its own, so it keeps the expansion.
+        if then_block.children.len == 0 && !base_core.is_llvm_target()
+            r.type_id = bool_id
+            return
+        tmp_name: = lctx.gen_tmp_name()
+        lctx.pre_stmts.push(lctx.build_let_decl(tmp_name, bool_id, lhs, loc))
+
+        $cond_expr: = Ast_node.build_ident(tmp_name, bool_id, loc)
+        if !is_and
+            cond_expr = Ast_node.build_unary_expr("!", cond_expr, bool_id, loc)
+
+        then_ident: = Ast_node.build_ident(tmp_name, bool_id, loc)
+        then_block.add_child(Ast_node.build_assign_stmt(then_ident, rhs, loc))
+
+        lctx.pre_stmts.push(Ast_node.build_if_stmt(cond_expr, then_block, null, loc))
+        r.morph(.k_identifier, tmp_name)
+        r.type_id = bool_id
+
+    priv fn lower_try_op(r: Self$@, lctx: Lowering_ctx$@)
+        loc: = r.loc
+        u: = setup_result_unwrap(r.get_postfix_receiver(), r.type_id, lctx, loc)
+
+        if lctx.has_cleanups(0)
+            start_defer: = lctx.pre_stmts.len
+            lctx.inject_cleanups(0)
+            lctx.flush_pre_stmts_to_node(start_defer, u.then_block)
+
+        err_field: = Ast_node.build_result_access(u.res_name, u.res_type_id, .err, u.err_type_id,
+            loc)
+        throw_node: = Ast_node(.k_stmt_throw, "throw", loc)
+        throw_node.ival = base_ast_ext.PROPAGATED_ERROR
+        throw_node.add_child(Ast_node(.k_keyword, "throw", loc))
+        throw_node.add_child(err_field)
+        u.then_block.add_child(throw_node)
+        lctx.pre_stmts
+            .push(Ast_node.build_if_stmt(u.is_err_expr, u.then_block, null, loc))
+
+        if u.is_void
+            r.morph(.k_empty, "")
+            r.type_id = I32::sema_type_env.Builtin_type_id.void_type
+        else
+            val: = Ast_node.build_result_access(u.res_name, u.res_type_id, .val, u.val_type_id, loc)
+            r.morph(.k_expr_postfix, ".")
+            for ch in val.children
+                r.add_child(ch)
+            r.type_id = u.val_type_id
+
+    fn lower_expr_catch_chain(r: Self$@, lctx: Lowering_ctx$@)
+        loc: = r.loc
+        recv_node: = r.get_catch_chain_expr()
+        catch_node: = r.get_catch_chain_catch()
+        // A Result some binding still owns lends its success, which the catch's value then
+        // retains; a fresh one hands it over. Decided before lowering, as is_arc_fresh says.
+        recv_owned: = recv_node.is_arc_fresh(lctx)
+        u: = setup_result_unwrap(recv_node, r.type_id, lctx, loc)
+        val_name: = gen_result_placeholder(lctx, u.val_type_id, u.is_void, loc)
+
+        $target_block: Ast_node$@ = null
+        $target_expr: Ast_node$@ = null
+        $err_id_text: = base_c_name.made_name("e")
+        $err_id_node: Ast_node$@ = null
+
+        if catch_node != null
+            for c_node in catch_node.children
+                if c_node.kind_id == .k_stmt_block
+                    target_block = c_node
+                else if c_node.kind_id == .k_identifier
+                    err_id_text = c_node.text
+                    err_id_node = c_node
+                else if c_node.kind_id != .k_keyword && c_node.kind_id != .k_literal
+                    target_expr = c_node
+
+        // An Option's `none` holds nothing to name (infer_option_catch in sema/body/expr.kspl).
+        if target_block != null && !lctx.sema.env.is_option(u.res_type_id)
+            get_err_code: = Ast_node.build_result_access(u.res_name, u.res_type_id, .err,
+                u.err_type_id, loc)
+            err_decl: = lctx.build_let_decl(err_id_text, u.err_type_id, get_err_code, loc)
+            if err_id_node != null
+                err_decl.sym_ptr = err_id_node.sym_ptr
+                err_decl.def_node = err_id_node.def_node
+                id_node: = err_decl.get_var_decl_id()
+                if id_node != null
+                    id_node.sym_ptr = err_id_node.sym_ptr
+                    id_node.def_node = err_id_node.def_node
+            u.then_block.add_child(err_decl)
+
+        start_catch: = lctx.pre_stmts.len
+        label_catch: = lctx.gen_label_name()
+        old_fb: = lctx.fb
+
+        lctx.fb.target = val_name if !u.is_void else ""
+        lctx.fb.label = label_catch
+        lctx.fb.label_used = false
+        lctx.fb.depth = lctx.cleanup_stack.len
+        // The substitute and each `fallback` declare their arrays at one level.
+        outer_lasting: = lctx.lasting_decls
+        lasting: = lctx.open_lasting(!u.is_void)
+        lctx.fb.lasting = lasting
+
+        lctx.relocating += 1
+        if target_block != null
+            target_block.lower(lctx)
+        discard: = lower_substitute(target_expr, lctx, !u.is_void)
+        lctx.relocating -= 1
+        lctx.close_lasting(outer_lasting, lasting)
+
+        is_label_used: = lctx.fb.label_used
+        lctx.fb = old_fb
+
+        lctx.flush_pre_stmts_to_node(start_catch, u.then_block)
+
+        if target_block != null
+            for child in target_block.children
+                u.then_block.add_child(child)
+        else if target_expr != null && !discard
+            append_result_or_expr(u.then_block, val_name, u.val_type_id, target_expr, u.is_void, loc)
+
+        if is_label_used
+            u.then_block.add_child(Ast_node.build_label_stmt(label_catch, loc))
+
+        $else_block: Ast_node$@ = null
+        if !u.is_void
+            else_block = Ast_node.build_block(loc)
+            // A substitute that is a result makes the whole one (infer_catch_chain in
+            // sema/body/expr.kspl), and the success is then that result's `ok`.
+            ok_id: = lctx.sema.env.caught_value(u.res_type_id)
+            $right_val: = Ast_node.build_result_access(u.res_name, u.res_type_id, .val, ok_id, loc)
+            if lctx.sema.env.is_result(u.val_type_id) &&
+                lctx.sema.env.get_clean_real_type(u.val_type_id) != lctx.sema.env
+                .get_clean_real_type(ok_id)
+                right_val = Ast_node.build_result_ok(u.val_type_id, right_val, loc)
+            val_ident: = Ast_node.build_ident(val_name, u.val_type_id, loc)
+            else_block.add_child(Ast_node.build_assign_stmt(val_ident, right_val, loc))
+            if !recv_owned
+                held: = Ast_node.build_ident(val_name, u.val_type_id, loc)
+                ops: = base_ast.new_ast_node_list()
+                lower_arc.emit_managed_op(lctx, held, u.val_type_id, "retain", ops, 0)
+                for op in ops
+                    else_block.add_child(op)
+
+        if_node: = Ast_node.build_if_stmt(u.is_err_expr, u.then_block, else_block, loc)
+        lctx.pre_stmts.push(if_node)
+        // A statement throwing a fresh Result's success away (`maybe(2) catch {}`,
+        // lower_stmt_expr): the Result still owns it, and its release frees it on success. A Result
+        // a binding owns keeps it.
+        if u.is_void && recv_owned && lctx.sema.env.type_is_managed(u.res_type_id)
+            res_ref: = Ast_node.build_ident(u.res_name, u.res_type_id, loc)
+            lower_arc.emit_managed_op(lctx, res_ref, u.res_type_id, "release", lctx.pre_stmts, 0)
+        r.finalize_or_void(val_name, u.val_type_id, u.is_void)
+
+    fn lower_result_wrap(r: Ast_node$@, lctx: Lowering_ctx$@) //<
+        //< A value sema wrapped into a Result becomes the Result's `.ok(value)`
+        //< **The value is lowered first, as it was written**, so what ARC decided for it stands: it
+        //< is not taken again as a payload. A Void value (`return plain_void(x)` in a `Void!E`
+        //< function) runs as a statement before the result, which holds nothing. The operand order
+        //< (`order.kspl`) has already put what came before it into temporaries.
+        r.lower_default(lctx)
+        inner: = r.get_result_wrap_inner()
+        if inner.kind_id == .k_empty || sema_type_env.is_void(inner.type_id)
+            if inner.kind_id != .k_empty
+                lctx.pre_stmts
+                    .push(Ast_node(.k_stmt_expr, "expr", r.loc).add_child(inner))
+            r.become_result_ok(null)
+            return
+        r.become_result_ok(inner)
+
+    fn lower_fallback_stmt(r: Ast_node$@, lctx: Lowering_ctx$@) //<
+        //< A `fallback` in a catch's body: it stores the value and jumps to the catch chain's label
+        //< The value goes into the temporary the catch chain set up (`lctx.fb`). The cleanups down
+        //< to the chain's depth run before the jump.
+        expr_node: = r.get_fallback_expr()
+        outer_lasting: = lctx.lasting_decls
+        lctx.lasting_decls = lctx.fb.lasting
+        discard: = lower_substitute(expr_node, lctx, lctx.fb.target.len > 0)
+        lctx.lasting_decls = outer_lasting
+
+        r.morph(.k_empty, "")
+        r.type_id = I32::sema_type_env.Builtin_type_id.void_type
+
+        // Caution: **Never turn a call that does not return into an assignment** (the reason is at
+        // append_result_or_expr). As a statement, the `__attribute__((noreturn))` call stops there.
+        if expr_node != null && lctx.fb.target.len > 0 &&
+            !sema_type_env.is_void(expr_node.type_id)
+            fb_ident: = Ast_node.build_ident(lctx.fb.target, expr_node.type_id, r.loc)
+            assign_stmt: = Ast_node.build_assign_stmt(fb_ident, expr_node, r.loc)
+            lctx.pre_stmts.push(assign_stmt)
+        else if expr_node != null && !discard
+            lctx.pre_stmts
+                .push(Ast_node(.k_stmt_expr, "expr", r.loc).add_child(expr_node))
+
+        lctx.inject_cleanups(lctx.fb.depth)
+        if lctx.fb.label.len > 0
+            lctx.pre_stmts.push(Ast_node.build_goto_stmt(lctx.fb.label, r.loc))
+            lctx.fb.label_used = true
+
+    fn lower_stmt_expr(r: Ast_node$@, lctx: Lowering_ctx$@)
+        left: = r.get_assign_left()
+        right: = r.get_assign_right()
+        if r.ival == base_ast_ext.BUILDS_IN_PLACE
+            lctx.building = right
+
+        // ARC's retain/release is decided before lower_default changes the expression's shape (the
+        // same reason as in lower_arc_var_decl).
+        owed: = r.lower_arc_assign(lctx)
+
+        // A fresh managed value the statement throws away (`mk(5)`, `pass(mk(6))`) is released at
+        // once. A catch's is released inside, on success alone (lower_expr_catch_chain), since only
+        // then does it hold one.
+        if r.children.len == 1 && lctx.in_fn_body && r.get_child(0).is_arc_fresh(lctx)
+            value: = r.get_child(0)
+            if value.kind_id == .k_expr_catch_chain
+                value.type_id = I32::sema_type_env.Builtin_type_id.void_type
+            else
+                value.lower(lctx)
+                lower_arc.arc_release_now(value, lctx)
+                r.clear_children()
+                r.morph(.k_empty, "")
+                return
+
+        if right == null || left == null
+            r.lower_default(lctx)
+            return
+
+        // The value runs first, then the place's steps left to right, then the write ("Evaluation
+        // order" in docs/SPEC-programming-language.md). A place fixed before a call in the value
+        // could point into memory the call moved.
+        // A place-returning subscript (`Index_place`) is not made a `set`: its `at(i)$` is an
+        // lvalue, so it is an ordinary (or compound) assignment below.
+        by_set: =
+            left.kind_id == .k_expr_postfix && left.postfix_op_text().equals("[") &&
+            left.def_node.is_fn_decl() && !lctx.sema.env.is_place_index_node(left)
+        defer $ops: = Operand_order()
+        // Through `set`, the value is its third parameter, and takes a count where that does.
+        ops.add_value(r, 2,
+            (left.def_node.arc_param_takes(2, lctx) if by_set else owed.type_id != 0), lctx)
+
+        if by_set
+            loc: = r.loc
+            method_node: = left.def_node
+            left.add_method_operand(lctx, ops@, 0, 0)
+            left.add_method_operand(lctx, ops@, 2, 1)
+            ops.apply(lctx)
+            value: = r.get_assign_right()
+            value.lower(lctx)
+            $recv_node: = left.get_postfix_receiver()
+            index_node: = left.get_postfix_member()
+
+            // A `set(r: Self@, …)` takes a temporary's address as a read does (see
+            // lower_postfix_index_operator); Sema refuses a `Self$@` one on a temporary.
+            if lctx.sema.env.receiver_needs_hoist(recv_node)
+                recv_node = recv_node.hoist_complex_expr(lctx, true)
+            else
+                recv_node.lower(lctx)
+            index_node.lower(lctx)
+            ops.finish(lctx)
+
+            args: = Ast_node.build_args(loc).add_child(index_node).add_child(value)
+            call_node: =
+                build_linked_method_call(recv_node, method_node, args, left.type_id, loc)
+            r.clear_children()
+            r.add_child(call_node)
+            return
+        // A compound assignment reads its place too, so only a plain `=` writes it unread.
+        op: = r.get_assign_op()
+        if op != null && op.text.equals("=")
+            ops.add_target(r, 0)
+        else
+            ops.add(r, 0, false)
+        ops.apply(lctx)
+        r.lower_default(lctx)
+        ops.finish(lctx)
+        r.finish_arc_assign(lctx, owed)
+
+    fn lower_postfix_index_operator(r: Ast_node$@, lctx: Lowering_ctx$@, ops: Operand_order$@) //<
+        //< A subscript through a method (`at`, `at_ref` or `get`) becomes that method's call
+        //< ops holds the operands, ordered by order_index_operands; their counts go in before the
+        //< call.
+        loc: = r.loc
+        res_type_id: = r.type_id
+        method_node: = r.def_node
+
+        $expr_node: = r.get_postfix_receiver()
+        next_op: = r.get_postfix_member()
+        is_place: = lctx.sema.env.is_place_index_node(r)
+
+        // Caution: **Put a receiver that has no address in a slot first**, as for a method call
+        // (only `receiver_needs_hoist` decides). `sys.args()[1]` and `make_list()[0]` otherwise
+        // emit `&f()`, a C compiler error rather than a KSPL diagnostic. A place taken inside the
+        // slot is never written where nobody reads it: on a temporary, `index_route` takes no
+        // `at` that writes its receiver, and Sema refuses a write through one.
+        if lctx.sema.env.receiver_needs_hoist(expr_node)
+            expr_node = expr_node.hoist_complex_expr(lctx, true)
+        else
+            expr_node.lower(lctx)
+        next_op.lower(lctx)
+        ops.finish(lctx)
+
+        if is_place
+            // It rewrites an `a[i]` as `a.at(i)$`, dereferenced at once, so reads, assignments and
+            // `a[i]@` take the built-in slice's path. The `get` case copies into a temporary
+            // (below).
+            args: = Ast_node.build_args(loc).add_child(next_op)
+            // Caution: **Fill in the default values here.** A subscript passes only the receiver
+            // and the index, not any further parameter (the caller's position, say).
+            sema_body_call_defaults.fill_operator_defaults(lctx.sema, args, method_node, 2)
+            ptr_res_id: = lctx.sema.env.make_ptr(res_type_id)
+            call_node: =
+                build_linked_method_call(expr_node, method_node, args, ptr_res_id, loc)
+            r.clear_children()
+            r.add_child(call_node)
+            r.add_child(Ast_node(.k_literal, "$", loc))
+            r.type_id = res_type_id
+            return
+
+        // Caution: **Stop where it is not handled as a place but the return value is a pointer.**
+        // Otherwise, with no KSPL diagnostic, the C compiler reports a type mismatch far from the
+        // cause. A `get` returning a pointer **as a value** passes: the node's type equals it.
+        ret_node: = method_node.get_decl_type_node() if method_node != null else null
+        if ret_node != null && lctx.sema.env.is_pointer(ret_node.type_id) &&
+            ret_node.type_id != res_type_id
+            r
+                .ice_panic("lower_postfix_index_operator: the index method returns a pointer but \
+                    the node is not a place; sema/type/query.kspl is_place_index_node and \
+                    sema/body/postfix.kspl disagree")
+        tmp_name: = lctx.gen_tmp_name()
+        r.finish_call_as_tmp(lctx, tmp_name, expr_node, method_node, next_op, res_type_id, loc)
+
+    fn lower_expr_postfix(r: Ast_node$@, lctx: Lowering_ctx$@)
+        if r.children.len < 2
+            r.lower_default(lctx)
+            return
+        op_text: = r.get_child(1).text
+        // Read before the operands are lowered: each of them can name a place of its own.
+        taken_fresh: = lctx.building == r
+        // A part read off a fresh value holds the value first, which also fixes the order.
+        if r.lower_arc_part_of_fresh(lctx)
+            return
+        defer $ops: = Operand_order()
+        if op_text.equals("[")
+            r.order_index_operands(lctx, ops@)
+            r.hoist_index_receiver(lctx)
+        if op_text.equals("!")
+            r.lower_try_op(lctx)
+            return
+        if r.arc_needs_pointer_hoist(lctx)
+            r.set_child(0, r.get_postfix_receiver().hoist_complex_expr(lctx, true))
+        if op_text.equals("[") && r.def_node.is_fn_decl()
+            r.lower_postfix_index_operator(lctx, ops@)
+            return
+        if op_text.equals("(")
+            r.order_call_operands(lctx, ops@)
+            r.hoist_method_receiver(lctx)
+        if op_text.equals("::")
+            r.hoist_counted_array(lctx)
+        r.lower_default(lctx)
+        if op_text.equals("::")
+            r.lower_lasting_array(lctx)
+        ops.finish(lctx)
+        // A call returning through a pointer needs a place to fill. Where no place takes its value
+        // fresh, a temporary is that place (`lower/in_place.kspl`).
+        if op_text.equals("(") && lctx.in_fn_body && !taken_fresh &&
+            lctx.sema.call_returns_through_pointer(r)
+            r.hoist_own_call(lctx)
+
+    priv fn hoist_own_call(r: Self$@, lctx: Lowering_ctx$@) //<
+        //< The lowered call moves into a temporary of its own, and r becomes that temporary's name
+        //< r stays the node its parent holds, so no parent is searched for.
+        tmp_name: = lctx.gen_tmp_name()
+        call: = base_core.arena.create(r$)
+        r.children = base_ast.empty_child_list()
+        r.morph(.k_identifier, tmp_name)
+        r.def_node = null
+        r.sym_ptr = null
+        r.ival = 0
+        lctx.pre_stmts.push(lctx.build_let_decl(tmp_name, call.type_id, call, call.loc))
+
+    priv fn hoist_counted_array(r: Self$@, lctx: Lowering_ctx$@) //<
+        //< A slice made of an array literal of counted values (`Rc<|I32|>[]::{ a, b }`)
+        //< The literal retains each element, so the array goes into a temporary the scope releases,
+        //< as a binding of it would be. Written in place, nothing owned it, and each call leaked
+        //< every element. A slice that leaves its block is `lower_lasting_array`'s.
+        if lctx.lasting_decls != null || !lctx.can_own_temporaries() ||
+            !lctx.sema.env.is_slice(r.type_id)
+            return
+        arr: = r.get_postfix_receiver()
+        if arr.kind_id != .k_struct_literal || !lctx.sema.env.is_array(arr.type_id) ||
+            !lctx.sema.env.type_is_managed(arr.type_id)
+            return
+        r.set_child(0, arr.arc_hoist_owned(lctx))
+
+    priv fn lower_lasting_array(r: Self$@, lctx: Lowering_ctx$@) //<
+        //< A slice made of an array literal, where the slice leaves the block it is built in
+        //< The array goes into a temporary declared at `lasting_decls`, and the slice points into
+        //< that. Written in place, it would be a C compound literal, whose storage ends with the
+        //< branch's block: a read after the branch is undefined (gcc reuses that stack slot).
+        if lctx.lasting_decls == null || !lctx.sema.env.is_slice(r.type_id)
+            return
+        arr: = r.get_postfix_receiver()
+        if arr.kind_id != .k_struct_literal || !lctx.sema.env.is_array(arr.type_id)
+            return
+        loc: = arr.loc
+        tmp_name: = lctx.gen_tmp_name()
+        slot_id: = lctx.sema.env.copy_value_type(arr.type_id)
+        lctx.lasting_decls
+            .push(lctx.build_let_decl(tmp_name, slot_id, Ast_node.build_empty(loc), loc))
+        lctx.pre_stmts
+            .push(Ast_node.build_assign_stmt(Ast_node.build_ident(tmp_name, slot_id, loc), arr, loc))
+        r.set_child(0, Ast_node.build_ident(tmp_name, arr.type_id, loc))
+
+    priv fn hoist_index_receiver(r: Self$@, lctx: Lowering_ctx$@) //<
+        //< It copies a subscript's slice receiver with a side effect into a temporary
+        //< Caution: **Copy a slice receiver of a subscript to a temporary.** `at(r: Self@, …)`
+        //< needs the receiver's address, and genc would emit `&f()` (see `receiver_needs_hoist`;
+        //< Principle 2). An array has no descriptor and needs none.
+        index_recv: = r.get_child(0)
+        if index_recv == null || !index_recv.has_side_effect() ||
+            !lctx.sema.env.is_slice(lctx.sema.env.receiver_base_id(index_recv.type_id))
+            return
+        r.set_child(0, index_recv.hoist_complex_expr(lctx))
+
+    priv fn hoist_method_receiver(r: Self$@, lctx: Lowering_ctx$@) //<
+        //< It copies a method call's receiver into a temporary where the C would misuse it
+        //< A trait's receiver with a side effect is written twice; one whose address the method
+        //< takes cannot be a call's result.
+        recv_node: = r.get_child(0)
+        if recv_node.kind_id != .k_method_access
+            return
+        obj_node: = recv_node.get_postfix_receiver()
+        if obj_node == null
+            return
+        if lctx.sema.env.trait_def_of_receiver(obj_node.type_id).is_some()
+            // genc writes a vtable call's receiver twice (vtable pointer, self argument), so one
+            // with a side effect is copied into a temporary.
+            if obj_node.has_side_effect()
+                recv_node.set_child(0, obj_node.hoist_complex_expr(lctx))
+            return
+        env: = lctx.sema.env
+        if !env.receiver_needs_hoist(obj_node) || !recv_node.receiver_wants_ptr(lctx.sema)
+            return
+        // Caution: **Put it in a slot before taking the address** (`receiver_needs_hoist` decides,
+        // as in sema/body/call.kspl). The slot lives as if the writer had bound `x: = f();`, and
+        // is released as that binding would be.
+        owned: = lctx.can_own_temporaries() && obj_node.is_arc_fresh(lctx)
+        new_obj: =
+            (obj_node.arc_hoist_owned(lctx) if owned
+            else obj_node.hoist_complex_expr(lctx, true))
+        recv_node.set_child(0, new_obj)
+
+    fn order_index_operands(r: Self$@, lctx: Lowering_ctx$@, ops: Operand_order$@) //<
+        //< A subscript's operands in order: the receiver (an array by its address), then the index
+        //< A subscript through a method passes them as that method's call would, with their counts;
+        //< the caller lowers it, then calls `ops.finish`.
+        if r.def_node.is_fn_decl()
+            r.add_method_operand(lctx, ops, 0, 0)
+            r.add_method_operand(lctx, ops, 2, 1)
+        else
+            ops.add(r, 0, !lctx.sema.env.is_slice(r.get_child(0).type_id))
+            ops.add(r, 2, false)
+        ops.apply(lctx)
+
+    priv fn order_call_operands(r: Self$@, lctx: Lowering_ctx$@, ops: Operand_order$@) //<
+        //< A call's operands in order: the receiver (or a callee that is a value), then arguments
+        //< The caller lowers the call, then calls `ops.finish`.
+        callee: = r.get_child(0)
+        if callee.kind_id == .k_method_access || callee.kind_id == .k_generic_method
+            obj: = callee.get_postfix_receiver()
+            by_address: =
+                obj != null &&
+                lctx.sema.env.trait_def_of_receiver(obj.type_id).is_none() &&
+                callee.receiver_wants_ptr(lctx.sema)
+            if !by_address && obj != null &&
+                lctx.sema.env.trait_def_of_receiver(obj.type_id).is_none() &&
+                r.arc_receiver_takes(lctx)
+                ops.add_value(callee, 0, true, lctx)
+            else
+                ops.add(callee, 0, by_address)
+        else if !callee.is_path_or_ident() || callee.names_variable()
+            ops.add(r, 0, false)
+        r.add_arc_call_args(lctx, ops)
+        ops.apply(lctx)
+
+    fn lower_expr_upcast(r: Self$@, lctx: Lowering_ctx$@)
+        if r.children.len > 0
+            inner: = r.get_upcast_inner()
+            if !inner.is_path_or_ident()
+                new_inner: = inner.hoist_complex_expr(lctx)
+                if new_inner != null
+                    r.set_child(0, new_inner)
+            else
+                inner.lower(lctx)
+
+    priv fn add_method_operand(r: Self$@, lctx: Lowering_ctx$@, ops: Operand_order$@, idx: Sz,
+        param_pos: Sz) //<
+            //< It adds child idx of a call built by hand to ops, as r.def_node's parameter param_pos
+            //< Caution: **Count an operator's and a subscript's operands as a written call's.** The
+            //< method releases each managed value it takes by value, the receiver included. Added
+            //< without its count, `a + b` on a type holding an `Rc` frees what `a` and `b` hold.
+        method: = r.def_node
+        if param_pos == 0 && method.receiver_is_pointer(lctx.sema)
+            ops.add(r, idx, true)
+        else
+            ops.add_value(r, idx, method.arc_param_takes(param_pos, lctx), lctx)
+
+    priv fn lower_user_operator(r: Ast_node$@, lctx: Lowering_ctx$@, ops: Operand_order$@) //<
+        //< A user operator becomes its method's call, bound to a temporary
+        //< ops holds the operands, already in order; their counts go in before the call.
+        loc: = r.loc
+        res_type_id: = r.type_id
+        method_node: = r.def_node
+
+        for child in r.children
+            child.lower(lctx)
+
+        tmp_name: = lctx.gen_tmp_name()
+        args_node: = Ast_node.build_args(loc)
+        $recv_node: Ast_node$@ = null
+
+        if r.kind_id == .k_expr
+            recv_node = r.get_child(0)
+            args_node.add_child(r.get_child(2))
+        else
+            recv_node = r.get_child(1)
+
+        // The ABI layer (ksplc/lower/abi.kspl) can take an operator receiver's address for `Self@`.
+        // A call receiver (`Foo(x)`) would then give `&f()`, so it is copied into a temporary.
+        // It decides as hoist_complex_expr would, but by hand: it is already lowered just above.
+        if recv_node.has_side_effect()
+            recv_node = recv_node.hoist_to_tmp(lctx, loc)
+
+        ops.finish(lctx)
+        r.finish_call_as_tmp(lctx, tmp_name, recv_node, method_node, args_node, res_type_id, loc)
+    fn lower_expr_ternary(r: Self$@, lctx: Lowering_ctx$@)
+        cond_node: = r.get_ternary_cond()
+        true_node: = r.get_ternary_true()
+        false_node: = r.get_ternary_false()
+        // A top-level initializer has no statement to hoist into (the temporary would land at file
+        // scope). Sema has folded its condition there, and the branch it picked takes its place.
+        if !lctx.in_fn_body
+            chosen: = lctx.sema.static_pick(r) catch
+                r.ice_panic("lower: a top-level conditional that sema did not decide")
+            chosen.lower(lctx)
+            r$ = chosen$
+            return
+        loc: = r.loc
+        type_id: = r.type_id
+        is_void: = sema_type_env.is_void(type_id) || type_id == 0
+
+        tmp_name: = gen_result_placeholder(lctx, type_id, is_void, loc)
+
+        cond_node.lower(lctx)
+
+        outer_lasting: = lctx.lasting_decls
+        lasting: = lctx.open_lasting(!is_void)
+        then_block: = lower_into_block(lctx, true_node, loc)
+        append_result_or_expr(then_block, tmp_name, type_id, true_node, is_void, loc)
+
+        else_block: = lower_into_block(lctx, false_node, loc)
+        append_result_or_expr(else_block, tmp_name, type_id, false_node, is_void, loc)
+        lctx.close_lasting(outer_lasting, lasting)
+
+        lctx.pre_stmts.push(Ast_node.build_if_stmt(cond_node, then_block, else_block, loc))
+
+        r.finalize_or_void(tmp_name, type_id, is_void)
+
+    fn lower_expr_node(r: Ast_node$@, lctx: Lowering_ctx$@)
+        op: = r.safe_get_child(1)
+        if r.def_node.is_fn_decl()
+            // A user operator's left side is its receiver, its right side the next parameter.
+            defer $user_ops: = Operand_order()
+            if r.children.len == 3
+                r.add_method_operand(lctx, user_ops@, 0, 0)
+                r.add_method_operand(lctx, user_ops@, 2, 1)
+                user_ops.apply(lctx)
+            r.lower_user_operator(lctx, user_ops@)
+            return
+        if r.children.len == 3 && !op.is_literal("&&") && !op.is_literal("||")
+            defer $ops: = Operand_order()
+            ops.add(r, 0, false)
+            ops.add(r, 2, false)
+            ops.apply(lctx)
+        if r.children.len == 3
+            op_node: = r.get_child(1)
+            if op_node.is_literal("&&")
+                r.lower_logical_op(lctx, true)
+                return
+            if op_node.is_literal("||")
+                r.lower_logical_op(lctx, false)
+                return
+        r.lower_default(lctx)
+
+    fn lower_expr_unary(r: Ast_node$@, lctx: Lowering_ctx$@)
+        if r.def_node.is_fn_decl()
+            defer $ops: = Operand_order()
+            r.add_method_operand(lctx, ops@, 1, 0)
+            r.lower_user_operator(lctx, ops@)
+            return
+        r.lower_default(lctx)

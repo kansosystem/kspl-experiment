@@ -1,0 +1,563 @@
+//< Starts the ksmd launcher as a double-click does, on scratch workspaces, and asks each server
+//< Usage: `ksmd_launch <launcher> <ksmd_server> <builder> <work folder>` (`make test-ksmd-open`).
+//< It copies the three programs into the work folder with a stand-in page beside them, and opens
+//< with `--show`, so no browser starts. It checks the workspace served, its port, the document's
+//< URL, the reuse of a running server, a taken port, two documents opened at once, the refusals, a
+//< note of servers it cannot read, and what `--check` prints and ends with.
+//< **Every server it started is stopped at the end** (`--stop-all`), whatever the checks found.
+import "kssrv/window" as own_window
+import "std/chars"
+import "std/filepath"
+import "std/fs"
+import "std/io"
+import "std/json"
+import "std/list" { List }
+import "std/mem" { Arena }
+import "std/net"
+import "std/sha256"
+import "std/str"
+import "std/strfmt" as _strfmt
+import "std/subproc"
+import "std/sys"
+import "std/tests/scratch"
+import "std/url" { decode_component }
+import "std/verdict"
+import "tools/opener" + { PORT_TRIES }
+import "tools/opener_aim" as aim
+
+priv const URL_WAIT_STEPS: Sz = 300 //< how many times, 100ms apart, an open's output is read
+priv const ANSWER_WAIT_MS: I32 = 10000 //< how long a server may take to answer one request
+priv const TOOL_WAIT_MS: I32 = 60000 //< how long a run that does not wait on its server may take
+priv const PAGE: U8[] = "a stand-in for the ksmd page\n" //< what the server answers `/` with
+priv const DOC: U8[] = "%ksmd 2\n\n:::include path=\"../top.ksmd\"\n:::\n" //<
+    //< A document two folders down, whose include climbs to the workspace's top
+
+struct Run //< one launcher run that waits on the server it started
+    kid: subproc.Child
+    out: U8[] //< the file its output goes to
+    url: U8[] //< the URL it put out; empty where none came
+
+priv fn first_free(from: I32): I32 //< the first port from `from` that can be listened on now
+    //< The launcher asks the same question the same way (`free_port` in `tools/opener.kspl`).
+    for $at: I32 = from; at < from + PORT_TRIES; at += 1
+        probe: = net.Tcp_listener.bind("127.0.0.1", at) catch
+            continue
+        probe.free()
+        return at
+    return 0
+
+priv fn url_of(out_path: U8[]): U8[] //< the URL a launcher put out, "" until a whole line of it
+    body: = io.read_file(out_path, null) catch
+        return ""
+    // A URL that ends the text has no line end yet: the launcher is still writing it.
+    url: = url_of_text(body)
+    return "" if body.ends_with(url) else url
+
+priv fn ask(url: U8[], target: U8[], arena: Arena$@, method: U8[] = "GET", content: U8[] = ""):
+    opener.Local_answer? //<
+        //< The answer the server behind `url` gives `<method> target`, with the URL's token
+        //< A `content` names the bytes a file holds (`X-Kanso-If-Content`).
+    got: = opener.ask_local(aim.port_num(aim.port_in_url(url)), method, target,
+        aim.token_in_url(url),
+        U8[][]::{ "X-Kanso-If-Content", content } if content.len > 0 else U8[][]::{},
+        ANSWER_WAIT_MS, arena)
+    if got.status <= 0
+        return .none
+    return .some(got)
+
+priv fn body_of(url: U8[], target: U8[], arena: Arena$@): U8[] //<
+    //< The body of a 200 answer to `GET target`; "(status N)" or "(no answer)" otherwise
+    if got: = ask(url, target, arena)
+        if got.status == 200
+            return arena.dup_str(got.body)
+        return arena.text().s("(status \{got.status\})").take()
+    return "(no answer)"
+
+priv fn serves(status: U8[], folder: U8[], arena: Arena$@): Bool //<
+    //< Whether a `/api/status` answer names `folder` as the root it serves
+    //< Caution: **Read the root from the parsed answer, not the text.** JSON writes a `\` as
+    //< `\\`, so a Windows path is never found in the raw text.
+    doc: = json.parse(status, arena) catch
+        return false
+    root: = doc.val.get("root").as_str().unwrap_or("")
+    return root.equals(folder)
+
+priv fn start(argv: U8[][], out: U8[]): Run //< starts a run that waits, and reads its URL
+    kid: = subproc.spawn_redirect(argv, "", out, out) catch
+        panic("the launcher must start")
+    $url: U8[] = ""
+    for _step in Range(URL_WAIT_STEPS)
+        url = url_of(out)
+        if url.len > 0 || !kid.alive()
+            break
+        sys.sleep_ms(100)
+    return Run::{ .kid = kid, .out = out, .url = url }
+
+priv fn reap(kid: subproc.Child$@) //< waits for a run to end, and kills one that does not
+    for _step in Range(URL_WAIT_STEPS)
+        if !kid.alive()
+            _code: = kid.wait()
+            return
+        sys.sleep_ms(100)
+    kid.kill()
+
+priv fn output(run: Run@, arena: Arena$@): U8[] //< what a run put out so far
+    return arena.dup_str(io.read_file(run.out, null) catch "(no output)")
+
+priv fn check_port(what: U8[], run: Run@, want: I32, arena: Arena$@) //<
+    //< That the run came up, and its server listens on `want`, or on a later port it says it took
+    //< Caution: **`want` was free only when the test looked.** Another program can take it before
+    //< the launcher binds it, and the launcher then moves on to the next port, as it must.
+    on: = aim.port_num(aim.port_in_url(run.url))
+    moved: =
+        on > want && on < want + PORT_TRIES &&
+        output(run, arena).find_str("was taken").is_some()
+    verdict.check(what, run.url.len > 0 && (on == want || moved),
+        arena.text().s("wanted port \{want\}; the run put out: ").s(output(run, arena)).take())
+
+priv fn refused(launcher: U8[], args: U8[][], says: U8[], arena: Arena$@) //<
+    //< That the launcher refuses `args` with exit code 1, saying `says`
+    got: =
+        subproc.run_capture(argv_of(launcher, args, arena), "", TOOL_WAIT_MS, 64 * 1024, arena)
+        catch panic("the launcher must start")
+    text: = got.text(arena)
+    verdict.check(arena.text().s("it refuses, saying: ").s(says).take(),
+        got.exited_with(1) && text.find_str(says).is_some() &&
+        text.find_str("http://").is_none(), text)
+
+priv fn argv_of(launcher: U8[], args: U8[][], arena: Arena$@): U8[][] //<
+    //< The launcher followed by `args`, as one argument vector
+    all: = List<|U8[]|>.create(arena)
+    all.push(launcher)
+    all.push_all(args)
+    return all.slice()
+
+priv fn url_of_text(text: U8[]): U8[] //< the first URL in a run's output, "" where there is none
+    if at: = text.find_str("http://")
+        rest: = text.sub_from(at)
+        return rest.sub(0, rest.find_char('\n').unwrap_or(rest.len))
+    return ""
+
+priv fn place(work: U8[], launcher: U8[], server: U8[], builder: U8[], arena: Arena$@):
+    U8[]!fs.Fs_error //<
+        //< Copies the launcher, the server and the builder into `<work>/bin` with a stand-in page
+        //< Returns the launcher's copy. The page is served for `/` alone, so any text stands in for
+        //< it.
+    bin: = filepath.join(work, "bin", arena)
+    fs.write_tree(filepath.join(bin, aim.KSMD.built, arena), U8[][]::{ aim.KSMD.page },
+        U8[][]::{ PAGE }, arena)!
+    at: = filepath.join(bin, "ksmd.exe", arena)
+    fs.copy_file(launcher, at)!
+    fs.copy_file(server,
+        filepath.join(bin, arena.text().s(aim.KSMD.server).s(".exe").take(), arena))!
+    fs.copy_file(builder,
+        filepath.join(bin, arena.text().s(aim.KSMD.builder).s(".exe").take(), arena))!
+    return at
+
+priv fn write_workspaces(work: U8[], arena: Arena$@): Void!fs.Fs_error //<
+    //< `ws/`, marked as a workspace and holding two documents, and `loose/`, holding one unmarked
+    fs.write_tree(filepath.join(work, "ws", arena),
+        U8[][]::{ aim.MARK, "top.ksmd", "parts/doc.ksmd", "notes.txt" },
+        U8[][]::{ "", "%ksmd 2\n\nTop.\n", DOC, "not a document\n" }, arena)!
+    fs.write_tree(filepath.join(work, "loose", arena), U8[][]::{ "a.ksmd" },
+        U8[][]::{ "%ksmd 2\n\nLoose.\n" }, arena)!
+
+priv fn check_marked(launcher: U8[], ws: U8[], work: U8[], arena: Arena$@): Run //<
+    //< A document two folders under the mark opens on the marked folder, on that folder's port
+    doc: = filepath.join(ws, "parts/doc.ksmd", arena)
+    // **Find the free port before the run**: once its server listens, the port is no longer free.
+    want: = first_free(aim.home_port(ws))
+    first: =
+        start(U8[][]::{ launcher, doc, "--show" }, filepath.join(work, "first.out", arena))
+    check_port("the marked folder's server listens on its own port", first@, want, arena)
+    verdict.check("the URL opens the document by its path from the workspace",
+        first.url.find_str("/?doc=parts/doc.ksmd#t=").is_some(), first.url)
+    status: = body_of(first.url, "/api/status", arena)
+    verdict.check("the server serves the marked folder", serves(status, ws, arena), status)
+    verdict.check("the page answers", body_of(first.url, "/", arena).equals(PAGE), first.url)
+    verdict.check("the server reads the document",
+        body_of(first.url, "/api/file?path=parts/doc.ksmd", arena).equals(DOC), first.url)
+    // **An include that climbs with `../` stays inside the workspace**, so its file is served.
+    verdict.check("the file its include climbs to is served",
+        body_of(first.url, "/api/stat?path=top.ksmd", arena).starts_with("{"), first.url)
+    // **The server gets the builder beside it, and a record of allowed files.** Once the file is
+    // allowed, the builder copied here finds no ksplc to build with, so it answers with its own
+    // message: a server without it would answer 404, and one with no record 403.
+    $hex: U8[sha256.HEX_LEN] = ::{}
+    sha256.write_hex(sha256.hash("%ksmd 2\n\nTop.\n"), U8$[]::hex)
+    $said_allow: U8[] = "(no answer)"
+    if allowed: =
+        ask(first.url, "/api/allow?path=top.ksmd", arena, "POST", arena.dup_str(U8[]::hex))
+        said_allow = arena.dup_str(allowed.body)
+    verdict.check("the launcher hands the server a record of the allowed files",
+        said_allow.find_str("true").is_some(), said_allow)
+    $said_build: U8[] = "(no answer)"
+    if built: = ask(first.url, "/api/build?path=top.ksmd", arena, "POST")
+        said_build = arena.dup_str(built.body)
+    verdict.check("the launcher hands the server the builder beside it",
+        said_build.find_str("cannot build functions here").is_some(), said_build)
+    // A second document of the same workspace reuses the server, port and all.
+    again: =
+        subproc.run_capture(U8[][]::{ launcher, filepath.join(ws, "top.ksmd", arena), "--show" },
+        "", TOOL_WAIT_MS, 64 * 1024, arena) catch panic("the launcher must start")
+    said: = again.text(arena)
+    verdict.check("a second document of the workspace reuses its server",
+        again.exited_with(0) && said.find_str("used a running server").is_some() &&
+        aim.port_in_url(url_of_text(said)).equals(aim.port_in_url(first.url)), said)
+    return first
+
+priv fn check_taken(launcher: U8[], loose: U8[], work: U8[], arena: Arena$@): Run //<
+    //< A port another program holds is skipped, and the run says that drafts stay with a port
+    home: = aim.home_port(loose)
+    // **Held here, or by some other program already**: either way the launcher must skip it.
+    held: = net.Tcp_listener.bind("127.0.0.1", home) catch
+        fallback null
+    want: = first_free(home + 1)
+    taken: =
+        start(U8[][]::{ launcher, filepath.join(loose, "a.ksmd", arena), "--show" },
+        filepath.join(work, "taken.out", arena))
+    check_port("past a taken port, an unmarked document's folder is served on the next free one",
+        taken@, want, arena)
+    verdict.check("the run says the workspace's own port is taken",
+        output(taken@, arena).find_str("was taken").is_some(), output(taken@, arena))
+    verdict.check("the unmarked document's own folder is served",
+        body_of(taken.url, "/api/stat?path=a.ksmd", arena).starts_with("{"), taken.url)
+    if held != null
+        held.free()
+    return taken
+
+priv fn check_links(launcher: U8[], ws: U8[], arena: Arena$@) //<
+    //< A document that is a link, or lies under a folder that is one, is refused before anything
+    //< starts. The server refuses both (403), so a page opened on them would show nothing.
+    alias: = filepath.join(ws, "alias.ksmd", arena)
+    folder: = filepath.join(ws, "lnk", arena)
+    if !scratch.made_link("top.ksmd", alias, arena) ||
+        !scratch.made_link("parts", folder, arena)
+        verdict.skip_check("it refuses a document behind a link",
+            "a link cannot be made with `ln -s` in this environment")
+        return
+    refused(launcher, U8[][]::{ alias }, "opens no link", arena)
+    refused(launcher, U8[][]::{ filepath.join(folder, "doc.ksmd", arena) }, "opens no link", arena)
+    refused(launcher, U8[][]::{ "--check", alias }, "passes through a link", arena)
+
+priv fn check_quiet(launcher: U8[], ws: U8[], token: U8[], work: U8[], arena: Arena$@) //<
+    //< Without `--show`, the run puts out no token, and the browser gets it inside a page
+    //< **A double-click sends the output where others can read it** (the journal on Linux). A
+    //< stand-in browser, first on the PATH, notes the page it was handed, in a tab or a window.
+    //< Caution: **The stand-in is a shell script named as the opener's first tool**; the rest of
+    //< the PATH stays after it, for `uname`. Windows starts its browsers another way, so there the
+    //< launcher would open a real one: the check skips.
+    name: = "a run without --show puts out no token"
+    if sys.is_windows()
+        verdict.skip_check(name, "Windows starts a browser without `xdg-open`, the stand-in")
+        verdict.skip_check("the browser is handed a page that holds the token",
+            "Windows starts a browser without `xdg-open`, the stand-in")
+        verdict.skip_check("without --tab, the page opens in a window of its own",
+            "Windows starts its browsers from fixed folders, not the PATH")
+        return
+    if token.len == 0
+        verdict.check(name, false, "the first run put out no token to look for")
+        return
+    tab: =
+        handed_to(launcher, ws, work,
+        own_window.tabs_for(false, own_window.on_mac(arena))[0], "--tab", name, token, arena)
+    held: = io.read_file(tab, null) catch ""
+    verdict.check("the browser is handed a page that holds the token",
+        held.find_str(token).is_some(),
+        arena.text().s("the stand-in browser was handed: ").s(tab).take())
+    // **The window takes the page as a `file:` URL**, and the token still stays inside the page.
+    window: =
+        handed_to(launcher, ws, work, own_window.windows_for(false, false, arena)[0], "", name,
+        token, arena)
+    prefix: = "--app=file://"
+    page: = decode_component(window.sub_from(prefix.len), arena) catch ""
+    in_page: = io.read_file(page, null) catch ""
+    verdict.check("without --tab, the page opens in a window of its own",
+        window.starts_with(prefix) && in_page.find_str(token).is_some(),
+        arena.text().s("the stand-in browser was handed: ").s(window).take())
+
+priv fn handed_to(launcher: U8[], ws: U8[], work: U8[], tool_name: U8[], extra: U8[], name: U8[],
+    token: U8[], arena: Arena$@): U8[] //<
+        //< Opens the document with a stand-in browser named `tool_name` first on the PATH, checks
+        //< that the run put out no token, and returns the first argument the stand-in was handed
+    bin: = filepath.join(work, "fakebin", arena)
+    noted: = filepath.join(work, "handed.txt", arena)
+    fs.remove_path(noted) catch {}
+    tool: = filepath.join(bin, tool_name, arena)
+    script: = arena.text().s("#!/bin/sh\nprintf '%s\\n' \"$1\" > '").s(noted).s("'\n").take()
+    fs.mkdir_all(bin) catch {}
+    io.write_file(tool, script) catch panic("the stand-in browser must be writable")
+    made: =
+        subproc.run_capture(U8[][]::{ "chmod", "+x", tool }, "", TOOL_WAIT_MS, 4096, arena)
+        catch panic("chmod must start")
+    if !made.exited_with(0)
+        verdict.check(name, false, "the stand-in browser cannot be made runnable")
+        return ""
+    path: = arena.dup_str(sys.get_env("PATH").unwrap_or("/usr/bin:/bin"))
+    sys.set_env("PATH", arena.text().s(bin).s(":").s(path).take()) catch
+        panic("PATH must be settable")
+    $argv: = List<|U8[]|>(arena)
+    argv.push(launcher)
+    argv.push(filepath.join(ws, "top.ksmd", arena))
+    if extra.len > 0
+        argv.push(extra)
+    got: =
+        subproc.run_capture(argv.slice(), "", TOOL_WAIT_MS, 64 * 1024, arena) catch
+            panic("the launcher must start")
+    sys.set_env("PATH", path) catch panic("PATH must be settable")
+    said: = got.text(arena)
+    verdict.check(name,
+        got.exited_with(0) && said.find_str(token).is_none() &&
+        said.find_str("#t=").is_none() && said.find_str("/?doc=top.ksmd").is_some(), said)
+    // **The launcher does not wait for the browser**, so the note can come after it exits.
+    $handed: U8[] = ""
+    for _step in Range(URL_WAIT_STEPS)
+        handed = io.read_file(noted, null) catch ""
+        if handed.find_char('\n').is_some()
+            break
+        sys.sleep_ms(100)
+    // **Only once it has written**: the shell reads the script after it starts.
+    fs.remove_path(tool) catch {}
+    return handed.sub(0, handed.find_char('\n').unwrap_or(handed.len))
+
+// A document whose include climbs to the marked folder, with formulas, one of them an error.
+priv const SUM: U8[] =
+    "%ksmd 2\n\n:::table name=\"t\"\n| \"a\" | \"b\" |\n| 6 | =A1*2 |\n| 0 | =A1/A2 |\n| \"Pens\" | \
+        =A3&\" each\" |\n| =today() | =A4+1 |\n:::\n\n:::include path=\"../note.ksmd\"\n:::\n"
+priv const SUM_PRINTS: U8[] =
+    "t.B1 = 12\nt.B2 = #DIV/0!: A2, the divisor, is 0 or empty\nt.B3 = \"Pens each\"\nt.A4 = \
+        2026-10-23\nt.B4 = 2026-10-24\nok: 1 table, 5 formulas, 1 error\n" //<
+            //< What `--check` prints of `SUM` on 2026-10-23, worked out by hand
+priv const SUM_MARKDOWN: U8[] =
+    "| a | b |\n| --- | --- |\n| 6 | 12 |\n| 0 | #DIV/0! |\n| Pens | Pens each |\n| 2026-10-23 | \
+        2026-10-24 |\n\n*Not copied: the included file \"../note.ksmd\".*\n" //<
+            //< What `--markdown` prints of `SUM` on 2026-10-23, worked out by hand
+
+priv fn check_run(launcher: U8[], args: U8[][], cwd: U8[], arena: Arena$@): subproc.Run_result //<
+    //< The launcher's run with `args`, from the folder `cwd`
+    return subproc.run_capture(argv_of(launcher, args, arena), cwd, TOOL_WAIT_MS, 64 * 1024, arena)
+        catch panic("the launcher must start")
+
+priv fn check_checks(launcher: U8[], work: U8[], arena: Arena$@) //<
+    //< `--check` opens nothing, finds the workspace as an opening does, and says what the formulas
+    //< give; a refusal or a problem ends with 1, a wrong command line with 2
+    ws: = filepath.join(work, "checked", arena)
+    fs.write_tree(ws,
+        U8[][]::{ aim.MARK, "parts/sum.ksmd", "note.ksmd", "bad.ksmd", "holes.ksmd", "notes.txt" },
+        U8[][]::{ "", SUM, "%ksmd 2\n\nA note.\n", "%ksmd 2\n\n#bad\n",
+        "%ksmd 2\n\n:::include path=\"gone.ksmd\"\n:::\n", "not a document\n" }, arena)
+        catch panic("the checked workspace must be writable")
+    sum: =
+        check_run(launcher, U8[][]::{ "--check", "parts/sum.ksmd", "--today=2026-10-23" }, ws,
+        arena)
+    verdict.check("--check prints each formula's value and the count, and ends with 0",
+        sum.exited_with(0) && arena.dup_str(sum.stdout_data).equals(SUM_PRINTS) &&
+        sum.stderr_data.len == 0, sum.text(arena))
+    // **The marked folder is the workspace**: from `parts/` alone, the include climbs out of it.
+    narrow: =
+        check_run(launcher,
+        U8[][]::{ "--check", "parts/sum.ksmd",
+        arena.text().s("--workspace=").s(ws).s("/parts").take() }, ws, arena)
+    verdict.check("--workspace keeps its meaning: an include that climbs out of it is a problem",
+        narrow.exited_with(1) &&
+        arena.dup_str(narrow.stdout_data).starts_with("sum.ksmd:11:1: this path climbs out"),
+        narrow.text(arena))
+    bad: = check_run(launcher, U8[][]::{ "--check", "bad.ksmd" }, ws, arena)
+    verdict.check("a file the reader refuses prints its place and reason, and ends with 1",
+        bad.exited_with(1) &&
+        arena.dup_str(bad.stdout_data).starts_with("bad.ksmd:3:1: a heading is one to six '#'"),
+        bad.text(arena))
+    holes: = check_run(launcher, U8[][]::{ "--check", "holes.ksmd" }, ws, arena)
+    said: = arena.dup_str(holes.stdout_data)
+    problem: = said
+        .equals("holes.ksmd:3:1: no file stands at this path. Correct the path; ksmd does not \
+            create the file\n1 problem: 0 tables, 0 formulas, 0 errors\n")
+    verdict.check("an include of a missing file is a problem, and ends with 1",
+        holes.exited_with(1) && problem, holes.text(arena))
+    named: = check_run(launcher, U8[][]::{ "--check", "notes.txt" }, ws, arena)
+    verdict.check("--check takes only a .ksmd file, and ends with 1",
+        named.exited_with(1) && named.text(arena).find_str("ends in .ksmd").is_some(),
+        named.text(arena))
+    for args in U8[][][]::{ U8[][]::{ "--check" },
+        U8[][]::{ "--check", "bad.ksmd", "note.ksmd" },
+        U8[][]::{ "--check", "--show", "bad.ksmd" },
+        U8[][]::{ "--today=2026-10-23", "bad.ksmd" },
+        U8[][]::{ "--check", "--today=2026-13-01", "bad.ksmd" }, U8[][]::{ "--markdown" },
+        U8[][]::{ "--check", "--markdown", "bad.ksmd" } }
+        wrong: = check_run(launcher, args, ws, arena)
+        name: = arena.text().s("a wrong command line ends with 2:")
+        for arg in args
+            name.c(' ').s(arg)
+        verdict.check(name.take(), wrong.exited_with(2) && wrong.stdout_data.len == 0,
+            wrong.text(arena))
+
+priv fn markdown_checks(launcher: U8[], work: U8[], arena: Arena$@) //<
+    //< `--markdown` prints the document as Copy as Markdown copies it, its tables' values on the
+    //< date given; what `--check` refuses goes to standard error and ends with 1
+    ws: = filepath.join(work, "checked", arena)
+    sum: =
+        check_run(launcher, U8[][]::{ "--markdown", "parts/sum.ksmd", "--today=2026-10-23" }, ws,
+        arena)
+    verdict.check("--markdown prints the document's Markdown, and ends with 0",
+        sum.exited_with(0) && arena.dup_str(sum.stdout_data).equals(SUM_MARKDOWN) &&
+        sum.stderr_data.len == 0, sum.text(arena))
+    holes: = check_run(launcher, U8[][]::{ "--markdown", "holes.ksmd" }, ws, arena)
+    verdict.check("a problem goes to standard error beside the Markdown, and ends with 1",
+        holes.exited_with(1) &&
+        arena.dup_str(holes.stderr_data).starts_with("holes.ksmd:3:1: no file stands at this path")
+        && arena.dup_str(holes.stdout_data).starts_with("*Not copied: "), holes.text(arena))
+    bad: = check_run(launcher, U8[][]::{ "--markdown", "bad.ksmd" }, ws, arena)
+    verdict.check("a file the reader refuses prints no Markdown, and ends with 1",
+        bad.exited_with(1) && bad.stdout_data.len == 0 &&
+        arena.dup_str(bad.stderr_data).starts_with("bad.ksmd:3:1: a heading is one to six '#'"),
+        bad.text(arena))
+
+priv fn same_port_pair(work: U8[], arena: Arena$@): U8[][2] //<
+    //< Two folders under `work` whose workspaces get the same port, so two runs compete for it
+    //< They are found by name, as the port comes from the folder's path. Among 4,000 names over
+    //< 10,000 ports, two share one all but certainly.
+    seen: = List<|U8[]|>.create(arena)
+    for i in Range(4000)
+        name: = filepath.join(work, arena.text().s("pair\{i\}").take(), arena)
+        for other in seen
+            if aim.home_port(other) == aim.home_port(name)
+                return U8[][2]::{ other, name }
+        seen.push(name)
+    return U8[][2]::{ "", "" }
+
+priv fn check_together(launcher: U8[], pair: U8[][2], work: U8[], arena: Arena$@): Run[2] //<
+    //< Two workspaces with the same port, each opened at once, as choosing two documents does
+    //< Each must get a server of its own for its own folder. The launcher holds a lock while it
+    //< looks for a server and writes the note (`open_or_start` in `tools/opener.kspl`).
+    $runs: = Run[2]::{}
+    if pair[0].len == 0
+        verdict.check("two workspaces with the same port are found", false, work)
+        return runs
+    for k in Range(2)
+        fs.write_tree(pair[k], U8[][]::{ "doc.ksmd" }, U8[][]::{ "%ksmd 2\n\nOne of two.\n" },
+            arena) catch panic("a document of the pair must be writable")
+    // Caution: **Start both before waiting on either**: one after the other, the second finds the
+    // first's server in the note and never meets the race.
+    for k in Range(2)
+        out: = filepath.join(work, arena.text().s("together\{k\}.out").take(), arena)
+        kid: =
+            subproc.spawn_redirect(U8[][]::{ launcher,
+            filepath.join(pair[k], "doc.ksmd", arena), "--show" }, "", out, out)
+            catch panic("the launcher must start")
+        runs[k] = Run::{ .kid = kid, .out = out, .url = "" }
+    for _step in Range(URL_WAIT_STEPS)
+        for k in Range(2)
+            runs[k].url = url_of(runs[k].out)
+        if runs[0].url.len > 0 && runs[1].url.len > 0 ||
+            !runs[0].kid.alive() && !runs[1].kid.alive()
+            break
+        sys.sleep_ms(100)
+    came: = runs[0].url.len > 0 && runs[1].url.len > 0
+    verdict.check("two documents opened at once each put out a URL", came,
+        arena.text().s(output(runs[0]@, arena)).c('\n').s(output(runs[1]@, arena)).take())
+    if came
+        verdict.check("each has a server of its own, although both wanted one port",
+            !aim.port_in_url(runs[0].url).equals(aim.port_in_url(runs[1].url)),
+            arena.text().s(runs[0].url).c(' ').s(runs[1].url).take())
+        for k in Range(2)
+            status: = body_of(runs[k].url, "/api/status", arena)
+            verdict.check("each server serves its own document's folder",
+                serves(status, pair[k], arena), status)
+    return runs
+
+priv fn check_unreadable_note(launcher: U8[], work: U8[], arena: Arena$@) //<
+    //< A note that stands but cannot be read fails `--list`, and is not taken for an empty one
+    //< A folder stands in the note's place: it exists and cannot be read, even by root. The note is
+    //< put back after, so `--stop-all` still finds every server.
+    note: = filepath.join(filepath.join(filepath.join(work, "bin", arena), "tmp", arena),
+        "ksmd.state", arena)
+    aside: = arena.text().s(note).s(".aside").take()
+    fs.rename_path(note, aside) catch
+        verdict.check("the note can be moved aside", false, note)
+        return
+    fs.mkdir(note) catch
+        verdict.check("a folder can stand in the note's place", false, note)
+    listed: =
+        subproc.run_capture(U8[][]::{ launcher, "--list" }, "", TOOL_WAIT_MS, 64 * 1024, arena)
+        catch panic("the launcher must start")
+    fs.remove_path(note) catch
+        verdict.check("the folder in the note's place can be removed", false, note)
+    fs.rename_path(aside, note) catch
+        verdict.check("the note can be put back", false, aside)
+    verdict.check("--list fails on a note it cannot read, and says so",
+        listed.exited_with(1) &&
+        listed.text(arena).find_str("cannot read the note").is_some(), listed.text(arena))
+
+fn main(): I32 //< the exit code is the checks' verdict (`verdict.finish`)
+    verdict.begin("ksmd_open")
+    args: = sys.args()
+    if args.len != 5
+        io.err().s("usage: ksmd_launch <launcher> <ksmd_server> <builder> <work folder>\n")
+        return 2
+    defer arena: = Arena(256 * 1024)
+    work: = filepath.absolute(args[4], arena) catch
+        return verdict.fatal("the work folder cannot be made absolute")
+    launcher: = place(work, args[1], args[2], args[3], arena) catch
+        return verdict.fatal("the three programs cannot be copied into the work folder")
+    write_workspaces(work, arena) catch
+        return verdict.fatal("the workspaces cannot be written")
+    ws: = filepath.join(work, "ws", arena)
+    loose: = filepath.join(work, "loose", arena)
+    $first: = check_marked(launcher, ws, work, arena)
+    check_quiet(launcher, ws, aim.token_in_url(first.url), work, arena)
+    $taken: = check_taken(launcher, loose, work, arena)
+    // `--workspace` serves the folder named, here one holding both workspaces.
+    want: = first_free(aim.home_port(work))
+    $wide: =
+        start(U8[][]::{ launcher, filepath.join(ws, "top.ksmd", arena),
+        arena.text().s("--workspace=").s(work).take(), "--show" },
+        filepath.join(work, "wide.out", arena))
+    check_port("the folder --workspace names is served on its own port", wide@, want, arena)
+    verdict.check("the document opens by its path from that folder",
+        wide.url.find_str("/?doc=ws/top.ksmd#t=").is_some(), wide.url)
+    // **That folder holds the server and its record of allowed files**, which a page could then
+    // write: the server gets no builder, and the run says why. The server would refuse the record.
+    $wide_allow: I32 = 0
+    if got: = ask(wide.url, "/api/allow?path=ws/top.ksmd", arena)
+        wide_allow = got.status
+    verdict.check("a folder holding the record gets no builder, and the run says why",
+        wide_allow == 404 &&
+        output(wide@, arena).find_str("do not build in").is_some(),
+        arena.text().s("/api/allow: \{wide_allow\}; the run put out: ").s(output(wide@, arena))
+        .take())
+    pair: = same_port_pair(work, arena)
+    $together: = check_together(launcher, pair, work, arena)
+    refused(launcher, U8[][]::{ filepath.join(ws, "notes.txt", arena) }, "ends in .ksmd", arena)
+    refused(launcher,
+        U8[][]::{ filepath.join(ws, "top.ksmd", arena),
+        arena.text().s("--workspace=").s(loose).take() }, "outside the workspace", arena)
+    refused(launcher, U8[][]::{ filepath.join(ws, "parts/../top.ksmd", arena) }, "without '..'",
+        arena)
+    refused(launcher, U8[][]::{ filepath.join(ws, "none.ksmd", arena) }, "no such file", arena)
+    refused(launcher, U8[][]::{ "--stop=../x" }, "to stop without '..'", arena)
+    check_links(launcher, ws, arena)
+    check_checks(launcher, work, arena)
+    markdown_checks(launcher, work, arena)
+    listed: =
+        subproc.run_capture(U8[][]::{ launcher, "--list" }, "", TOOL_WAIT_MS, 64 * 1024, arena)
+        catch panic("the launcher must start")
+    for folder in U8[][]::{ ws, loose, work, pair[0], pair[1] }
+        $found: = false
+        for line in listed.stdout_data.lines(arena)
+            found =
+                found || line.ends_with(arena.text().s(" ").s(folder).take())
+        verdict.check(arena.text().s("--list names the server for ").s(folder).take(), found,
+            listed.text(arena))
+    check_unreadable_note(launcher, work, arena)
+    stopped: =
+        subproc.run_capture(U8[][]::{ launcher, "--stop-all" }, "", TOOL_WAIT_MS, 64 * 1024, arena)
+        catch panic("the launcher must start")
+    verdict.check("--stop-all stops what was started", stopped.exited_with(0),
+        stopped.text(arena))
+    reap(first.kid@)
+    reap(taken.kid@)
+    reap(wide.kid@)
+    for k in Range(2)
+        if together[k].out.len > 0
+            reap(together[k].kid@)
+    return verdict.finish()

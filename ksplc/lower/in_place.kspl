@@ -1,0 +1,116 @@
+//< Builds a large value in the place that receives it, with no copy on the stack
+//< A new local's literal and a returned literal are zeroed in that place, then written field by
+//< field. Each field's write is a statement of its own, so what one field hoists runs after the
+//< fields before it. A call returning through a pointer is left where a place takes it fresh;
+//< anywhere else it goes into a temporary. Which value is built how is `in_place_kind` in
+//< `../sema/body/large_value.kspl`; the design is "A large value is built where it is received"
+//< in `../docs/DESIGN-backends.md`.
+import "ksplc/base/ast" as base_ast + { Ast_node }
+import "ksplc/base/ast_ext" as base_ast_ext
+import "ksplc/base/c_name" as base_c_name
+import "ksplc/lower/ctx" { Lowering_ctx }
+import "ksplc/lower/defer" as _lower_defer // `has_cleanups`
+import "ksplc/lower/root" as _lower_root // `lower`
+import "ksplc/sema/body/large_value" as _sema_body_large_value // `in_place_kind`
+import "ksplc/sema/type/arc" as _sema_type_arc // `type_is_managed`
+import "ksplc/sema/type/query" as _sema_type_query // `base_type_name`
+import "std/list" { List }
+
+impl Ast_node
+    fn lower_built_local(r: Self$@, lctx: Lowering_ctx$@): Bool //<
+        //< A new local whose literal is written field by field: whether it applies
+        //< The literal loses its fields, so the local starts as zeros. The writes of the fields go
+        //< to `following`, after the local. Only a block's own statement is built so: a loop's
+        //< first part is not one.
+        if !lctx.in_fn_body || lctx.block_stmt != r || r.kind_id != .k_decl_var
+            return false
+        value: = r.get_var_decl_expr()
+        id_node: = r.get_var_decl_id()
+        if value == null || id_node == null || lctx.sema.in_place_kind(value) != .by_field
+            return false
+        place: = id_node.clone()
+        place.type_id = value.type_id
+        add_field_writes(lctx, place, value, lctx.following)
+        value.drop_field_inits()
+        return true
+
+    fn lower_built_return(r: Self$@, lctx: Lowering_ctx$@): Bool //<
+        //< A `return` that writes its value straight to the place its caller passed
+        //< A literal is written there field by field. Where a cleanup runs before the return, any
+        //< other value is written there before the cleanup. The `return` then names that place.
+        //< A value ARC manages keeps the copy, since its retain goes with the copy.
+        if !lctx.returns_out || r.kind_id != .k_stmt_return
+            return false
+        value: = r.get_return_expr()
+        if lctx.returns_place
+            // The local the `return` names is the caller's place already. Sema let no cleanup
+            // into the function, so nothing runs between the `return` and the caller.
+            r.ice_assert(value != null && value.def_node.is_callers_place() &&
+                !lctx.has_cleanups(0),
+                "lower: a function whose local is the caller's place returns another value")
+            return false
+        if value == null || value.kind_id == .k_empty ||
+            lctx.sema.env.type_is_managed(value.type_id)
+            return false
+        kind: = lctx.sema.in_place_kind(value)
+        loc: = r.loc
+        out_place: = Ast_node.build_ident(base_c_name.made_name(base_c_name.MADE_OUT_STEM),
+            value.type_id, loc)
+        switch kind
+        case .by_field, .zeroed
+            defer $writes: = List<|Ast_node$@|>(null)
+            add_field_writes(lctx, out_place, value, writes@)
+            value.drop_field_inits()
+            lower_now(Ast_node.build_assign_stmt(out_place.clone(), value, loc), lctx)
+            for w in writes
+                lower_now(w, lctx)
+        default
+            if !lctx.has_cleanups(0)
+                return false
+            fill: = Ast_node.build_assign_stmt(out_place.clone(), value, loc)
+            if kind == .by_call
+                fill.ival = base_ast_ext.BUILDS_IN_PLACE
+            lower_now(fill, lctx)
+        r.set_child(1, out_place)
+        return true
+
+    priv fn drop_field_inits(r: Self$@) //< it removes a literal's fields, which leaves `::{}`
+        kept: = base_ast.new_ast_node_list()
+        for c in r.children
+            if c.kind_id != .k_expr_field_init
+                kept.push(c)
+        r.children = kept
+
+priv fn lower_now(stmt: Ast_node$@, lctx: Lowering_ctx$@) //<
+    //< It lowers a statement Lower made and puts it before the one being lowered
+    stmt.lower(lctx)
+    lctx.pre_stmts.push(stmt)
+
+priv fn add_field_writes(lctx: Lowering_ctx$@, place: Ast_node$@, literal: Ast_node$@,
+    out: List<|Ast_node$@|>$@) //<
+        //< One write per field of the literal into place, in the order they are written
+        //< A field that is a large literal itself is written field by field into its own place.
+        //< An empty one writes nothing: the outer place is zeroed first.
+    env: = lctx.sema.env
+    def: =
+        env.get_struct_def(env.base_type_name(env.get_real_type(literal.type_id))) catch
+            literal.ice_panic("lower: a struct literal built in place names no struct")
+    for child in literal.children
+        if child.kind_id != .k_expr_field_init || child.children.len == 0
+            continue
+        child.ice_assert(child.ival >= 0 && Sz::child.ival < def.fields_list.len,
+            "lower: a field built in place has no field index")
+        field: = def.fields_list.get(child.ival)
+        value: = child.get_field_init_expr()
+        target: = Ast_node.build_member_access(place.clone(), field.name, child.ival,
+            field.type_id, child.loc)
+        switch lctx.sema.in_place_kind(value)
+        case .by_field
+            add_field_writes(lctx, target, value, out)
+        case .zeroed {}
+        case .by_call
+            write: = Ast_node.build_assign_stmt(target, value, child.loc)
+            write.ival = base_ast_ext.BUILDS_IN_PLACE
+            out.push(write)
+        case .copied
+            out.push(Ast_node.build_assign_stmt(target, value, child.loc))

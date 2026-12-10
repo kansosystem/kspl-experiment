@@ -1,0 +1,273 @@
+//< Whether a place may be written to
+//< Note: The statement's inference itself is in `sema/body/stmt.kspl`.
+
+// ==========================================
+//   0. the place   — is it even an expression pointing at writable memory (a value, an address
+//                    or a call's result is not)
+//   1. the path    — does it cross a read-only pointer (`T@`) on the way
+//   2. the binding — is the root mutable (`$`). A `const` declaration and a place from a
+//                    literal are not
+//   3. the type    — is the level of the pointee, or of the element, mutable
+// ==========================================
+import "ksplc/base/ast" { Ast_node }
+import "ksplc/base/ast_ext" as base_ast_ext
+import "ksplc/base/ast_place" as base_ast_place
+import "ksplc/sema/body/expr" as sema_body_expr
+import "ksplc/sema/decl/access" as sema_decl_access
+import "ksplc/sema/decl/name" as sema_decl_name
+import "ksplc/sema/session/ctx" { Sema_ctx, Sema_error }
+import "ksplc/sema/type/display" as sema_type_display
+import "ksplc/sema/type/env" as sema_type_env
+import "ksplc/sema/type/query" as sema_type_query
+import "std/list"
+
+impl Ast_node
+    fn write_target_type(r: Self$@, ctx: Sema_ctx$@): I32!Sema_error //<
+        //< Computes the receiver type along the path to the written place without rewriting the AST
+        //< infer_expr is destructive: it morphs nodes ("The nodes Sema creates: its contract with
+        //< Lower and Genc" in ksplc/docs/DESIGN-sema.md). This runs before the main inference.
+        //< Applied early to a method-call receiver (`node.get_child(0).def_node = v`), infer_expr
+        //< would leave broken nodes and wrong code.
+        unknown: = I32::sema_type_env.Builtin_type_id.unknown
+        if r == null
+            return unknown
+        if r.is_path_or_ident()
+            return r.infer_expr(ctx, unknown)!
+        // Pointer arithmetic (`p + i`) keeps the operand's pointer type, so step into the operand
+        // (not infer_expr, for the reason above); giving up lets `(p + 1)$ = v` write through a
+        // `p: U8@`.
+        if r.kind_id == .k_expr && r.children.len == 3
+            op_text: = r.get_binary_op().text
+            if op_text.equals("+") || op_text.equals("-")
+                left_tid: = r.get_binary_left().write_target_type(ctx)!
+                if left_tid != unknown && ctx.env.is_pointer(left_tid)
+                    return left_tid
+                right_tid: = r.get_binary_right().write_target_type(ctx)!
+                if right_tid != unknown && ctx.env.is_pointer(right_tid)
+                    return right_tid
+            return unknown
+        // Only `.`, `$` and `[` can be followed by type alone; anything else gives up.
+        if r.kind_id != .k_expr_postfix
+            return unknown
+        op: = r.get_postfix_op()
+        if op == null
+            return unknown
+        // Caution: `$` and `[` have no member, so they are handled before the `.` check. If not
+        // followed, the type reaches reject_write_through_const_ptr as unknown and reads as "not a
+        // pointer". The check then fails open: `pp$$ = v` / `arr[i]$ = v` pass a read-only level.
+        if op.text.equals("$") || op.text.equals("[")
+            base_tid: = r.get_postfix_receiver().write_target_type(ctx)!
+            if base_tid == unknown
+                return unknown
+            if op.text.equals("$")
+                // Steps down to the pointee; for a non-pointer, it gives up.
+                if !ctx.env.is_pointer(base_tid)
+                    return unknown
+                return ctx.env.strip_ptr(base_tid)
+            // An index steps down to the element type (slice then array, as in the element check
+            // below); neither, such as a user-defined Index, gives up.
+            elem_id: = ctx.env.slice_elem(base_tid)
+            if elem_id != base_tid
+                return elem_id
+            arr_elem_id: = ctx.env.strip_array(base_tid)
+            if arr_elem_id != base_tid
+                return arr_elem_id
+            return unknown
+        member: = r.get_postfix_member()
+        if member == null || !op.text.equals(".") || member.kind_id != .k_identifier
+            return unknown
+        base_tid: = r.get_postfix_receiver().write_target_type(ctx)!
+        if base_tid == unknown
+            return unknown
+        return ctx.env.field_type_of(base_tid, member.text)
+
+    fn reject_write_through_const_ptr(recv: Self$@, ctx: Sema_ctx$@, err_node: Self$@):
+        Bool!Sema_error //<
+            //< Checks that the assigned place is not the pointee of a read-only pointer (`T@`)
+            //< It checks only whether the pointee itself is immutable (`U8[]$@` and `U8$[]@`
+            //< differ: the element's level versus the descriptor's level).
+        if recv == null
+            return false
+        recv_type: = recv.write_target_type(ctx)!
+        if sema_type_env.is_unknown(recv_type) || !ctx.env.is_pointer(recv_type)
+            return false
+        pointee: = ctx.env.strip_ptr(recv_type)
+        // `U8[]$@` points at a slice, so `p$ = other` is allowed; `U8$[]@` points at an immutable
+        // descriptor, so it is rejected.
+        if !ctx.env.is_const(pointee)
+            return true // what it points at is mutable: writable
+        ctx.err(err_node,
+            "cannot write through a read-only pointer. Use '$@' to allow writing through it")
+        throw .analysis_failed
+
+    fn check_write_path(r: Self$@, ctx: Sema_ctx$@): Void!Sema_error //<
+        //< Checks whether the path to the destination crosses a read-only pointer
+        //< **A form that cannot be followed counts as "cannot write" (fail-closed).** An explicit
+        //< cast (`U8$@::(p)`) is **the deliberate way out**, for registers or an external API. See
+        //< "Places, and the rules for when they may be written" in
+        //< docs/SPEC-programming-language.md.
+        r.reject_write_to_const_element(ctx)!
+        if !ctx.place_denies_write(r)
+            return
+        if ctx.is_slice_descriptor_field(r)
+            ctx.err(r,
+                "cannot write to a slice's '.ptr' or '.len'. Both are read-only, since the bounds \
+                    check trusts them. Make a new slice instead: 's = s.sub(start, len)', or a \
+                    literal 'T[]::{ .ptr = p, .len = n }'")
+            throw .analysis_failed
+        // An element reached through `at_ref` is read-only, and the report says so in those terms.
+        if sub: = read_only_subscript(ctx, r)
+            recv: = sub.get_postfix_receiver()
+            refuse_read_only_element_write(ctx, r, recv)
+            throw .analysis_failed
+        ctx.err(r,
+            "cannot write here. The path to this location goes through a read-only pointer, or its \
+                type could not be determined. Use '$@' to allow writing through the pointer, or \
+                cast explicitly with 'T$@::(...)' if the write is intended")
+        throw .analysis_failed
+
+    priv fn reject_write_to_const_element(r: Self$@, ctx: Sema_ctx$@): Void!Sema_error //<
+        //< Checks the element's mutability (step 3, the type)
+        //< place_crosses_const_elem in `sema/decl/access.kspl` decides; this only reports it.
+        if recv: = ctx.const_elem_receiver(r)
+            report_read_only_element(ctx, r, recv)
+            throw .analysis_failed
+
+    fn enforce_assignable_place(r: Self$@, ctx: Sema_ctx$@): Void!Sema_error //<
+        //< Checks that the assignment destination is a place
+        //< **genc emits the left-hand side as written**, so a non-place gives C `&x = …` / `f() =
+        //< …` and the C compiler's `expression is not assignable` (Principle 2).
+        //< Caution: **Point out a mix-up of `@` and `$`.** The writer of `p@ = v` believes it
+        //< writes through the pointer.
+        if r == null || ctx.env.is_place_expr(r)
+            return
+        ctx.clear_scratch()
+            .s("cannot assign to this expression. It is a value, not a place. Only a variable, a \
+                field ('a.b'), an element ('a[i]'), or a dereference ('p$') can be assigned to")
+        op: = r.get_postfix_op()
+        if op != null && op.text.equals("@")
+            ctx.scratch
+                .s("\n  Hint: '@' takes an address. '$' reads through a pointer. To write through \
+                    'p', use 'p$ = …'.")
+        else if ctx.env.is_unaddressable_value(r)
+            ctx.scratch
+                .s("\n  Hint: it is part of a temporary object, so the write would affect a copy \
+                    that is then discarded. Bind the object first (`$x: = ...;`) and write to the \
+                    binding.")
+        ctx.err(r, ctx.scratch.slice())
+        throw .analysis_failed
+
+    fn enforce_mutability(r: Self$@, ctx: Sema_ctx$@): Void!Sema_error //<
+        //< Checks whether a write to the assignment destination (the left-hand side) is allowed
+        //< If no pointer is crossed (a variable, a field of a value), the binding must be mutable
+        //< (sym.flags.is_mut). If one is (`p.f = v` / `p$ = v`), the pointee must be (`T$@`), not
+        //< `p`.
+        if r == null
+            return
+
+        // **A binding's name is read as any value's** (read_written_name in sema/decl/name.kspl),
+        // and a `.` chain of names is read whole. So `m.total` through an import alias names that
+        // file's global, not a field of a value `m`.
+        if path: = sema_decl_name.name_path_of(r)
+            named: = ctx.read_written_name(path)
+            if named.sym != null && named.sym.kind.is_var_or_const()
+                if !named.sym.flags.is_mut
+                    if ctx.refuse_made_binding_write(r)
+                        throw .analysis_failed
+                    ctx.clear_scratch()
+                        .s("cannot assign to an immutable variable '\{named.spelled\}'. Prefix the \
+                            declaration with '$' to make it mutable.")
+                    ctx.err(r, ctx.scratch.slice())
+                    throw .analysis_failed
+                return
+        if r.kind_id == .k_expr_postfix && r.children.len >= 2
+            op: = r.get_child(1)
+            if op.kind_id == .k_literal &&
+                (op.text.equals(".") || op.text.equals("$"))
+                recv: = r.get_child(0)
+                if recv.reject_write_through_const_ptr(ctx, r)!
+                    return // a pointer was crossed: the binding's mutability is not checked
+                // `$` always crosses a pointer, so only an unresolved type reaches here.
+                if op.text.equals("$")
+                    return
+                return recv.enforce_mutability(ctx)
+            // An index. Crossing a read-only pointer forbids the write even for a mutable element.
+            // **A plain binding** as receiver demands nothing: the type's level decides `buf[0] =
+            // v`.
+            if op.kind_id == .k_literal && op.text.equals("[")
+                recv: = r.get_child(0)
+                if recv.kind_id == .k_identifier || recv.kind_id == .k_expr_path
+                    return
+                // **If a user-defined `at` declares `Self@`, the path ends here** (only
+                // index_stops_permission_walk in `../decl/access.kspl` decides).
+                if ctx.index_stops_permission_walk(recv.write_target_type(ctx)!)
+                    return
+                return recv.enforce_mutability(ctx)
+
+priv fn read_only_subscript(ctx: Sema_ctx$@, place: Ast_node$@): Ast_node$@? //<
+    //< The subscript through `at_ref` on the path to the place, if the path reaches one
+    //< The walk stops where place_denies_write in `../decl/access.kspl` stops: at a pointer, or
+    //< at a subscript through an `at` that ends the permission walk.
+    $node: = place
+    for node != null && node.kind_id == .k_expr_postfix && node.children.len >= 2
+        op: = node.get_postfix_op()
+        recv: = node.get_postfix_receiver()
+        if op == null || recv == null || recv.is_explicit_cast()
+            return .none
+        if op.text.equals("[")
+            if ctx.index_route(recv, recv.type_id) == .ref_place
+                return .some(node)
+            if ctx.index_stops_permission_walk(recv.type_id)
+                return .none
+        else if !op.text.equals(".") || ctx.env.is_pointer(recv.type_id)
+            return .none
+        node = recv
+    return .none
+
+fn report_read_only_element(ctx: Sema_ctx$@, at: Ast_node$@, recv: Ast_node$@) //<
+    //< Reports a write to an element of a built-in array or slice whose elements are read-only
+    //< **The fix differs by container** ("4.2.2 Where `$` goes for a fixed-length array and a
+    //< slice" in docs/SPEC-programming-language.md). A slice's permission travels in its type
+    //< (`U8$[]`). An array's elements follow the name or pointer holding it, which the advice
+    //< names. `U8$[4]` is itself an error, so it must never be the advice.
+    base_id: = ctx.env.receiver_base_id(recv.type_id)
+    shown: = ctx.env.display(base_id)
+    if ctx.env.is_slice(base_id)
+        ctx.clear_scratch()
+            .s("cannot write to an element of the read-only slice '\{shown\}'. Use '$[]' to allow \
+                writing to elements")
+    else
+        ctx.clear_scratch()
+            .s("cannot write to an element of the read-only array '\{shown\}'. An array's elements \
+                follow the binding that holds it. ")
+        ctx.read_only_place_fix(recv)
+    ctx.err(at, ctx.scratch.slice())
+
+fn refuse_read_only_receiver(ctx: Sema_ctx$@, at: Ast_node$@, recv: Ast_node$@) //<
+    //< Reports a write to an element through a receiver the function may only read
+    ctx.clear_scratch().s("cannot assign through a read-only location. ")
+    ctx.read_only_place_fix(recv)
+    ctx.err(at, ctx.scratch.slice())
+
+fn refuse_read_only_element_write(ctx: Sema_ctx$@, left: Ast_node$@, recv: Ast_node$@) //<
+    //< Reports a write to an element of a container whose elements are read-only
+    //< Caution: **When assigning into a container with immutable elements, report it in terms of
+    //< the elements.** The `set` path says "implement `Index_mut`", which a type carrying the
+    //< immutability in a type argument (`Slice<|T|>`) cannot do. A type with writable places
+    //< (`List<|T|>@`) reached through a read-only receiver gets the "read-only location" error.
+    // **Describe a slice in the sugar's terms:** the user wrote `[]`, so the fix is `$[]`, not a
+    // type argument they never wrote (as in `../type/display.kspl`).
+    recv_type_id: = recv.type_id
+    if ctx.env.is_slice(ctx.env.receiver_base_id(recv_type_id))
+        report_read_only_element(ctx, left, recv)
+        return
+    // A type with writable places (`Index_place`) reached through a read-only receiver: the fix is
+    // the receiver, not the type.
+    if ctx.env
+        .has_implemented_operator_trait(ctx.env.strip_ptr(recv_type_id), "Index_place")
+        refuse_read_only_receiver(ctx, left, recv)
+        return
+    ctx.err(left,
+        "cannot write to an element here. This type provides only read-only places ('Index_ref'). \
+            If the element mutability is a type argument, write the mutable spelling (for example \
+            'Slice<|$T|>' instead of 'Slice<|T|>')")

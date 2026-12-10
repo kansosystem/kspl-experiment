@@ -1,0 +1,687 @@
+//< The loop against the stand-in: tool rounds, the citation check, the folder's guards, failures
+import "ksagent/agent"
+import "ksagent/answer" + { Answer, Lang }
+import "ksagent/chat"
+import "ksagent/files"
+import "ksagent/model"
+import "ksagent/progress" { Progress }
+import "ksagent/tests/stub" + { Stub }
+import "std/chars"
+import "std/filepath"
+import "std/fs"
+import "std/list" { List }
+import "std/mem" { Arena }
+import "std/net"
+import "std/str"
+import "std/strfmt" as _strfmt
+import "std/subproc"
+import "std/tests/scratch"
+import "std/verdict"
+
+fn job_at(port: I32, root: U8[], arena: Arena$@): agent.Ask //<
+    //< What a question needs to reach a stand-in on `port`, about the folder `root`
+    url: = arena.text().s("http://127.0.0.1:\{port\}").take()
+    s: = model.parse_url(url, "test", 10000, "", arena) catch panic("the stand-in's URL reads")
+    return agent.Ask::{ .server = arena.create(s), .folder = files.Folder(root), .trace = false }
+
+fn ask(stub_server: Stub$@, root: U8[], question: U8[], arena: Arena$@): Answer //<
+    //< Asks one question of the stand-in, and stops it
+    a: = ask_on(job_at(stub_server.port, root, arena), question, arena)
+    stub.done_asking(stub_server)
+    return a
+
+fn ask_on(job: agent.Ask, question: U8[], arena: Arena$@): Answer //<
+    //< Asks one question with what a job holds, showing nothing as the answer grows
+    none: = List<|answer.Turn|>(arena)
+    lang: = Lang.of(question)
+    defer $shown: = Progress(false, lang, arena)
+    return agent.run(job, question, none@, lang, shown@, arena)
+
+fn recorded(reply: Answer@, arena: Arena$@): U8[] //<
+    //< The answer's record, as `watch` writes it into a chat file for the question `q1`
+    none: = List<|answer.Turn|>(arena)
+    p: = chat.Pending::{ .id = "q1", .question = "How much paid leave?", .lang = reply.lang,
+        .history = none }
+    lines: = chat.turn_lines(p@, reply, "", arena)
+    return lines.sub_from(lines.find_char('\n').unwrap_or(0) + 1)
+
+fn test_a_round_whose_quote_checks(work: U8[], arena: Arena$@)
+    verdict.start("[ksagent] search, read and answer, with a quote that stands there")
+    root: = stub.folder(work, "round", arena)
+    search: = stub.one_call(stub.call("search", "{\"text\": \"PAID LEAVE\"}", arena), arena)
+    read_args: = "{\"path\": \"rules/leave.md\", \"from_line\": 1, \"to_line\": 6}"
+    read: = stub.one_call(stub.call("read", read_args, arena), arena)
+    cites: = stub.leave_cites(arena)
+    done: = stub.one_call(stub.answer_call("Ten days, after six months of work.", cites, arena),
+        arena)
+    s: = stub.start(U8[][]::{ search, read, done }, arena)
+    a: = ask(s, root, "How much paid leave does a new employee get?", arena)
+    verdict.check("the answer keeps its one source, checked",
+        a.sources.len == 1 && a.removed.len == 0 && !a.is_unverified(), a.text)
+    verdict.check("the first request offers the tools and asks for a stream",
+        s.bodies.len == 3 && s.bodies.get(0).find_str("\"tools\"").is_some() &&
+        s.bodies.get(0).find_str("\"stream\":true").is_some(), "")
+    verdict.check("a search finds the line whatever its ASCII case, and skips out/ and chat files",
+        s.bodies.get(1).find_str("rules/leave.md:3: A new employee").is_some() &&
+        s.bodies.get(1).find_str("build output").is_none() &&
+        s.bodies.get(1).find_str("team.chat.jsonl").is_none(), s.bodies.get(1))
+    verdict.check("a read numbers its lines",
+        s.bodies.get(2).find_str("4: after six months of work.").is_some(), s.bodies.get(2))
+    stub.release(s)
+
+fn test_the_console_gets_no_control_character()
+    verdict
+        .start("[ksagent] text from the model or a file reaches the console with no control code")
+    defer arena: = Arena(64 * 1024)
+    $a: = Answer.ended(.answered, .en, arena)
+    a.text = arena.text().s("Ten").c(27U8).s("]0;title").c(7U8).s(" days\r\n").c(27U8)
+        .s("[2J\tdone").c(0xC2U8).c(0x9BU8).s("x").take()
+    a.removed
+        .push(arena.text().s("rules/").c(27U8).s("[31mx.md: wrong").take())
+    // **A sheet's name is the file's text too**, written in the words that place the source.
+    sheet: = arena.text().s("X").c(0xC2U8).c(0x9BU8).s("31mRED").take()
+    a.sources
+        .push(answer.Source::{ .path = "pay.xlsx", .from_line = 1I64, .to_line = 1I64,
+        .quote = "a quote of the row",
+        .rows = answer.Sheet_rows::{ .sheet = sheet, .from_row = 1I64, .to_sheet = sheet,
+        .to_row = 1I64 } })
+    out: = arena.text()
+    answer.write_console(a@, out, arena)
+    shown: = out.take()
+    $clean: = true
+    for i in Range(shown.len)
+        c: = shown[i]
+        if (c < 0x20U8 && c != '\n' && c != '\t') || c == 0x7FU8 ||
+            (c == 0xC2U8 && i + 1 < shown.len && shown[i + 1] >= 0x80U8 && shown[i + 1] < 0xA0U8)
+            clean = false
+    verdict.check("each control character but a line break and a tab is replaced",
+        clean && shown.starts_with("Ten�]0;title� days�\n�[2J\tdone�x\n"), shown)
+
+fn test_a_wrong_quote_is_removed_and_counted(work: U8[], arena: Arena$@)
+    verdict.start("[ksagent] a source whose quote does not stand there is removed")
+    root: = stub.folder(work, "wrong", arena)
+    good: = stub.source("rules/leave.md", 3, 4, "10 days of paid\n   leave", arena)
+    bad: = stub.source("rules/leave.md", 3, 4, "receives 20 days", arena)
+    wide: = stub.source("rules/leave.md", 1, 60, "Unused days", arena)
+    short: = stub.source("rules/leave.md", 3, 4, "paid", arena)
+    sources: = stub.list_of(U8[][]::{ good, bad, wide, short }, arena)
+    done: = stub.one_call(stub.answer_call("Ten days.", sources, arena), arena)
+    s: = stub.start(U8[][]::{ done }, arena)
+    a: = ask(s, root, "How much paid leave?", arena)
+    verdict.check("the quote that stands there is kept, line breaks aside", a.sources.len == 1, "")
+    verdict.check("the wrong quote, the too-wide range and the one-word quote are removed, and \
+        counted", a.removed.len == 3, "")
+    block: = recorded(a@, arena)
+    kept: =
+        "\"path\":\"rules/leave.md\",\"from_line\":3,\"to_line\":4,\"quote\":\"10 days of paid \
+            leave\""
+    why: = "\"removed\":[\"rules/leave.md lines 3–4: the quote does not stand"
+    verdict.check("the answer's record says how many were removed, and why, and keeps the quote",
+        block.find_str("\"notes\":[\"Removed 3 cited source(s)").is_some() &&
+        block.find_str(why).is_some() && block.find_str(kept).is_some(), block)
+    stub.release(s)
+
+fn test_a_quote_passes_whatever_spaces_stand_between_its_words(work: U8[], arena: Arena$@)
+    verdict.start("[ksagent] a quote passes the check with the spaces of the file, or none")
+    // **A Japanese file breaks a sentence across lines with no space**, and its words may stand
+    // apart by a full-width or a no-break space where the model writes an ASCII one.
+    root: = fs.mkdir_unique(work, "spaces-", arena) catch panic("the test folder can be made")
+    body: = arena.text().s("# 休暇\n\n第3条　年次有給休暇は、入社6か月後に10日を\n付与する。\nIt’s")
+        .c(0xC2U8).c(0xA0U8).s("the rule here.\n").take()
+    fs.write_tree(root, U8[][]::{ "規程/wrap.md" }, U8[][]::{ body }, arena)
+        catch panic("the test file can be written")
+    // Each case: the first line, the last, the quote, and whether it passes.
+    cases: = U8[][]::{ "3", "4", "入社6か月後に10日を付与する", "pass", "3", "3",
+        "第3条 年次有給休暇は", "pass", "3", "3", "第3条年次有給休暇は", "pass", "5", "5",
+        "It’s the rule here", "pass", "5", "5", "it’s the rule here", "a changed case", "5", "5",
+        "It's the rule here", "a straight apostrophe", "3", "4",
+        "入社6か月後に20日を付与する", "a changed word", "3", "4",
+        "入社６か月後に10日を付与する", "a full-width digit", "3", "4",
+        "入社6か月後に…付与する", "a left-out part", "3", "3", "3: 第3条 年次有給休暇は",
+        "a line number", "3", "3", "　　　　　　　　", "spaces alone", "3", "3",
+        "第3条　　　　　", "too few characters" }
+    for k in Range(cases.len / 4)
+        s: = answer.Source::{ .path = "規程/wrap.md", .from_line = cases[4 * k][0] - '0',
+            .to_line = cases[4 * k + 1][0] - '0', .quote = cases[4 * k + 2],
+            .rows = answer.NO_ROWS }
+        $out: = s
+        why: = answer.check_source(files.Folder(root), s, out@, arena)
+        pass: = cases[4 * k + 3].equals("pass")
+        name: =
+            (arena.text().s("passes: ").s(cases[4 * k + 2]).take() if pass
+            else arena.text().s("is refused, with ").s(cases[4 * k + 3]).take())
+        verdict.check(name, (why.len == 0) == pass, why)
+
+fn test_the_prompt_counts_a_cited_range_as_the_check_does(arena: Arena$@)
+    verdict.start("[ksagent] the prompt counts a cited range's lines as the check does")
+    // **"50 lines apart" allowed 51 lines**, which the check removes: both ends count.
+    want: = arena.text().s("(at most \{answer.MAX_CITED_LINES\} lines in all, counting both)")
+        .take()
+    verdict.check("the prompt names the cap with both ends counted",
+        agent.SYSTEM_PROMPT.find_str(want).is_some() &&
+        agent.SYSTEM_PROMPT.find_str("lines apart").is_none(), want)
+
+fn test_an_escaping_path_is_refused(work: U8[], arena: Arena$@)
+    verdict.start("[ksagent] a path out of the folder is refused as a tool result")
+    root: = stub.folder(work, "escape", arena)
+    $paths: = List<|U8[]|>(arena)
+    for p in U8[][]::{ "../escape-outside.txt", "/etc/passwd", ".env", ".hidden/notes.md",
+        "rules/../../escape-outside.txt", "data.bin", "team.chat.jsonl" }
+        paths.push(p)
+    linked: = scratch.made_link("../escape-outside.txt",
+        filepath.join(root, "link.md", arena), arena)
+    if linked
+        paths.push("link.md")
+    else
+        verdict.skip_check("a link inside the folder is refused",
+            "a link cannot be made with `ln -s` in this environment")
+    $replies: = List<|U8[]|>(arena)
+    for i in Range(paths.len)
+        args: = arena.text().s("{\"path\": \"").s(paths.get(i))
+            .s("\", \"from_line\": 1, \"to_line\": 5}").take()
+        replies.push(stub.one_call(stub.call("read", args, arena), arena))
+    replies.push(stub.one_call(stub.answer_call("NOT_FOUND", "[]", arena), arena))
+    s: = stub.start(replies.slice(), arena)
+    a: = ask(s, root, "What does the secret say?", arena)
+    for i in Range(paths.len)
+        body: = s.bodies.get(i + 1) if i + 1 < s.bodies.len else ""
+        name: = arena.text().s("reading ").s(paths.get(i)).s(" is refused, and nothing leaks")
+            .take()
+        verdict.check(name,
+            body.find_str("refused: ").is_some() &&
+            body.find_str("outside contents").is_none() &&
+            body.find_str("secret-value").is_none(), body)
+    verdict.check("the loop goes on to the answer", said_not_found(a@), "")
+    listing: = files.tool_list(files.Folder(root), "", stub.ROOM, arena)
+    verdict.check("a listing leaves out hidden names, links and chat files",
+        listing.find_str(".env").is_none() && listing.find_str(".hidden").is_none() &&
+        listing.find_str("link.md").is_none() &&
+        listing.find_str("team.chat.jsonl").is_none() &&
+        listing.find_str("rules/").is_some(), listing)
+    stub.release(s)
+
+fn test_an_empty_segment_or_a_missing_name_is_no_hidden_name(work: U8[], arena: Arena$@)
+    verdict.start("[ksagent] an empty segment is refused, and a name not there yet is not hidden")
+    // Caution: **A long name that cannot be read counts as hidden only where something stands.**
+    // `eval --out` names a file it is about to make.
+    root: = stub.folder(work, "segments", arena)
+    for p in U8[][]::{ "rules/new.md", "new/report.md" }
+        verdict.check(arena.text().s("the path is taken: ").s(p).take(), taken(root, p, arena), "")
+    // Windows reads no long name for `rules/`, so an empty segment is refused before any lookup.
+    for p in U8[][]::{ "rules//leave.md", ".hidden//notes.md" }
+        verdict.check(arena.text().s("the path is refused: ").s(p).take(),
+            !taken(root, p, arena), "")
+
+fn test_a_form_windows_reads_as_another_name_is_refused(work: U8[], arena: Arena$@)
+    verdict.start("[ksagent] a form Windows reads as another name is refused, with its reason")
+    // The model reads the reason, so it can give the path again in a form that is taken.
+    root: = stub.folder(work, "forms", arena)
+    for p in U8[][]::{ "TEAM~1.JSO", "rules\\leave.md", "rules/*.md", "CON", "leave.md.",
+        "leave.md::$DATA" }
+        files.resolve(files.Folder(root), p, arena) catch why
+            verdict.check(arena.text().s("the path is refused with its reason: ").s(p).take(),
+                why.starts_with("the path must stay inside the folder") &&
+                why.find_char(':').is_some(), why)
+            continue
+        verdict.check(arena.text().s("the path is refused: ").s(p).take(), false, "")
+
+priv fn taken(root: U8[], given: U8[], arena: Arena$@): Bool //< whether `files.resolve` takes it
+    files.resolve(files.Folder(root), given, arena) catch
+        return false
+    return true
+
+fn test_a_conversation_file_in_any_case_is_no_source(work: U8[], arena: Arena$@)
+    verdict.start("[ksagent] a conversation's file named in any ASCII case is no source")
+    // Windows and macOS open `team.CHAT.jsonl` as `team.chat.jsonl`, so the name rule ignores case
+    // on every system; Linux, where the two are apart, shows that the rule holds.
+    root: = stub.folder(work, "case", arena)
+    names: = U8[][]::{ "Team.CHAT.jsonl", "rules/x.ASK.JSONL", "y.Live.Json" }
+    said: = "paid leave, as a conversation said it\n"
+    fs.write_tree(root, names, U8[][]::{ said, said, said }, arena)
+        catch panic("the files can be written")
+    for k in Range(3)
+        got: = files.tool_read(files.Folder(root), names[k], 1I64, 5I64, stub.ROOM, arena)
+        verdict.check(arena.text().s("reading ").s(names[k]).s(" is refused").take(),
+            got.starts_with("refused: a conversation's file"), got)
+    listing: = files.tool_list(files.Folder(root), "", stub.ROOM, arena)
+    hits: = files.tool_search(files.Folder(root), "paid leave", "", stub.ROOM, stub.GOING, arena)
+    verdict.check("a listing and a search leave them out",
+        listing.find_str("Team.").is_none() && listing.find_str("y.Live").is_none() &&
+        hits.find_str("Team.").is_none() && hits.find_str("x.ASK").is_none() &&
+        hits.find_str("y.Live").is_none(), hits)
+
+priv fn said_not_found(reply: Answer@): Bool //< whether the answer is the not-found answer
+    switch reply.outcome
+    case .not_found
+        return true
+    default
+        return false
+
+priv fn big_text(arena: Arena$@): U8[] //< about 1 MiB of lines that hold no word asked for
+    out: = arena.text()
+    for k in Range(32 * 1024)
+        out.s("filler line \{k\} of a large file\n")
+    return out.take()
+
+fn test_a_search_keeps_only_the_lines_it_found(work: U8[], arena: Arena$@)
+    verdict.start("[ksagent] a search over large files keeps only the lines it found")
+    root: = stub.folder(work, "big-search", arena)
+    big: = big_text(arena)
+    fs.write_tree(root, U8[][]::{ "big/a.txt", "big/b.txt", "big/c.txt", "big/d.txt" },
+        U8[][]::{ big, big, big, big }, arena) catch panic("the large files can be written")
+    defer own: = Arena(64 * 1024)
+    hits: = files.tool_search(files.Folder(root), "paid leave", "", stub.ROOM, stub.GOING, own)
+    used: = own.get_total_used()
+    verdict.check(arena.text().s("4 MiB searched, within 256 KiB kept (\{used / 1024\} KiB)").take(),
+        hits.find_str("rules/leave.md:3:").is_some() && used < 256 * 1024, hits)
+
+fn test_a_tool_call_keeps_no_file_it_read(work: U8[], arena: Arena$@)
+    verdict.start("[ksagent] a question keeps what each tool gave back, not the files it read")
+    root: = stub.folder(work, "big-read", arena)
+    fs.write_tree(root, U8[][]::{ "big/a.txt" }, U8[][]::{ big_text(arena) }, arena)
+        catch panic("the large file can be written")
+    call: = stub.call("read", "{\"path\": \"big/a.txt\", \"from_line\": 1, \"to_line\": 3}", arena)
+    read: = stub.one_call(call, arena)
+    src: = stub.source("big/a.txt", 2, 3, "filler line 1 of a large file", arena)
+    cites: = stub.list_of(U8[][]::{ src, src, src }, arena)
+    done: = stub.one_call(stub.answer_call("Fillers.", cites, arena), arena)
+    s: = stub.start(U8[][]::{ read, read, read, done }, arena)
+    job: = job_at(s.port, root, arena)
+    defer own: = Arena(64 * 1024)
+    a: = ask_on(job, "What fills the file?", own)
+    stub.finish(s)
+    stub.release(s)
+    used: = own.get_total_used()
+    verdict.check(arena.text()
+        .s("three reads and three checks of 1 MiB, within 512 KiB kept (\{used / 1024\} KiB)")
+        .take(), a.sources.len == 3 && used < 512 * 1024, a.text)
+
+fn test_a_search_skips_out_unless_given_it(work: U8[], arena: Arena$@)
+    verdict.start("[ksagent] a search skips every folder named out, unless its path is given")
+    root: = stub.folder(work, "out-rule", arena)
+    fs.write_tree(root, U8[][]::{ "rules/out/deep.md" },
+        U8[][]::{ "paid leave, deep output\n" }, arena)
+        catch panic("the nested folder can be written")
+    all: = files.tool_search(files.Folder(root), "paid leave", "", stub.ROOM, stub.GOING, arena)
+    given: = files.tool_search(files.Folder(root), "paid leave", "rules/out", stub.ROOM,
+        stub.GOING, arena)
+    verdict.check("a search of the root passes over out/ and rules/out/",
+        all.find_str("build output").is_none() && all.find_str("deep output").is_none(), all)
+    verdict.check("a search given rules/out reads it",
+        given.find_str("rules/out/deep.md:1:").is_some(), given)
+
+fn test_a_search_of_one_file_it_cannot_read_says_why(work: U8[], arena: Arena$@)
+    // Caution: **Do not answer "no line holds" for it.** The model would take the file as read
+    // and the words as absent from it. An old Word file is refused on every OS, by any user.
+    verdict.start("[ksagent] a search of one named file that cannot be read says why")
+    root: = stub.folder(work, "one-unread", arena)
+    fs.write_tree(root, U8[][]::{ "old/leave.doc" }, U8[][]::{ "paid leave\n" }, arena)
+        catch panic("the old Word file can be written")
+    said: = files.tool_search(files.Folder(root), "paid leave", "old/leave.doc", stub.ROOM,
+        stub.GOING, arena)
+    verdict.check("the search is refused with the reason read would give",
+        said.starts_with("refused: it is a Word file in the old format"), said)
+
+priv fn set_mode(path: U8[], mode: U8[], arena: Arena$@): Bool //< `chmod`, true where it ran
+    r: =
+        subproc.run_capture(U8[][]::{ "chmod", mode, path }, "", 10000, 4096, arena) catch
+            return false
+    return r.exited_with(0)
+
+priv fn can_list(path: U8[], arena: Arena$@): Bool //< whether the folder's entries can be read
+    _names: = fs.read_dir(path, arena) catch
+        return false
+    return true
+
+priv fn walks(root: U8[], arena: Arena$@): Bool //< whether `files.walk` answers for the root
+    _found: = files.walk(root, arena) catch
+        return false
+    return true
+
+fn test_a_folder_that_cannot_be_read_is_passed_over(work: U8[], arena: Arena$@)
+    verdict.start("[ksagent] a search passes over a folder that cannot be read, and walks the rest")
+    root: = stub.folder(work, "locked", arena)
+    fs.write_tree(root, U8[][]::{ "locked/inside.md" }, U8[][]::{ "paid leave, locked away\n" },
+        arena) catch panic("the folder to lock can be written")
+    locked: = filepath.join(root, "locked", arena)
+    // **Root reads a folder of any mode**, and Windows has no `chmod`: where the folder can still
+    // be read after `chmod 000`, nothing can be locked, so the test is a skip.
+    $readable: = true
+    if set_mode(locked, "000", arena)
+        readable = can_list(locked, arena)
+    if readable
+        _restored: = set_mode(locked, "755", arena)
+        verdict.skip("this user reads a folder of any mode (root does), so none can be locked")
+        return
+    walked: = walks(root, arena)
+    hits: = files.tool_search(files.Folder(root), "paid leave", "", stub.ROOM, stub.GOING, arena)
+    _restored: = set_mode(locked, "755", arena)
+    verdict.check("the walk does not fail, and the search finds the lines outside the locked folder",
+        walked && hits.find_str("rules/leave.md:3:").is_some() &&
+        hits.find_str("locked away").is_none(), hits)
+
+fn test_a_search_finds_japanese(work: U8[], arena: Arena$@)
+    verdict.start("[ksagent] a search finds Japanese text as plain bytes")
+    root: = stub.folder(work, "japanese", arena)
+    hits: = files.tool_search(files.Folder(root), "有給休暇", "", stub.ROOM, stub.GOING, arena)
+    verdict.check("a Japanese word is found with its file and line",
+        hits.find_str("規程/休暇.md:3: 第3条").is_some(), hits)
+    verdict.check("a Japanese question is answered in Japanese lines",
+        Lang.of("有給休暇は何日ですか") == Lang.ja && Lang.of("How many days?") == Lang.en, "")
+
+fn test_a_search_matches_words_in_any_order(work: U8[], arena: Arena$@)
+    verdict.start("[ksagent] a search finds the lines that hold every word, in any order")
+    root: = stub.folder(work, "words", arena)
+    hits: = files.tool_search(files.Folder(root), "LEAVE employee new", "", stub.ROOM, stub.GOING,
+        arena)
+    verdict.check("words in another order and case find the line that holds them all",
+        hits.find_str("rules/leave.md:3: A new employee").is_some() &&
+        hits.find_str("no line holds every word").is_none(), hits)
+    hits_part: = files.tool_search(files.Folder(root), "employees receive", "", stub.ROOM,
+        stub.GOING, arena)
+    verdict.check("a word is found inside a longer one only one way: employees is not in employee",
+        hits_part.find_str("no line holds every word").is_some() &&
+        hits_part.find_str("rules/leave.md:3:").is_some(), hits_part)
+    ranked: = files.tool_search(files.Folder(root), "unused days unicorn", "", stub.ROOM,
+        stub.GOING, arena)
+    verdict.check("with no line holding every word, the line holding the most comes first",
+        ranked.find_str("these lines hold the most of them)\nrules/leave.md:6: Unused days")
+        .is_some(), ranked)
+    none: = files.tool_search(files.Folder(root), "unicorn zebra", "", stub.ROOM, stub.GOING, arena)
+    verdict.check("a search for words no line holds says so",
+        none.equals("(no line holds any of those words)"), none)
+    ja: = files.tool_search(files.Folder(root), "有給休暇　付与", "", stub.ROOM, stub.GOING, arena)
+    verdict.check("Japanese words split at an ideographic space are found together",
+        ja.find_str("規程/休暇.md:3: 第3条").is_some() &&
+        ja.find_str("no line holds every word").is_none(), ja)
+
+fn test_a_full_search_keeps_the_lines_that_hold_the_most_words(work: U8[], arena: Arena$@)
+    verdict
+        .start("[ksagent] a search past 10,000 partial hits still keeps the line holding the most")
+    // More lines than `MAX_PARTIAL` in `ksagent/files.kspl` hold one word, and only the last line
+    // holds two. Kept in the order found, the best line was dropped.
+    root: = stub.folder(work, "many-partial", arena)
+    body: = arena.text()
+    for k in Range(10001)
+        body.s("alpha line \{k\}\n")
+    body.s("alpha beta, the best line\n")
+    fs.write_tree(root, U8[][]::{ "many/common.txt" }, U8[][]::{ body.take() }, arena)
+        catch panic("the file of common words can be written")
+    hits: = files.tool_search(files.Folder(root), "alpha beta gamma", "", stub.ROOM, stub.GOING,
+        arena)
+    verdict.check("the line that holds two of the three words comes first",
+        hits.find_str("hold the most of them)\nmany/common.txt:10002: alpha beta").is_some(),
+        hits.utf8_head(300))
+
+fn test_plain_text_is_an_unverified_answer(work: U8[], arena: Arena$@)
+    verdict.start("[ksagent] plain text twice with no answer call is an answer with no source")
+    root: = stub.folder(work, "plain", arena)
+    text: = stub.text_reply("Ten days, I think.", arena)
+    s: = stub.start(U8[][]::{ text, text }, arena)
+    a: = ask(s, root, "How much paid leave?", arena)
+    block: = recorded(a@, arena)
+    verdict.check("it is marked unverified, in its state and in a note",
+        a.is_unverified() && block.find_str("\"state\":\"unverified\"").is_some() &&
+        block.find_str("Unverified: no cited source passed the check.").is_some(), block)
+    verdict.check("the model was sent once to look at the files, and only once",
+        s.bodies.len == 2 &&
+        s.bodies.get(1).find_str("You have not looked at the files yet").is_some(), "")
+    stub.release(s)
+
+fn test_plain_text_then_an_answer_call_is_checked(work: U8[], arena: Arena$@)
+    verdict.start("[ksagent] asked after plain text, an answer call is checked as usual")
+    root: = stub.folder(work, "remind", arena)
+    cites: = stub.leave_cites(arena)
+    done: = stub.one_call(stub.answer_call("Ten days, after six months.", cites, arena), arena)
+    s: = stub.start(U8[][]::{ stub.text_reply("Ten days. sources: rules/leave.md 3-4", arena),
+        done }, arena)
+    a: = ask(s, root, "How much paid leave?", arena)
+    verdict.check("the answer keeps its checked source",
+        a.sources.len == 1 && !a.is_unverified(), a.text)
+    verdict.check("the model's text goes back to it, then the request to look and call answer",
+        s.bodies.len == 2 &&
+        s.bodies.get(1).find_str("Ten days. sources:").is_some() &&
+        s.bodies.get(1).find_str("You have not looked at the files yet").is_some(), "")
+    stub.release(s)
+
+fn test_plain_text_after_looking_is_asked_to_call_answer(work: U8[], arena: Arena$@)
+    verdict.start("[ksagent] plain text after a reading tool is asked to call answer")
+    root: = stub.folder(work, "remind-read", arena)
+    listed: = stub.one_call(stub.call("list", "{\"path\": \"\"}", arena), arena)
+    text: = stub.text_reply("Ten days, I think.", arena)
+    s: = stub.start(U8[][]::{ listed, text, text }, arena)
+    a: = ask(s, root, "How much paid leave?", arena)
+    verdict.check("the second text is an answer with no source", a.is_unverified(), a.text)
+    verdict.check("the model was asked once to call answer",
+        s.bodies.len == 3 &&
+        s.bodies.get(2).find_str("Call the answer tool now").is_some() &&
+        s.bodies.get(2).find_str("You have not looked").is_none(), "")
+    stub.release(s)
+
+fn test_not_found_before_looking_is_sent_back_once(work: U8[], arena: Arena$@)
+    verdict.start("[ksagent] a not-found answer before any reading tool is sent back once")
+    root: = stub.folder(work, "look-first", arena)
+    early: = stub.one_call(stub.answer_call("NOT_FOUND", "[]", arena), arena)
+    s: = stub.start(U8[][]::{ early, stub.not_found(arena) }, arena)
+    a: = ask(s, root, "What folder is this?", arena)
+    verdict.check("it is refused as the call's result, and the model is told to look",
+        s.bodies.len == 2 &&
+        s.bodies.get(1).find_str("refused: You have not looked at the files yet").is_some(), "")
+    verdict.check("after a listing, the not-found answer stands", said_not_found(a@), "")
+    stub.release(s)
+
+fn test_not_found_twice_without_looking_stands(work: U8[], arena: Arena$@)
+    verdict.start("[ksagent] a second not-found answer without looking stands: no loop")
+    root: = stub.folder(work, "look-once", arena)
+    early: = stub.one_call(stub.answer_call("NOT_FOUND", "[]", arena), arena)
+    s: = stub.start(U8[][]::{ early, early }, arena)
+    a: = ask(s, root, "Hello", arena)
+    verdict.check("the model is sent back once, then its answer stands",
+        s.bodies.len == 2 && said_not_found(a@), "")
+    stub.release(s)
+
+fn test_an_answer_with_sources_needs_no_look_first(work: U8[], arena: Arena$@)
+    verdict.start("[ksagent] an answer with sources is checked at once, even before looking")
+    root: = stub.folder(work, "cited-first", arena)
+    cites: = stub.leave_cites(arena)
+    s: = stub.start(U8[][]::{ stub.one_call(stub.answer_call("Ten days.", cites, arena), arena) },
+        arena)
+    a: = ask(s, root, "How much paid leave?", arena)
+    verdict.check("it is checked in one request", s.bodies.len == 1 && a.sources.len == 1, a.text)
+    stub.release(s)
+
+fn test_a_reply_with_too_many_calls_is_refused(work: U8[], arena: Arena$@)
+    verdict.start("[ksagent] a reply that asks for more than 64 tool calls runs none of them")
+    root: = stub.folder(work, "many-calls", arena)
+    list: = stub.call("list", "{\"path\": \"\"}", arena)
+    $lists: = List<|U8[]|>(arena)
+    for lists.len < 65
+        lists.push(list)
+    // **A stream names a call far ahead in a few bytes**: before the cap, each such piece opened
+    // every call up to it.
+    far: = stub.delta("{\"tool_calls\": [{\"index\": 64, \"id\": \"call_far\", \"type\": \
+        \"function\", \"function\": {\"name\": \"list\", \"arguments\": \"{}\"}}]}", "", arena)
+    streamed: = stub.sse_reply(U8[][]::{ far, stub.delta("{}", "tool_calls", arena) }, arena)
+    cases: = U8[][]::{ stub.calls_reply(lists.slice(), arena), "65 calls in a whole reply",
+        streamed, "a streamed call at index 64" }
+    $i: Sz = 0
+    for i < cases.len
+        s: = stub.start(U8[][]::{ cases[i], cases[i] }, arena)
+        a: = ask(s, root, "Anything?", arena)
+        ended: = answer.ended_line(a@, arena)
+        verdict.check(arena.text().s(cases[i + 1]).s(": refused, saying why, and no tool runs")
+            .take(),
+            s.bodies.len == 1 && ended.find_str("more than 64 tool calls").is_some(), ended)
+        stub.release(s)
+        i += 2
+    cites: = stub.leave_cites(arena)
+    lists.pop()
+    lists.pop()
+    lists.push(stub.answer_call("Ten days, after six months.", cites, arena))
+    s: = stub.start(U8[][]::{ stub.calls_reply(lists.slice(), arena) }, arena)
+    a: = ask(s, root, "How much paid leave?", arena)
+    verdict.check("64 calls in one reply all run, up to the answer", a.sources.len == 1, a.text)
+    stub.release(s)
+
+fn test_the_round_cap_stops_the_loop(work: U8[], arena: Arena$@)
+    verdict.start("[ksagent] a model that never answers is stopped at the round cap")
+    root: = stub.folder(work, "cap", arena)
+    $replies: = List<|U8[]|>(arena)
+    list: = stub.one_call(stub.call("list", "{\"path\": \"\"}", arena), arena)
+    for _i in Range(agent.MAX_ROUNDS)
+        replies.push(list)
+    s: = stub.start(replies.slice(), arena)
+    a: = ask(s, root, "Anything?", arena)
+    ended: = answer.ended_line(a@, arena)
+    verdict.check("the answer names the cap it reached",
+        ended.find_str("tool rounds").is_some(), ended)
+    stub.release(s)
+
+priv fn wide_file(root: U8[], arena: Arena$@) //< `big/wide.txt`: 1000 lines of about 100 bytes
+    wide: = arena.text()
+    for k in Range(1000)
+        wide
+            .s("a line of about a hundred bytes, so that one read returns its cap of 32 KiB: \
+                \{k\}\n")
+    fs.write_tree(root, U8[][]::{ "big/wide.txt" }, U8[][]::{ wide.take() }, arena)
+        catch panic("the large file can be written")
+
+fn test_full_reads_stop_at_the_room_the_conversation_has(work: U8[], arena: Arena$@)
+    verdict.start("[ksagent] reads of 32 KiB each stop at the room the request has left")
+    root: = stub.folder(work, "request-room", arena)
+    wide_file(root, arena)
+    call: = stub.call("read", "{\"path\": \"big/wide.txt\", \"from_line\": 1, \"to_line\": 400}",
+        arena)
+    read: = stub.one_call(call, arena)
+    quote: = "a line of about a hundred bytes"
+    cites: = stub.list_of(U8[][]::{ stub.source("big/wide.txt", 1, 1, quote, arena) }, arena)
+    done: = stub.one_call(stub.answer_call("Lines of filler.", cites, arena), arena)
+    s: = stub.start(U8[][]::{ read, read, read, done }, arena)
+    a: = ask(s, root, "What fills the file?", arena)
+    $largest: Sz = 0
+    for i in Range(s.bodies.len)
+        largest =
+            s.bodies.get(i).len if s.bodies.get(i).len > largest else largest
+    // Where the agent stopped early, the line that ends its answer says why.
+    ended: = answer.ended_line(a@, arena)
+    verdict.check(arena.text().s("every request fits the cap (largest \{largest\} bytes)").take(),
+        s.bodies.len == 4 && largest <= agent.MAX_REQUEST_BYTES,
+        arena.text().s("\{s.bodies.len\} requests; the answer ended: ").s(ended).take())
+    verdict.check("the answer after three reads goes through, checked",
+        a.sources.len == 1 && ended.len == 0,
+        arena.text().s(a.text).s(" | ").s(ended).take())
+    if s.bodies.len == 4 // a run cut short is named above; the checks below need every request
+        verdict.check("the second read stops where the room ends, and says to answer",
+            s.bodies.get(2).find_str("the conversation has room for no more lines").is_some(),
+            s.bodies.get(2).sub_from(s.bodies.get(2).len - 600))
+        verdict.check("the third read is refused, and the model is told to answer",
+            s.bodies.get(3).find_str("no room left for what a tool gives back").is_some(), "")
+    stub.release(s)
+
+fn test_the_request_cap_still_stops_a_long_reply(work: U8[], arena: Arena$@)
+    verdict.start("[ksagent] a conversation that outgrows the launcher's context stops at the cap")
+    root: = stub.folder(work, "request-cap", arena)
+    long: = arena.text()
+    for k in Range(800)
+        long
+            .s("plain text of about a hundred bytes, which the loop sends back with a reminder: \
+                \{k\} ")
+    s: = stub.start(U8[][]::{ stub.text_reply(long.take(), arena) }, arena)
+    a: = ask(s, root, "What fills the file?", arena)
+    ended: = answer.ended_line(a@, arena)
+    verdict.check("the request after a reply of 80 KB stops at the cap",
+        s.bodies.len == 1 && ended.find_str("cap of 64 KiB").is_some(), ended)
+    stub.release(s)
+
+fn test_a_line_longer_than_one_read_comes_cut(work: U8[], arena: Arena$@)
+    verdict.start("[ksagent] a line longer than one read comes cut at a character's start")
+    root: = stub.folder(work, "long-line", arena)
+    long: = arena.text().c('a')
+    for _k in Range(20000)
+        long.s("é")
+    fs.write_tree(root, U8[][]::{ "long.txt" },
+        U8[][]::{ long.s("\nsecond line\n").take() }, arena)
+        catch panic("the long line can be written")
+    got: = files.tool_read(files.Folder(root), "long.txt", 1I64, 2I64, stub.ROOM, arena)
+    said: =
+        "(line 1 is cut after 32767 of its 40001 bytes: one read returns at most 32 KiB; read on \
+            from line 2)"
+    verdict.check("the line comes cut at the read's cap, which the read names, then where to go on",
+        got.find_str("\n1: aéé").is_some() && got.find_str(said).is_some() &&
+        files.text_problem(got).len == 0 && got.find_str("second line").is_none(),
+        got.sub_from(got.len - 160))
+    small: = files.tool_read(files.Folder(root), "long.txt", 1I64, 2I64, 4096, arena)
+    verdict.check("with little room left, it comes cut at the room, which the read names",
+        small.find_str("the conversation has room for no more; read on from line 2)").is_some() &&
+        files.sent_len(small) <= 4096 && files.text_problem(small).len == 0, small)
+    after: = files.tool_read(files.Folder(root), "long.txt", 2I64, 2I64, stub.ROOM, arena)
+    verdict.check("the next line reads as usual",
+        after.find_str("2: second line").is_some(), after)
+
+fn test_a_folder_given_with_a_slash_keeps_whole_paths(work: U8[], arena: Arena$@)
+    verdict.start("[ksagent] a folder given with a slash at its end keeps each hit's whole path")
+    made: = stub.folder(work, "slash", arena)
+    fs.write_tree(made, U8[][]::{ "a.md" },
+        U8[][]::{ "paid leave, straight under the folder\n" }, arena)
+        catch panic("the file can be written")
+    root: = arena.text().s(made).c('/').take()
+    hits: = files.tool_search(files.Folder(root), "paid leave", "", stub.ROOM, stub.GOING, arena)
+    verdict.check("a hit in a folder, and one straight under the root, keep their first character",
+        hits.starts_with("a.md:1: paid leave") &&
+        hits.find_str("\nrules/leave.md:3:").is_some(), hits)
+    given: = files.tool_search(files.Folder(root), "paid leave", "rules/", stub.ROOM, stub.GOING,
+        arena)
+    verdict.check("a path given with a slash keeps it too",
+        given.find_str("rules/leave.md:3:").is_some(), given)
+
+fn test_a_model_url_that_ends_in_v1_is_refused(arena: Arena$@)
+    verdict.start("[ksagent] a model URL that ends in /v1 is refused, saying how to write it")
+    for url in U8[][]::{ "http://127.0.0.1:8081/v1", "http://127.0.0.1:8081/v1/" }
+        _s: = model.parse_url(url, "test", 1000, "", arena) catch why
+            verdict.check(arena.text().s("refused: ").s(url).take(),
+                why.find_str("http://127.0.0.1:8081").is_some(), why)
+            continue
+        verdict.check(arena.text().s("refused: ").s(url).take(), false, "it was taken")
+    proxy: =
+        model.parse_url("http://127.0.0.1:8081/llm", "test", 1000, "", arena) catch
+            panic("a base path that is not /v1 is taken")
+    verdict.check("a base path that is not /v1 is kept", proxy.base.equals("/llm"), proxy.base)
+
+fn test_a_request_refused_twice_names_the_context(work: U8[], arena: Arena$@)
+    verdict
+        .start("[ksagent] a request refused with and without a stream says the context can be why")
+    root: = stub.folder(work, "refused-twice", arena)
+    refusal: =
+        "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: \
+            44\r\n\r\n{\"error\": {\"message\": \"too long for it\"}}"
+    s: = stub.start(U8[][]::{ refusal, refusal }, arena)
+    a: = ask(s, root, "How much paid leave?", arena)
+    ended: = answer.ended_line(a@, arena)
+    verdict.check("the line gives the server's words, then what to do about the context",
+        ended.find_str("too long for it").is_some() &&
+        ended.find_str("larger context").is_some(), ended)
+    stub.release(s)
+
+fn test_an_unreachable_server_answers_in_one_line(work: U8[], arena: Arena$@)
+    verdict.start("[ksagent] a model server that does not answer gives a one-line answer")
+    root: = stub.folder(work, "unreachable", arena)
+    listener: = net.Tcp_listener.bind("127.0.0.1", 0) catch panic("a free port can be taken")
+    port: = listener.port() catch panic("a bound socket knows its port")
+    listener.free()
+    a: = ask_on(job_at(port, root, arena), "How much leave?", arena)
+    block: = recorded(a@, arena)
+    verdict.check("the answer is a failure, with one note saying the server does not answer",
+        block.find_str("\"state\":\"failed\",\"text\":\"\"").is_some() &&
+        block.find_str("\"notes\":[\"No answer: ").is_some() &&
+        block.find_str("does not answer").is_some(), block)
+
+fn test_a_reply_with_no_length_is_named(work: U8[], arena: Arena$@)
+    verdict.start("[ksagent] a reply that names no length and is not chunked fails, saying why")
+    root: = stub.folder(work, "no-length", arena)
+    raw: = "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"choices\": []}"
+    s: = stub.start(U8[][]::{ raw }, arena)
+    a: = ask(s, root, "How much leave?", arena)
+    ended: = answer.ended_line(a@, arena)
+    verdict.check("the message says a cut reply could not be told from a whole one",
+        ended.find_str("cannot be told from a whole one").is_some(), ended)
+    stub.release(s)

@@ -1,0 +1,259 @@
+//< Tests of the server on the loopback: what it hands out, what it refuses, and the stream
+//< **Each test asks as a page does, over a real connection**, with a small client written here.
+//< No browser is started: the tests take the port and the token from the server itself.
+//< Every wait is a read on a socket or on the window's queue, so it ends when the thing arrives.
+import "ksgui/gui" + { Label, Window }
+import "ksgui/hub" { Hub }
+import "ksgui/serve"
+import "kssrv/guard"
+import "std/channel" { Channel }
+import "std/chars"
+import "std/http"
+import "std/list"
+import "std/mem" { Arena }
+import "std/net"
+import "std/str" { Str }
+import "std/strfmt" as _strfmt
+import "std/thread" { Thread }
+import "std/verdict"
+
+priv const READ_MS: I32 = 20000 //< how long one read waits; it only stops a hang
+
+priv fn connected(port: I32): net.Tcp_stream$@ //< a connection to the server under test
+    return net.Tcp_stream.connect_for(guard.LOCAL_HOST, port, READ_MS)
+        catch panic("the test connects to its own server")
+
+priv fn read_until(conn: net.Tcp_stream@, got: Str$@, want: U8[]): Bool //<
+    //< Reads until `got` holds `want`; false where the peer closed first
+    for got.slice().find_str(want).is_none()
+        $chunk: U8[4096] = ::{}
+        n: = conn.read_for(U8$[]::chunk, READ_MS) catch _e
+            return false
+        if n == 0
+            return false
+        got.s((U8[]::chunk).sub(0, n))
+    return true
+
+priv fn asked(port: I32, request: U8[], arena: Arena$@): http.Response$@ //<
+    //< The server's answer to one request, sent as the text spells it
+    defer conn: = connected(port)
+    conn.write_all(request) catch panic("the test sends its request")
+    defer $got: = Str()
+    for
+        if answer: = whole_answer(got.slice(), arena)
+            return answer
+        $chunk: U8[4096] = ::{}
+        n: = conn.read_for(U8$[]::chunk, READ_MS) catch panic("the server answers the test")
+        if n == 0
+            panic("the server closed before its answer was whole")
+        got.s((U8[]::chunk).sub(0, n))
+
+priv fn whole_answer(got: U8[], arena: Arena$@): http.Response$@? //< the answer, once it is whole
+    answer: = http.parse_response(got, arena) catch _e
+        return .none
+    return .some(answer)
+
+priv fn get(port: I32, path: U8[], more: U8[], arena: Arena$@): http.Response$@ //<
+    //< A GET of `path` with `Host: 127.0.0.1`, and the header lines `more` after it
+    return asked(port,
+        arena.text().s("GET ").s(path).s(" HTTP/1.1\r\nHost: 127.0.0.1\r\n").s(more)
+        .s("Connection: close\r\n\r\n").take(), arena)
+
+priv fn bearer(token: U8[], arena: Arena$@): U8[] //< the header line that carries the token
+    return arena.text().s("Authorization: Bearer ").s(token).s("\r\n").take()
+
+priv fn posted(port: I32, token: U8[], body: U8[], arena: Arena$@): http.Response$@ //<
+    //< The answer to an event sent with the token
+    return asked(port,
+        arena.text().s("POST /api/event HTTP/1.1\r\nHost: 127.0.0.1\r\n")
+        .s(bearer(token, arena)).s("Content-Length: \{body.len\}\r\nConnection: close\r\n\r\n")
+        .s(body).take(), arena)
+
+fn test_the_page_goes_out_with_no_token_and_guarded(arena: Arena$@) //<
+    //< The page's fixed files need no token; every answer carries the guard's headers
+    verdict.start("[ksgui/serve] the page goes out with no token, and guarded...")
+    $queue: = Hub() catch panic("the test's queue")
+    server: = serve.start(queue@) catch panic("the test's server starts")
+    port: = server.where().port
+    page: = get(port, "/", "", arena)
+    assert(page.status == 200 &&
+        (U8[]::page.body).find_str("<main id=\"screen\">").is_some(),
+        "the page is served at / to anyone who names the loopback")
+    assert((U8[]::page.body).find_str("default-src 'none'; script-src 'self'").is_some(),
+        "the page carries its own policy: nothing runs but the server's own script")
+    assert(page.headers.find("X-Content-Type-Options").unwrap_or("").equals("nosniff") &&
+        page.headers.find("Content-Security-Policy").unwrap_or("").equals("frame-ancestors 'none'")
+        && page.headers.find("Referrer-Policy").unwrap_or("").equals("no-referrer"),
+        "the answer refuses frames and sniffing, and sends no referrer")
+    for path in U8[][]::{ "/ksgui.js", "/image.js", "/log.js", "/table.js" }
+        script: = get(port, path, "", arena)
+        assert(script.status == 200 &&
+            script.headers.find("Content-Type").unwrap_or("").starts_with("text/javascript") &&
+            (U8[]::script.body).len > 0, "each file of the page's script is served as a script")
+    // The script names the files it imports as they are served, each beside itself.
+    main_script: = get(port, "/ksgui.js", "", arena)
+    for name in U8[][]::{ "\"./image.js\"", "\"./log.js\"", "\"./table.js\"" }
+        assert((U8[]::main_script.body).find_str(name).is_some(),
+            "the page's script imports each kind's file by the path the server answers")
+    look: = get(port, "/ksgui.css", "", arena)
+    assert(look.status == 200 &&
+        look.headers.find("Content-Type").unwrap_or("").starts_with("text/css"),
+        "the page's look is served as a style sheet")
+    server.stop()
+    queue.free()
+    verdict.pass("the page, its script and its look need no token, and each answer is guarded.")
+
+fn test_nothing_else_is_answered_without_the_token(arena: Arena$@) //<
+    //< The host first, then the token, then the path: each refusal has its status and says why
+    verdict.start("[ksgui/serve] nothing else is answered without the token...")
+    $queue: = Hub() catch panic("the test's queue")
+    server: = serve.start(queue@) catch panic("the test's server starts")
+    here: = server.where()
+    port: = here.port
+    token: = U8[]::here.token
+    with_token: = bearer(token, arena)
+    other: = bearer("0123456789abcdef0123456789abcdef0123456789abcdef", arena)
+    assert(get(port, "/api/stream", "", arena).status == 401, "the stream needs the token")
+    assert(get(port, "/api/stream", other, arena).status == 401, "another token is refused")
+    assert(get(port, "/anything", "", arena).status == 401,
+        "an unknown path is a 401 without the token, so it tells nothing")
+    // The body is never sent: the refusal must come from the head alone.
+    unsent: =
+        asked(port, "POST /api/event HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 1000\r\n\r\n",
+        arena)
+    assert(unsent.status == 401, "an event without the token is refused before its body arrives")
+    foreign: = asked(port, "GET / HTTP/1.1\r\nHost: attacker.example\r\n\r\n", arena)
+    assert(foreign.status == 403, "another host's name is refused, the page included")
+    named: =
+        asked(port,
+        arena.text().s("GET /api/stream HTTP/1.1\r\nHost: attacker.example\r\n").s(with_token)
+        .s("\r\n").take(), arena)
+    assert(named.status == 403, "the token does not help a request that names another host")
+    assert(get(port, "/anything", with_token, arena).status == 404, "an unknown path is a 404")
+    assert(get(port, "/api/event", with_token, arena).status == 405, "an event is not a GET")
+    assert(posted(port, token, "not an event", arena).status == 400,
+        "a body that is no event is refused")
+    long: =
+        asked(port,
+        arena.text().s("POST /api/event HTTP/1.1\r\nHost: 127.0.0.1\r\n").s(with_token)
+        .s("Content-Length: 70000\r\n\r\n").take(), arena)
+    assert(long.status == 413, "a body longer than an event can be is refused by its length")
+    for answer in http.Response$@[4]::{ unsent, foreign, named, long }
+        assert((U8[]::answer.body).len > 0 &&
+            (U8[]::answer.body).find_str(token).is_none(),
+            "a refusal says what happened, and holds no token")
+    server.stop()
+    queue.free()
+    verdict.pass("the host, then the token, then the path decide, and each refusal says why.")
+
+priv struct Pressed //< what the test's button changes
+    label: Label
+    clicks: Sz
+    win: Window$@
+
+fn test_an_event_and_the_stream_meet_the_window(arena: Arena$@) //<
+    //< Over real connections: the whole window, a press, its change, a second page, a page gone
+    verdict.start("[ksgui/serve] an event and the stream meet the window...")
+    defer win: = Window("served")
+    $pressed: = Pressed::{ .label = win.body().label("waiting"), .clicks = 0, .win = win }
+    win.body().button("Press").on_click(pressed@, fn(state) {
+        state.clicks += 1;
+        state.label.set_text("pressed");
+    })
+    server: = serve.start(win.hub_of()) catch panic("the test's server starts")
+    here: = server.where()
+    token: = U8[]::here.token
+    open_stream: = arena.text().s("GET /api/stream HTTP/1.1\r\nHost: 127.0.0.1\r\n")
+        .s(bearer(token, arena)).s("\r\n").take()
+    first: = connected(here.port)
+    first.write_all(open_stream) catch panic("the test opens its stream")
+    for win.page_now() != 1
+        assert(win.handle_next(0I64), "the window is told of the page")
+    win.turn(0I64)
+    defer $shown: = Str()
+    assert(read_until(first, shown@, "\"kind\":\"button\"") &&
+        shown.slice().find_str("text/event-stream").is_some() &&
+        shown.slice().find_str("data: {\"n\":1,\"page\":1,").is_some(),
+        "the stream opens with the whole window, as the frame numbered 1")
+    answer: = posted(here.port, token, "{\"page\":1,\"id\":3,\"kind\":\"click\"}", arena)
+    assert(answer.status == 202, "an event with the token is taken")
+    for pressed.clicks == 0
+        assert(win.handle_next(0I64), "the event reaches the window's thread")
+    win.turn(0I64)
+    assert(read_until(first, shown@, "data: {\"n\":2,\"set\":[{\"id\":2,\"text\":\"pressed\"}]}"),
+        "what the handler changed arrives on the stream, as the frame numbered 2")
+    second: = connected(here.port)
+    second.write_all(open_stream) catch panic("the test opens its second stream")
+    for win.page_now() != 2
+        assert(win.handle_next(0I64), "the window is told of the second page")
+    win.turn(0I64)
+    defer $newer: = Str()
+    assert(read_until(second, newer@, "\"text\":\"pressed\""),
+        "the second page gets the whole window as it is now")
+    assert(read_until(first, shown@, "{\"moved\":true}"),
+        "the first page is told that the window moved")
+    first.free()
+    second.free()
+    for win.page_now() != 0
+        assert(win.handle_next(1000I64), "the window is told that the page has gone")
+    win.turn(1000I64 + gui.GRACE_MS)
+    assert(win.has_ended(), "with the last page gone for the grace time, the window ends")
+    win.hub_of().close()
+    server.stop()
+    verdict.pass("a page's stream and its events reach the window, and a closed page is noticed.")
+
+// ==========================================
+// `run` itself, with a client thread in the page's place
+// ==========================================
+
+priv struct Client //< what the client thread is handed, and what it saw
+    told: Channel<|serve.Where|>
+    saw_window: Bool
+    saw_closed: Bool
+
+priv fn page_stand_in(client: Client$@): Void$@ //< opens the stream, presses the button, reads on
+    here: = client.told.receive() catch _end
+        return Void$@::client
+    defer arena: = Arena(8192)
+    token: = U8[]::here.token
+    defer conn: = connected(here.port)
+    conn
+        .write_all(arena.text().s("GET /api/stream HTTP/1.1\r\nHost: 127.0.0.1\r\n")
+        .s(bearer(token, arena)).s("\r\n").take()) catch _e
+            return Void$@::client
+    defer $shown: = Str()
+    client.saw_window = read_until(conn, shown@, "\"kind\":\"button\"")
+    posted(here.port, token, "{\"page\":1,\"id\":2,\"kind\":\"click\"}", arena)
+    client.saw_closed = read_until(conn, shown@, "{\"closed\":true}")
+    return Void$@::client
+
+fn test_run_serves_a_page_and_ends_with_its_window() //<
+    //< `run` on the test's thread, a client in the page's place: a press closes the window
+    verdict.start("[ksgui/serve] run serves a page and ends with its window...")
+    defer win: = Window("run")
+    win.body().button("Quit").on_click(win, fn(window) { window.close() })
+    $client: = Client::{ .told = Channel<|serve.Where|>(1, null) catch panic("the test's channel"),
+        .saw_window = false, .saw_closed = false }
+    $stand_in: = Thread.spawn(page_stand_in, client@) catch panic("the test's thread starts")
+    win.run_told(client.told@) catch panic("run starts its server")
+    stand_in.free()
+    client.told.free()
+    assert(client.saw_window, "the page's stand-in got the whole window from run's server")
+    assert(client.saw_closed, "the stream said that the program ended its window")
+    assert(!win.post(win, fn(_window) {}), "after run returns, post answers false")
+    verdict.pass("run serves the window, ends when a handler closes it, and tells the page.")
+
+fn test_the_handed_page_goes_in_the_systems_folder() //<
+    //< POSIX and Windows each name their folder in their own variables, checked on every system
+    verdict.start("[ksgui/serve] the handed page goes in the system's folder...")
+    assert(serve.temp_dir(false, .some("/var/tmp/me"), .some("C:/T"), .none).equals("/var/tmp/me"),
+        "POSIX takes TMPDIR")
+    assert(serve.temp_dir(false, .none, .some("C:/T"), .none).equals("/tmp"),
+        "POSIX without TMPDIR takes /tmp, whatever TEMP says")
+    assert(serve.temp_dir(false, .some(""), .none, .none).equals("/tmp"), "an empty TMPDIR is none")
+    assert(serve.temp_dir(true, .some("/x"), .some("C:/Users/a/Temp"), .some("C:/T"))
+        .equals("C:/Users/a/Temp"), "Windows takes TEMP first")
+    assert(serve.temp_dir(true, .none, .none, .some("C:/T")).equals("C:/T"), "then TMP")
+    assert(serve.temp_dir(true, .none, .none, .none).equals("."),
+        "and with neither, the folder the program runs in")
+    verdict.pass("each system's folder for the handed page comes from its own variables.")

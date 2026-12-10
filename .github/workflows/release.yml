@@ -1,0 +1,288 @@
+name: Release
+
+# Fires on a pushed version tag (v*), or a manual trigger naming the tag. It attaches standalone
+# ksplc binaries, built per OS from the seed (ksplc/seed.c) up to the stage2 `make install` ships,
+# to that tag's GitHub Release; no binary is kept under git, so they cannot drift from the source.
+#
+# ksplc finds std/ beside its own executable, from any folder ("The standard library is found
+# beside the compiler" in ksplc/docs/DESIGN-tools.md), so the zip bundles the whole of std/ next to it.
+#
+# On a manual trigger, action-gh-release creates the tag named in tag_name if it does not exist.
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "the release tag to create (for example: v0.1.0)"
+        required: true
+        default: "v0.1.0"
+
+# **Read-only by default; only `release` writes.** The build and the packaging run third-party
+# code (the toolchain, vsce and its dependencies), which must not hold a token that can push or
+# replace a release.
+permissions:
+  contents: read
+
+# The shared tag name, so the version can go into the zip/vsix file names (referenced by every job).
+env:
+  TAG: ${{ github.event.inputs.tag || github.ref_name }}
+
+jobs:
+  # **A tag that exists already must name the commit this run builds.** On a manual trigger the
+  # run builds the head of the branch chosen in "Use workflow from", and `release` below keeps an
+  # existing tag where it is, so naming an old tag would attach zips built from another commit.
+  # It runs first, before a platform spends its minutes; a pushed tag passes by definition.
+  # **The commit must also have passed a complete CI round**: this workflow runs no gate.
+  tag:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # `actions: read` to look up ci.yml's runs; a job's `permissions:` replaces the top's.
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The token stays out of .git/config, where any later step could read it.
+          persist-credentials: false
+          fetch-tags: true
+      - name: Refuse a tag that names another commit
+        run: |
+          set -e
+          if at=$(git rev-parse -q --verify "refs/tags/$TAG^{commit}"); then
+            if [ "$at" != "$GITHUB_SHA" ]; then
+              echo "::error::the tag $TAG names $at, but this run builds $GITHUB_SHA: name a new tag, or re-run the tag's own run"
+              exit 1
+            fi
+          fi
+      # **Every job of the run must have passed**: a run by hand may leave a platform unticked,
+      # and such a run is green over the platforms it ran alone.
+      - name: Refuse a commit no complete CI run passed on
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          api="$GITHUB_API_URL/repos/$REPO/actions"
+          get() {
+            curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" "$1"
+          }
+          runs=$(get "$api/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&status=success&per_page=100" |
+            jq -r '.workflow_runs[].id')
+          for id in $runs; do
+            # A matrix job is named `<job> (<target>)`, so the word before the space is the job.
+            if get "$api/runs/$id/jobs?per_page=100" | jq -e '
+                (.jobs | length > 0) and (.jobs | all(.conclusion == "success"))
+                and ([.jobs[].name | split(" ")[0]] as $ran
+                  | ["linux", "windows-ucrt64"] | all(. as $j | $ran | any(. == $j)))' \
+                >/dev/null; then
+              echo "ci.yml's run $id passed every job on $GITHUB_SHA"
+              exit 0
+            fi
+          done
+          echo "::error::no ci.yml run passed every job on $GITHUB_SHA, and this workflow runs no gate of its own. Start CI by hand (Actions, CI, Run workflow) on the branch whose head is this commit, with every job ticked; once it passes, press Re-run all jobs on this run"
+          exit 1
+
+  # The distributed files for two platforms, in one matrix: only the runner, the artifact's name,
+  # the shell, and Windows's MSYS2 setup and zip making differ.
+  #
+  # Caution: Do not write the flags or libraries here. The Makefile's SHIP_CFLAGS and LDLIBS hold
+  # them for `make install` and this alike; written twice, one gets fixed and the other forgotten.
+  build:
+    needs: tag
+    strategy:
+      # One platform's failure does not cut the others short (a release wants every result).
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, slug: linux-x64, exe: ksplc, shell: bash }
+          # **Windows builds on MSYS2 UCRT64**, the toolchain Windows is developed on (why:
+          # "The Windows executable is built on UCRT64" in docs/DESIGN-repository.md).
+          - { os: windows-2025, slug: windows-x64, exe: ksplc.exe, shell: "msys2 {0}" }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The token stays out of .git/config, where any later step could read it.
+          persist-credentials: false
+      # tools/msys2-packages.txt's packages, as ci.yml's; llvm for `llvm-readobj`, which the DLL
+      # check below reads the imports with.
+      - uses: ./.github/actions/msys2-ucrt64
+        if: runner.os == 'Windows'
+        with:
+          extra: mingw-w64-ucrt-x86_64-llvm
+      - name: Build ksplc as make install does
+        # **Ship stage2, not the seed**: the seed is the compiler as of its last re-bake. The output
+        # goes under dist/: a "ksplc" at the repository's root collides with the ksplc/ directory.
+        # `self-host-ship` builds it and sees it emit stage2's C to the byte on this platform.
+        run: |
+          set -e
+          make self-host-ship
+          mkdir -p dist
+          cp out/ksplc_ship.exe "dist/${{ matrix.exe }}"
+      - name: Refuse a DLL that only MSYS2 carries (Windows only)
+        # A user's Windows has none of MSYS2's DLLs (`libwinpthread-1.dll` and the like), so an
+        # import found under the UCRT64 tree means a ksplc.exe that will not start once unpacked.
+        if: runner.os == 'Windows'
+        run: |
+          set -e
+          imports=$(llvm-readobj --coff-imports "dist/${{ matrix.exe }}" | tr -d '\r' | sed -n 's/^  Name: //p')
+          echo "DLLs imported:" $imports
+          # **An empty list means the reading broke**, not a clean file: every Windows program
+          # imports KERNEL32.dll. A failed llvm-readobj or a changed output both read as empty.
+          if [ -z "$imports" ]; then
+            echo "no DLL import was read from ${{ matrix.exe }}, so the check cannot tell"
+            exit 1
+          fi
+          bad=""
+          for dll in $imports; do
+            if [ -e "/ucrt64/bin/$dll" ]; then bad="$bad $dll"; fi
+          done
+          if [ -n "$bad" ]; then
+            echo "ksplc.exe imports a DLL only MSYS2 carries:$bad"
+            exit 1
+          fi
+      - name: Collect the bundled files
+        # dist/.vscode/ and dist/kspl_lldb.py are bundled so the unpacked folder, opened in VS Code,
+        # builds and debugs with LLDB at once (the extension is package-vscode-ext's .vsix).
+        run: |
+          set -e
+          cp -r std dist/std
+          mkdir -p dist/.vscode
+          cp tools/release-assets/vscode/*.json dist/.vscode/
+          cp tools/kspl_lldb.py dist/kspl_lldb.py
+          # **Bundle at least one document**: nothing else in the zip can be read, so one page names
+          # where you get stuck first (import's rules and the like), as the way in to
+          # docs/SPEC-programming-language.md.
+          cp tools/release-assets/README.md dist/README.md
+          # The licence travels with the files it covers. THIRD-PARTY-NOTICES.md stays behind: no
+          # file owing a notice stands in what the zip takes (`RELEASED` in
+          # tests/support/conventions_notice.kspl).
+          cp LICENSE.md dist/LICENSE.md
+      # The zip is made per platform: Git Bash has no `zip`, and `zip -r` keeps the executable bit
+      # that means nothing on Windows.
+      - name: Archive (Unix)
+        if: runner.os != 'Windows'
+        run: (cd dist && zip -r "../ksplc-${TAG}-${{ matrix.slug }}.zip" .)
+      - name: Archive (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Compress-Archive -Path dist/* -DestinationPath "ksplc-${env:TAG}-${{ matrix.slug }}.zip"
+      # **Run what the zip holds, as a person unpacks it**: outside the checkout, with only the
+      # zip's std/ beside the executable. Each platform unpacks with its own tool, as it archives.
+      - name: Unpack the zip (Unix)
+        if: runner.os != 'Windows'
+        run: unzip -q "ksplc-${TAG}-${{ matrix.slug }}.zip" -d "$RUNNER_TEMP/unpacked"
+      - name: Unpack the zip (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Expand-Archive -Path "ksplc-${env:TAG}-${{ matrix.slug }}.zip" -DestinationPath "${env:RUNNER_TEMP}/unpacked"
+      - name: Run a program with the unpacked compiler
+        run: |
+          set -eu
+          root=$RUNNER_TEMP
+          # MSYS2's bash reads a POSIX path; RUNNER_TEMP is Windows's there.
+          if command -v cygpath >/dev/null; then root=$(cygpath -u "$RUNNER_TEMP"); fi
+          mkdir -p "$root/hello"
+          cd "$root/hello"
+          printf '%s\n' 'import "std/io"' '' 'fn main()' '    io.out().s("hello from the zip\n")' \
+            > hello.kspl
+          # A Windows program's text-mode output ends its lines with CR LF.
+          got=$("$root/unpacked/${{ matrix.exe }}" run hello.kspl | tr -d '\r')
+          if [ "$got" != "hello from the zip" ]; then
+            echo "::error::the unpacked ksplc ran hello.kspl and printed '$got', not 'hello from the zip'"
+            exit 1
+          fi
+          echo "the unpacked ksplc built and ran hello.kspl"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ksplc-${{ env.TAG }}-${{ matrix.slug }}.zip
+          path: ksplc-${{ env.TAG }}-${{ matrix.slug }}.zip
+
+  # Packages .vscode/extensions/kspl (highlighting + LSP) into one .vsix carrying all three
+  # platforms' ksplc as the LSP server "ksplc_server.exe" (as the Makefile's install-lsp does), so
+  # one `code --install-extension` works on any OS. Each goes into `bin/<platform>-<arch>/`, as
+  # Node spells the machine, where the extension looks for it. .vscode/extensions/kspeg becomes a
+  # .vsix the same way, with no server to embed.
+  package-vscode-ext:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The token stays out of .git/config, where any later step could read it.
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - name: Embed per-platform ksplc into the extension's bundled LSP server dir
+        # Given no name, download-artifact unpacks each artifact under a directory named after it:
+        # <name>/<name>.
+        run: |
+          set -e
+          embed() { # <slug> <the exe's name inside the zip> <process.platform>-<process.arch>
+            local zip="ksplc-${TAG}-$1.zip"
+            mkdir -p ".vscode/extensions/kspl/bin/$3"
+            unzip -p "$zip/$zip" "$2" > ".vscode/extensions/kspl/bin/$3/ksplc_server.exe"
+          }
+          embed linux-x64 ksplc linux-x64
+          embed windows-x64 ksplc.exe win32-x64
+          chmod +x .vscode/extensions/kspl/bin/linux-x64/ksplc_server.exe
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          # vsce 4 needs Node 22 or later.
+          node-version: "22"
+      # **The packing tool and everything it uses come from the lockfile**, so each release packs
+      # with the same tree. `npx` would resolve vsce's own version ranges on the day.
+      - name: Install vsce from tools/vsce's lockfile
+        run: npm ci --ignore-scripts --prefix tools/vsce
+      - name: Package .vsix
+        # vsce packs the folder's LICENSE.md into the .vsix and without one only warns; copying it
+        # in keeps one LICENSE.md to edit.
+        run: |
+          set -e
+          vsce="${{ github.workspace }}/tools/vsce/node_modules/.bin/vsce"
+          for ext in kspl kspeg; do
+            cp LICENSE.md ".vscode/extensions/$ext/LICENSE.md"
+            (cd ".vscode/extensions/$ext" && "$vsce" package \
+              --allow-missing-repository -o "${{ github.workspace }}/$ext-${TAG}.vsix")
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vsix
+          path: "*.vsix"
+
+  release:
+    needs: [build, package-vscode-ext]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write # it creates the Release and its tag
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      # **SHA256SUMS lets a person check a download against what this run built.** Each line names
+      # a file as the Release page names it, so `sha256sum -c` runs in the folder it was saved to.
+      - name: Gather the files and write SHA256SUMS
+        run: |
+          set -e
+          mkdir dist
+          cp ksplc-*/ksplc-*.zip vsix/*.vsix dist/
+          cd dist
+          sha256sum -- *.zip *.vsix > SHA256SUMS
+          cat SHA256SUMS
+      - name: Create Release
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        with:
+          tag_name: ${{ env.TAG }}
+          target_commitish: ${{ github.sha }}
+          files: |
+            dist/*.zip
+            dist/*.vsix
+            dist/SHA256SUMS
+          generate_release_notes: true

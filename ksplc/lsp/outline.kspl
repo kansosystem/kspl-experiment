@@ -1,0 +1,183 @@
+//< `textDocument/documentSymbol`: the outline of one document, read from its syntax tree
+//< It lists what the file declares (functions, types, a type's fields and variants, an `impl`'s
+//< and a trait's members, constants), nested as written. **It reads the tree already kept for the
+//< document** (`Doc_state.root_file`), so it parses nothing and resolves no import. A function's
+//< body is read only for where it ends.
+//< Caution: **Answer what the tree holds and nothing more.** A document that does not parse gets
+//< the declarations parsed around the error ("Only the editor's parse recovers from a syntax
+//< error" in `../docs/DESIGN-tools.md`). Nothing is guessed from the text.
+import "ksplc/base/ast" { Ast_node }
+import "ksplc/base/ast_ext" as _base_ast_ext
+import "ksplc/base/ast_kinds" as base_ast_kinds
+import "ksplc/base/core" as _base_core
+import "ksplc/base/lines" as _base_lines // `line_starts`
+import "ksplc/lsp/msg" as lsp_msg
+import "ksplc/lsp/position" as lsp_position
+import "ksplc/lsp/state" { Doc_state }
+import "std/chars"
+import "std/json" + { Json_builder }
+import "std/list" { List }
+import "std/mem" { Arena }
+
+priv struct Ctx //< what every step of the walk shares
+    src: U8[]
+    file: U8[]
+    starts: List<|Sz|>$@
+    b: Json_builder$@
+
+priv fn kind_of(kind: base_ast_kinds.Ast_kind, in_type: Bool): I32 //<
+    //< The symbol kind of a declaration, or -1 for a node that is not one
+    //< `in_type` says the walk is inside an `impl` or a trait, where a function is a method.
+    switch kind
+    case .k_decl_fn, .k_decl_fn_proto
+        return lsp_msg.S_METHOD if in_type else lsp_msg.S_FUNCTION
+    case .k_decl_struct
+        return lsp_msg.S_STRUCT
+    case .k_decl_enum
+        return lsp_msg.S_ENUM
+    case .k_decl_trait
+        return lsp_msg.S_INTERFACE
+    case .k_decl_typedef
+        return lsp_msg.S_TYPE
+    case .k_decl_impl
+        return lsp_msg.S_NAMESPACE
+    case .k_struct_field
+        return lsp_msg.S_FIELD
+    case .k_enum_variant
+        return lsp_msg.S_MEMBER
+    case .k_decl_const
+        return lsp_msg.S_CONSTANT
+    case .k_decl_var_item
+        return lsp_msg.S_VARIABLE
+    default
+        return -1I32
+
+priv fn holds_members(kind: base_ast_kinds.Ast_kind): Bool //<
+    //< Whether the walk enters this declaration for its members
+    //< **A function, a constant and a variable are not entered.** What is inside a body is no part
+    //< of the outline. A constant's initializer can hold a function literal.
+    switch kind
+    case .k_decl_struct, .k_decl_enum, .k_decl_trait, .k_decl_impl
+        return true
+    default
+        return false
+
+fn name_node(node: Ast_node$@): Ast_node$@ //< the identifier that names a declaration
+    if node.kind_id == .k_decl_const || node.kind_id == .k_decl_var_item
+        return node.get_var_decl_id()
+    return node.find_child(.k_identifier)
+
+priv fn impl_name(ctx: Ctx@, node: Ast_node@): U8[] //<
+    //< An `impl`'s header as written, up to its line's end (`impl Align: Formattable`)
+    //< **The header is shown as written**, not resolved. An impl's type can come through an
+    //< import's alias. Resolving it is the analysis's work, not the outline's.
+    from: Sz = node.loc.offset
+    if from >= ctx.src.len
+        return "impl"
+    $to: Sz = from
+    for to < ctx.src.len && ctx.src[to] != '\n' && ctx.src[to] != '{'
+        to += 1
+    $end: Sz = to
+    for end > from &&
+        (ctx.src[end - 1] == ' ' || ctx.src[end - 1] == '\t' || ctx.src[end - 1] == '\r')
+        end -= 1
+    return ctx.src.sub(from, end - from)
+
+fn end_of(src: U8[], file: U8[], node: Ast_node@): Sz //<
+    //< The furthest byte any part of the declaration reaches in the file `file`, whose text is `src`
+    //< The folding ranges end where it ends too (`fold.kspl`).
+    //< Caution: **Do not take the last child's span alone** (`get_span_length`). Normalization
+    //< reorders children, so the last one need not be the furthest. Then the range would end inside
+    //< the body.
+    if node == null || !node.loc.file().equals(file)
+        return 0
+    // **A node's text is its length only where the source spells it.** A field's node is named
+    // `struct_field`, 12 bytes whatever was written: a short field (`x: I8`) then reached into the
+    // next declaration's line, and the type's range with it.
+    own: Sz = node.text.len if lsp_position.is_source_text(node, src) else 0
+    $far: Sz = node.loc.offset + own
+    for ch in node.children
+        got: = end_of(src, file, ch)
+        if got > far
+            far = got
+    return far
+
+priv fn line_end(ctx: Ctx@, at: Sz): Sz //<
+    //< The end of the line `at` stands on, its trailing spaces left out
+    //< **A declaration's range ends with its last line.** A part the source does not spell, as an
+    //< interpolated string's pieces, otherwise ended it partway through that line.
+    $end: = at
+    for end < ctx.src.len && ctx.src[end] != '\n' && ctx.src[end] != '\r'
+        end += 1
+    for end > at && (ctx.src[end - 1] == ' ' || ctx.src[end - 1] == '\t')
+        end -= 1
+    return end
+
+priv fn symbol(ctx: Ctx$@, node: Ast_node$@, kind: I32, in_type: Bool): json.Value? //<
+    //< One declaration as a `DocumentSymbol`, its members nested, or none where it has no name
+    $name: U8[] = ""
+    $sel_off: Sz = node.loc.offset
+    $sel_len: Sz = 0
+    if node.kind_id == .k_decl_impl
+        // **An `impl` not written at its place is the compiler's**: a closure's, standing where
+        // its `fn(` is.
+        if node.loc.offset >= ctx.src.len ||
+            !ctx.src.sub_from(node.loc.offset).starts_with("impl")
+            return .none
+        name = impl_name(ctx, node)
+        sel_len = name.len
+    else
+        id: = name_node(node)
+        // **A name not written at its own place is the compiler's**: a trait's default method
+        // copied into an `impl`, or a closure's environment. Not every such copy is marked
+        // `made_by_compiler`, and its name reaches past its range, which the editor refuses.
+        if id == null || id.text.len <= 0 || !id.loc.file().equals(ctx.file) ||
+            !lsp_position.is_source_text(id, ctx.src)
+            return .none
+        name = id.text
+        sel_off = id.loc.offset
+        sel_len = id.text.len
+    $kids: = ctx.b.arr()
+    if holds_members(node.kind_id)
+        inner: = in_type || node.kind_id == .k_decl_impl || node.kind_id == .k_decl_trait
+        for ch in node.children
+            kids = members(ctx, ch, inner, kids)
+    // **The whole declaration is the range, the name the selection.** The editor puts the cursor
+    // on the selection and highlights the range. The selection must lie inside the range.
+    whole: = ctx.b
+        .range_in(ctx.src, node.loc.offset,
+        line_end(ctx, end_of(ctx.src, ctx.file, node)) - node.loc.offset, ctx.starts)
+    sel: = ctx.b.range_in(ctx.src, sel_off, sel_len, ctx.starts)
+    return .some(ctx.b.obj().set("name", ctx.b.str_val(name))
+        .set("kind", ctx.b.int_val(kind)).set("range", whole).set("selectionRange", sel)
+        .set("children", kids.build()).build())
+
+priv fn members(ctx: Ctx$@, node: Ast_node$@, in_type: Bool, $out: json.Array_builder):
+    json.Array_builder //<
+        //< Adds the declarations at or under `node` to `out`, stopping at each one found
+        //< **Nothing the compiler generated is listed** (`made_by_compiler`), and nothing from
+        //< another file (normalization can bring one in).
+    if node == null || node.made_by_compiler() || !node.loc.file().equals(ctx.file)
+        return out
+    kind: = kind_of(node.kind_id, in_type)
+    if kind >= 0I32
+        if got: = symbol(ctx, node, kind, in_type)
+            out = out.push(got)
+        return out
+    for ch in node.children
+        out = members(ctx, ch, in_type, out)
+    return out
+
+fn handle(state: Doc_state$@, id_val: json.Value, arena: Arena$@) //<
+    //< It answers `textDocument/documentSymbol` with the document's declarations, nested
+    //< Caution: **Answer an empty list for a document with no tree**, not null. The editor shows
+    //< an empty outline either way. An empty list says the request was understood.
+    $b: = Json_builder(arena)
+    $top: = b.arr()
+    if state != null && state.root_file != null
+        src: = state.src_perm
+        $c: = Ctx::{ .src = src, .file = state.mod_name_perm, .starts = src.line_starts(arena),
+            .b = b@ }
+        for ch in state.root_file.children
+            top = members(c@, ch, false, top)
+    lsp_msg.send_response(id_val, top.build(), arena)

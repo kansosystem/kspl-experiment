@@ -1,0 +1,120 @@
+//< Checks that the memory kssrv holds comes back to the same figure after clients that misbehave
+//< Not a suite; part of `kssrv/tests/main.kspl`, which starts the server for it (the run
+//< `memory`). **The figure is the server's own heap count** (`heap_bytes` in `/api/status`), not
+//< what the OS reports as resident. That moves with the allocator's caching, which no wave of
+//< clients decides. The count moves only with what the server holds.
+import "kssrv/tests/client"
+import "std/filepath"
+import "std/io"
+import "std/list" { List }
+import "std/mem" { Arena }
+import "std/str"
+import "std/strfmt" as _strfmt
+import "std/sys"
+import "std/verdict"
+
+priv const WAVES: Sz = 4 //< how many times the misbehaving clients come
+    //< The first fills what grows once and stays (the watch list's room); the rest must not add.
+
+priv const PER_KIND: Sz = 8 //< how many clients of each kind one wave brings at once
+
+priv const BIG_REL: U8[] = "big.bin" //< a file large enough that its answer goes out in parts
+priv const BIG_BYTES: Sz = 1024 * 1024
+
+priv const FLOOD_LINES: Sz = 80 //< header lines a flooding client sends, past the head's cap
+priv const FLOOD_LINE_BYTES: Sz = 1000
+
+priv const SETTLE_MS: I32 = 10000 //< the cap on waiting for the wave's connections to close
+priv const SETTLE_POLL_MS: I32 = 50
+
+fn place(root: U8[], arena: Arena$@): Bool //< puts the large file under the root
+    io.write_file(filepath.join(root, BIG_REL, arena), client.filler(BIG_BYTES, arena)) catch
+        return false
+    return true
+
+fn cases(port: I32, token: U8[], arena: Arena$@): Void!client.Http_end //<
+    //< Brings the waves and checks the heap after each against the one after the first
+    auth: = client.bearer_head(token, arena)
+    $first: I64 = 0I64
+    for w in Range(WAVES)
+        wave(port, auth, arena)!
+        $held: I64 = 0I64
+        switch settled_heap(port, auth, arena)!
+        case .some(h)
+            held = h
+        case .none
+            verdict.check("every connection of a wave closes once its clients are gone", false,
+                "connections were still open at the cap on waiting")
+            return
+        if w == 0
+            first = held
+            if !verdict.check("/api/status names the heap the server holds", held > 0I64,
+                arena.text().s("\{held\}").take())
+                return
+            continue
+        nm: = arena.text().s("the heap is back to its figure after wave \{w + 1\}").take()
+        verdict.check(nm, held <= first,
+            arena.text().s("\{held\} bytes held, against \{first\} after the first").take())
+
+priv fn wave(port: I32, auth: U8[], arena: Arena$@): Void!client.Http_end //<
+    //< Brings one wave of clients, and closes them all
+    //< Clients that never finish a request, that send headers past the cap, that walk away
+    //< mid-answer, and one that behaves.
+    $stalled: = List<|client.Conn$@|>(arena)
+    for _k in Range(PER_KIND)
+        c: = client.Conn.open_in(port, arena)!
+        c.send("GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n")!
+        stalled.push(c)
+    flood: = arena.text().s("GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n")
+    line: = arena.text().s("X-Fill: ").s(client.filler(FLOOD_LINE_BYTES, arena)).s("\r\n").take()
+    for _l in Range(FLOOD_LINES)
+        flood.s(line)
+    flood_bytes: = flood.take()
+    for _k in Range(PER_KIND)
+        flood_once(port, flood_bytes, arena)!
+    target: = arena.text().s("/").s(BIG_REL).take()
+    for _k in Range(PER_KIND)
+        walk_away(port, client.raw("GET", target, auth, "", arena))!
+    fine: = arena.text().s(client.raw("GET", target, auth, "", arena))
+        .s(client.raw("GET", "/sub/one.txt", auth, "", arena)).take()
+    _got: = client.request(port, fine, 2, client.DEFAULT_TIMEOUT_MS, false, arena)!
+    for c in stalled
+        c.free()
+
+priv fn flood_once(port: I32, bytes: U8[], arena: Arena$@): Void!client.Http_end //<
+    //< Sends a head past the cap on one connection, and reads the refusal
+    defer $f: = client.Conn.open(port)!
+    f.send(bytes)!
+    _refused: = f.next(false, client.DEFAULT_TIMEOUT_MS, arena)!
+
+priv fn walk_away(port: I32, request: U8[]): Void!client.Http_end //<
+    //< Sends one request and closes once the first of its answer has arrived
+    defer $c: = client.Conn.open(port)!
+    c.send(request)!
+    read_some(c@)
+
+priv fn read_some(connection: client.Conn$@) //<
+    //< waits until some of the answer has arrived, and stops
+    deadline: = sys.deadline_after_ms(client.DEFAULT_TIMEOUT_MS)
+    for sys.mono_us() < deadline
+        n: = connection.sock.read(connection.buf) catch e
+            switch e
+            case .would_block
+                sys.sleep_ms(1)
+                continue
+            default
+                return
+        if n != 0
+            return
+
+priv fn settled_heap(port: I32, auth: U8[], arena: Arena$@): I64?!client.Http_end //<
+    //< The heap once only the asking connection is open; none if that never comes by the cap
+    //< -1 where the status names no heap.
+    deadline: = sys.deadline_after_ms(SETTLE_MS)
+    for sys.mono_us() < deadline
+        st: = client.get(port, "/api/status", auth, arena)!
+        doc: = client.doc_of(st, arena)
+        if doc.get("connections_open").as_int64().unwrap_or(-1I64) == 1I64
+            return .some(doc.get("heap_bytes").as_int64().unwrap_or(-1I64))
+        sys.sleep_ms(SETTLE_POLL_MS)
+    return .none

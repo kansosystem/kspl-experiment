@@ -1,0 +1,701 @@
+//< XML read from memory, one event at a time: a start tag, an end tag, or text
+//< **It reads no DTD**, so no entity but XML's five and numeric references has a meaning here. A
+//< document that declares a DTD is refused, so it cannot grow on reading or reach another file.
+//< **A document can come from anyone.** It must be UTF-8 and well-formed, and stay within the caps
+//< of `Limits`. Anything else stops the reader with an `Xml_error` and a line and column.
+//< **Names are resolved against the namespaces in scope**: each start and end tag gives its
+//< namespace URI and local name, and keeps the name as written.
+//< Why each rule is as it is: `lib/ksxml/docs/DESIGN-xml.md`.
+import "std/chars"
+import "std/list" { List }
+import "std/mem" { Arena }
+import "std/str"
+
+pub const XML_NS: U8[] = "http://www.w3.org/XML/1998/namespace" //< the `xml` prefix's URI
+    //< It is bound in every document without a declaration, as in `xml:space`.
+priv const XMLNS_NS: U8[] = "http://www.w3.org/2000/xmlns/" //< the URI no prefix may be bound to
+
+// ==========================================
+// The caps, and what is refused
+// ==========================================
+pub struct Limits //< what one document may cost; `DEFAULT_LIMITS` suits Word and Excel parts
+    pub input_bytes: Sz //< the most bytes the whole document may hold
+    pub depth: Sz //< the most elements open at once
+    pub attributes: Sz //< the most attributes one start tag may hold, `xmlns` ones included
+    pub namespaces: Sz //< the most namespace declarations in scope at once
+    pub name_bytes: Sz //< the most bytes one element's or attribute's name may hold
+    pub value_bytes: Sz //< the most bytes one text or attribute value may take in the document
+    pub elements: Sz //< the most elements one tree may hold (`ksxml/tree`); the reader keeps none
+    pub tree_attributes: Sz //< the most attributes one tree may hold, all its elements together
+
+pub const DEFAULT_LIMITS: Limits = ::{ //< the caps `open` uses
+    //< **Sized for an Office part.** A large sheet's part is tens of MiB; Office nests far less
+    //< than 256 deep and declares a few dozen namespaces.
+    .input_bytes = 64 * 1024 * 1024,
+    .depth = 256,
+    .attributes = 256,
+    .namespaces = 256,
+    .name_bytes = 1024,
+    .value_bytes = 16 * 1024 * 1024,
+    .elements = 1024 * 1024,
+    .tree_attributes = 1024 * 1024,
+}
+
+pub enum Xml_error //< why a document could not be read; `Reader.position` says where
+    too_large //< the document holds more than `Limits.input_bytes`
+    unsupported_encoding //< the document is UTF-16, or declares an encoding other than UTF-8
+    not_utf8 //< a byte sequence is not valid UTF-8
+    bad_char //< a character XML does not allow, written or given by a reference
+    bad_declaration //< the XML declaration is malformed, is not first, or names a version not 1.x
+    dtd //< the document declares a DTD (`<!DOCTYPE`), which is never read
+    bad_markup //< a `<` that starts no tag, comment, CDATA section or instruction
+    bad_name //< a name is empty, holds a character a name cannot, or holds two colons
+    bad_attribute //< an attribute has no `=`, or no space before it
+    unquoted_value //< an attribute value is not in quotes
+    lt_in_value //< an attribute value holds a `<`
+    duplicate_attribute //< a start tag gives one attribute twice, by its name or its namespace
+    unknown_entity //< a reference names an entity other than XML's five
+    bad_reference //< an `&` that starts no complete reference
+    cdata_end_in_text //< text holds `]]>`, which only ends a CDATA section
+    mismatched_tag //< an end tag does not close the element open last
+    unclosed //< the document ends inside a tag, comment or section, or with elements open
+    no_root //< the document holds no element
+    text_outside_root //< text other than spaces stands before or after the root element
+    two_roots //< a second element stands after the root element
+    unbound_prefix //< a prefix is used where no declaration binds it
+    bad_namespace //< a declaration binds `xml` or `xmlns` wrongly, or binds a prefix to nothing
+    too_deep //< more elements open at once than `Limits.depth`
+    too_many_attributes //< a start tag holds more attributes than `Limits.attributes`
+    too_many_namespaces //< more declarations in scope than `Limits.namespaces`
+    name_too_long //< a name holds more bytes than `Limits.name_bytes`
+    value_too_large //< a text or attribute value takes more bytes than `Limits.value_bytes`
+    too_many_elements //< a tree would hold more elements than `Limits.elements`
+    too_many_tree_attributes //< a tree would hold more attributes than `Limits.tree_attributes`
+
+// ==========================================
+// What the reader gives
+// ==========================================
+pub enum Event //< what the reader stopped at
+    start //< an element's start tag; `Reader.empty` says whether it closes itself
+    end //< an element's end tag, or the end of an element that closed itself
+    text //< the characters between two tags, in `Reader.text`
+    done //< the end of the document
+
+pub struct Name //< an element's or attribute's name, resolved
+    pub uri: U8[] //< the namespace's URI, or empty for none
+    pub local: U8[] //< the part after the prefix: `t` for `w:t`
+    pub prefix: U8[] //< the prefix as written, or empty
+    pub qname: U8[] //< the whole name as written: `w:t`
+
+impl Name
+    pub fn is(r: Self@, uri: U8[], local: U8[]): Bool //< whether it is that local name in that URI
+        return r.local.equals(local) && r.uri.equals(uri)
+
+pub struct Attr //< one attribute of a start tag
+    pub name: Name //< its name; with no prefix, it is in no namespace
+    pub value: U8[] //< its value, references replaced and spaces normalized
+
+pub struct Position //< a place in the document, as an editor shows it
+    pub line: Sz //< from 1
+    pub column: Sz //< from 1, counted in characters
+
+priv struct Binding //< one namespace declaration in scope
+    prefix: U8[] //< empty for the default namespace
+    uri: U8[] //< empty where `xmlns=""` removes the default
+
+priv struct Open //< one open element
+    qname: U8[] //< its name as written, which its end tag must repeat
+    bindings: Sz //< how many declarations were in scope before its start tag
+
+pub struct Reader //< where the reader stands in one document, and what it stopped at
+    //< **What it gives stays valid while the document's bytes and the arena do.** A name and a
+    //< plain value are views into the document. A value with a reference is copied to the arena.
+    //< **A copy is never reused or freed by a later `next`**, so it lasts as long as the arena.
+    pub event: Event //< what `next` stopped at last
+    pub name: Name //< the element's name, for `start` and `end`
+    pub text: U8[] //< the characters, for `text`
+    pub empty: Bool //< whether the start tag closes itself (`<a/>`); its `end` comes next
+    priv src: U8[]
+    priv pos: Sz //< where reading goes on
+    priv at: Sz //< where the last event or error starts, for `position`
+    priv body: Sz //< where the document starts, past a byte-order mark
+    limits: Limits //< read by `ksxml/tree` for its own caps
+    priv attrs: List<|Attr|> //< the attributes of the last start tag
+    priv open: List<|Open|>
+    priv bindings: List<|Binding|>
+    priv arena: Arena$@ //< holds the reader's lists and copies
+    priv started: Bool //< whether the declaration and the encoding have been read
+    priv root_seen: Bool
+    priv root_closed: Bool
+    priv failure: Xml_error? //< the error that stopped it; each later `next` gives it again
+
+pub fn open( //< a reader at the start of a document, within `DEFAULT_LIMITS`
+    data: U8[], //< the whole document; names and plain values stay views into it
+    arena: Arena$@, //< holds the reader's lists and every value it copies
+): Reader
+    return open_within(data, DEFAULT_LIMITS, arena)
+
+pub fn open_within( //< a reader at the start of a document, within the caller's caps
+    //< Nothing is read yet: the first `next` checks the encoding and the declaration.
+    data: U8[], //< the whole document; names and plain values stay views into it
+    limits: Limits, //< the caps; start from `DEFAULT_LIMITS` and change a field
+    arena: Arena$@, //< holds the reader's lists and every value it copies
+): Reader
+    none: = Name::{ .uri = "", .local = "", .prefix = "", .qname = "" }
+    return Reader::{ .event = .done, .name = none, .text = "", .empty = false, .src = data,
+        .pos = 0, .at = 0, .body = 0, .limits = limits, .attrs = List<|Attr|>(arena),
+        .open = List<|Open|>(arena), .bindings = List<|Binding|>(arena), .arena = arena,
+        .started = false, .root_seen = false, .root_closed = false, .failure = .none }
+
+impl Reader
+    #ends_views
+    pub fn next(r: Self$@): Event!Xml_error //< moves to the next event and returns it
+        //< After `done`, it gives `done` again. After an error, it gives that error again.
+        if failed: = r.failure
+            throw failed
+        ev: = r.step() catch e
+            r.failure = .some(e)
+            throw e
+        return ev
+
+    #gives_view
+    pub fn attributes(r: Self@): Attr[] //< the last start tag's attributes, `xmlns` ones left out
+        //< Caution: **The list is reused at the next start tag.** Copy an `Attr` to keep it; its
+        //< name and value stay valid.
+        return r.attrs.view()
+
+    pub fn attr(r: Self@, uri: U8[], local: U8[]): U8[]? //<
+        //< The value of the start tag's attribute of that URI and local name, or none
+        //< An attribute with no prefix is in no namespace, so its `uri` is empty.
+        for a in r.attrs.view()
+            if a.name.is(uri, local)
+                return .some(a.value)
+        return .none
+
+    pub fn depth(r: Self@): Sz //< how many elements are open; at a `start`, the element counts
+        return r.open.len
+
+    pub fn skip(r: Self$@): Void!Xml_error //<
+        //< at a `start`, moves to its own `end`, past its content
+        //< Anywhere else it does nothing.
+        if r.event != Event.start
+            return
+        target: = r.open.len - 1
+        for
+            ev: = r.next()!
+            if ev == Event.end && r.open.len == target
+                return
+
+    pub fn position(r: Self@): Position //< where the last event, or the error, starts
+        $line: Sz = 1
+        $line_at: = r.body
+        $i: = r.body
+        end: = r.at if r.at < r.src.len else r.src.len
+        for i < end
+            c: = r.src[i]
+            if c == '\n' || (c == '\r' && (i + 1 >= r.src.len || r.src[i + 1] != '\n'))
+                line += 1
+                line_at = i + 1
+            i += 1
+        return Position::{ .line = line,
+            .column = r.src.sub(line_at, end - line_at).count_codepoints() + 1 }
+
+    // ==========================================
+    // The events
+    // ==========================================
+    priv fn fail(r: Self$@, at: Sz, error: Xml_error): Xml_error //< notes where `error` was found
+        r.at = at
+        return error
+
+    priv fn step(r: Self$@): Event!Xml_error //< finds the next event
+        if !r.started
+            r.prolog()!
+            r.started = true
+        if r.event == Event.start && r.empty
+            r.close_top()
+            r.event = .end
+            return r.event
+        if r.event == Event.done && r.root_seen
+            return r.event
+        for
+            if r.pos >= r.src.len
+                if r.open.len > 0
+                    throw r.fail(r.pos, .unclosed)
+                if !r.root_seen
+                    throw r.fail(r.pos, .no_root)
+                r.at = r.pos
+                r.event = .done
+                return r.event
+            c: = r.src[r.pos]
+            if c != '<' || r.src.starts_with("<![CDATA[", r.pos)
+                if r.open.len > 0
+                    return r.read_text()
+                if !c.is_space()
+                    throw r.fail(r.pos, .text_outside_root)
+                r.pos += 1
+                continue
+            if r.src.starts_with("<?", r.pos)
+                r.skip_instruction()!
+                continue
+            if r.src.starts_with("<!--", r.pos)
+                r.skip_comment()!
+                continue
+            if r.src.starts_with("<!DOCTYPE", r.pos)
+                throw r.fail(r.pos, .dtd)
+            if r.src.starts_with("<!", r.pos)
+                throw r.fail(r.pos, .bad_markup)
+            if r.src.starts_with("</", r.pos)
+                return r.end_tag()
+            return r.start_tag()
+
+    priv fn close_top(r: Self$@) //< closes the element open last, and its declarations
+        if top: = r.open.pop()
+            r.bindings.truncate(top.bindings)
+        if r.open.len == 0
+            r.root_closed = true
+
+    priv fn start_tag(r: Self$@): Event!Xml_error //< reads `<name attributes>` or `<name/>`
+        tag_at: = r.pos
+        if r.root_closed
+            throw r.fail(tag_at, .two_roots)
+        if r.open.len >= r.limits.depth
+            throw r.fail(tag_at, .too_deep)
+        qname_end: = r.scan_name(tag_at + 1)!
+        qname: = r.src.sub(tag_at + 1, qname_end - tag_at - 1)
+        mark: = r.bindings.len
+        r.attrs.clear()
+        $i: = qname_end
+        for
+            spaced: = skip_spaces(r.src, i)
+            gap: = spaced - i
+            i = spaced
+            if i >= r.src.len
+                throw r.fail(i, .unclosed)
+            if r.src[i] == '>'
+                r.empty = false
+                i += 1
+                break
+            if r.src[i] == '/'
+                if !r.src.starts_with("/>", i)
+                    throw r.fail(i, .bad_markup)
+                r.empty = true
+                i += 2
+                break
+            if gap == 0
+                throw r.fail(i, .bad_attribute)
+            if r.attrs.len + r.bindings.len - mark >= r.limits.attributes
+                throw r.fail(i, .too_many_attributes)
+            i = r.attribute(i, mark)!
+        r.open.push(Open::{ .qname = qname, .bindings = mark })
+        if r.bindings.len > r.limits.namespaces
+            throw r.fail(tag_at, .too_many_namespaces)
+        r.name = r.resolve(qname, false, tag_at)!
+        attrs: = r.attrs.slice()
+        for k in Range(attrs.len)
+            attrs[k].name = r.resolve(attrs[k].name.qname, true, tag_at)!
+            for j in Range(k)
+                if attrs[j].name.is(attrs[k].name.uri, attrs[k].name.local)
+                    throw r.fail(tag_at, .duplicate_attribute)
+        r.pos = i
+        r.at = tag_at
+        r.root_seen = true
+        r.event = .start
+        return r.event
+
+    priv fn attribute(r: Self$@, at: Sz, mark: Sz): Sz!Xml_error //<
+        //< Reads one `name="value"` at `at`, and returns where it ends
+        //< A declaration (`xmlns`, `xmlns:p`) is bound at once; any other attribute is listed,
+        //< and resolved once the whole tag is read, as a declaration after it still counts.
+        name_end: = r.scan_name(at)!
+        qname: = r.src.sub(at, name_end - at)
+        $i: = skip_spaces(r.src, name_end)
+        if i >= r.src.len
+            throw r.fail(i, .unclosed)
+        if r.src[i] != '='
+            throw r.fail(i, .bad_attribute)
+        i = skip_spaces(r.src, i + 1)
+        if i >= r.src.len
+            throw r.fail(i, .unclosed)
+        quote: = r.src[i]
+        if quote != '"' && quote != '\''
+            throw r.fail(i, .unquoted_value)
+        close: = r.src.sub_from(i + 1).find_char(quote) catch
+            throw r.fail(i, .unclosed)
+        if close > r.limits.value_bytes
+            throw r.fail(i, .value_too_large)
+        raw_at: = i + 1
+        if lt: = r.src.sub(raw_at, close).find_char('<')
+            throw r.fail(raw_at + lt, .lt_in_value)
+        value: = r.decode(raw_at, raw_at + close, true)!
+        for a in r.attrs.view()
+            if a.name.qname.equals(qname)
+                throw r.fail(at, .duplicate_attribute)
+        if qname.equals("xmlns:")
+            throw r.fail(at, .bad_name)
+        if qname.equals("xmlns") || qname.starts_with("xmlns:")
+            r.declare(qname.sub_from(6) if qname.len > 5 else "", value, mark, at)!
+        else
+            r.attrs
+                .push(Attr::{ .name = Name::{ .uri = "", .local = "", .prefix = "",
+                .qname = qname }, .value = value })
+        return raw_at + close + 1
+
+    priv fn declare(r: Self$@, prefix: U8[], uri: U8[], mark: Sz, at: Sz): Void!Xml_error //<
+        //< Binds a prefix, or the default namespace where `prefix` is empty, until the element ends
+        //< `xml` may be bound only to its own URI, and `xmlns` never; no other prefix may take
+        //< either URI. A prefix bound to nothing is refused, as XML 1.0's namespaces require.
+        if prefix.find_char(':').is_some()
+            throw r.fail(at, .bad_name)
+        for k in Range(r.bindings.len - mark)
+            if r.bindings.get(mark + k).prefix.equals(prefix)
+                throw r.fail(at, .duplicate_attribute)
+        if prefix.equals("xml")
+            if !uri.equals(XML_NS)
+                throw r.fail(at, .bad_namespace)
+            return
+        if prefix.equals("xmlns") || uri.equals(XML_NS) || uri.equals(XMLNS_NS) ||
+            (prefix.len > 0 && uri.len == 0)
+            throw r.fail(at, .bad_namespace)
+        r.bindings.push(Binding::{ .prefix = prefix, .uri = uri })
+
+    priv fn resolve(r: Self$@, qname: U8[], is_attr: Bool, at: Sz): Name!Xml_error //<
+        //< The name with its prefix looked up in the declarations in scope
+        //< An attribute with no prefix is in no namespace; an element takes the default one.
+        $prefix: U8[] = ""
+        $local: = qname
+        if colon: = qname.find_char(':')
+            prefix = qname.sub(0, colon)
+            local = qname.sub_from(colon + 1)
+            if prefix.len == 0 || local.len == 0 || local.find_char(':').is_some()
+                throw r.fail(at, .bad_name)
+        if prefix.len == 0 && is_attr
+            return Name::{ .uri = "", .local = local, .prefix = "", .qname = qname }
+        if prefix.equals("xml")
+            return Name::{ .uri = XML_NS, .local = local, .prefix = prefix, .qname = qname }
+        for k in Range(r.bindings.len).rev()
+            b: = r.bindings.view()[k]
+            if b.prefix.equals(prefix)
+                return Name::{ .uri = b.uri, .local = local, .prefix = prefix, .qname = qname }
+        if prefix.len > 0
+            throw r.fail(at, .unbound_prefix)
+        return Name::{ .uri = "", .local = local, .prefix = "", .qname = qname }
+
+    priv fn end_tag(r: Self$@): Event!Xml_error //< reads `</name>`
+        tag_at: = r.pos
+        name_end: = r.scan_name(tag_at + 2)!
+        qname: = r.src.sub(tag_at + 2, name_end - tag_at - 2)
+        i: = skip_spaces(r.src, name_end)
+        if i >= r.src.len
+            throw r.fail(i, .unclosed)
+        if r.src[i] != '>'
+            throw r.fail(i, .bad_markup)
+        if r.open.len == 0 ||
+            !r.open.view()[r.open.len - 1].qname.equals(qname)
+            throw r.fail(tag_at, .mismatched_tag)
+        r.name = r.resolve(qname, false, tag_at)!
+        r.close_top()
+        r.pos = i + 1
+        r.at = tag_at
+        r.event = .end
+        return r.event
+
+    priv fn read_text(r: Self$@): Event!Xml_error //<
+        //< Reads the characters up to the next tag, CDATA sections included, as one `text`
+        //< Comments and instructions inside are left out. **Text that needs no change stays a
+        //< view**; one with a reference, a CR, a CDATA section or a comment is copied.
+        start: = r.pos
+        $i: = start
+        $copy: = false
+        for i < r.src.len
+            c: = r.src[i]
+            if i - start > r.limits.value_bytes
+                throw r.fail(start, .value_too_large)
+            if c == '<'
+                if r.src.starts_with("<![CDATA[", i)
+                    close: = r.src.sub_from(i + 9).find_str("]]>") catch
+                        throw r.fail(i, .unclosed)
+                    i += 9 + close + 3
+                else if r.src.starts_with("<!--", i)
+                    r.pos = i
+                    i = r.skip_comment()!
+                else if r.src.starts_with("<?", i)
+                    r.pos = i
+                    i = r.skip_instruction()!
+                else
+                    break
+                copy = true
+                continue
+            if c == ']' && r.src.starts_with("]]>", i)
+                throw r.fail(i, .cdata_end_in_text)
+            if c == '&' || c == '\r'
+                copy = true
+            i += 1
+        if i - start > r.limits.value_bytes
+            throw r.fail(start, .value_too_large)
+        r.text = r.decode(start, i, false)! if copy else r.src.sub(start, i - start)
+        r.pos = i
+        r.at = start
+        r.event = .text
+        return r.event
+
+    priv fn decode(r: Self$@, from: Sz, to: Sz, in_value: Bool): U8[]!Xml_error //<
+        //< The characters from `from` to `to`, each reference replaced and each line end made `\n`
+        //< In an attribute value, a tab or a line end becomes a space, as XML normalizes it.
+        //< CDATA sections are copied as written, and comments and instructions left out.
+        //< **A view where nothing changes**, so most values cost no copy.
+        $plain: = true
+        for c in r.src.sub(from, to - from)
+            if c == '&' || c == '\r' || c == '<' || (in_value && (c == '\t' || c == '\n'))
+                plain = false
+                break
+        if plain
+            return r.src.sub(from, to - from)
+        out: = r.arena.text()
+        $i: = from
+        for i < to
+            c: = r.src[i]
+            if c == '<'
+                if r.src.starts_with("<![CDATA[", i)
+                    close: = r.src.sub_from(i + 9).find_str("]]>").unwrap_or(0)
+                    put_lines(out, r.src.sub(i + 9, close))
+                    i += 9 + close + 3
+                else
+                    // A comment or an instruction, already checked by `read_text`.
+                    end: = "-->" if r.src.starts_with("<!--", i) else "?>"
+                    i += r.src.sub_from(i).find_str(end).unwrap_or(0) + end.len
+                continue
+            if c == '&'
+                i = r.reference(i, to, out)!
+                continue
+            if c == '\r'
+                out.c(' ' if in_value else '\n')
+                i += 2 if i + 1 < to && r.src[i + 1] == '\n' else 1
+                continue
+            out.c(' ' if in_value && (c == '\t' || c == '\n') else c)
+            i += 1
+        return out.take()
+
+    priv fn reference(r: Self$@, at: Sz, to: Sz, out: str.Arena_str$@): Sz!Xml_error //<
+        //< Writes the character of the reference at `at`, and returns where it ends
+        //< Only XML's five entities and `&#N;` / `&#xN;` are known: with no DTD, no other entity
+        //< has a meaning. **The `;` is looked for only past the name's own characters**, so text
+        //< of many `&` costs no more than its length.
+        $end: = at + 1
+        if end < to && r.src[end] == '#'
+            end += 1
+            for end < to && r.src[end].is_alnum()
+                end += 1
+        else
+            for end < to && is_name_char(code_point(r.src, end))
+                end += r.src.next_codepoint(end)
+        if end >= to || r.src[end] != ';'
+            throw r.fail(at, .bad_reference)
+        name: = r.src.sub(at + 1, end - at - 1)
+        if name.equals("lt")
+            out.c('<')
+        else if name.equals("gt")
+            out.c('>')
+        else if name.equals("amp")
+            out.c('&')
+        else if name.equals("quot")
+            out.c('"')
+        else if name.equals("apos")
+            out.c('\'')
+        else if name.starts_with("#")
+            cp: = r.char_ref(name.sub_from(1), at)!
+            for k in Range(chars.codepoint_len(cp))
+                out.c(chars.codepoint_byte(cp, k))
+        else
+            // A name XML does not define, or no name at all.
+            named: = name.len > 0 && is_name_start(code_point(name, 0))
+            throw r.fail(at, .unknown_entity if named else .bad_reference)
+        return end + 1
+
+    priv fn char_ref(r: Self$@, digits: U8[], at: Sz): I32!Xml_error //<
+        //< The character a `&#N;` or `&#xN;` names, checked to be one XML allows
+        hex: = digits.starts_with("x")
+        body: = digits.sub_from(1) if hex else digits
+        if body.len == 0
+            throw r.fail(at, .bad_reference)
+        $v: I32 = 0
+        for c in body
+            $d: I32 = -1
+            if hex
+                d = c.hex_val().unwrap_or(-1)
+            else if c.is_digit()
+                d = c - '0'
+            if d < 0
+                throw r.fail(at, .bad_reference)
+            // Past 10FFFF it stays there, so a long number cannot wrap into an allowed one.
+            if v <= 0x10FFFF
+                v = v * (16 if hex else 10) + d
+        if !is_char(v)
+            throw r.fail(at, .bad_char)
+        return v
+
+    priv fn skip_comment(r: Self$@): Sz!Xml_error //< moves past `<!-- … -->`, which holds no `--`
+        dashes: = r.src.sub_from(r.pos + 4).find_str("--") catch
+            throw r.fail(r.pos, .unclosed)
+        end: = r.pos + 4 + dashes
+        if !r.src.starts_with("-->", end)
+            throw r.fail(end, .bad_markup)
+        r.pos = end + 3
+        return r.pos
+
+    priv fn skip_instruction(r: Self$@): Sz!Xml_error //< moves past `<?target … ?>`
+        //< A target `xml`, in any case, is the declaration, which may stand only first.
+        at: = r.pos
+        target_end: = r.scan_name(at + 2)!
+        target: = r.src.sub(at + 2, target_end - at - 2)
+        if target.equals_ignore_case("xml")
+            throw r.fail(at, .bad_declaration)
+        if !r.src.starts_with("?>", target_end) &&
+            (target_end >= r.src.len || !r.src[target_end].is_space())
+            throw r.fail(target_end, .bad_markup)
+        close: = r.src.sub_from(target_end).find_str("?>") catch
+            throw r.fail(at, .unclosed)
+        r.pos = target_end + close + 2
+        return r.pos
+
+    priv fn scan_name(r: Self$@, at: Sz): Sz!Xml_error //< where the name at `at` ends, checked
+        $i: = at
+        for i < r.src.len
+            n: = r.src.next_codepoint(i)
+            cp: = code_point(r.src, i)
+            if !(is_name_start(cp) if i == at else is_name_char(cp))
+                break
+            i += n
+        if i == at
+            throw r.fail(at, .bad_name)
+        if i - at > r.limits.name_bytes
+            throw r.fail(at, .name_too_long)
+        return i
+
+    // ==========================================
+    // The encoding and the XML declaration
+    // ==========================================
+    priv fn prolog(r: Self$@): Void!Xml_error //< checks the bytes, then reads the declaration
+        //< **Every byte is checked once, here**: valid UTF-8, and only characters XML allows.
+        //< The rest of the reader can then step through code points without checking again.
+        s: = r.src
+        if s.len > r.limits.input_bytes
+            throw r.fail(0, .too_large)
+        // UTF-16 with its byte-order mark, or without one where `<?` shows its zero bytes.
+        if s.starts_with(U8[]::{ 0xFEU8, 0xFFU8 }) ||
+            s.starts_with(U8[]::{ 0xFFU8, 0xFEU8 }) ||
+            s.starts_with(U8[]::{ 0U8, '<', 0U8, '?' }) ||
+            s.starts_with(U8[]::{ '<', 0U8, '?', 0U8 })
+            throw r.fail(0, .unsupported_encoding)
+        if s.starts_with(U8[]::{ 0xEFU8, 0xBBU8, 0xBFU8 })
+            r.body = 3
+        $i: = r.body
+        for i < s.len
+            n: = s.utf8_seq_len(i) catch
+                throw r.fail(i, .not_utf8)
+            if !is_char(code_point(s, i))
+                throw r.fail(i, .bad_char)
+            i += n
+        r.pos = r.body
+        if s.starts_with("<?xml", r.pos) &&
+            (s.starts_with("?>", r.pos + 5) ||
+            (r.pos + 5 < s.len && s[r.pos + 5].is_space()))
+            r.declaration()!
+
+    priv fn declaration(r: Self$@): Void!Xml_error //<
+        //< Reads `<?xml version="1.x" encoding="UTF-8" standalone="yes"?>`, in that order
+        //< The version is required; the other two may be left out.
+        at: = r.pos
+        close: = r.src.sub_from(at).find_str("?>") catch
+            throw r.fail(at, .unclosed)
+        body: = r.src.sub(at + 5, close - 5)
+        names: = U8[][]::{ "version", "encoding", "standalone" }
+        $next_name: Sz = 0
+        $pairs: Sz = 0
+        $i: Sz = 0
+        for
+            spaced: = skip_spaces(body, i)
+            if spaced >= body.len
+                break
+            if spaced == i
+                throw r.fail(at + 5 + i, .bad_declaration)
+            i = spaced
+            $end: = i
+            for end < body.len && body[end].is_alpha()
+                end += 1
+            name: = body.sub(i, end - i)
+            for next_name < names.len && !names[next_name].equals(name)
+                next_name += 1
+            // The version comes first, and each name at most once, in this order.
+            if next_name == names.len || (pairs == 0 && next_name != 0)
+                throw r.fail(at + 5 + i, .bad_declaration)
+            i = skip_spaces(body, end)
+            if i >= body.len || body[i] != '='
+                throw r.fail(at + 5 + i, .bad_declaration)
+            i = skip_spaces(body, i + 1)
+            if i >= body.len || (body[i] != '"' && body[i] != '\'')
+                throw r.fail(at + 5 + i, .bad_declaration)
+            quote_end: = body.sub_from(i + 1).find_char(body[i]) catch
+                throw r.fail(at + 5 + i, .bad_declaration)
+            value: = body.sub(i + 1, quote_end)
+            if next_name == 0 && !is_version(value)
+                throw r.fail(at + 5 + i, .bad_declaration)
+            if next_name == 1 && !value.equals_ignore_case("UTF-8")
+                throw r.fail(at + 5 + i, .unsupported_encoding)
+            if next_name == 2 && !value.equals("yes") && !value.equals("no")
+                throw r.fail(at + 5 + i, .bad_declaration)
+            next_name += 1
+            pairs += 1
+            i += quote_end + 2
+        if pairs == 0
+            throw r.fail(at, .bad_declaration)
+        r.pos = at + close + 2
+
+// ==========================================
+// Characters and names, as XML 1.0 (fifth edition) defines them
+// ==========================================
+priv fn skip_spaces(text: U8[], at: Sz): Sz //< where the white space at `at` ends
+    $i: = at
+    for i < text.len && text[i].is_space()
+        i += 1
+    return i
+
+priv fn is_version(version: U8[]): Bool //< whether it is `1.` and digits, as XML 1.0 reads 1.x
+    if version.len < 3 || !version.starts_with("1.")
+        return false
+    for c in version.sub_from(2)
+        if !c.is_digit()
+            return false
+    return true
+
+priv fn code_point(text: U8[], at: Sz): I32 //< the code point at `at`, which is valid UTF-8
+    //< `prolog` checked every byte, so the -1 for a broken sequence is never met.
+    return text.codepoint_at(at).unwrap_or(-1)
+
+priv fn is_char(cp: I32): Bool //< whether XML allows the character anywhere in a document
+    return cp == 0x9 || cp == 0xA || cp == 0xD || (cp >= 0x20 && cp <= 0xD7FF) ||
+        (cp >= 0xE000 && cp <= 0xFFFD) || (cp >= 0x10000 && cp <= 0x10FFFF)
+
+priv fn is_name_start(cp: I32): Bool //< whether a name can start with the character
+    if cp < 0x80
+        return (cp >= 0x61 && cp <= 0x7A) || (cp >= 0x41 && cp <= 0x5A) || cp == 0x5F || cp == 0x3A
+    return (cp >= 0xC0 && cp <= 0xD6) || (cp >= 0xD8 && cp <= 0xF6) || (cp >= 0xF8 && cp <= 0x2FF)
+        || (cp >= 0x370 && cp <= 0x37D) || (cp >= 0x37F && cp <= 0x1FFF) ||
+        (cp >= 0x200C && cp <= 0x200D) || (cp >= 0x2070 && cp <= 0x218F) ||
+        (cp >= 0x2C00 && cp <= 0x2FEF) || (cp >= 0x3001 && cp <= 0xD7FF) ||
+        (cp >= 0xF900 && cp <= 0xFDCF) || (cp >= 0xFDF0 && cp <= 0xFFFD) ||
+        (cp >= 0x10000 && cp <= 0xEFFFF)
+
+priv fn is_name_char(cp: I32): Bool //< whether the character can stand in a name after its start
+    return is_name_start(cp) || cp == 0x2D || cp == 0x2E || (cp >= 0x30 && cp <= 0x39) || cp == 0xB7
+        || (cp >= 0x300 && cp <= 0x36F) || (cp >= 0x203F && cp <= 0x2040)
+
+priv fn put_lines(out: str.Arena_str$@, text: U8[]) //< writes the text with each line end as `\n`
+    $i: Sz = 0
+    for i < text.len
+        c: = text[i]
+        if c == '\r'
+            out.c('\n')
+            i += 2 if i + 1 < text.len && text[i + 1] == '\n' else 1
+            continue
+        out.c(c)
+        i += 1

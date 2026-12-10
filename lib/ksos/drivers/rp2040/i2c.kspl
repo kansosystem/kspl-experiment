@@ -1,0 +1,176 @@
+//< The I2C master (I2C0) for the real Raspberry Pi Pico / Pico W (RP2040) chip
+//< Caution: **Call clocks.init() first.** SCL's divisor is worked out from clk_sys.
+
+// ==========================================
+//   I2C0_BASE = 0x40044000  +0x00 CON, +0x04 TAR, +0x10 DATA_CMD
+//                           +0x1c FS_SCL_HCNT, +0x20 FS_SCL_LCNT, +0x34 RAW_INTR_STAT
+//                           +0x54 CLR_TX_ABRT, +0x60 CLR_STOP_DET, +0x6c ENABLE
+//                           +0x70 STATUS, +0x7c SDA_HOLD, +0x80 TX_ABRT_SOURCE
+//                           +0xa0 FS_SPKLEN
+//   RESETS's I2C0 is bit3. SDA/SCL's FUNCSEL is 3.
+// ==========================================
+import "ksos/drivers/mmio"
+import "ksos/drivers/rp2040/clocks"
+import "ksos/drivers/rp2040/gpio"
+import "ksos/drivers/rp2040/resets"
+import "ksos/drivers/rp2040/timer"
+
+const RESET_I2C0: U32 = 1U32 << 3
+
+const BASE: U32 = 0x40044000
+const REG_CON: U32 = BASE + 0x00
+const REG_TAR: U32 = BASE + 0x04
+const REG_DATA_CMD: U32 = BASE + 0x10
+const REG_FS_SCL_HCNT: U32 = BASE + 0x1c
+const REG_FS_SCL_LCNT: U32 = BASE + 0x20
+const REG_RAW_INTR_STAT: U32 = BASE + 0x34
+const REG_CLR_TX_ABRT: U32 = BASE + 0x54
+const REG_CLR_STOP_DET: U32 = BASE + 0x60
+const REG_ENABLE: U32 = BASE + 0x6c
+const REG_STATUS: U32 = BASE + 0x70
+const REG_SDA_HOLD: U32 = BASE + 0x7c
+const REG_TX_ABRT_SOURCE: U32 = BASE + 0x80
+const REG_FS_SPKLEN: U32 = BASE + 0xa0
+
+const CON_MASTER_MODE: U32 = 1U32 << 0
+const CON_SLAVE_DISABLE: U32 = 1U32 << 6 //<
+    //< The bit that disables the slave function
+    //< **Rewriting all of CON clears it to 0**, and master and slave enabled together do not work.
+const CON_SPEED_FAST: U32 = 2U32 << 1
+const CON_RESTART_EN: U32 = 1U32 << 5
+const CON_TX_EMPTY_CTRL: U32 = 1U32 << 8
+
+const CMD_READ: U32 = 1U32 << 8
+const CMD_STOP: U32 = 1U32 << 9
+
+const STATUS_TFNF: U32 = 1U32 << 1 // the send FIFO has space
+const STATUS_RFNE: U32 = 1U32 << 3 // the receive FIFO has data
+
+const INTR_TX_ABRT: U32 = 1U32 << 6
+const INTR_STOP_DET: U32 = 1U32 << 9
+
+const FUNCSEL_I2C: U32 = 3
+
+// Why the latest transfer failed. **Reading TX_ABRT_SOURCE clears it**, so it is copied here;
+// otherwise the caller cannot tell "no device" from a NACK.
+$last_abort_src: U32 = 0
+
+fn last_abort(): U32 //< the TX_ABRT_SOURCE captured on the latest transfer
+    //< 0 means no abort. bit0 = no device at the address, bit3 = the data was NACKed (the device is
+    //< there but does not accept it).
+    return last_abort_src
+
+const TIMEOUT_US: U32 = 10000 //<
+    //< The limit on one wait, so it does not hang forever when no device is there
+    //< One byte is about 90µs at SCL 100kHz, so this leaves plenty of room.
+
+const SCL_HZ: U32 = 100000 //< the SCL's target frequency
+    //< Standard mode: it tolerates rough wiring better than 400kHz.
+
+fn init(sda: U32, scl: U32): Void!mmio.Driver_error //< starts I2C0 on the sda / scl pins
+    //< Caution: Call it after gpio.init() and clocks.init().
+    resets.reset_then_unreset(RESET_I2C0)!
+
+    // The settings are written **with ENABLE cleared**. Written while it runs, they have no effect.
+    mmio.write32(REG_ENABLE, 0U32)
+    mmio.write32(REG_CON,
+        CON_MASTER_MODE | CON_SLAVE_DISABLE | CON_SPEED_FAST | CON_RESTART_EN | CON_TX_EMPTY_CTRL)
+
+    // SCL's High / Low times, split as in pico-sdk (Low takes 3/5).
+    period: = clocks.SYS_HZ / SCL_HZ
+    lcnt: = period * 3 / 5
+    hcnt: = period - lcnt
+    mmio.write32(REG_FS_SCL_HCNT, hcnt)
+    mmio.write32(REG_FS_SCL_LCNT, lcnt)
+    // The spike suppression width. 0 is not allowed, so the minimum is 1.
+    mmio.write32(REG_FS_SPKLEN, 1U32 if lcnt < 16 else lcnt / 16)
+    // How long SDA is held after SCL's falling edge (300ns); without it some devices misread data.
+    mmio.write32(REG_SDA_HOLD, (clocks.SYS_HZ * 3 / 10000000) + 1)
+
+    // Connect the pins to the I2C function, not SIO.
+    gpio.select_function(sda, FUNCSEL_I2C)
+    gpio.select_function(scl, FUNCSEL_I2C)
+    // Caution: **Turn on the built-in pull-ups.** I2C is open drain: with nothing pulling High, no
+    // address can ACK. Do not rely on the device's board having them.
+    gpio.set_pull(sda, true, false)
+    gpio.set_pull(scl, true, false)
+
+    mmio.write32(REG_ENABLE, 1U32)
+
+priv fn set_target(addr7: U32) //< selects a new target device
+    //< TAR can only be changed while ENABLE is cleared.
+    mmio.write32(REG_ENABLE, 0U32)
+    mmio.write32(REG_TAR, addr7 & 0x7f)
+    mmio.write32(REG_ENABLE, 1U32)
+
+priv fn begin_transfer() //< clears what the previous transfer left before a new one starts
+    //< Caution: **Clear STOP_DET too.** If the previous transfer gave up partway it is still set,
+    //< and the next finish() sees it and wrongly takes the transfer as already over.
+    _a: = mmio.read32(REG_CLR_TX_ABRT)
+    _s: = mmio.read32(REG_CLR_STOP_DET)
+    last_abort_src = 0
+
+priv fn finish(): Void!mmio.Driver_error //< completes a transfer
+    //< It waits for STOP to be sent. It fails with `timed_out` if it never is (a device holds the
+    //< clock). It fails with `no_answer` on an abort (no device, or a NACK; see `last_abort`).
+    start: = timer.now_us()
+    for (mmio.read32(REG_RAW_INTR_STAT) & INTR_STOP_DET) == 0
+        if timer.elapsed_us(start) > TIMEOUT_US
+            throw .timed_out
+    _ignored: = mmio.read32(REG_CLR_STOP_DET)
+    abrt: = mmio.read32(REG_TX_ABRT_SOURCE)
+    if abrt != 0
+        last_abort_src = abrt // record it before it is cleared
+        _cleared: = mmio.read32(REG_CLR_TX_ABRT)
+        throw .no_answer
+
+priv fn wait_status(mask: U32): Bool //< waits until a status bit is set
+    //< false if it is not set in time.
+    start: = timer.now_us()
+    for (mmio.read32(REG_STATUS) & mask) == 0
+        if timer.elapsed_us(start) > TIMEOUT_US
+            return false
+    return true
+
+fn write(addr7: U32, data: U8@, len: U32): Void!mmio.Driver_error //<
+    //< Writes len bytes to addr7, sending STOP after the last byte
+    //< **`no_answer` if the device returns no ACK.** With broken wiring it does not hang; it
+    //< reports it here.
+    if len == 0
+        throw .out_of_range // 0 bytes cannot be expressed in DATA_CMD (use scan)
+    set_target(addr7)
+    begin_transfer()
+    for $i: U32 = 0; i < len; i += 1
+        if !wait_status(STATUS_TFNF)
+            throw .timed_out
+        $v: U32 = (data + Sz::i)$
+        if i == len - 1
+            v |= CMD_STOP
+        mmio.write32(REG_DATA_CMD, v)
+    finish()!
+
+fn present(addr7: U32): Bool //<
+    //< Whether a device answers at addr7
+    //< **It checks by reading one byte**: a zero-byte transfer cannot be expressed, and a write
+    //< would touch the device's registers.
+    set_target(addr7)
+    begin_transfer()
+    if !wait_status(STATUS_TFNF)
+        return false
+    mmio.write32(REG_DATA_CMD, CMD_READ | CMD_STOP)
+    // Caution: **Wait for both the reception and the abort.** With no device there RFNE is never
+    // set, and each address would take the whole timeout.
+    start: = timer.now_us()
+    for
+        if (mmio.read32(REG_STATUS) & STATUS_RFNE) != 0
+            // Discard the data. If it were not read out, it would be left over for the next
+            // transfer.
+            _ignored: = mmio.read32(REG_DATA_CMD)
+            break
+        if (mmio.read32(REG_RAW_INTR_STAT) & INTR_TX_ABRT) != 0
+            break
+        if timer.elapsed_us(start) > TIMEOUT_US
+            break
+    finish() catch
+        return false
+    return true

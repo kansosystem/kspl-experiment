@@ -1,0 +1,667 @@
+//< Lifts an anonymous function, or a closure with its captures, into its own declarations
+//< A closure's captures become the fields of a synthesized environment struct. The place it was
+//< written becomes a value of that struct. The declarations are written as KSPL source and
+//< parsed with the file's grammar. `desugar_node` in `desugar.kspl` calls it.
+import "ksplc/base/ast" as base_ast + { Ast_node, build_anon_env_name, build_anon_env_ctor_name,
+    build_anon_fn_name, build_anon_slot_name, build_anon_capture_name, ANON_RET_SLOT }
+import "ksplc/base/ast_ext" as base_ast_ext
+import "ksplc/base/ast_place" as _base_ast_place // `is_const_gen_param`
+import "ksplc/base/ast_spell" as base_ast_spell
+import "ksplc/base/c_name" as base_c_name
+import "ksplc/base/core" as base_core
+import "ksplc/base/diag" as base_diag
+import "ksplc/base/stats" as base_stats
+import "ksplc/parse/desugar" { Desugar_ctx, Gen_param, CLOSURE_EMPTY_FIELD, next_anon_serial,
+    build_temp_name, serial_str, build_path_ref }
+// Caution: **Spell a type for the synthesized source with `spell_as_written`, not
+// `extract_type_name()`.** That drops the mutability marker `$` (`U8$[]` -> `U8[]`, `P$@` -> `P@`).
+// The impl then implements a `Callable` with another type argument, and the caller gets "does not
+// explicitly implement trait". **Nor the folded text** (`type_expr.text` reads `Slice<|U8|>`
+// once `U8[]` is folded), which is refused as a type.
+import "ksplc/parse/desugar_slice" { spell_as_written, spell_before_postfix, is_fixed_array_type,
+    spell_array_element }
+import "ksplc/parse/load" as parse_load
+import "std/chars"
+import "std/list" { List }
+import "std/str" { Str }
+
+impl Ast_node
+    fn desugar_fn_lit(r: Ast_node$@, ctx: Desugar_ctx$@) //<
+        //< It lifts an anonymous function to a top-level `priv fn _anon_fn_N`, referred to by name
+        //< Lifted, the body sees only its own parameters and the file's top level. An outer local,
+        //< the enclosing function's type arguments and an `impl`'s receiver are not visible.
+        // Caution: Give the lifted declaration the written position's loc unchanged. The
+        // translation unit is chosen by `loc.file()`'s hash (unit_for in gen/c/ctx.kspl), and an
+        // empty one goes to unit 0. A lifted function is `static`, so in a different unit from its
+        // use it cannot be linked.
+        loc: = r.loc
+        sig: = r.find_child(.k_expr_fn_lit_sig)
+        body: = r.find_child(.k_stmt_block)
+        r.ice_assert(sig != null && body != null,
+            "desugar_fn_lit: expr_fn_lit must carry both an expr_fn_lit_sig and a stmt_block")
+        // **Default arguments are rejected here.** Once lifted, they would pass as an ordinary
+        // function's (sema/decl/resolve.kspl). Yet nothing calls a closure by name, so a default
+        // could be written but never take effect (Principle 5).
+        sig.reject_param_defaults(ctx)
+
+        // **The `;` decides the branch, not the capture list's node**: `fn(x: I32; )` is a Callable
+        // with zero captures, for an API that takes no function pointer. The `;` stays a child of
+        // expr_fn_lit_sig.
+        if sig.has_capture_marker()
+            r.desugar_closure(ctx, sig, body, sig.find_child(.k_capture_list))
+            return
+
+        // No captures means a plain anonymous function: its signature works as a function pointer
+        // as is, so only the kind changes.
+        sig.set_kind(.k_type_fn_sig)
+        // **The enclosing type arguments cannot be used.** The lifted function is a non-generic
+        // top-level function used as a function pointer value. Unlike a closure's, they cannot be
+        // copied over, since nothing decides the instantiation where a value is passed. Without
+        // this check, the lifted `T` gives the baffling "missing import alias prefix for type 'T'".
+        fwd: =
+            forwarded_gen_params(ctx, sig, sig.find_child(.k_param_list), null, body, false)
+        if fwd.len > 0
+            used: = fwd.get(0).name
+            defer $msg: = Str()
+            msg
+                .s("an anonymous function cannot use the enclosing type parameter '\{used\}'. It \
+                    becomes a top-level function passed as a plain function pointer. Add a capture \
+                    list to make it a closure (a ';' after its parameters: `fn(x: I32; ): …`), \
+                    which carries the type parameter, or take the value as a parameter")
+            r.desugar_err(ctx, msg.slice())
+            return
+        slots: = made_slots(sig, sig.find_child(.k_param_list))
+        base_stats.short_fn.note_literal(slots.len)
+        if slots.len > 0
+            r.lift_short_fn(ctx, sig, body, slots)
+            return
+        lifted: = ctx.lifted
+        name: = build_anon_fn_name(next_anon_serial(ctx, loc.file()))
+
+        // The shape collect_fn_def reads; it finds every part by find_child, in any order.
+        fn_decl: = Ast_node(.k_decl_fn, "fn", loc)
+            .add_child(Ast_node(.k_keyword, "priv", loc))
+            .add_child(Ast_node(.k_keyword, "fn", loc))
+            .add_child(Ast_node.build_ident(name, 0, loc)).add_child(sig).add_child(body)
+        lifted.push(fn_decl)
+
+        // The reference takes a plain name's shape (one `Identifier` under an `expr_path`).
+        // Caution: Do not use the `Identifier` alone: `transform_path_access` in lower/abi.kspl,
+        // which mangles the name, looks at a `k_expr_path`.
+        // morph empties the children, so call it after taking sig and body out.
+        r.morph(.k_expr_path, name)
+        r.add_child(Ast_node.build_ident(name, 0, loc))
+
+    priv fn lift_short_fn(r: Ast_node$@, ctx: Desugar_ctx$@, sig: Ast_node$@, body: Ast_node$@,
+        slots: List<|Gen_param|>$@) //<
+            //< It lifts an anonymous function that leaves out types to a generic `priv fn`
+            //< **Each type left out is a type parameter of the lifted function** (made_slots). The
+            //< place it was written becomes the function's name with those parameters as its type
+            //< arguments. Sema fills them in from the type the place expects
+            //< (`../sema/body/short_fn.kspl`). The declaration is written as source, as a
+            //< closure's are.
+        loc: = r.loc
+        params: = sig.find_child(.k_param_list)
+        name: = build_anon_fn_name(next_anon_serial(ctx, loc.file()))
+        defer $src: = Str()
+        src.s("priv fn \{name\}\{gen_args_text(slots, .declared)\}(")
+        $pos: Sz = 0
+        for p in base_ast_ext.Param_cursor(params, false)
+            src.s(", " if pos > 0 else "").s("$" if p.has_literal_child("$") else "")
+            pos += 1
+            src.s(p.find_text(.k_identifier)).s(": ").s(param_type_text(p, pos))
+        src.s("): \{result_type_text(sig)\} {\n}\n")
+        decls: = base_ast.new_ast_node_list()
+        parse_load.parse_synth_decls(src.slice(), loc.file(), ctx.parser, decls) catch
+            base_diag.ice_panic("lift_short_fn: synthesized function source failed to parse")
+        for d in decls
+            d.retarget_loc(loc)
+            d.place_params(params, false)
+            d.graft_body(body)
+            ctx.lifted.push(d)
+        named: = build_generic_path_ref(name, slots, loc)
+        r.morph(.k_expr_path, named.text)
+        for c in named.children
+            r.add_child(c)
+
+    fn push_gen_params(r: Ast_node$@, ctx: Desugar_ctx$@) //<
+        //< It pushes the names of the type arguments this declaration introduces onto ctx
+        //< Both an `impl<|T|>` and an `fn f<|U|>` count; when nested, both are pushed.
+        if r.kind_id != .k_decl_impl && r.kind_id != .k_decl_fn
+            return
+        params: = r.find_child(.k_type_gen_params)
+        if params == null
+            return
+        for p in params.children
+            if id_node: = p.gen_param_id_node()
+                ctx.gen_params.push(written_gen_param(p, id_node.text))
+
+    priv fn has_capture_marker(r: Ast_node@): Bool //< whether a `;` is written
+        for c in r.children
+            if c.kind_id == .k_literal && c.text.equals(";")
+                return true
+        return false
+
+    fn desugar_closure(r: Ast_node$@, ctx: Desugar_ctx$@, sig: Ast_node$@, body: Ast_node$@,
+        captures: Ast_node$@) //<
+            //< It expands a capturing closure to a struct and an impl of `Callable1` / `Callable2`
+            //< The closure is written `fn(x: I32; n: I32): Bool { … }`, and the struct points at
+            //< the captured values. **The declarations are written as KSPL source and parsed** (the
+            //< reason is at parse_synth_decls in parse/load.kspl).
+        loc: = r.loc
+        params: = sig.find_child(.k_param_list)
+        arity: = base_ast_ext.Param_cursor.count(params)
+        if arity != 1 && arity != 2
+            r.desugar_err(ctx,
+                "a closure with captures must take exactly 1 or 2 parameters. It conforms to \
+                    'Callable1' or 'Callable2'. KSPL has no variadic generics. Write the extra \
+                    values as captures after ';', or use a named function")
+            return
+        // **Only inside a block**: the environment is a temporary on the caller's frame, declared
+        // in a block. At the top level the user would see a name they never wrote:
+        // `undefined path or identifier '_%anon_env_v_1'`.
+        if ctx.block_depth == 0
+            r.desugar_err(ctx,
+                "a closure must appear inside a function body. Its captures live in the enclosing \
+                    frame. At top level, write a named function and take it as a function pointer, \
+                    or move the closure into the function that uses it")
+            return
+        if !reject_repeated_names(ctx, params, captures)
+            return
+        serial: = next_anon_serial(ctx, loc.file())
+        // The synthesized declarations go to the top level, where the enclosing type arguments are
+        // not visible. Those the signature uses are copied over (with none, it stays non-generic).
+        // So is the enclosing `Self`, which names the environment inside the synthesized `impl`.
+        fwd_params: = forwarded_gen_params(ctx, sig, params, captures, body, true)
+        if fwd_params.len > 0 &&
+            fwd_params.get(fwd_params.len - 1).name.equals(SELF_STAND_IN)
+            respell_self(body)
+        // The types the signature leaves out come last: the place's expected type fills them in.
+        written: = fwd_params.len
+        for slot in made_slots(sig, params)
+            fwd_params.push(slot)
+        // A capture's type left out is the outer variable's, which sema reads at this place.
+        $cap_pos: Sz = 0
+        for cap in base_ast_ext.Param_cursor(captures, false)
+            cap_pos += 1
+            if !has_written_type(cap)
+                made: = build_anon_capture_name(cap_pos)
+                fwd_params
+                    .push(Gen_param::{ .name = made, .written = made, .is_const = false,
+                    .arg = made })
+        base_stats.short_fn.note_literal(fwd_params.len - written)
+
+        defer $src: = Str()
+        if !r.build_closure_src(ctx, sig, params, arity, captures, serial,
+            gen_args_text(fwd_params, .declared), gen_args_text(fwd_params, .passed), src@)
+            return
+
+        // Caution: **Do not copy the ordinary path (parse -> normalize -> validate) here**; it
+        // lives in parse_synth_decls in `parse/load.kspl`.
+        synth_decls: = base_ast.new_ast_node_list()
+        parse_load.parse_synth_decls(src.slice(), loc.file(), ctx.parser, synth_decls) catch
+            base_diag.ice_panic("desugar_closure: synthesized closure source failed to parse")
+
+        // Not realigned, diagnostics would point at the synthesized source's offsets in the user
+        // file.
+        for d in synth_decls
+            d.retarget_loc(loc)
+            ctx.lifted.push(d)
+            // The original statements run after the captures' rebinding that opens the synthesized
+            // `call`.
+            if d.kind_id == .k_decl_impl
+                d.name_closure_receiver()
+                d.place_capture_rebindings(captures)
+                d.find_child(.k_decl_fn).place_params(params, true)
+                d.find_child(.k_decl_fn).graft_body(body)
+
+        // The use position becomes a reference to a temporary.
+        // Caution: Write copied type arguments **explicitly** on the call. Inference has nothing to
+        // go on with zero captures, and with captures it binds `T` from an immutable binding's `n@`
+        // to `I32 const`, a different instantiation from the impl's.
+        val_name: = build_anon_env_val_name(serial)
+        ctor_call: = Ast_node(.k_expr_postfix, "postfix", loc)
+            .add_child(build_generic_path_ref(build_anon_env_ctor_name(serial), fwd_params, loc))
+            .add_child(Ast_node(.k_literal, "(", loc))
+            .add_child(build_capture_args(captures, loc))
+        val_id: = Ast_node.build_ident(val_name, 0, loc)
+        ctx.hoisted.push(Ast_node.build_inferred_var_decl(val_id, ctor_call, loc))
+
+        r.morph(.k_expr_path, val_name)
+        r.add_child(Ast_node.build_ident(val_name, 0, loc))
+
+    priv fn reject_param_defaults(r: Ast_node@, ctx: Desugar_ctx$@) //<
+        //< It rejects a default value in a closure's signature
+        //< Parameters and captures are both `fn_param`, so both lists are checked.
+        for list in r.children
+            if list.kind_id != .k_param_list && list.kind_id != .k_capture_list
+                continue
+            for p in base_ast_ext.Param_cursor(list, false)
+                d: = p.get_param_default()
+                if d != null
+                    d.desugar_err(ctx,
+                        "a closure parameter or capture must not have a default value. No call site \
+                            names it, so the default would never be used")
+
+    // It builds the KSPL source of the declarations to synthesize (false: a diagnostic was
+    // reported).
+    fn build_closure_src(r: Ast_node@, ctx: Desugar_ctx$@, sig: Ast_node$@, params: Ast_node$@,
+        arity: Sz, captures: Ast_node$@, serial: Sz, gen_decl: U8[], gen_args: U8[], src: Str$@):
+        Bool //<
+            //< Writes the closure's struct, constructor and impl as KSPL source into src
+            //< `gen_decl` declares the type parameters copied over (`<|T, const N: Sz|>`), and
+            //< `gen_args` passes them (`<|T, N|>`). False when it refused the closure (the
+            //< diagnostic is already reported).
+        env_name: = build_anon_env_name(serial)
+        ctor_name: = build_anon_env_ctor_name(serial)
+        // The environment struct. The captures are held by pointer.
+        src.s("priv struct \{env_name\}\{gen_decl\} {\n")
+        // One field is placed even with zero captures. C99 has no empty struct, and the generated C
+        // warns `excess elements in struct initializer` for `struct X { };` with `= {0}`
+        // (Principle 2: not one warning from the generated C either).
+        if captures == null
+            src.s("  priv \{CLOSURE_EMPTY_FIELD\}: U8;\n")
+        $field_pos: Sz = 0
+        for cap in base_ast_ext.Param_cursor(captures, false)
+            field_pos += 1
+            if !r.append_capture_field(ctx, cap, field_pos, src)
+                return false
+        src.s("}\n")
+
+        // The function that builds the environment, so the use position builds one kind of node, a
+        // call, rather than a struct literal by hand.
+        src.s("priv fn \{ctor_name\}\{gen_decl\}(")
+        $first: = true
+        $at: Sz = 0
+        for cap in base_ast_ext.Param_cursor(captures, false)
+            at += 1
+            c_name: = cap.find_text(.k_identifier)
+            if !first
+                src.s(", ")
+            src.s("\{c_name\}: \{capture_type_text(cap, at)\}@")
+            first = false
+        src.s("): \{env_name\}\{gen_args\} {\n  return \{env_name\}\{gen_args\}::{")
+        first = true
+        if captures == null
+            src.s(" .\{CLOSURE_EMPTY_FIELD\} = 0")
+            first = false
+        for cap in base_ast_ext.Param_cursor(captures, false)
+            c_name: = cap.find_text(.k_identifier)
+            src.s(" " if first else ", ")
+            src.s(".\{c_name\} = \{c_name\}")
+            first = false
+        src.s("};\n}\n" if first else " };\n}\n")
+
+        // The impl of Callable; the written argument and return types become its type arguments.
+        ret_ty: = result_type_text(sig)
+        src.s("impl\{gen_decl\} \{env_name\}\{gen_args\}: Callable\{arity\}<|")
+        $pos: Sz = 0
+        for p in base_ast_ext.Param_cursor(params, false)
+            pos += 1
+            src.s("\{param_type_text(p, pos)\}, ")
+        // **No `pub`.** On a `priv` struct's method it widens nothing (the visibility-width check;
+        // sema/decl/access.kspl). The call goes through the `Callable` vtable's slot either
+        // way ("Traits (`trait`)" in docs/SPEC-programming-language.md).
+        // The receiver is spelled `r` only until name_closure_receiver renames it.
+        src.s("\{ret_ty\}|> {\n  fn call(r: Self@")
+        pos = 0
+        for p in base_ast_ext.Param_cursor(params, false)
+            pos += 1
+            src.s(", \{p.find_text(.k_identifier)\}: \{param_type_text(p, pos)\}")
+        src.s("): \{ret_ty\} {\n")
+        // It rebinds the captured names, so **the body needs no rewriting for them**. `n` resolves
+        // as an ordinary local. Since it is immutable, the mutability check stops a write to it.
+        for cap in base_ast_ext.Param_cursor(captures, false)
+            c_name: = cap.find_text(.k_identifier)
+            src.s("    \{c_name\}: = r.\{c_name\}$;\n")
+        src.s("  }\n}\n")
+        return true
+
+    // One field of the environment struct. A capture is "a name and a type", nothing else.
+    priv fn append_capture_field(r: Ast_node@, ctx: Desugar_ctx$@, cap: Ast_node$@, pos: Sz,
+        src: Str$@): Bool
+        // No `$`: captures are read-only, or the enclosing function's local could be written
+        // through the closure, hiding the dependence on call order from the reader.
+        for c in cap.children
+            if c.kind_id == .k_literal && c.text.equals("$")
+                r.desugar_err(ctx,
+                    "a capture must not be marked '$'. Captures are read-only. Pass a pointer as a \
+                        parameter if the closure must write through it")
+                return false
+        c_name: = cap.find_text(.k_identifier)
+        if c_name.len == 0
+            r.desugar_err(ctx, "a capture must be a name ('n' or 'n: I32')")
+            return false
+        // **A type left out is the outer variable's**, which sema reads where the closure stands
+        // (fill_captures in `../sema/body/short_fn.kspl`). It refuses a fixed-length array there.
+        if !has_written_type(cap)
+            src.s("  priv \{c_name\}: \{build_anon_capture_name(pos)\}@;\n")
+            return true
+        ty_node: = cap.get_decl_type_node()
+        c_ty: = spell_as_written(ty_node)
+        // **A capture is held by pointer, and no pointer to a fixed-length array can be made**
+        // ("6.2 Pointer arithmetic and implicit dereferencing" in
+        // docs/SPEC-programming-language.md). A slice over it carries the length.
+        if is_fixed_array_type(ty_node)
+            elem: = spell_array_element(ty_node)
+            defer $m: = Str()
+            m
+                .s("capture '\{c_name\}' is a fixed-length array ('\{c_ty\}'). A closure holds each \
+                    capture by pointer, and no pointer to a fixed-length array can be made. Capture \
+                    a slice over it instead: bind 's: = \{elem\}[]::\{c_name\}' and capture 's: \
+                    \{elem\}[]'")
+            cap.desugar_err(ctx, m.slice())
+            return false
+        src.s("  priv \{c_name\}: \{in_synth(spell_before_postfix(ty_node))\}@;\n")
+        return true
+
+    priv fn name_closure_receiver(r: Ast_node$@) //<
+        //< It gives the synthesized `call`'s receiver a made name, before the body is grafted
+        //< **A name the source can spell would be seen by the body.** It would hide a top-level
+        //< declaration of that name and refuse a parameter of it. Made, it is out of every
+        //< source's reach, and an unread one draws no [W0207]. The source can only spell `r`. So
+        //< the parameter and the head of each capture's rebinding (`n: = r.n$`) are renamed here.
+        call_fn: = r.find_child(.k_decl_fn)
+        params: = call_fn.get_fn_params() if call_fn != null else null
+        body: = call_fn.find_child(.k_stmt_block) if call_fn != null else null
+        recv: = params.safe_get_child(0) if params != null else null
+        recv_id: = recv.find_child(.k_identifier) if recv != null else null
+        if recv_id == null || body == null
+            base_diag.ice_panic("name_closure_receiver: synthesized 'call' has no receiver")
+        recv_name: = base_c_name.made_name("env")
+        recv_id.text = recv_name
+        for rebind in body.children
+            $head: = rebind.get_var_decl_expr()
+            for head != null && head.kind_id == .k_expr_postfix
+                head = head.get_postfix_receiver()
+            if head == null ||
+                (head.kind_id != .k_expr_path && head.kind_id != .k_identifier)
+                base_diag.ice_panic("name_closure_receiver: a capture's rebinding has no receiver")
+            head.text = recv_name
+            for seg in head.children
+                if seg.kind_id == .k_identifier
+                    seg.text = recv_name
+
+    fn place_capture_rebindings(r: Ast_node$@, captures: Ast_node$@) //<
+        //< It puts each capture's rebinding (`n: = env.n$`) where the capture list writes `n`
+        //< **The body's uses of `n` name the rebinding**, so the editor finds the capture through
+        //< it (`linked_defs` in `lsp/uses.kspl`). Left at the closure's `fn(`, every rebinding and
+        //< parameter would share one place, and one name's uses would read as another's.
+        call_fn: = r.find_child(.k_decl_fn)
+        body: = call_fn.find_child(.k_stmt_block) if call_fn != null else null
+        if body == null
+            return
+        $at: Sz = 0
+        for cap in base_ast_ext.Param_cursor(captures, false)
+            id_node: = cap.find_child(.k_identifier)
+            if id_node == null || at >= body.children.len
+                continue
+            rebind: = body.get_child(at)
+            at += 1
+            rebind.loc = id_node.loc
+            rebind_id: = rebind.get_var_decl_id()
+            if rebind_id != null
+                rebind_id.loc = id_node.loc
+
+    priv fn place_params(r: Ast_node$@, params: Ast_node$@, has_receiver: Bool) //<
+        //< It puts each parameter of the synthesized function r where the written signature has it
+        //< **The body's uses of `x` name that parameter**, so rename and go-to land on the written
+        //< `x`. Left at the closure's `fn(`, an edit would replace the text from `fn(` on.
+        made: = r.get_fn_params() if r != null else null
+        if made == null
+            return
+        $cur: = base_ast_ext.Param_cursor(made, has_receiver)
+        for p in base_ast_ext.Param_cursor(params, false)
+            made_p: = cur.next() catch
+                return
+            id_node: = p.find_child(.k_identifier)
+            if id_node == null
+                continue
+            made_p.loc = p.loc
+            made_id: = made_p.find_child(.k_identifier)
+            if made_id != null
+                made_id.loc = id_node.loc
+
+    priv fn graft_body(r: Ast_node$@, body: Ast_node@) //<
+        //< It moves the written body's statements into the body of the synthesized function r
+        dest: = r.find_child(.k_stmt_block) if r != null else null
+        if dest == null
+            base_diag.ice_panic("graft_body: the synthesized function has no body")
+        for stmt in body.children
+            dest.add_child(stmt)
+
+priv fn reject_repeated_names(ctx: Desugar_ctx$@, params: Ast_node$@, captures: Ast_node$@): Bool //<
+    //< Refuses a name written twice among a closure's parameters and captures (false: refused)
+    //< **A capture is a parameter of the closure**, so each name stands once ("8.1.3 Closures"
+    //< in docs/SPEC-programming-language.md).
+    //< Let through, the second would be reported as a field of a struct the user never wrote.
+    names: = List<|Ast_node$@|>.create(base_core.arena)
+    for list in Ast_node$@[]::{ params, captures }
+        for p in base_ast_ext.Param_cursor(list, false)
+            id_node: = p.find_child(.k_identifier)
+            // `_` names nothing, so it can stand any number of times.
+            if id_node == null || id_node.text.equals("_")
+                continue
+            for seen in names
+                if seen.text.equals(id_node.text)
+                    defer $m: = Str()
+                    m
+                        .s("'\{id_node.text\}' is named twice in this closure's signature. A \
+                            capture is a parameter of the closure, so each name stands once among \
+                            its parameters and captures")
+                    id_node.desugar_err(ctx, m.slice())
+                    return false
+            names.push(id_node)
+    return true
+
+priv fn made_slots(sig: Ast_node$@, params: Ast_node$@): List<|Gen_param|>$@ //<
+    //< The type parameters that stand for the types a function literal leaves out, in order
+    //< One per parameter written with no type, then one for the result where none is written.
+    //< **A missing result is taken from the place**, and is `Void` where the place expects no
+    //< type (`fill` in `../sema/body/short_fn.kspl`).
+    out: = List<|Gen_param|>.create(base_core.arena)
+    $pos: Sz = 0
+    for p in base_ast_ext.Param_cursor(params, false)
+        pos += 1
+        if !has_written_type(p)
+            name: = build_anon_slot_name(pos)
+            out
+                .push(Gen_param::{ .name = name, .written = name, .is_const = false, .arg = name })
+    if sig.find_child(.k_type_expr) == null
+        out
+            .push(Gen_param::{ .name = ANON_RET_SLOT, .written = ANON_RET_SLOT, .is_const = false,
+            .arg = ANON_RET_SLOT })
+    return out
+
+priv fn param_type_text(param: Ast_node$@, pos: Sz): U8[] //<
+    //< The type of parameter pos (from 1) in the synthesized source: as written, or its slot
+    if !has_written_type(param)
+        return build_anon_slot_name(pos)
+    return in_synth(spell_as_written(param.get_decl_type_node()))
+
+priv fn capture_type_text(cap: Ast_node$@, pos: Sz): U8[] //<
+    //< The type of capture pos (from 1) in the synthesized source: as written, or its slot
+    if !has_written_type(cap)
+        return build_anon_capture_name(pos)
+    return in_synth(spell_before_postfix(cap.get_decl_type_node()))
+
+priv fn has_written_type(param: Ast_node$@): Bool //< whether a parameter's type is written
+    return spell_as_written(param.get_decl_type_node()).len > 0
+
+priv fn result_type_text(sig: Ast_node$@): U8[] //<
+    //< The result's type in the synthesized source: as written, or its slot
+    ty: = sig.find_child(.k_type_expr)
+    return ANON_RET_SLOT if ty == null else in_synth(spell_as_written(ty))
+
+priv fn build_anon_env_val_name(serial: Sz): U8[]
+    return base_c_name.made_name(build_temp_name("anon_env_v_", serial_str(serial)))
+
+priv fn written_gen_param(node: Ast_node$@, name: U8[]): Gen_param //<
+    //< One type parameter as its declaration writes it: `T`, or `const N: Sz` with its type
+    if !node.is_const_gen_param()
+        return Gen_param::{ .name = name, .written = name, .is_const = false, .arg = name }
+    out: = base_core.arena.text().s("const ").s(name)
+    ty: = node.find_child(.k_type_expr)
+    if ty != null
+        out.s(": ").s(spell_as_written(ty))
+    return Gen_param::{ .name = name, .written = out.take(), .is_const = true, .arg = name }
+
+fn forwarded_gen_params(ctx: Desugar_ctx$@, sig: Ast_node$@, params: Ast_node$@,
+    captures: Ast_node$@, body: Ast_node$@, self_too: Bool): List<|Gen_param|>$@ //<
+        //< It returns the enclosing type parameters that the closure uses, in order
+        //< The order is the order they were declared in. A type parameter counts where the
+        //< signature's types name it. **A `const` one counts where the body reads it too**: it is a
+        //< value there (`return N`), and the lifted body would have no `N` to read.
+        //< With self_too, a `Self` the signature or the body names comes last, as SELF_STAND_IN.
+        //< Caution: Keep only the ones it uses. A synthesized type differs per instantiation. So an
+        //< unused one duplicates the closure for every instantiation of the enclosing declaration.
+    out: = List<|Gen_param|>.create(base_core.arena)
+    defer $types: = Str()
+    signature_type_text(sig, params, captures, types@)
+    type_text: = types.slice()
+    for gp in ctx.gen_params
+        if base_ast_spell.mentions_ident(type_text, gp.name) ||
+            (gp.is_const && names_identifier(body, gp.name))
+            out.push(gp)
+    if self_too && (base_ast_spell.mentions_ident(type_text, "Self") || names_self(body))
+        out
+            .push(Gen_param::{ .name = SELF_STAND_IN, .written = SELF_STAND_IN, .is_const = false,
+            .arg = "Self" })
+    return out
+
+priv const SELF_STAND_IN: U8[] = "_anon_self" //<
+    //< The type parameter that carries the enclosing `Self` into a closure's declarations
+    //< **Inside the synthesized `impl`, `Self` names the environment**, so each type the closure
+    //< writes spells it as this (in_synth). The closure's place passes `Self`, which names the
+    //< enclosing type there, in each copy of a trait's default body too. Like the environment's
+    //< own name, it opens with `_`.
+
+priv fn in_synth(spelled: U8[]): U8[] //<
+    //< A type's spelling for the synthesized source: each `Self` word becomes SELF_STAND_IN
+    if !base_ast_spell.mentions_ident(spelled, "Self")
+        return spelled
+    out: = base_core.arena.text()
+    $at: Sz = 0
+    for at < spelled.len
+        if at + 4 <= spelled.len && spelled.sub(at, 4).equals("Self") &&
+            (at == 0 || !is_word_char(spelled[at - 1])) &&
+            (at + 4 == spelled.len || !is_word_char(spelled[at + 4]))
+            out.s(SELF_STAND_IN)
+            at += 4
+        else
+            out.c(spelled[at])
+            at += 1
+    return out.take()
+
+priv fn is_word_char(ch: U8): Bool //< whether ch can stand inside a name
+    return ch.is_alnum() || ch == '_'
+
+priv fn spells_type_or_path(node: Ast_node$@): Bool //< whether node's text can name a type
+    switch node.kind_id
+    case .k_identifier, .k_expr_path, .k_type_path, .k_type_args, .k_type_arg, .k_type_expr,
+        .k_type_postfix, .k_type_atom
+        return true
+    default
+        return false
+
+priv fn names_self(node: Ast_node$@): Bool //< whether a name or a type under node says `Self`
+    if node == null
+        return false
+    if spells_type_or_path(node) && base_ast_spell.mentions_ident(node.text, "Self")
+        return true
+    for c in node.children
+        if names_self(c)
+            return true
+    return false
+
+priv fn respell_self(node: Ast_node$@) //<
+    //< It spells each `Self` of the closure's body as SELF_STAND_IN, as in_synth does for its types
+    //< **The body moves into the synthesized `impl`**, where `Self` would name the environment.
+    //< A closure nested in it already passes `<|Self|>`, which this carries on too.
+    if node == null
+        return
+    if spells_type_or_path(node)
+        node.text = in_synth(node.text)
+    for c in node.children
+        respell_self(c)
+
+priv fn names_identifier(node: Ast_node$@, name: U8[]): Bool //<
+    //< whether an identifier under node is name
+    if node == null
+        return false
+    if node.kind_id == .k_identifier && node.text.equals(name)
+        return true
+    for c in node.children
+        if names_identifier(c, name)
+            return true
+    return false
+
+priv enum Gen_spelling //< which spelling of the copied type parameters gen_args_text writes
+    declared //< `<|T, const N: Sz|>`, declaring them on a synthesized declaration
+    passed //< `<|T, N|>`, passing them on inside the synthesized declarations
+    at_place //< `<|T, N, Self|>`, passing them at the closure's place
+
+priv fn gen_args_text(params: List<|Gen_param|>@, how: Gen_spelling): U8[] //<
+    //< The type parameters copied over, spelled as how says
+    //< Empty where there are none, leaving the synthesized declarations non-generic.
+    if params.len == 0
+        return ""
+    out: = base_core.arena.text()
+    out.s("<|")
+    for i in Range(params.len)
+        gp: = params.get(i)
+        out.s(", " if i > 0 else "")
+        switch how
+        case .declared
+            out.s(gp.written)
+        case .passed
+            out.s(gp.name)
+        case .at_place
+            out.s(gp.arg)
+    out.s("|>")
+    return out.take()
+
+priv fn build_generic_path_ref(name: U8[], params: List<|Gen_param|>$@, loc: base_ast.Loc):
+    Ast_node$@ //<
+        //< The node of the type arguments written on the reference to the lifted declaration
+        //< Caution: Place the type arguments as `type_args`' **children**. The substitution at
+        //< instantiation (replace_type_vars in sema/decl/subst.kspl) does not reach a `<|T|>` in
+        //< the path's text alone. It rebuilds the text from the children.
+    if params.len == 0
+        return build_path_ref(name, loc)
+    args_text: = gen_args_text(params, .at_place)
+    type_args: = Ast_node(.k_type_args, args_text, loc)
+    for gp in params
+        type_args.add_child(Ast_node(.k_type_atom, gp.arg, loc))
+    full: = base_core.arena.text().s(name).s(args_text).take()
+    return Ast_node(.k_expr_path, full, loc).add_child(Ast_node.build_ident(name, 0, loc))
+        .add_child(type_args)
+
+priv fn build_capture_args(captures: Ast_node$@, loc: base_ast.Loc): Ast_node$@ //<
+    //< The arguments `name@`, one per capture (passed to the constructor)
+    //< **Each name stands where the capture list writes it**: it is the one written use of the
+    //< outer local, so the editor renames and lists it there, not at the closure's `fn(`.
+    args: = Ast_node.build_args(loc)
+    for cap in base_ast_ext.Param_cursor(captures, false)
+        id_node: = cap.find_child(.k_identifier)
+        if id_node == null
+            continue
+        addr_of: = Ast_node(.k_expr_postfix, "postfix", loc)
+            .add_child(build_path_ref(id_node.text, id_node.loc))
+            .add_child(Ast_node(.k_literal, "@", loc))
+        args.add_child(addr_of)
+    return args
+
+priv fn signature_type_text(sig: Ast_node$@, params: Ast_node$@, captures: Ast_node$@, out: Str$@) //<
+    //< It joins the closure signature's type spellings: parameters, return value, captures
+    //< The choice of which type arguments to copy over reads this text.
+    ret_node: = sig.find_child(.k_type_expr)
+    if ret_node != null
+        out.s(spell_as_written(ret_node)).s(" ")
+    append_param_type_text(params, out)
+    append_param_type_text(captures, out)
+
+priv fn append_param_type_text(list: Ast_node$@, out: Str$@) //<
+    //< It adds the parameter type names in a `param_list` / `capture_list`, separated by spaces
+    for p in base_ast_ext.Param_cursor(list, false)
+        out.s(spell_as_written(p.get_decl_type_node())).s(" ")

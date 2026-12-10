@@ -1,0 +1,555 @@
+//< The code-generation context shared across the C backend (Genc_ctx)
+//< The fluent wrapper over the output Writer, the #line directives, and the mapping from a KSPL
+//< type to its C spelling. The rest of genc writes through it.
+import "ksplc/base/ast" { Ast_node }
+import "ksplc/base/c_name" as base_c_name
+import "ksplc/base/core" as base_core
+import "ksplc/base/diag" as base_diag
+import "ksplc/base/locate" as base_locate
+import "ksplc/gen/runtime" as gen_runtime
+import "ksplc/sema/session/ctx" { Sema_ctx }
+import "ksplc/sema/type/env" as sema_type_env
+import "ksplc/sema/type/naming" as sema_type_naming
+import "ksplc/sema/type/query" as sema_type_query
+import "ksplc/sema/type/scope" { Sema_symbol }
+import "std/list"
+import "std/map" { Map }
+import "std/math"
+import "std/mem" + { alloc, dealloc }
+import "std/str" { Str }
+
+priv const MAX_C_TYPE_DEPTH: Sz = 1000 //<
+    //< The depth limit for map_c_type_to's recursive walk down a `@` pointer chain
+    //< The parser does not count a repeated `@` as depth, so `f: I32@@@...@` could exhaust the
+    //< native stack here. Past it, had_error is set and a fallback type returned (a compile error
+    //< through codegen_failed).
+
+priv const MAX_ZERO_INIT_BRACES: Sz = 192 //<
+    //< The maximum number of nested brace pairs in a zero initializer
+    //< Caution: **Stop it in ksplc.** Otherwise the user gets the C compiler's `bracket nesting
+    //< level exceeded` instead of a KSPL diagnostic. The reason is the same as max_block_nesting's
+    //< ("Failing fast through an exception or an ICE" in ksplc/docs/DESIGN-compiler.md).
+
+priv const GUARANTEED_TYPE_POSTFIX: Sz = 64 //<
+    //< The number of a type's postfix levels the specification guarantees; the diagnostics name it
+    //< The guarantee is among the implementation limits in docs/SPEC-programming-language.md.
+    //< Caution: **Do not show max_zero_init_braces in a diagnostic.** It counts brace pairs, which
+    //< outnumber the postfix levels, so it would promise more levels than can be written.
+
+priv const WRITE_CHUNK: Sz = 65536 //<
+    //< How many bytes `Genc_ctx` gathers before it passes them to the file in one write
+    //< A C file is written in many small pieces, and a write per piece costs more than the bytes.
+
+const OUT_PARAM: U8[] = "__k_out" //<
+    //< The C name of the pointer a function returning through a pointer writes its value through
+    //< It is how `nm` writes Lower's made name for that place (`MADE_OUT_STEM` in
+    //< `../../base/c_name.kspl`), so it meets no name of the source.
+
+const FILE_LOCAL_WORD: U8[] = "static KSPL_UNUSED " //<
+    //< The storage word of a definition only its translation unit sees
+    //< Whether it is used **depends on the user's program**, so C's unused warning would be a false
+    //< alarm; KSPL loses no diagnostic by `KSPL_UNUSED`.
+
+enum Emit_part //< which part of the generated C is being written
+    //< `shared_decls` and `unit` **walk the same AST more than once and write different things**.
+    //< Something meant for one (a static prototype, embedded data) written by the other becomes a
+    //< duplicate definition or an undefined reference at link time. Genc_ctx.writes_decls /
+    //< owns_file decide which.
+    whole //< a single translation unit holding both the declarations and the bodies
+    shared_decls //< the shared header every unit includes, with no bodies
+    unit //< only one unit's definitions (which one is Emit_split.unit_index)
+
+struct Emit_split //< which file of the generated C a Genc_ctx writes, decided before it starts
+    part: Emit_part
+    unit_count: Sz //< the split count; at 1 it is not split (part is always .whole)
+    unit_index: Sz //< when part is .unit, the number of the unit being written
+    shared_header: U8[] //<
+        //< The file name of the shared header a unit `#include`s (part .unit only)
+        //< It is a name rather than a path, as it is in the same folder as the unit's `.c`.
+
+const WHOLE_OUTPUT: Emit_split = Emit_split::{ .part = .whole, .unit_count = 1, .unit_index = 0,
+    .shared_header = "" } //< one translation unit, not split
+
+fn unit_for(file_path: U8[], unit_count: Sz): Sz //<
+    //< The number of the unit a file's (`std/io` and the like) definitions go into
+    //< **Decide it from the file path alone.** Balancing by size or by order of appearance lets an
+    //< unrelated edit move definitions between units and invalidate every cached object. A new unit
+    //< count reassigns everything (every unit is rebuilt).
+    if unit_count <= 1
+        return 0
+    // A synthesized node (its loc.file empty) goes to unit 0.
+    if file_path.len == 0
+        return 0
+    return Sz::(file_path.hash() % U32::unit_count)
+
+fn binds_by_asm_label(decl: Ast_node$@): Bool //<
+    //< Whether genc declares this C function or variable under a private C name
+    //< The name is bound to the symbol. It is one a file outside std brings in with `extern`. **A
+    //< header the generated C includes can declare it with other types**. std's own keep their
+    //< names, and so does a symbol a file of the program publishes. **Under `--freestanding` none
+    //< does**: no header there declares a function, and a bare-metal compiler may lack GNU C's
+    //< label. Why: "A C symbol brought in takes a private C name" in
+    //< `../../docs/DESIGN-backends.md`.
+    if decl == null || decl.sym_ptr == null || base_core.config.is_freestanding
+        return false
+    if decl.kind_id != .k_decl_fn_proto && decl.kind_id != .k_decl_var
+        return false
+    flags: = (Sema_symbol$@::decl.sym_ptr).flags
+    return flags.is_ext && !flags.is_published_by_program &&
+        !base_locate.is_std_file(decl.loc.file())
+
+struct Genc_ctx
+    priv out: Writer
+    priv pending: Str //<
+        //< What has been written but not yet passed to `out`, up to `WRITE_CHUNK` bytes
+        //< Caution: **Call `flush` before the file is closed**, or the last bytes are lost.
+    priv holds_body: Bool //<
+        //< Whether all that follows the declarations waits until `flush` (`hold_body`)
+    priv held: list.List<|U8$[]|> //<
+        //< The waiting body's earlier pieces, each a copy of `pending` at `WRITE_CHUNK` bytes or
+        //< more, of just its size
+        //< **Pieces, not one growing string**: growing it would hold the old and the new copy at
+        //< once, the size of the whole unit twice over.
+    helpers: gen_runtime.Helpers //<
+        //< The runtime's helpers, taken out of the declaration half, and which ones are called
+    last_char: U8
+    sema: Sema_ctx$@ //<
+        //< The semantic context this generation reads from
+        //< The whole Sema_ctx rather than only env. Only it says whether a constant expression
+        //< folds (try_eval_constexpr). That decides whether a shift amount needs a run-time check.
+        //< Genllvm_ctx has the same field.
+    env: sema_type_env.Env$@
+    current_ret_id: I32
+    source_map: Map<|U8[], U8$[]|>$@
+    last_line: Sz
+    last_file: U8[]
+    last_node: Ast_node$@ //<
+        //< The node the last `#line` was emitted for
+        //< **Diagnostics from the type mapping point at this.**
+        //< map_c_type_to takes only a `type_id` behind the fluent `.t()` used all over genc. So a
+        //< position argument would spread through nearly all of it. This node already points at the
+        //< declaration being written.
+    scratch: Str //<
+        //< The buffer `clear_scratch` returns, reset to empty rather than allocated again
+    had_error: Bool //< whether a fatal error (an embed read failure, say) occurred during codegen
+    assign_tmp_seq: Sz //<
+        //< The running number of the C temporary that evaluates a compound assignment's target once
+        //< See emit_assign_stmt.
+    split: Emit_split
+    top_level_var: Bool //<
+        //< Whether a top-level global is being written
+        //< **It only tells a global from a local variable**: emit_var_decl writes both, and only a
+        //< global gets the linkage setting.
+    const_init_depth: Sz //<
+        //< Whether a top-level initializer is being written, as a nesting count
+        //< **Only here is a scalar written as the value sema folded, and a reference to a constant
+        //< as its initializer** (emit_expr and emit_path_or_literal in gen/c/expr.kspl). C's
+        //< initializer must be a constant expression, and in C99 the name of an object, `const` or
+        //< not, is not one.
+    brace_init: Bool //<
+        //< Whether the expression about to be written stands where C reads an initializer's braces
+        //< That is a file-scope initializer itself, or a member of one written in braces. There an
+        //< aggregate is written as plain braces (`{ .x = 1 }`), not as a compound literal
+        //< (`(P){ .x = 1 }`). **C99 takes no compound literal as a file-scope initializer**, which
+        //< must be a constant expression. Strict compilers refuse it as "initializer element is
+        //< not constant". emit_expr reads and clears it, so it never reaches a nested operand.
+    literals: Map<|U8[], U8[]|> //<
+        //< Each string slice's named constant in this unit, by its type and spelling
+        //< See name_string_literals in `literal.kspl`.
+    addr_root: Ast_node$@ //<
+        //< The name an `x@` being written takes the address of, or null
+        //< **It is written by name even in a `const`'s initializer.** `&name` is a C99 address
+        //< constant. The address of the value written out is no constant at all.
+    returns_out: Bool //<
+        //< Whether the function being written returns through the pointer its caller passes
+        //< Its C returns `void`, and a `return` writes the value through that pointer
+        //< (`fn_returns_through_pointer` in `../../sema/body/large_value.kspl`).
+    call_dest: Ast_node$@ //<
+        //< The place whose address the next call returning through a pointer is given
+        //< A place sets it just before that call, and the call clears it. **No other call reads
+        //< it**: Lower leaves such a call only where a place takes it, so a missing one is an ICE.
+
+impl Genc_ctx
+    fn new(out: Writer, ctx: Sema_ctx$@, source_map: Map<|U8[], U8$[]|>$@, split: Emit_split):
+        Genc_ctx$@
+        base_diag.ice_assert(ctx != null && ctx.env != null, "Genc_ctx.new: sema is null")
+        scratch: = Str()
+        return base_core.arena
+            .create(Genc_ctx::{ .out = out, .pending = Str(), .last_char = '\n', .sema = ctx,
+            .env = ctx.env, .current_ret_id = 0, .source_map = source_map, .last_line = 0,
+            .last_file = "", .last_node = null, .scratch = scratch, .had_error = false,
+            .split = split, .top_level_var = false, .const_init_depth = 0, .brace_init = false,
+            .literals = Map<|U8[], U8[]|>(null), .addr_root = null, .returns_out = false,
+            .call_dest = null, .holds_body = false, .held = list.List<|U8$[]|>(null),
+            .helpers = gen_runtime.Helpers::{ .list = list.List<|gen_runtime.Helper|>(null),
+            .use = Map<|U8[], gen_runtime.Helper_use|>(null) } })
+
+    fn writes_decls(r: Self$@): Bool //<
+        //< Whether this pass writes the declarations every unit sees
+        //< Those are the type definitions, the non-static prototypes and the extern declarations.
+        return r.split.part != .unit
+
+    fn writes_bodies(r: Self$@): Bool //<
+        //< Whether this pass writes the definitions
+        //< Those are the function bodies, the globals' definitions and the embedded data.
+        return r.split.part != .shared_decls
+
+    fn owns_file(r: Self$@, file_path: U8[]): Bool //<
+        //< Whether the unit being written holds this file's definitions
+        if r.split.part != .unit
+            return true
+        return unit_for(file_path, r.split.unit_count) == r.split.unit_index
+
+    fn owns_singleton(r: Self$@): Bool //<
+        //< Whether the unit being written holds the definitions that only one unit can hold
+        //< Those are the runtime's body half and the main wrapper.
+        if r.split.part != .unit
+            return true
+        return r.split.unit_index == 0
+
+    fn global_word(_r: Self$@, definition: Bool): U8[] //<
+        //< The storage word before a top-level variable's, constant's or embed's declarator
+        //< **In a library every one is `static`** (`--library`), its forward declaration a
+        //< tentative definition. Elsewhere the forward declaration is `extern` and the definition
+        //< has no word.
+        if base_core.is_library()
+            return FILE_LOCAL_WORD
+        return "" if definition else "extern "
+
+    fn clear_scratch(r: Self$@): Str$@
+        return r.scratch.clear()
+    fn mangled_in_scratch(r: Self$@, type_id: I32): U8$[] //<
+        //< A type's mangled name, written into scratch: valid until scratch is used again
+        return r.env.mangled_into(type_id, r.scratch@)
+
+    fn m(r: Self$@, type_id: I32): Genc_ctx$@ //< fluent API for Genc
+        r.env.mangle_type_id_to(type_id, r$)
+        return r
+
+    fn t(r: Self$@, type_id: I32): Genc_ctx$@
+        r.map_c_type_to(type_id, r$)
+        return r
+
+    fn out_param(r: Self$@, ret_id: I32, with_name: Bool): Genc_ctx$@ //<
+        //< The first parameter of a function returning through a pointer: where its value goes
+        //< A function value's type writes it with no name.
+        r.t(r.env.strip_const_deep(ret_id)).s(" *")
+        if with_name
+            r.s(OUT_PARAM)
+        return r
+
+    fn open_return(r: Self$@): Genc_ctx$@ //<
+        //< What a `return` of a value writes before the value: through the pointer, where it goes
+        //< there (`close_return` ends it)
+        if r.returns_out
+            return r.s("    *").s(OUT_PARAM).s(" = ")
+        return r.s("    return ")
+
+    fn close_return(r: Self$@) //< it ends what `open_return` began
+        r.s(";\n")
+        if r.returns_out
+            r.s("    return;\n")
+
+    fn cast(r: Self$@, type_id: I32): Genc_ctx$@ //<
+        //< It writes a cast's `(T)`, with no qualifier on the type itself
+        //< **A qualifier on the type a cast gives means nothing** (C99 6.5.4), and some compilers
+        //< warn of each one (CC-RX). A pointer keeps its pointee's: `(const U8*)` still reads.
+        return r.s("(").t(r.env.strip_const(type_id)).s(")")
+
+    fn open_compound(r: Self$@, type_id: I32, as_init: Bool): Genc_ctx$@ //<
+        //< It writes a compound literal's `(T)` by the mangled name, unless as_init
+        //< Where braces stand alone (Genc_ctx.brace_init) it writes nothing.
+        if !as_init
+            r.s("(").m(type_id).s(")")
+        return r
+
+    fn open_compound_t(r: Self$@, type_id: I32, as_init: Bool): Genc_ctx$@ //<
+        //< open_compound, the type written by its C spelling (`t`), qualifiers included
+        if !as_init
+            r.s("(").t(type_id).s(")")
+        return r
+
+    fn result_open_to(r: Self$@, type_id: I32, variant: U8[]): Genc_ctx$@ //<
+        //< It opens a Result's compound literal at a variant, `(R){ .tag = kspl_R_ok`
+        //< The caller adds the payload, if any, and the closing ` }`. The tag constant is the one
+        //< emit_enum_decl in types.kspl declares.
+        real_id: = r.env.get_clean_real_type(type_id)
+        return r.s("(").m(real_id).s("){ .tag = kspl_").m(real_id).s("_\{variant\}")
+
+    fn t_ret(r: Self$@, type_id: I32): Genc_ctx$@ //< like `t`, for a function's return type only
+        //< C ignores a const on a value (non-pointer) return type, and -Wignored-qualifiers warns
+        //< about it. So the const that `t` keeps for a local, a parameter or a field is dropped
+        //< here.
+        r.map_c_type_to_impl(type_id, r$, 0, true)
+        return r
+
+    fn type_name_carries_const(r: Self@, type_id: I32): Bool //<
+        //< Whether the type name already emits a `const `, or it is a raw pointer
+        //< A function pointer is not checked here. Its `const` goes inside the declarator rather
+        //< than before the type name, so the declarator code decides (const_goes_in_declarator in
+        //< gen/c/decl.kspl).
+        return emits_c_const(r.env, type_id) || r.env.is_pointer(type_id)
+
+    fn emit_line_directive(r: Self$@, node: Ast_node$@, again: Bool = false) //<
+        //< It writes a #line for the node into the generated C where the position changes
+        //< The directives are always written, so a C compile error's position and lldb's stepping
+        //< match the source line. `again` writes one on the same line too. C counts each line it
+        //< reads past a directive, so a statement Lower expanded into several C lines drifts.
+        //<
+        //< Caution: The offset-to-line conversion must not walk forward from the last position
+        //< counted. Genc reorders by dependency, so it often goes back, and the re-walks reach
+        //< O(file size × type count). The per-file table (sema's `line_starts_for`) allows a binary
+        //< search in any order.
+
+        if node == null
+            return
+        loc_file: = node.loc.file()
+        if loc_file.len == 0
+            return
+
+        // Caution: **Do not count it yourself.** `sema.line_of` is the only counter (genllvm uses
+        // it too); two counters would report different lines for the same program.
+        loc_line: = r.sema.line_of(node.loc)
+        if loc_line == 0
+            return
+
+        if again || !r.last_file.equals(loc_file) || r.last_line != loc_line
+            if r.last_char != '\n'
+                r.c('\n')
+
+            // **It names the file by the path that opens it, as a diagnostic does** (`disk_name` in
+            // `../../base/locate.kspl`). The C compiler records the folder it ran in next to the
+            // name. So a debugger started in a package's own folder finds the file. Symbols and
+            // `last_file` keep the logical name, so the current folder changes no symbol.
+            defer $named: = Str()
+            base_locate.recorded_name_to(loc_file, named@)
+            r.s("#line \{loc_line\} \"").s(named.slice()).s("\"\n")
+
+            r.last_line = loc_line
+            r.last_file = loc_file
+            r.last_node = node
+
+    fn map_c_type_to(r: Self$@, type_id: I32, out: Writer): Writer
+        return r.map_c_type_to_impl(type_id, out, 0, false)
+
+    fn map_c_type_to_impl(r: Self$@, type_id: I32, out: Writer, depth: Sz, suppress_const: Bool):
+        Writer
+        if depth >= MAX_C_TYPE_DEPTH
+            if !r.had_error
+                // Caution: **Report it with `sema.err`**, so it has a position (`last_node`, the
+                // declaration being written) and is counted (the summary agrees with the exit
+                // code). Before any `#line` there is no user line to point at, so it is printed
+                // without one.
+                r.sema.clear_scratch()
+                    .s("pointer type nesting too deep for the C backend. The language guarantees \
+                        \{GUARANTEED_TYPE_POSTFIX\} type postfix stages. The C type spelling nests \
+                        one level per stage")
+                if r.last_node != null
+                    r.sema.err(r.last_node, r.sema.scratch.slice())
+                else
+                    base_diag.print_unplaced("", 0, r.sema.scratch.slice())
+                r.had_error = true
+            return out.s("void")
+        if type_id <= 0 || sema_type_env.is_unknown(type_id)
+            return out.s("auto")
+
+        info: = r.env.get_info(type_id)
+        // Immutability is a structural node (Info.const_of), so only the const_of branch below
+        // emits a `const`.
+        $res: = out
+
+        switch info
+        case .unknown
+            return res.s("auto")
+        case .void_type
+            return res.s("void")
+        case .pointer(base_id)
+            res = r.map_c_type_to_impl(base_id, res, depth + 1, false)
+            return res.s("*")
+        case .const_of(base_id)
+            // C's const goes on the right (`T * const`) where what it qualifies is a pointer, and
+            // on the left (`const T`) otherwise.
+            if suppress_const
+                return r.map_c_type_to_impl(base_id, res, depth + 1, true)
+            if r.env.is_pointer(base_id)
+                res = r.map_c_type_to_impl(base_id, res, depth + 1, false)
+                return res.s(" const")
+            // Caution: **Pass it down from here with the suppression on.** The slice and array
+            // branches write their own `const ` before an immutable element, giving `const const T`
+            // (-Wduplicate-decl-specifier); only this one makes it read-only.
+            res = res.s("const ")
+            return r.map_c_type_to_impl(base_id, res, depth + 1, true)
+        case .alias_type(base_id)
+            // An array typedef holds C's const; a value return uses its unqualified target.
+            if suppress_const && r.env.is_array(base_id)
+                return r.map_c_type_to_impl(base_id, res, depth + 1, true)
+        case .array(base_id, _size)
+            // An array whose elements are immutable shares its struct tag with the bare type (see
+            // gen/c/decl.kspl), so this outer `const ` makes it read-only. Drop it and an element
+            // write passes at the C level.
+            if r.env.is_const(base_id) && !suppress_const
+                res = res.s("const ")
+            return r.env.mangle_type_id_to(type_id, res)
+        default {}
+
+        // A built-in keeps its KSPL name, which the C preamble typedefs.
+        if sema_type_env.is_builtin(type_id)
+            return res.s(sema_type_env.BUILTIN_TYPES[type_id].name)
+        return r.env.mangle_type_id_to(type_id, res)
+
+    fn emit_zero_init(r: Self$@, type_id: I32, site: Ast_node$@) //<
+        //< It emits the initializer that fills type_id's value with zeros (`{0}` / `{{0}}` / …)
+        //< **Match the number of braces to the type.** Where C's `{0}` meets an aggregate first
+        //< element, -Wmissing-braces fires (`Rc[2]` needs `{{0}}`). A warning spoils the -Wall
+        //< check on the generated C.
+        //< Caution: **Take the position to attach a diagnostic to** (every caller has one).
+        //< Otherwise a rejection for depth gives the user one line without a position.
+        raw: = r.zero_init_depth(type_id, 0)
+        // Even a scalar gets one pair (`x = {0}` is valid C).
+        pairs: = math.max(raw, 1)
+        if pairs > MAX_ZERO_INIT_BRACES
+            // One pair only: the translation fails anyway, and mismatched braces would add a C
+            // compiler error on top.
+            r.sema.clear_scratch()
+                .s("type nests too deep to zero-initialize in the C backend. The language \
+                    guarantees \{GUARANTEED_TYPE_POSTFIX\} type postfix stages. A fixed-size array \
+                    requires two brace pairs per stage. C compilers reject deeper bracket nesting")
+            r.sema.err(site, r.sema.scratch.slice())
+            r.had_error = true
+            r.s("{0}")
+            return
+        for _i in Range(pairs)
+            r.s("{")
+        r.s("0")
+        for _i in Range(pairs)
+            r.s("}")
+
+    priv fn zero_init_depth(r: Self$@, type_id: I32, depth: Sz): Sz //<
+        //< The number of brace pairs a zero initializer needs
+        //< It follows **the first element** and counts 1 per aggregate it enters. A scalar is 0
+        //< (with too many, -Wbraced-scalar-init fires instead).
+        if depth >= MAX_C_TYPE_DEPTH
+            return 0
+        real_id: = r.env.get_clean_real_type(type_id)
+        switch r.env.get_info(real_id)
+        case .array(base_id, _size)
+            // In C an array is **a `{ T data[N]; }` struct rather than a bare array**
+            // (gen/c/decl.kspl). The wrapping struct and the `data` make two levels.
+            return 2 + r.zero_init_depth(base_id, depth + 1)
+        case .struct_type(def)
+            if def.fields_list.len == 0
+                return 1
+            return 1 + r.zero_init_depth(def.fields_list.get(0).type_id, depth + 1)
+        case .enum_type(def)
+            // An enum without payloads is an integer typedef in C.
+            return 0 if def.is_scalar() else 1 // `{ the tag, the payload }`
+        case .trait_type
+            return 1 // `{ obj, vtable }`
+        default {}
+        // Anything that reaches here is a scalar in C (a number, a Bool, a pointer, Void).
+        return 0
+
+    fn nm(r: Self$@, val: U8[]): Self$@ //< it emits a KSPL identifier into C
+        //< A C reserved word gets a suffix, and a made name its own spelling (`c_safe_name_to`).
+        //< Caution: **Pass both the declaration and every reference of a plain name through here.**
+        //< With only one, the names disagree, and with bad luck it silently reads a different
+        //< variable of the same name.
+        if val.is_made_name()
+            return r.s(base_c_name.MADE_NAME_C_PREFIX).s(val.made_stem())
+        if val.needs_c_escape()
+            return r.s(val).s(base_c_name.C_NAME_SUFFIX)
+        return r.s(val)
+
+    fn extern_c_name(r: Self$@, name: U8[]): Self$@ //<
+        //< it emits the private C name of a symbol `binds_by_asm_label` answers yes for
+        return r.s(base_c_name.EXTERN_C_PREFIX).s(name)
+
+    fn helper(r: Self$@, name: U8[]): Genc_ctx$@ //<
+        //< It writes the name of a runtime helper the code calls, and marks it called
+        //< **Write every helper's name through here**: the unit holds only the helpers marked. One
+        //< written otherwise is left out, and the C compiler refuses the call to it.
+        gen_runtime.mark_called(name, r.helpers@)
+        return r.s(name)
+
+    fn hold_body(r: Self$@) //<
+        //< It passes on what is written, and keeps the rest until `flush`
+        //< **The helpers a unit calls go before its body**, and only the whole body says which.
+        //< `flush` writes them, then the body.
+        r.pass_pending()
+        r.holds_body = true
+
+    priv fn pass_pending(r: Self$@) //< it passes what `pending` holds to `out`, and empties it
+        if r.pending.len > 0
+            r.out = r.out.s(r.pending.slice())
+            r.pending.clear()
+
+    priv fn pass_or_hold(r: Self$@) //< it passes `pending` on, or sets it aside while a body waits
+        if !r.holds_body
+            r.pass_pending()
+            return
+        piece: = U8$@::alloc(r.pending.len)
+        mem.copy(Void$@::piece, Void$@::r.pending.slice().ptr, r.pending.len)
+        r.held.push(U8$[]::{ .ptr = piece, .len = r.pending.len })
+        r.pending.clear()
+
+impl Genc_ctx: Writer
+    fn s(r: Self$@, val: U8[]): Self$@
+        if val.len > 0
+            r.last_char = (val.ptr + val.len - 1)$
+            r.pending.s(val)
+            if r.pending.len >= WRITE_CHUNK
+                r.pass_or_hold()
+        return r
+    fn c(r: Self$@, val: U8): Self$@
+        r.pending.c(val)
+        r.last_char = val
+        if r.pending.len >= WRITE_CHUNK
+            r.pass_or_hold()
+        return r
+    fn flush(r: Self$@): Self$@
+        if r.holds_body
+            r.out = gen_runtime.write_called_helpers(r.out, r.helpers@)
+            for piece in r.held
+                r.out = r.out.s(piece)
+                dealloc(Void$@::piece.ptr)
+            r.held.clear()
+            r.holds_body = false
+        r.pass_pending()
+        r.out = r.out.flush()
+        return r
+
+impl Genc_ctx: Manual_free
+    fn free(r: Self$@)
+        r.pending.free()
+        for piece in r.held
+            dealloc(Void$@::piece.ptr)
+        r.held.free()
+        r.helpers.free()
+        r.scratch.free()
+        r.literals.free()
+
+priv fn emits_c_const(env: sema_type_env.Env@, type_id: I32): Bool //<
+    //< Whether the C type name itself carries the `const `, so the declaration adds none
+    if type_id <= 0 || sema_type_env.is_unknown(type_id)
+        return false
+    // For a fixed-length array with immutable elements, the C **type name** emits the `const `.
+    // It shares the struct tag with the plain type (map_c_type_to_impl above).
+    // Return false here and the declaration emits `const ` too, giving the doubled qualifier
+    // `const const Const_U8_Array_4`.
+    // A slice differs: the type name alone expresses it and emits no `const `. So the declaration
+    // emits it (the reason is in map_c_type_to_impl's slice branch).
+    switch env.get_info(env.get_real_type(type_id))
+    case .array(base_id, _sz)
+        if env.is_const(base_id)
+            return true
+    default {}
+    if !env.is_const(type_id)
+        return false
+    info: = env.get_info(type_id)
+    switch info
+    case .pointer
+        return false
+    case .array
+        return false
+    default {}
+    return true

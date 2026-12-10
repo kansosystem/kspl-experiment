@@ -1,0 +1,238 @@
+#!/usr/bin/env -S ksplc run
+//< The test that pins down that debug position information keeps pointing at the source's line
+//< ksplc writes `#line <line> "<file>.kspl"` into the generated C (`ksplc/gen/c/ctx.kspl`), so
+//< lldb's stepping and the C compiler's errors point at the original source. **This mapping can
+//< break silently**, so both ends are pinned down here.
+
+// ==========================================
+// **It is C-backend only.** The LLVM backend emits no debug information at all (`ksplc/gen/llvm`
+// generates no DILocation / DISubprogram / !dbg). Not checking LLVM here is not cutting a corner:
+// it **does not check a feature that does not exist**. llvm-dwarfdump is not used.
+// Caution: Search for **only the file name**. DWARF v5 holds the directory and the file name
+// separately, so the concatenated string `tests/prog/debug_line.kspl` does not appear inside the
+// executable.
+// ==========================================
+// The two ends:
+//   1. ksplc's side ... the generated C's `#line` points at **the actual line** of each statement
+//   2. the executable's side ... the source's file name is left in a `-g` artefact's debug info
+// ==========================================
+import "ksplc/tests/support/harness"
+import "ksplc/tests/support/harness_build"
+import "std/chars"
+import "std/filepath"
+import "std/fs"
+import "std/io"
+import "std/list" { List }
+import "std/mem" { Arena }
+import "std/str"
+import "std/strfmt" as _strfmt
+import "std/strnum"
+import "std/verdict"
+
+priv const FIXTURE: U8[] = "tests/prog/debug_line.kspl"
+
+priv const IMPORTED: U8[] = "std/io.kspl" //< the file the fixture imports
+    //< The imported file's lines need a mapping too (under split compilation it breaks first).
+
+priv const MARK_TAG: U8[] = "// MARK:"
+
+priv struct Directive //< one `#line` line of the generated C
+    line: Sz
+    path: U8[]
+
+priv fn is_ident(text: U8[]): Bool //< whether the text is a valid name
+    //< Caution: **Do not loosen this.** If it picks up a `// MARK:<name>` inside prose, the mapping
+    //< check demands lines that have nothing to do with the body.
+    if text.len == 0 || !(text[0].is_alpha() || text[0] == '_')
+        return false
+    for i in Range(text.len)
+        if !(text[i].is_alnum() || text[i] == '_')
+            return false
+    return true
+
+priv const RUNTIME_DIR: U8[] = "ksplc/gen/runtime/" //< where `#line` names the runtime's C files
+
+priv fn mark_lines(body: U8[], arena: Arena$@): List<|Sz|> //<
+    //< It collects the lines `// MARK:<name>` is actually on (only a line ending in a name)
+    $out: = List<|Sz|>(arena)
+    $n: Sz = 0
+    for raw in body.lines(arena)
+        n += 1
+        if at: = raw.find_str(MARK_TAG)
+            if is_ident(raw.sub_from(at + MARK_TAG.len).trim_end())
+                out.push(n)
+    return out
+
+priv fn directives(text: U8[], arena: Arena$@): List<|Directive|> //<
+    //< It collects the `#line <number> "<path>"` directives at the start of a line
+    head: = "#line "
+    $out: = List<|Directive|>(arena)
+    for raw in text.lines(arena)
+        if !raw.starts_with(head)
+            continue
+        rest: = raw.sub_from(head.len)
+        quote: Sz = rest.find_str(" \"") catch
+            continue
+        n: = rest.sub(0, quote).to_i64() catch
+            continue
+        path: = rest.sub_from(quote + 2)
+        if close: = path.find_char('"')
+            out.push(Directive::{ .line = Sz::n, .path = path.sub(0, close) })
+    return out
+
+// ==========================================
+// A package that names itself, compiled from its own folder
+// **The folder's name differs from the package's** (`alone/` holding `mypkg`). A `#line` naming
+// `mypkg/lib.kspl`, relative to the folder the C compiler ran in, sends a debugger nowhere.
+// ==========================================
+priv const OWN_RELS: U8[][3] = ::{ "alone/ksplc.toml", "alone/lib.kspl", "alone/probe/main.kspl" }
+priv const OWN_BODIES: U8[][3] = ::{ "[package]\nname = \"mypkg\"\n",
+    "pub fn hit(): I32\n  return 7\n",
+    "import \"mypkg/lib\"\n\nfn main(): I32\n  return lib.hit() - 7\n" }
+
+priv fn case_own_folder(dir: U8[], arena: Arena$@) //<
+    //< Every `#line` of the package's own files opens from the folder the C was generated in
+    name: = "a declared package's #line opens from its own folder"
+    fs.write_tree(dir, U8[][]::OWN_RELS, U8[][]::OWN_BODIES, arena) catch
+        verdict.check(name, false, "the package cannot be placed")
+        return
+    top: = filepath.join(dir, "alone", arena)
+    gen: = filepath.join(dir, "own.c", arena)
+    r: = harness.run_in(harness.ksplc_argv(U8[][]::{ "probe/main.kspl", gen }), top)
+    if !r.exited_with(0)
+        verdict.check(name, false, r.out)
+        return
+    text: = io.read_file(gen, null) catch
+        verdict.check(name, false, "the generated C cannot be read")
+        return
+    $own: Sz = 0
+    $lost: = ""
+    for d in directives(text, arena)
+        // std's and the runtime's paths are named from their own trees, not from the package.
+        if d.path.starts_with("std/") || d.path.starts_with(RUNTIME_DIR)
+            continue
+        own += 1
+        if lost.len == 0 && !fs.exists(filepath.join(top, d.path, arena))
+            lost = d.path
+    // **Seeing none of the package's is a failure, not a pass** — the check below would test
+    // nothing.
+    verdict.check(name, own > 0 && lost.len == 0,
+        arena.text().s("\{own\} of the package's; the first that does not open: '\{lost\}'").take())
+
+priv fn check_for_has_its_own_line(text: U8[], arena: Arena$@) //<
+    //< Every C `for` of the fixture comes right after a `#line`
+    //< A loop's init is written between the loop's directive and its `for`. C counts each of
+    //< those lines as a source line, so the debugger stood three lines past the loop.
+    name: = "a C `for` comes right after its own #line"
+    $prev: = ""
+    $in_fixture: = false
+    $seen: Sz = 0
+    $drifted: = ""
+    for raw in text.lines(arena)
+        if raw.starts_with("#line ")
+            in_fixture = raw.find_str(FIXTURE).is_some()
+        else if in_fixture && raw.trim_start().starts_with("for (")
+            seen += 1
+            if !prev.starts_with("#line ") && drifted.len == 0
+                drifted = raw
+        prev = raw
+    // **Seeing no `for` is a failure, not a pass**: the check would test nothing.
+    verdict.check(name, seen > 0 && drifted.len == 0,
+        arena.text().s("\{seen\} seen; the first not right after a #line: '\{drifted\}'").take())
+
+priv fn has_nul_string(blob: U8[], want: U8[], arena: Arena$@): Bool //<
+    //< It splits the executable on NUL and checks whether the string is present in it
+    return blob.split(0U8, arena).any(fn(part: U8[]@; want: U8[]): Bool {
+        return part.equals(want);
+    })
+
+fn main(): I32
+    arena: = harness.begin(256 * 1024 * 1024)
+    dir: = harness.sandbox("debug_line")
+    io.out().s("# debug position information\n")
+    body: = io.read_file(FIXTURE, null) catch
+        return harness.fatal("the fixture cannot be read")
+    marks: = mark_lines(body, arena)
+    verdict.check("the fixture has MARKs", marks.len >= 4,
+        arena.text().s("\{marks.len\} MARKs were found").take())
+
+    gen: = filepath.join(dir, "gen.c", arena)
+    r: = harness.ksplc(U8[][]::{ FIXTURE, gen })
+    if !r.exited_with(0)
+        verdict.check("the fixture's C generation", false, r.out)
+        return harness.finish()
+    text: = io.read_file(gen, null) catch
+        return harness.fatal("the generated C cannot be read")
+    dirs: = directives(text, arena)
+    verdict.check("#line comes out in the generated C", dirs.len > 0, "")
+
+    // It must point at a KSPL source; pointing at the generated C makes the debugger show the
+    // generated lines. **The runtime's own C is the exception**: it is written by hand, so its
+    // file is the source a debugger should show.
+    $non_kspl: = ""
+    $fixture_lines: = List<|Sz|>(arena)
+    $saw_imported: = false
+    for d in dirs
+        if !d.path.ends_with(".kspl") && !d.path.starts_with(RUNTIME_DIR) && non_kspl.len == 0
+            non_kspl = d.path
+        if d.path.equals(FIXTURE)
+            fixture_lines.push(d.line)
+        if d.path.equals(IMPORTED)
+            saw_imported = true
+    verdict.check("#line points at nothing but a KSPL source", non_kspl.len == 0, non_kspl)
+
+    $missing: Sz = 0
+    for want in marks
+        $found: = false
+        for j in Range(fixture_lines.len)
+            if fixture_lines.get(j) == want
+                found = true
+        if !found
+            missing += 1
+    verdict.check("each MARK's line appears in a #line", missing == 0,
+        arena.text().s("\{missing\} lines did not appear").take())
+    // The imported file must get a mapping too.
+    verdict.check("the imported source appears in a #line too", saw_imported, IMPORTED)
+    check_for_has_its_own_line(text, arena)
+    case_own_folder(dir, arena)
+
+    // --- the executable: the file name stays in an artefact built with `-g` --- **From here on it is
+    // checked only on Linux.** macOS leaves `-g`'s DWARF in the `.o` and `.dSYM` files (the
+    // executable holds only a debug map), so no source name is inside the executable.
+    if harness.cc_target().find_str("linux").is_none()
+        verdict.skip_check("the executable-side check",
+            "it is Linux only (the reason is the caution at the top of the source)")
+        return harness.finish()
+    fixture_name: = filepath.get_file_name(FIXTURE)
+    imported_name: = filepath.get_file_name(IMPORTED)
+    exe_g: = filepath.join(dir, "with_g.exe", arena)
+    with_g: = harness_build.build_exe(U8[][]::{ gen }, exe_g,
+        U8[][]::{ "-std=c99", "-g", "-O0", "-w" })
+    if !with_g.exited_with(0)
+        verdict.check("the build with -g", false, with_g.out)
+        return harness.finish()
+    blob: = io.read_file(exe_g, null) catch
+        return harness.fatal("the built executable cannot be read")
+    verdict.check("-g's artefact keeps its own source name",
+        has_nul_string(blob, fixture_name, arena), fixture_name)
+    verdict.check("-g's artefact keeps the imported source name",
+        has_nul_string(blob, imported_name, arena), imported_name)
+
+    // Without this contrast the two above **check nothing** (the string might always be there);
+    // they mean something only if the name disappears without `-g`.
+    exe_nog: = filepath.join(dir, "no_g.exe", arena)
+    no_g: = harness_build.build_exe(U8[][]::{ gen }, exe_nog,
+        U8[][]::{ "-std=c99", "-O0", "-w" })
+    if !no_g.exited_with(0)
+        verdict.check("the build without -g", false, no_g.out)
+    else
+        plain: = io.read_file(exe_nog, null) catch
+            return harness.fatal("the built executable cannot be read")
+        verdict.check("without -g no source name is left (proof the check answers to -g)",
+            !has_nul_string(plain, fixture_name, arena), fixture_name)
+
+    // The fixture itself is not broken (alpha=11, beta=22 -> 33).
+    out: = harness.run(U8[][]::{ exe_g })
+    verdict.check("the fixture works as expected",
+        out.exited_with(0) && out.out.find_str("dl=36").is_some(), out.out)
+    return harness.finish()

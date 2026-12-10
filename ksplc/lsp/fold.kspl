@@ -1,0 +1,166 @@
+//< `textDocument/foldingRange`: the lines of one document the editor can fold
+//< The run of imports and embeds at the top is one range of kind `imports`. Each declaration with
+//< a body is one range, and so is each method in an `impl` or a trait. Each block inside a
+//< function is one too: an `if`'s, a loop's, a `case`'s. Each run of two or more `//<` lines is
+//< one range of kind `comment`.
+//< **The blocks are reported because the editor stops folding by indentation** once a server
+//< answers this request. Without them, an `if` that folded before would not fold.
+//< **It reads the tree already kept for the document** (`Doc_state.root_file`), as the outline
+//< does. So it parses nothing, and a document that does not parse folds what parsed around the
+//< error. A range is lines only; a range of one line is left out.
+//< Caution: **Only the comments are read from the text.** The tree holds no comment.
+import "ksplc/base/ast" { Ast_node }
+import "ksplc/base/ast_ext" as _base_ast_ext // `unwrap_top_level`
+import "ksplc/base/ast_kinds" as _base_ast_kinds
+import "ksplc/base/core" as _base_core
+import "ksplc/base/lines" as base_lines
+import "ksplc/lsp/msg" as lsp_msg
+import "ksplc/lsp/outline" as lsp_outline
+import "ksplc/lsp/position" as lsp_position
+import "ksplc/lsp/state" { Doc_state }
+import "std/chars"
+import "std/json" + { Json_builder }
+import "std/list" { List }
+import "std/math"
+import "std/mem" { Arena }
+
+priv struct Ctx //< what every step shares
+    src: U8[]
+    file: U8[]
+    starts: List<|Sz|>$@
+    b: Json_builder$@
+    out: json.Array_builder
+
+priv fn line_of(ctx: Ctx@, at: Sz): Sz //< the 0-based line that holds the byte `at`
+    return base_lines.line_for_offset(ctx.starts, at) - 1
+
+priv fn add(ctx: Ctx$@, from: Sz, to: Sz, kind: U8[]) //<
+    //< Adds the range of lines `from` to `to`, with its kind where `kind` is not empty
+    //< **A range of one line is left out**: the editor would show a fold that hides nothing.
+    if to <= from
+        return
+    $one: = ctx.b.obj().set("startLine", ctx.b.int_val(I32::from))
+        .set("endLine", ctx.b.int_val(I32::to))
+    if kind.len > 0
+        one = one.set("kind", ctx.b.str_val(kind))
+    ctx.out = ctx.out.push(one.build())
+
+priv fn written(ctx: Ctx@, node: Ast_node$@): Bool //<
+    //< Whether the source writes this declaration at its own place
+    //< **A declaration the compiler writes folds nothing**: a closure's `impl` stands where its
+    //< `fn(` is, and its name is not in the source. The outline skips them the same way.
+    if node.kind_id == .k_decl_impl
+        return node.loc.offset < ctx.src.len &&
+            ctx.src.sub_from(node.loc.offset).starts_with("impl")
+    id: = lsp_outline.name_node(node)
+    return id != null && id.text.len > 0 && id.loc.file().equals(ctx.file) &&
+        lsp_position.is_source_text(id, ctx.src)
+
+priv fn is_import(ctx: Ctx@, node: Ast_node$@): Bool //<
+    //< whether it is an import or an embed written here
+    if node.kind_id != .k_decl_import && node.kind_id != .k_decl_embed
+        return false
+    if node.loc.offset >= ctx.src.len
+        return false
+    at: = ctx.src.sub_from(node.loc.offset)
+    return at.starts_with("import") || at.starts_with("embed")
+
+priv fn own(ctx: Ctx@, node: Ast_node$@): Bool //< whether this file's source wrote the node
+    return node != null && !node.made_by_compiler() && node.loc.file().equals(ctx.file)
+
+priv fn body(ctx: Ctx$@, node: Ast_node$@, lo: Sz, hi: Sz) //<
+    //< Adds a declaration's range, then its methods' where it is an `impl` or a trait
+    //< **A method folds only inside its own `impl`** (`lo` to `hi`). A trait's default method
+    //< copied into an `impl` keeps the trait's place, and would fold those lines twice.
+    if node.loc.offset < lo || node.loc.offset >= hi || !written(ctx, node)
+        return
+    end: = lsp_outline.end_of(ctx.src, ctx.file, node)
+    from: = line_of(ctx, node.loc.offset)
+    add(ctx, from, line_of(ctx, end), "")
+    if node.kind_id == .k_decl_impl || node.kind_id == .k_decl_trait
+        for ch in node.children
+            methods(ctx, ch, node.loc.offset, end)
+    else if node.kind_id == .k_decl_fn
+        for ch in node.children
+            blocks(ctx, ch, from)
+
+priv fn blocks(ctx: Ctx$@, node: Ast_node$@, head: Sz) //<
+    //< Adds each block at or under `node`: an `if`'s, an `else`'s, a loop's, a `case`'s
+    //< **A block starts on the line of the statement that opens it**, so it folds as the
+    //< indentation does. The function's own block starts on its heading (`head`), already added.
+    if !own(ctx, node)
+        return
+    if node.kind_id == .k_stmt_block
+        from: = line_of(ctx, node.loc.offset)
+        if from != head
+            add(ctx, from, line_of(ctx, lsp_outline.end_of(ctx.src, ctx.file, node)), "")
+    for ch in node.children
+        blocks(ctx, ch, head)
+
+priv fn methods(ctx: Ctx$@, node: Ast_node$@, lo: Sz, hi: Sz) //<
+    //< Adds the functions at or under `node`, stopping at each one found
+    if !own(ctx, node)
+        return
+    if node.kind_id == .k_decl_fn
+        body(ctx, node, lo, hi)
+        return
+    for ch in node.children
+        methods(ctx, ch, lo, hi)
+
+priv fn imports(ctx: Ctx$@, root: Ast_node@) //<
+    //< Adds the run of imports and embeds at the top as one range
+    //< **The run ends at the first other declaration.** Comments and blank lines between two
+    //< imports are inside it. The file's summary before the first import is not.
+    $first_decl: = ctx.src.len
+    for ch in root.children
+        d: = ch.unwrap_top_level()
+        if own(ctx, d) && !is_import(ctx, d) && written(ctx, d)
+            first_decl = math.min(first_decl, d.loc.offset)
+    $from: = ctx.src.len
+    $to: Sz = 0
+    for ch in root.children
+        d: = ch.unwrap_top_level()
+        if own(ctx, d) && is_import(ctx, d) && d.loc.offset < first_decl
+            from = math.min(from, d.loc.offset)
+            to = math.max(to, lsp_outline.end_of(ctx.src, ctx.file, d))
+    if from < to
+        add(ctx, line_of(ctx, from), line_of(ctx, to), "imports")
+
+priv fn comments(ctx: Ctx$@) //< adds each run of two or more lines that start with `//<`
+    $run_from: Sz = 0
+    $run: Sz = 0
+    for k in Range(ctx.starts.len + 1)
+        $is_doc: = false
+        if k < ctx.starts.len
+            at: = base_lines.skip_blanks(ctx.src, ctx.starts.get(k))
+            is_doc = ctx.src.sub_from(at).starts_with("//<")
+        if is_doc
+            if run == 0
+                run_from = k
+            run += 1
+        else
+            if run >= 2
+                add(ctx, run_from, k - 1, "comment")
+            run = 0
+
+fn handle(state: Doc_state$@, id_val: json.Value, arena: Arena$@) //<
+    //< It answers `textDocument/foldingRange` with the ranges the document's tree gives
+    //< Caution: **Answer an empty list for a document with no tree**, not null, as the outline
+    //< does. An empty list says the request was understood.
+    $b: = Json_builder(arena)
+    $c: = Ctx::{ .src = "", .file = "", .starts = null, .b = b@, .out = b.arr() }
+    if state != null && state.root_file != null
+        c.src = state.src_perm
+        c.file = state.mod_name_perm
+        c.starts = c.src.line_starts(arena)
+        imports(c@, state.root_file)
+        for ch in state.root_file.children
+            d: = ch.unwrap_top_level()
+            if !own(c@, d)
+                continue
+            switch d.kind_id
+            case .k_decl_fn, .k_decl_struct, .k_decl_enum, .k_decl_trait, .k_decl_impl
+                body(c@, d, 0, c.src.len)
+            default {}
+        comments(c@)
+    lsp_msg.send_response(id_val, c.out.build(), arena)

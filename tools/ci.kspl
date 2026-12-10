@@ -1,0 +1,315 @@
+#!/usr/bin/env -S ksplc run
+//< Runs a set of CI gates in order, one log each, and prints what they left
+//< **The gates and which job runs each are `tools/ci_gates.kspl`'s table**; this file only runs
+//< them. `make ci` and its siblings call it with their own name (`mk/ci.mk`), and `make ci-summary`
+//< asks it for the summary the workflow shows. `make ci-table` asks it to write the platform
+//< table of `docs/SPEC-gates.md` from the gates (`with_platform_table`).
+//< **A fallen gate does not stop the set**, so one round names every gate that falls. Only a gate
+//< the later ones build on (`Gate.stops`, the self-host) stops it: what fails after it is noise.
+//< `--stop-at-first` (`make ci STOP=1`) stops it at any fallen gate, for a quicker answer.
+
+// ==========================================
+// Usage:
+//     ksplc run tools/ci.kspl ci|ci-macos|ci-shard-<shard>
+//         [--make=<make>] [--jobs=<n>] [--platform=<linux|darwin|win32>] [--relaxed=<switches>]
+//         --cap=<seconds> [--stop-at-first]
+//     ksplc run tools/ci.kspl table | summary [--jobs=<n>] [--title=<text>]
+// ==========================================
+import "std/argparse"
+import "std/chars"
+import "std/fs"
+import "std/io"
+import "std/list" { List }
+import "std/mem" { Arena }
+import "std/str" { Str }
+import "std/subproc"
+import "std/sys"
+import "tools/ci_gates" + { Gate, Set }
+
+fn main(): I32
+    defer arena: = Arena(1024 * 1024)
+    $make: U8[] = "make"
+    $jobs: I64 = 1I64
+    $title: U8[] = "ci"
+    $platform: U8[] = ""
+    $relaxed: U8[] = ""
+    $cap: I64 = 0I64
+    $stop: = false
+    p: = argparse.Parser
+        .create(sys.program_name(), "run a set of CI gates, or print the summary", arena)
+    p.positional("<set> | summary | table")
+    p.str_opt("--make", make@, "the make to run each gate with (make passes its own)")
+    p.int_opt("--jobs", jobs@, "how many jobs a gate run with -j takes")
+    p.str_opt("--title", title@, "the summary's heading (the workflow names its job)")
+    p.str_opt("--platform", platform@, "make's PLATFORM: a SKIP its rows do not expect fails")
+    p.str_opt("--relaxed", relaxed@, "the switches turned off, space-separated: their SKIPs pass")
+    p.int_opt("--cap", cap@, "the seconds a gate may run before it is stopped (`CI_GATE_CAP`)")
+    p.flag("--stop-at-first", stop@, "end the set at the first gate that falls (`make ci STOP=1`)")
+    p.parse_or_exit()
+    if platform.len == 0
+        if sys.is_windows()
+            platform = "win32"
+        else
+            host: =
+                subproc.run_capture(U8[][]::{ "uname", "-s" }, "", 10000, 4096, arena) catch
+                    io.err().s("ci: cannot determine the host OS; pass --platform\n")
+                    return 2
+            if !host.exited_with(0)
+                io.err().s("ci: cannot determine the host OS; pass --platform\n")
+                return 2
+            platform =
+                "darwin" if (U8[]::host.stdout_data).trim_spaces().equals("Darwin") else "linux"
+    if p.rest.len != 1 || jobs < 1I64
+        p.print_usage(io.err())
+        return 2
+    name: = p.rest.get(0)
+    if name.equals("table")
+        return write_table(arena)
+    if name.equals("summary")
+        return summary(title, jobs,
+            ci_gates.Judge::{ .platform = platform, .relaxed = relaxed }, arena)
+    if odd: = ci_gates.unknown_switch(relaxed, arena)
+        io.err().s("ci: no row of `SWITCH_SKIPS` names the switch '\{odd\}'\n")
+        return 2
+    // **No default cap here**: `CI_GATE_CAP` in `mk/ci.mk` is its one place.
+    if cap < 1I64 || cap > CAP_MAX_S
+        io.err().s("ci: a set needs --cap=<seconds>, from 1 to \{CAP_MAX_S\}\n")
+        return 2
+    switch ci_gates.set_from(name, arena)
+    case .some(s)
+        return run_set(name, s,
+            Round::{ .make = make, .jobs = jobs, .platform = platform, .relaxed = relaxed,
+            .cap_s = cap, .stop = stop, .full = s == Set.ci }, arena)
+    case .none
+        io.err().s("ci: no set is named '\{name\}'\n")
+        p.print_usage(io.err())
+        return 2
+
+priv struct Round //< how this round runs each gate: the command line's settings
+    make: U8[]
+    jobs: I64
+    platform: U8[]
+    relaxed: U8[] //< the switches turned off, space-separated (`--relaxed`)
+    cap_s: I64 //< the seconds one gate may run before it is stopped (`--cap`)
+    stop: Bool //< any fallen gate ends the set, not only one with `Gate.stops` (`--stop-at-first`)
+    full: Bool //< `ci`: a SKIP passes, and the round lists each one last
+
+priv const CAP_MAX_S: I64 = 2000000I64 //< the longest cap a child's limit in milliseconds holds
+
+priv fn run_set(name: U8[], set: Set, round: Round, arena: Arena$@): I32 //<
+    //< Runs every gate of the set in the table's order; 0 when all passed
+    //< **Every set refuses a gate no set runs**: it would go green everywhere, run nowhere.
+    fs.mkdir_all(ci_gates.LOG_DIR) catch {}
+    if !ci_gates.reset_logs(ci_gates.LOG_DIRS, arena)
+        return 1
+    // **What only Linux has its tools for runs on Linux alone**: elsewhere, open the repository in
+    // its dev container, a Linux host.
+    if (set == Set.ci_shard_linux || set == Set.ci_shard_linux_race) &&
+        !round.platform.equals("linux")
+        io.err().s("ci: '\{name\}' runs on Linux alone; elsewhere run it in the dev container\n")
+        return 1
+    if round.platform.equals("darwin") && set != Set.ci_macos
+        version: =
+            subproc.run_capture(U8[][]::{ round.make, "--output-sync=target", "--version" }, "",
+            10000, 4096, arena) catch
+                io.err()
+                    .s("ci: the shared sections need GNU make 4; install it with brew install \
+                        make\n")
+                return 1
+        if !version.exited_with(0)
+            io.err()
+                .s("ci: the shared sections need GNU make 4; install it with brew install make\n")
+            return 1
+    for g in ci_gates.GATES
+        if !run_anywhere(g)
+            io.err().s("ci: no set runs the gate '\{g.log\}'\n")
+            return 1
+        if g.macos && g.par == ci_gates.Par.synced
+            io.err()
+                .s("ci: macOS runs the gate '\{g.log\}', and its make 3.81 has no --output-sync\n")
+            return 1
+    $count: Sz = 0
+    $fallen: Sz = 0
+    $ended_at: U8[]? = .none
+    $by_switch: = false
+    $not_run: = List<|U8[]|>(arena)
+    for g in ci_gates.run_order(round.stop, arena)
+        if !set.runs(g, round.platform)
+            continue
+        if ended_at.is_some()
+            not_run.push(g.log)
+            continue
+        count += 1
+        if !run_gate(g, round, arena)
+            fallen += 1
+            if g.stops || round.stop
+                ended_at = .some(g.log)
+                by_switch = !g.stops
+    // **A set that runs nothing has gone wrong**: a gate moved to a shard no job runs.
+    if count == 0
+        io.err().s("ci: the set '\{name\}' holds no gate\n")
+        return 1
+    print_digest(round, arena)
+    if round.full
+        print_skips(arena)
+    // **A round with a switch off says so last**: green there is not CI's verdict.
+    if round.relaxed.len > 0
+        io.out().s("# turned off here: ").s(round.relaxed)
+            .s(" (=0), so their gates may skip; CI's Linux job requires every one, and this round ")
+            .s("is not its verdict\n")
+    // **A round that ended early says so last**, naming what did not run: it is no full verdict.
+    // A fall at the set's last gate left nothing out, so that round ended in full.
+    if at: = ended_at
+        if not_run.len == 0
+            return 1
+        defer $b: = Str()
+        ci_gates.early_end(at, by_switch, not_run@, b@)
+        io.out().s(b.slice())
+    if fallen > 0
+        return 1
+    io.out().s("# \{name\}: ALL GREEN\n")
+    return 0
+
+priv fn run_anywhere(gate: Gate): Bool //< whether some set runs the gate
+    for s in Set.variants()
+        if s.runs(gate)
+            return true
+    return false
+
+priv fn run_gate(gate: Gate, round: Round, arena: Arena$@): Bool //<
+    //< Runs one gate through `make`, its output on the screen and in its log; true when it passed
+    //< **`bash -o pipefail`**, or the pipe answers with `tee`'s status and a fallen gate passes.
+    log: = ci_gates.log_path(gate.log, arena)
+    defer $cmd: = Str()
+    cmd.c('\'').s(round.make).c('\'')
+    if gate.par != ci_gates.Par.serial
+        cmd.s(" -j\{round.jobs\}")
+    if gate.par == ci_gates.Par.synced
+        cmd.s(" --output-sync=target")
+    cmd.c(' ').s(gate.args).s(" 2>&1 | tee ").s(log)
+    io.out().s("# --- ").s(gate.log).s(": make ").s(gate.args).s(" ---\n")
+    io.out().flush()
+    t0: = sys.mono_us()
+    // 127, the shell's "not found", where bash itself cannot start.
+    rc: = ci_gates.run_capped(U8[][]::{ "bash", "-o", "pipefail", "-c", cmd.slice() }, gate.log, log,
+        round.cap_s, t0)
+    return judge_gate(gate, round, rc, (sys.mono_us() - t0) / 1000000I64, arena)
+
+priv fn judge_gate(gate: Gate, round: Round, exit: I32, sec: I64, arena: Arena$@): Bool //<
+    //< Judges one gate that has ended by its exit code and its log, and writes its `.end`
+    log: = ci_gates.log_path(gate.log, arena)
+    $rc: = exit
+    // Caution: **A log that cannot be read fails the gate.** Its SKIP lines and its verdict cannot
+    // be checked, so a gate that skipped would pass.
+    said: = io.read_file(log, arena) catch
+        rc = 1
+        io.out().s("# \{gate.log\}: its log cannot be read, so its SKIP lines are not known: ")
+            .s(log).c('\n')
+        fallback ""
+    j: = ci_gates.Judge::{ .platform = round.platform, .relaxed = round.relaxed,
+        .any_skip = round.full }
+    if rc == 0 && gate.verdict && !ci_gates.said_verdict(said, arena)
+        rc = 1
+    if rc == 0
+        if odd: = unexpected_skip(said, j@, arena)
+            rc = 1
+            io.out()
+                .s("# \{gate.log\}: a SKIP no row of `EXPECTED_SKIPS` holds for \{round.platform\}: \
+                    ").s(odd).c('\n')
+    defer $end: = Str()
+    end.s("\{rc\} \{sec\} \{round.platform\}\n")
+    // A missing `.end` already counts as fallen in the summary (`ci_gates.outcomes`). Say why here,
+    // or that gate falls there with no cause named.
+    end_at: = ci_gates.end_path(gate.log, arena)
+    io.write_file(end_at, end.slice()) catch
+        io.out()
+            .s("# \{gate.log\}: its end file cannot be written, so the summary counts it as fallen: \
+                ").s(end_at).c('\n')
+    if rc != 0
+        annotate(gate, said, rc, j@, arena)
+    return rc == 0
+
+priv fn unexpected_skip(text: U8[], judge: ci_gates.Judge@, arena: Arena$@): U8[]? //<
+    //< The log's first SKIP line no row holds for the platform and the switches off, if any
+    for line in ci_gates.skip_lines(text, arena)
+        if judge.unexpected(line)
+            return .some(line)
+    return .none
+
+priv fn annotate(gate: Gate, text: U8[], rc: I32, judge: ci_gates.Judge@, arena: Arena$@) //<
+    //< One error mark per fallen gate on GitHub's page (a step keeps ten): its first cause
+    //< The cause is the summary's first for that gate (`ci_gates.causes`), else its exit code.
+    if !sys.get_env("GITHUB_ACTIONS").is_some()
+        return
+    why: = ci_gates.causes(text, gate.log, gate.verdict, judge, arena)
+    defer $b: = Str()
+    if why.len > 0
+        ci_gates.put_cause(why.get(0), b@)
+    else
+        b.s("exit \{rc\}")
+    io.out().s("::error title=").s(gate.log).s("::").s(b.slice()).c('\n')
+
+priv fn print_digest(round: Round, arena: Arena$@) //<
+    //< The gates that ran and why any fell, on the screen
+    j: = ci_gates.Judge::{ .platform = round.platform, .relaxed = round.relaxed,
+        .any_skip = round.full }
+    outs: = ci_gates.outcomes(j@, arena)
+    defer $b: = Str()
+    ci_gates.digest_plain(outs@, round.jobs, j@, b@)
+    io.out().s(b.slice())
+
+priv fn print_skips(arena: Arena$@) //<
+    //< Every SKIP line of the round, by gate: what this machine did not check
+    //< **A full round passes a SKIP, so it must name each one**, or green would hide a gate that
+    //< checked nothing.
+    $count: Sz = 0
+    for g in ci_gates.GATES
+        said: = io.read_file(ci_gates.log_path(g.log, arena), arena) catch ""
+        for line in ci_gates.skip_lines(said, arena)
+            if count == 0
+                io.out().s("# not checked on this machine (a SKIP passes in ci):\n")
+            io.out().s("#   ").s(g.log).s(": ").s(line.trim_spaces()).c('\n')
+            count += 1
+    if count == 0
+        io.out().s("# every check ran on this machine\n")
+
+priv fn summary(title: U8[], jobs: I64, judge: ci_gates.Judge, arena: Arena$@): I32 //<
+    //< The summary for the job's page, added to `$GITHUB_STEP_SUMMARY` (the screen when unset)
+    //< Caution: **Return 0 with no log too, and say so**: the step runs after a fall, and the cause
+    //< is the step above.
+    outs: = ci_gates.outcomes(judge@, arena)
+    defer $b: = Str()
+    if outs.len == 0
+        b.s("no gate log: the round fell before a gate ran (the cause is the step above)\n")
+    else
+        ci_gates.digest_md(outs@, jobs, title, b@)
+    switch sys.get_env("GITHUB_STEP_SUMMARY")
+    case .some(path)
+        // The file may hold an earlier step's lines; they stay.
+        defer $all: = Str()
+        all.s(io.read_file(path, arena) catch "").s(b.slice())
+        io.write_file(path, all.slice()) catch
+            io.err().s("ci: cannot write the summary to \{path\}\n")
+            return 1
+    case .none
+        io.out().s(b.slice())
+    return 0
+
+priv fn write_table(arena: Arena$@): I32 //<
+    //< Writes "What each platform runs" in `docs/SPEC-gates.md` from the gates; 0 when it is written
+    doc: = io.read_file(ci_gates.GATES_DOC, arena) catch
+        io.err().s("ci: cannot read \{ci_gates.GATES_DOC\}\n")
+        return 1
+    got: = ci_gates.with_platform_table(doc, arena)
+    if got.is_none()
+        io.err().s("ci: no table stands in \"What each platform runs\" in \{ci_gates.GATES_DOC\}\n")
+        return 1
+    written: = got.unwrap_or("")
+    if written.equals(doc)
+        io.out().s("# the platform table in \{ci_gates.GATES_DOC\} is already the gates'\n")
+        return 0
+    io.write_file(ci_gates.GATES_DOC, written) catch
+        io.err().s("ci: cannot write \{ci_gates.GATES_DOC\}\n")
+        return 1
+    io.out().s("# wrote the platform table in \{ci_gates.GATES_DOC\} from the gates\n")
+    return 0

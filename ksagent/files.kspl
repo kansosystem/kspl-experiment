@@ -1,0 +1,569 @@
+//< The folder's files, as the model's tools reach them
+//< **Every path the model gives passes `resolve` first**, so nothing outside the folder, no link
+//< and no hidden name is ever read. The tools only read: nothing here writes a file.
+//< A file is text when it holds no NUL byte and is valid UTF-8 (`text_problem`). **A Word or Excel
+//< file is read as its text view** (`ksagent/office/`), so the tools and the citation check see
+//< lines in both. **A conversation's files are no source**: they hold the model's own words and a
+//< person's questions (`is_conversation`).
+import "ksagent/office/excel"
+import "ksagent/office/word"
+import "std/chars"
+import "std/filepath"
+import "std/fs"
+import "std/io"
+import "std/list" { List }
+import "std/mem" { Arena }
+import "std/str" { Str }
+import "std/strfmt" as _strfmt
+
+const MAX_HITS: Sz = 50 //< the most lines one search returns
+const MAX_READ_LINES: Sz = 400 //< the most lines one read returns
+const MAX_READ_BYTES: Sz = 32 * 1024 //< the most bytes of lines one read returns
+const MAX_LISTED: Sz = 500 //< the most names one listing returns
+priv const MAX_TEXT_BYTES: I64 = 8I64 * 1024I64 * 1024I64 //<
+    //< a larger file, or text view, is not read
+    //< It bounds the memory one tool call takes; a regulation or a source file is far smaller.
+priv const MAX_OFFICE_BYTES: I64 = 32I64 * 1024I64 * 1024I64 //<
+    //< a larger Word or Excel file is not read
+    //< Pictures make most of such a file's size, and only its text is unpacked
+    //< (kszip caps that, through `ksagent/office/zip.kspl`).
+priv const NOTE_BYTES: Sz = 256 //< the room a tool keeps for the line that says where it stopped
+    //< Every such line is shorter. It counts against the tool's `room`, so the note always fits.
+priv const HIT_TEXT_BYTES: Sz = 200 //< how much of a matching line a search hit shows
+    //< The model reads the lines around a hit with `read`, so a hit only has to place them.
+
+const ASK_SUFFIX: U8[] = ".ask.jsonl" //< how the name of the file a page asks in ends
+    //< `ksagent watch` answers the questions in it. Only the page writes it.
+const MAX_ASK_BYTES: Sz = 1024 * 1024 //< the largest ask file whose questions are answered
+    //< It is read again for each question, and every 2 seconds while an answer is written. A MiB
+    //< holds thousands of questions; past it, the person starts a new conversation.
+const CHAT_SUFFIX: U8[] = ".chat.jsonl" //< how the name of a conversation's record ends
+    //< `team.ask.jsonl` has `team.chat.jsonl`. Only ksagent writes it.
+const LIVE_SUFFIX: U8[] = ".live.json" //< how the name of the answer being written ends
+    //< `team.ask.jsonl` has `team.live.json`. Only ksagent writes it.
+
+struct Folder //< the folder the tools reach, and the files in it that they leave out
+    root: U8[] //< the folder
+    left_out: U8[][] //< files under it that no tool reaches, as paths the OS opens (`leaves_out`)
+        //< `eval` leaves out its questions file and its `--out` file: a question is no evidence,
+        //< and the table holds the model's own answers.
+
+impl Folder
+    fn new(root: U8[]): Folder //< the folder, with no file left out
+        return Folder::{ .root = root, .left_out = U8[][]::{} }
+
+    fn leaves_out(r: Self, full: U8[]): Bool //< whether a path names a file left out
+        //< **The same path step by step**, ASCII case ignored, as `filepath.lies_under` compares,
+        //< so `./rules/q.md` and `rules/Q.md` are one file.
+        //< Caution: **Only ASCII case is ignored.** Windows and macOS also open `Ä.md` as `ä.md`,
+        //< and macOS a composed `é` as a decomposed one. So such a spelling of a left-out file
+        //< with a non-ASCII name is not caught.
+        for left in r.left_out
+            if filepath.lies_under(left, full) && filepath.lies_under(full, left)
+                return true
+        return false
+
+struct Resolved //< a path the model gave, checked against the root
+    full: U8[] //< the path to open
+    rel: U8[] //< the path under the root (empty: the root)
+
+fn resolve(folder: Folder, given: U8[], arena: Arena$@): Resolved!U8[] //<
+    //< Checks a path the model gave and joins it to the root, or throws why it is refused, as one
+    //< line the model can act on
+    //< It refuses what `fs.join_under` refuses (an absolute path, a `..` step, a link anywhere on
+    //< the path, a form Windows reads as another name) and a name that starts with a dot.
+    //< A conversation's file is found by its name as written, ASCII case aside: `join_under`
+    //< refuses a short name's form (`TEAM~1.JSO` for `team.chat.jsonl`) before it is opened. A file
+    //< the folder leaves out is refused too (`Folder.leaves_out`).
+    root: = folder.root
+    $rel: = given.trim_spaces()
+    for rel.starts_with("./")
+        rel = rel.sub_from(2)
+    for rel.len > 0 && rel[rel.len - 1] == '/'
+        rel = rel.sub(0, rel.len - 1)
+    if rel.len == 0 || rel.equals(".")
+        return Resolved::{ .full = root, .rel = "" }
+    full: = fs.join_under(root, rel, .refused(U8[][]::{}), arena) catch why
+        throw arena.text()
+            .s("the path must stay inside the folder, given relative to it as rules/leave.md: ")
+            .s(why.text()).take()
+    if is_conversation(filepath.get_file_name(rel))
+        throw "a conversation's file holds the model's own words or a person's questions, which are \
+            no source"
+    if folder.leaves_out(full)
+        throw "eval leaves this file out: it holds the questions or the table of answers, which are \
+            no source"
+    return Resolved::{ .full = full, .rel = rel }
+
+fn is_ask(name: U8[]): Bool //< whether a name is an ask file's, whose questions `watch` answers
+    return name.ends_with(ASK_SUFFIX)
+
+fn ask_too_large(ask_path: U8[]): Bool //< whether an ask file is past `MAX_ASK_BYTES`
+    info: = fs.stat(ask_path) catch
+        return false
+    return info.size > I64::MAX_ASK_BYTES
+
+fn is_conversation(name: U8[]): Bool //< whether a name is one of a conversation's three files
+    //< Caution: **Never let one back an answer.** Its answers are the model's own words, so citing
+    //< one would check a claim against itself, and a question is no evidence either. **ASCII case
+    //< is ignored**, since Windows and macOS open `team.CHAT.jsonl` as `team.chat.jsonl`.
+    return ends_ignoring_case(name, ASK_SUFFIX) || ends_ignoring_case(name, CHAT_SUFFIX) ||
+        ends_ignoring_case(name, LIVE_SUFFIX)
+
+fn chat_path(ask_path: U8[], arena: Arena$@): U8[] //< the conversation's record beside an ask file
+    return arena.text().s(ask_path.strip_suffix(ASK_SUFFIX)).s(CHAT_SUFFIX).take()
+
+fn live_path(ask_path: U8[], arena: Arena$@): U8[] //< the answer being written, beside an ask file
+    return arena.text().s(ask_path.strip_suffix(ASK_SUFFIX)).s(LIVE_SUFFIX).take()
+
+fn is_hidden(name: U8[]): Bool //< whether a name is one the tools never show: it starts with a dot
+    return name.len > 0 && name[0] == '.'
+
+fn skip_dir(name: U8[]): Bool //< the folders a walk does not enter: hidden ones, and `out`
+    //< **`out` is skipped at any depth**: a checkout keeps build output there, often in each
+    //< package, and its generated text would bury the real lines. A search given a path inside
+    //< one still reads it, since the walk starts there.
+    return is_hidden(name) || name.equals("out")
+
+priv const MAX_WALK_DEPTH: Sz = 512 //< how many levels `walk` descends; a deeper folder is passed
+    //< over. Each level is one stack frame.
+
+fn walk(root: U8[], arena: Arena$@): List<|U8[]|>!fs.Fs_error //<
+    //< Every file under the root that a walk enters (`skip_dir`), in sorted order
+    //< **A folder below the root that cannot be read is passed over**, and the rest is walked.
+    //< `fs.walk_files` fails as a whole instead, so one folder a person locked would keep every
+    //< search and every question unanswered. **A root that cannot be read still fails.**
+    //< Caution: **Do not enter a link to a folder**, as `fs.walk_files` does not: one that leads
+    //< out of the root hands the tools files from elsewhere.
+    $found: = List<|U8[]|>(arena)
+    walk_into(root, 0, found@, arena)!
+    return found.order_by(fn(left, right; ) { return left.compare(right$) }, arena)
+
+priv fn walk_into(dir: U8[], depth: Sz, out: List<|U8[]|>$@, arena: Arena$@): Void!fs.Fs_error //<
+    //< Collects the files below `dir` into `out`; only the root's own failure is thrown
+    names: = fs.read_dir(dir, arena) catch e
+        if depth == 0
+            throw e
+        return
+    for name in names
+        full: = filepath.join(dir, name, arena)
+        if !fs.is_dir(full)
+            out.push(full)
+            continue
+        if skip_dir(name) || fs.is_link(full) || depth + 1 >= MAX_WALK_DEPTH
+            continue
+        walk_into(full, depth + 1, out, arena)!
+
+fn text_problem(bytes: U8[]): U8[] //< why the bytes are not text, or empty when they are
+    if bytes.contains_nul()
+        return "it holds a NUL byte, so it is not a text file"
+    if !bytes.is_utf8()
+        return "it is not valid UTF-8 text"
+    return ""
+
+priv enum Kind //< how a file is read, by the ending of its name
+    text //< as it stands, when it is UTF-8 text
+    word //< `.docx`, `.docm`: as its text view
+    excel //< `.xlsx`, `.xlsm`: as its text view
+    old_word //< `.doc`: refused, with what to do
+    old_excel //< `.xls`: refused, with what to do
+
+fn is_excel(path: U8[]): Bool //< whether the file is read as an Excel file's view
+    return kind_of(filepath.get_file_name(path)) == Kind.excel
+
+priv fn kind_of(name: U8[]): Kind //< how a file of that name is read
+    if ends_ignoring_case(name, ".docx") || ends_ignoring_case(name, ".docm")
+        return .word
+    if ends_ignoring_case(name, ".xlsx") || ends_ignoring_case(name, ".xlsm")
+        return .excel
+    if ends_ignoring_case(name, ".doc")
+        return .old_word
+    if ends_ignoring_case(name, ".xls")
+        return .old_excel
+    return .text
+
+priv fn ends_ignoring_case(name: U8[], ending: U8[]): Bool //< whether the name ends so, any case
+    return name.len >= ending.len &&
+        name.sub_from(name.len - ending.len).equals_ignore_case(ending)
+
+fn read_text(full: U8[], arena: Arena$@): U8[]!U8[] //<
+    //< The whole file as text, or its text view for a Word or Excel file; otherwise why not, as one
+    //< line
+    info: = fs.stat(full) catch
+        throw "there is no such file"
+    switch info.kind
+    case .file {}
+    case .dir
+        throw "it is a folder: use list to see what it holds"
+    case .other
+        throw "it is not a regular file"
+    if fs.is_link(full)
+        throw "it is a link, and links are not followed"
+    kind: = kind_of(filepath.get_file_name(full))
+    switch kind
+    case .old_word
+        throw "it is a Word file in the old format (.doc), which is not read: open it in Word and \
+            save it as .docx"
+    case .old_excel
+        throw "it is an Excel file in the old format (.xls), which is not read: open it in Excel \
+            and save it as .xlsx"
+    default {}
+    if kind == Kind.word || kind == Kind.excel
+        if info.size > MAX_OFFICE_BYTES
+            throw "it is larger than 32 MiB"
+        return office_text(full, kind, arena)
+    if info.size > MAX_TEXT_BYTES
+        throw "it is larger than 8 MiB"
+    body: = io.read_file(full, arena) catch
+        throw "it cannot be read"
+    problem: = text_problem(body)
+    if problem.len > 0
+        throw problem
+    return body
+
+priv fn office_text(full: U8[], kind: Kind, arena: Arena$@): U8[]!U8[] //<
+    //< A Word or Excel file's text view, worked out in an arena of its own
+    //< **Only the view is kept**: the file and its unpacked parts are many times its size, and a
+    //< search reads every file in one call.
+    defer work: = Arena(1024 * 1024)
+    body: = io.read_file(full, work) catch
+        throw "it cannot be read"
+    view: =
+        (word.text_of(body, Sz::MAX_TEXT_BYTES, work) if kind == Kind.word
+        else excel.text_of(body, Sz::MAX_TEXT_BYTES, work)) catch why
+            throw arena.dup_str(why)
+    return arena.dup_str(view)
+
+fn split_lines(text: U8[], arena: Arena$@): List<|U8[]|> //<
+    //< The lines of a text, numbered from 1 by their index plus one
+    //< The same split as the citation check's, so a line number means one line everywhere.
+    return text.lines(arena)
+
+// ==========================================
+// The tools: list, search and read. Each returns the text the model reads, a refusal included.
+// ==========================================
+
+trait Going //< what a long tool asks between files (`Progress` in `ksagent/progress.kspl`)
+    //< **A search over a very large folder can take longer than the page waits** for the live
+    //< file to be written again, so asking writes it where it grew old. The answer is false once
+    //< the question was stopped, and the tool then stops too.
+    fn go_on(r: Self): Bool //< false once the work must stop
+
+fn tool_list(folder: Folder, given: U8[], room: Sz, arena: Arena$@): U8[] //<
+    //< The entries of one folder, in at most `room` bytes of the request (`sent_len`)
+    //< A folder ends with `/`. What `read` would refuse is left out (`taken_under`).
+    at: = resolve(folder, given, arena) catch why
+        return arena.text().s("refused: ").s(why).take()
+    full: = at.full
+    if !fs.is_dir(full)
+        return "refused: it is not a folder"
+    names: = fs.read_dir(full, arena) catch
+        return "refused: the folder cannot be read"
+    sorted: = names.order_by(fn(left, right; ) { return left.compare(right$) }, arena)
+    out: = arena.text()
+    $listed: Sz = 0
+    $sent: Sz = 0
+    for name in sorted
+        if !taken_under(folder, full, name, arena)
+            continue
+        path: = filepath.join(full, name, arena)
+        entry: = arena.text().s(name).s("/\n" if fs.is_dir(path) else "\n").take()
+        if listed == MAX_LISTED || !fits(sent + sent_len(entry), room)
+            out.s("(the list stops at \{listed\} names)\n")
+            break
+        listed += 1
+        sent += sent_len(entry)
+        out.s(entry)
+    if listed == 0
+        return "(the folder is empty)"
+    return out.take()
+
+fn tool_search(folder: Folder, text: U8[], given: U8[], room: Sz, going: Going, arena: Arena$@):
+    U8[] //<
+        //< The lines that hold the words of `text`, as `path:line: text`, over every text file under
+        //< `given`, in at most `room` bytes of the request (`sent_len`)
+        //< `going` is asked before each file is read.
+        //< **A line matches when it holds every word, in any order**, ASCII case ignored. A word is
+        //< found inside a longer one, so `quote` finds `quoted`. A Japanese text is one word. With
+        //< no line holding every word, the lines that hold the most of them come first. An Excel
+        //< line is matched by its cells (`excel.cells_of`).
+    $words: = words_of(text, arena)
+    if words.len == 0
+        return "refused: give some words to search for"
+    at: = resolve(folder, given, arena) catch why
+        return arena.text().s("refused: ").s(why).take()
+    full: = at.full
+    rel: = at.rel
+    $files: = List<|U8[]|>(arena)
+    if fs.is_dir(full)
+        files = walk(full, arena) catch
+            return "refused: the folder cannot be read"
+    else
+        files.push(full)
+    // The lines that hold a word, with how many each holds; each list is cut where no more of it
+    // could be shown. **Each file is read in memory of its own**, and only its hits are kept.
+    $whole: = List<|Hit|>(arena)
+    $partial: = Partial_hits(words.len, arena)
+    for path in files
+        if !going.go_on()
+            return STOPPED
+        if !path.equals(full) && !taken_under(folder, full, under(full, path), arena)
+            continue
+        defer one: = Arena(64 * 1024)
+        // Caution: **Refuse one named file that cannot be read, and say why.** Passed over, it
+        // would read as a file that holds none of the words. A folder's such files are passed over.
+        body: = read_text(path, one) catch why
+            if path.equals(full)
+                return arena.text().s("refused: ").s(why).take()
+            continue
+        lines: = split_lines(body, one)
+        sheet: = is_excel(path)
+        $shown: U8[] = ""
+        for i in Range(lines.len)
+            held: =
+                words_held(excel.cells_of(lines.get(i)) if sheet else lines.get(i),
+                words.slice())
+            if held == 0 || whole.len > MAX_HITS ||
+                (held < words.len && !partial.takes(held))
+                continue
+            if shown.len == 0
+                shown = shown_path(rel, full, path, arena)
+            said: = lines.get(i).trim_spaces()
+            kept: = arena.dup_str(said.utf8_head(HIT_TEXT_BYTES))
+            hit: = Hit::{ .path = shown, .line = i + 1, .text = kept, .held = held }
+            if held == words.len
+                whole.push(hit)
+            else
+                partial.add(hit)
+    if whole.len > 0
+        return hit_lines("", whole.slice(), room, arena)
+    if partial.kept == 0
+        return "(no line holds any of those words)"
+    // **The lines that hold the most words come first**, so a cut list keeps the best of them.
+    $ranked: = List<|Hit|>(arena)
+    $level: = words.len - 1
+    for level > 0 && ranked.len <= MAX_HITS
+        ranked.push_all(partial.by_held[level].slice())
+        level -= 1
+    return hit_lines("(no line holds every word; these lines hold the most of them)\n",
+        ranked.slice(), room, arena)
+
+const STOPPED: U8[] = "refused: the question was stopped" //< what a tool stopped by `Going` gives
+
+priv struct Hit //< one line a search found
+    path: U8[] //< the file, as the model gives it back
+    line: Sz //< its number, from 1
+    text: U8[] //< the line, cut to `HIT_TEXT_BYTES`
+    held: Sz //< how many of the search's words it holds
+
+priv const MAX_PARTIAL: Sz = 10000 //< the most lines kept that hold only some of the words
+    //< It bounds the memory a search of common words takes over a large folder.
+
+priv struct Partial_hits //< the lines that hold only some of the words, at most `MAX_PARTIAL`
+    //< **Once it is full, a line that holds more words takes the place of one that holds the
+    //< fewest.** Otherwise a folder with 10,000 lines of one common word before the line that holds
+    //< the most words would never show that line.
+    by_held: List<|List<|Hit|>|> //< the lines kept, one list for each count of words they hold
+    kept: Sz //< how many lines all the lists hold
+    fewest: Sz //< no list below this count holds a line, once the lists are full
+
+impl Partial_hits
+    fn new(words: Sz, arena: Arena$@): Partial_hits //< no line kept, for a search of `words` words
+        $by_held: = List<|List<|Hit|>|>(arena)
+        for _k in Range(words)
+            by_held.push(List<|Hit|>(arena))
+        return Partial_hits::{ .by_held = by_held, .kept = 0, .fewest = 1 }
+
+    fn takes(r: Self$@, held: Sz): Bool //< whether a line that holds `held` words would be kept
+        if r.kept < MAX_PARTIAL
+            return true
+        // Lines only move to higher counts once the lists are full, so `fewest` only grows.
+        for r.fewest < held && r.by_held[r.fewest].len == 0
+            r.fewest += 1
+        return r.fewest < held
+
+    fn add(r: Self$@, hit: Hit) //< keeps a line that `takes` accepted, dropping one where full
+        if r.kept < MAX_PARTIAL
+            r.kept += 1
+        else
+            _dropped: = r.by_held[r.fewest].pop()
+        r.by_held[hit.held].push(hit)
+
+priv fn hit_lines(head: U8[], hits: Hit[], room: Sz, arena: Arena$@): U8[] //<
+    //< `head`, then each hit as `path:line: text`, and a last line where the list was cut
+    //< **The list stops at `MAX_HITS`, or at the hit that would pass `room`.**
+    out: = arena.text()
+    out.s(head)
+    $sent: = sent_len(head)
+    for k in Range(hits.len)
+        h: = hits[k]
+        line: = arena.text().s(h.path).s(":\{h.line\}: ").s(h.text).c('\n').take()
+        if k == MAX_HITS || !fits(sent + sent_len(line), room)
+            out.s("(the list stops at \{k\} hits: add a word, or give a path)\n")
+            break
+        sent += sent_len(line)
+        out.s(line)
+    return out.take()
+
+fn words_of(text: U8[], arena: Arena$@): List<|U8[]|> //<
+    //< The words of a search, lower case, each once
+    //< Words are split at spaces and tabs, and at the ideographic space a Japanese keyboard types.
+    $words: = List<|U8[]|>(arena)
+    $start: Sz = 0
+    $i: Sz = 0
+    for i <= text.len
+        gap: = space_at(text, i)
+        if i == text.len || gap > 0
+            if i > start
+                w: = text.sub(start, i - start).to_lower_ascii(arena)
+                if !words.contains(w)
+                    words.push(w)
+            i += 1 if gap == 0 else gap
+            start = i
+            continue
+        i += 1
+    return words
+
+priv fn space_at(text: U8[], i: Sz): Sz //< how many bytes the space at `i` takes; 0 for none
+    if i >= text.len
+        return 0
+    c: = text[i]
+    if c == ' ' || c == '\t'
+        return 1
+    // U+3000, the ideographic space, is E3 80 80 in UTF-8.
+    if c == 0xE3U8 && i + 2 < text.len && text[i + 1] == 0x80U8 && text[i + 2] == 0x80U8
+        return 3
+    return 0
+
+priv fn words_held(line: U8[], words: U8[][]): Sz //< how many of the words the line holds
+    $n: Sz = 0
+    for w in words
+        if holds_ignoring_case(line, w)
+            n += 1
+    return n
+
+priv fn taken_under(folder: Folder, dir: U8[], rel: U8[], arena: Arena$@): Bool //<
+    //< Whether a name a listing or a search found under `dir` is one `resolve` takes
+    //< **By the same check**, so the tools never offer a name that a read then refuses: a hidden
+    //< name, a link, a form Windows reads as another name, a conversation's file, a file left out.
+    path: = fs.join_under(dir, rel, .refused(U8[][]::{}), arena) catch
+        return false
+    return !is_conversation(filepath.get_file_name(rel)) && !folder.leaves_out(path)
+
+priv fn shown_path(rel: U8[], full: U8[], path: U8[], arena: Arena$@): U8[] //<
+    //< A walked file's path as the model gives it back: under the root, with `/` between levels
+    if path.equals(full)
+        return rel
+    tail: = under(full, path)
+    return (tail if rel.len == 0
+        else arena.text().s(rel).c('/').s(tail).take())
+
+priv fn under(folder: U8[], path: U8[]): U8[] //< a path a walk of `folder` found, `folder` cut off
+    //< **The separator after the folder is cut only where one stands.** A folder given as `docs/`,
+    //< the form a shell's completion writes, or the bare root `/` ends with its own, and the walk
+    //< does not double it (`filepath.join`).
+    tail: = path.sub_from(folder.len)
+    return (tail.sub_from(1) if tail.len > 0 && filepath.is_path_sep(tail[0]) else tail)
+
+fn tool_read(folder: Folder, given: U8[], from_line: I64, to_line: I64, room: Sz, arena: Arena$@):
+    U8[] //<
+        //< Lines `from_line`..`to_line` of one text file, each opening with its number
+        //< At most `MAX_READ_LINES` lines, `MAX_READ_BYTES` bytes of lines, and `room` bytes of
+        //< the request (`sent_len`); the last line says where it stopped, so the model can read on.
+        //< **A first line too long for one read comes cut at a character's start**, with a line
+        //< that says so. Otherwise no read could ever show it.
+    at: = resolve(folder, given, arena) catch why
+        return arena.text().s("refused: ").s(why).take()
+    full: = at.full
+    rel: = at.rel
+    body: = read_text(full, arena) catch why
+        return arena.text().s("refused: ").s(why).take()
+    lines: = split_lines(body, arena)
+    n: = I64::lines.len
+    first: = 1I64 if from_line < 1I64 else from_line
+    if first > n
+        return arena.text().s("refused: \{rel\} has \{n\} lines").take()
+    last: = n if to_line < first || to_line > n else to_line
+    head: = arena.text().s(rel).s(" (lines \{first\}-\{last\} of \{n\})\n").take()
+    out: = arena.text()
+    out.s(head)
+    $bytes: Sz = 0
+    $sent: = sent_len(head)
+    $k: = first
+    for k <= last
+        line: = lines.get(Sz::(k - 1I64))
+        number: = arena.text().s("\{k\}: ").take()
+        // The line break after the line takes two bytes in the request: `\n`.
+        cost: = number.len + sent_len(line) + 2
+        if k - first == I64::MAX_READ_LINES
+            out.s(stop_note(k, true, arena))
+            break
+        over_cap: = bytes + line.len > MAX_READ_BYTES
+        if over_cap || !fits(sent + cost, room)
+            if k > first
+                out.s(stop_note(k, over_cap, arena))
+                break
+            // The first line alone is too long: it comes cut, or no read could ever show it.
+            used: = sent + number.len + 2 + NOTE_BYTES
+            left: = room - used if used < room else 0
+            kept: = cut_sent(line, MAX_READ_BYTES if left > MAX_READ_BYTES else left)
+            out.s(number).s(kept).c('\n')
+            out.s("(line \{k\} is cut after \{kept.len\} of its \{line.len\} bytes: ")
+            out
+                .s(("one read returns at most 32 KiB" if left >= MAX_READ_BYTES
+                else "the conversation has room for no more"))
+            out
+                .s((arena.text().s("; read on from line \{k + 1I64\})\n").take() if k < n else ")\n"))
+            break
+        bytes += line.len
+        sent += cost
+        out.s(number).s(line).c('\n')
+        k += 1I64
+    return out.take()
+
+priv fn stop_note(line: I64, at_cap: Bool, arena: Arena$@): U8[] //<
+    //< The line a read ends with before line `line`: at one read's cap, or at the conversation's room
+    if at_cap
+        return arena.text()
+            .s("(stopped before line \{line\}: one read returns at most \{MAX_READ_LINES\} lines or \
+                32 KiB; read again from line \{line\})\n").take()
+    return arena.text()
+        .s("(stopped before line \{line\}: the conversation has room for no more lines, and a read \
+            again from line \{line\} gives fewer still. Answer from what you have read)\n").take()
+
+fn sent_len(text: U8[]): Sz //< the bytes a text takes in a request, once written in a JSON string
+    //< **Escaping makes it longer**: a quote or a line break takes two bytes, a control character
+    //< six. A tool's `room` is counted in these bytes, so its result fits where it goes.
+    defer $b: = Str()
+    b.escape_and_append(text)
+    return b.slice().len
+
+priv fn fits(sent: Sz, room: Sz): Bool //< whether `sent` bytes fit in `room`, beside a note
+    return sent + NOTE_BYTES <= room
+
+priv fn cut_sent(text: U8[], max: Sz): U8[] //<
+    //< At most `max` bytes of the text, cut at a character's start, that take at most `max` bytes
+    //< in a request
+    $kept: = text.utf8_head(max)
+    for sent_len(kept) > max
+        over: = sent_len(kept) - max
+        kept = kept.utf8_head(kept.len - over if over < kept.len else 0)
+    return kept
+
+// ==========================================
+// Text helpers
+// ==========================================
+
+priv fn holds_ignoring_case(line: U8[], lower_needle: U8[]): Bool //<
+    //< Whether the line holds the needle, ASCII case ignored; the needle is already lower case
+    if lower_needle.len > line.len
+        return false
+    for start in Range(line.len - lower_needle.len + 1)
+        $same: = true
+        for j in Range(lower_needle.len)
+            if line[start + j].to_lower() != lower_needle[j]
+                same = false
+                break
+        if same
+            return true
+    return false

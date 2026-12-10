@@ -1,0 +1,237 @@
+//< Links the compiler's output into an executable, and runs it
+//< **This is the only place that calls the C compiler and the linker.** So a suite that does not
+//< need them does not depend on them. [`harness.kspl`](harness.kspl) holds the rest.
+import "ksplc/tests/support/harness"
+import "std/chars"
+import "std/filepath"
+import "std/list" { List }
+import "std/mem" { Arena }
+import "std/str" // `arena.text()`
+import "std/strfmt" as _strfmt
+import "std/subproc"
+import "std/verdict"
+
+pub fn query_words(topic: U8[], out: List<|U8[]|>$@, arena: Arena$@): Bool //<
+    //< It asks ksplc's info subcommand for topic and appends the answer's words to out
+    //< Caution: **Do not copy the link options here.** ksplc knows the libraries and the stack size
+    //< (`info link-libs` / `info exe-flags`); a copy that misses an addition builds differently —
+    //< and on Linux nothing shows.
+    $q: = List<|U8[]|>(arena)
+    q.push(harness.ksplc_exe())
+    q.push("info")
+    q.push(topic)
+    r: = harness.run(q.slice())
+    if !r.exited_with(0)
+        return false
+    for w in r.out.trim_spaces().split(' ', arena)
+        if w.len > 0
+            out.push(w)
+    return true
+
+fn is_clang(cc: U8[]): Bool? //< whether cc is clang, none where it does not run
+    //< Caution: **Ask the compiler what it is.** macOS's `gcc` is clang.
+    r: = harness.run(U8[][]::{ cc, "--version" })
+    if !r.exited_with(0)
+        return .none
+    return .some(r.out.find_str("clang").is_some())
+
+fn exe_flags(): List<|U8[]|>$@ //<
+    //< The options ksplc says it "passes when building an executable"
+    //< Empty on some targets (Windows's linker does not drop unreferenced sections); a check
+    //< measuring an option's effect reads empty as "out of scope here".
+    //< Caution: **Do not pass these in your own `harness.cc()` call.** Only the functions below
+    //< build.
+    arena: = harness.arena()
+    out: = List<|U8[]|>.create(arena)
+    query_words("exe-flags", out, arena)
+    return out
+
+priv fn below(path: U8[], dir: U8[]): U8[] //<
+    //< A path below dir, spelled from dir (anything else is returned unchanged)
+    //< Caution: **A path passed to the C compiler goes through this**, with the compiler started in
+    //< the executable's folder. An absolute path holding non-ASCII arrives garbled at MSYS2's ld.
+    prefix: = harness.arena().text().s(dir).c('/').take()
+    if !path.starts_with(prefix)
+        return path
+    return path.sub_from(prefix.len)
+
+const DEFAULT_CFLAGS: U8[][_] = ::{ "-std=c99", "-O0" } //<
+    //< The default options for building the generated C
+    //< Adding more keeps these two.
+
+// **Do not leave `-Wextra` out.** Without it -Wsign-compare is invisible, and it catches wrong
+// answers. `-Wmissing-field-initializers` is left out: genc's `{0}` / `{{0}}` is correct, the rest
+// zeroed. `-Wstrict-prototypes` is in neither: a `f()` declares no prototype, so a call goes
+// unchecked. `-pedantic` holds it to ISO C99, `-Woverlength-strings` aside ("The generated C is ISO
+// C99, and GNU C too" in ksplc/docs/DESIGN-backends.md).
+pub const WARN_CFLAGS: U8[][_] = ::{ "-std=c99", "-pedantic", "-Wall", "-Wextra",
+    "-Wno-missing-field-initializers", "-Wno-overlength-strings", "-Wstrict-prototypes" } //<
+        //< The warnings the generated C is held free of, with no optimisation level
+        //< `make test-c-warnings` adds `-O2` (-Wstrict-aliasing works only with it); the random
+        //< equivalence suite adds each level it builds at.
+
+pub const LLVM_CFLAGS: U8[][_] = ::{ "-Wno-override-module", "-mllvm", "-fast-isel=false" } //<
+    //< The options for building LLVM IR
+    //< **Do not drop `-fast-isel=false`**: the fast selector folds some instructions itself and
+    //< answers differently from the C backend. `-Wno-override-module` silences the warning that the
+    //< IR's target name differs from clang's default.
+
+pub struct Exe_job //<
+    //< The command that builds an executable, to run beside others (`harness.run_all`)
+    //< **Where why is not empty, the command could not be composed**, and why says what failed.
+    pub job: subproc.Job
+    pub why: U8[]
+
+priv fn failed_job(why: U8[]): Exe_job
+    return Exe_job::{ .job = subproc.Job::{ .argv = U8[][]::{}, .cwd = "" }, .why = why }
+
+priv fn build_job(cc: U8[], gen: U8[][], exe: U8[], cflags: U8[][], llvm: Bool, flagged: Bool,
+    libs: U8[], arena: Arena$@): Exe_job //<
+        //< The command that builds the executable exe from the generated files gen
+        //< Caution: **Only this function composes it**, or a caller that misses an addition builds
+        //< differently. The libraries go **after** the inputs (GNU ld resolves from the left).
+        //< `libs` is the file `--emit-libs=` wrote, or empty for none.
+    dir: = filepath.get_dir_name(exe)
+    $argv: = List<|U8[]|>(arena)
+    argv.push(cc)
+    argv.push_all(cflags)
+    for g in gen
+        argv.push(below(g, dir))
+    // The IR only declares `kspl_*`, so the C runtime is built alongside.
+    // Caution: **The same ksplc that wrote the IR must emit it** (the version symbol matches them).
+    // It goes next to the executable; one shared file would be overwritten in parallel.
+    if llvm
+        rt: = arena.text().s(exe).s(".runtime.c").take()
+        made: = harness.ksplc_bare(U8[][]::{ "emit-runtime", rt })
+        if !made.exited_with(0)
+            return failed_job(arena.text().s("[harness] emit-runtime failed\n").s(made.out).take())
+        argv.push(below(rt, dir))
+    if libs.len > 0
+        argv.push(arena.text().c('@').s(below(libs, dir)).take())
+    if !query_words("link-libs", argv@, arena)
+        return failed_job("[harness] the link options could not be asked of ksplc")
+    if flagged && !query_words("exe-flags", argv@, arena)
+        return failed_job("[harness] the link options could not be asked of ksplc")
+    argv.push("-o")
+    argv.push(below(exe, dir))
+    return Exe_job::{ .job = subproc.Job::{ .argv = argv.slice(), .cwd = dir }, .why = "" }
+
+priv fn build(cc: U8[], gen: U8[][], exe: U8[], cflags: U8[][], llvm: Bool, flagged: Bool,
+    arena: Arena$@): verdict.Run_out //< it builds the executable exe from the generated files gen
+    return run_job(build_job(cc, gen, exe, cflags, llvm, flagged, "", arena))
+
+priv fn run_job(j: Exe_job): verdict.Run_out //<
+    //< runs a build job, or answers why it was not composed
+    if j.why.len > 0
+        return verdict.Run_out::{ .code = .none, .out = j.why }
+    return harness.run_in(j.job.argv, j.job.cwd)
+
+fn exe_job_with(cc: U8[], gen: U8[], exe: U8[], cflags: U8[][], llvm: Bool): Exe_job //<
+    //< The command that builds one generated file with the C compiler cc and the options cflags
+    //< For a suite that builds one program many ways at once (`harness.run_all`).
+    return build_job(cc, U8[][]::{ gen }, exe, cflags, llvm, true, "", harness.arena())
+
+fn exe_job(gen: U8[], exe: U8[], llvm: Bool): Exe_job //<
+    //< The command that builds one generated file into an executable
+    //< With the options `build_exe` and `build_llvm_exe` are given by default, for a suite that
+    //< builds many at once (`harness.run_all`).
+    arena: = harness.arena()
+    if llvm
+        return build_job(harness.cc(), U8[][]::{ gen }, exe, U8[][]::LLVM_CFLAGS, true, true, "",
+            arena)
+    return build_job(harness.cc(), U8[][]::{ gen }, exe, U8[][]::DEFAULT_CFLAGS, false, true, "",
+        arena)
+
+fn build_exe(gen: U8[][], exe: U8[], cflags: U8[][]): verdict.Run_out //<
+    //< Links the C ksplc generated and makes an executable
+    arena: = harness.arena()
+    return build(harness.cc(), gen, exe, cflags, false, true, arena)
+
+fn build_exe_with(cc: U8[], gen: U8[][], exe: U8[], cflags: U8[][]): verdict.Run_out //<
+    //< Links the C ksplc generated with the C compiler cc instead of `harness.cc()`
+    //< It is for a check that puts one generated C through two compilers.
+    arena: = harness.arena()
+    return build(cc, gen, exe, cflags, false, true, arena)
+
+fn build_exe_unflagged(gen: U8[][], exe: U8[], cflags: U8[][]): verdict.Run_out //<
+    //< Links **without passing** the options for building
+    //< **It is only for one side of a comparison that measures an option's effect.** Otherwise use
+    //< build_exe: without the options the executable grows, and Windows crashes on stack
+    //< exhaustion. The libraries are still passed, or it would not link.
+    arena: = harness.arena()
+    return build(harness.cc(), gen, exe, cflags, false, false, arena)
+
+fn build_llvm_exe(gen: U8[][], exe: U8[], cflags: U8[][]): verdict.Run_out //<
+    //< Links the LLVM IR ksplc generated and makes an executable
+    //< The options must be `LLVM_CFLAGS`; the C runtime is built from `emit-runtime` and linked
+    //< alongside.
+    arena: = harness.arena()
+    return build(harness.cc(), gen, exe, cflags, true, true, arena)
+
+pub fn build_listed_exe(gen: U8[], exe: U8[], cflags: U8[][], llvm: Bool, libs: U8[]):
+    verdict.Run_out //<
+        //< Links one generated file, and the libraries its `--emit-libs=` file libs names
+        //< An empty libs names none. For the LLVM IR, cflags must hold `LLVM_CFLAGS`, as at
+        //< `build_llvm_exe`.
+    return run_job(listed_exe_job(gen, exe, cflags, llvm, libs))
+
+pub fn listed_exe_job(gen: U8[], exe: U8[], cflags: U8[][], llvm: Bool, libs: U8[]): Exe_job //<
+    //< The command `build_listed_exe` runs, for a suite that links many at once
+    return build_job(harness.cc(), U8[][]::{ gen }, exe, cflags, llvm, true, libs,
+        harness.arena())
+
+struct Built //< whether it built, and the result of running it
+    //< **Where built is false, out is the failure's explanation**, not the program's output.
+    built: Bool
+    code: I32? //< the exit code; none where it did not build, or did not end
+    out: U8[]
+
+struct Program //< the executable made from a source, or why there is none
+    exe: U8[] //< empty where a step failed
+    why: U8[] //< what the failed step wrote: ksplc's diagnostics, or the C compiler's
+
+fn build_program(src: U8[], dir: U8[], stem: U8[], ksplc_args: U8[][], llvm: Bool = false,
+    cwd: U8[] = ""): Program //<
+        //< Turns a source into the executable `<stem>.exe` in dir, and does not run it
+        //< Set `llvm` and it builds with `--to=llvm`; set `cwd` and the compiler runs there, so a
+        //< source outside any package is named as `src` is written from it.
+        //< Caution: **A suite that needs a child program calls this**, and does not write the two
+        //< steps again.
+    arena: = harness.arena()
+    gen: = filepath.join(dir,
+        arena.text().s("\{stem\}").s(".ll" if llvm else ".c").take(), arena)
+    exe: = filepath.join(dir, arena.text().s("\{stem\}.exe").take(), arena)
+    $args: = List<|U8[]|>(arena)
+    if llvm
+        args.push("--to=llvm")
+    args.push_all(ksplc_args)
+    args.push(src)
+    args.push(gen)
+    r: =
+        (harness.ksplc(args.slice()) if cwd.len == 0
+        else harness.run_in(harness.ksplc_argv(args.slice()), cwd))
+    if !r.exited_with(0)
+        return Program::{ .exe = "", .why = r.out }
+    b: =
+        (build_llvm_exe(U8[][]::{ gen }, exe, U8[][]::LLVM_CFLAGS) if llvm
+        else build_exe(U8[][]::{ gen }, exe, U8[][]::DEFAULT_CFLAGS))
+    if !b.exited_with(0)
+        return Program::{ .exe = "", .why = b.out }
+    return Program::{ .exe = exe, .why = "" }
+
+fn build_and_run(src: U8[], dir: U8[], stem: U8[], ksplc_args: U8[][], llvm: Bool = false,
+    cwd: U8[] = ""): Built //<
+        //< Turns a source into an executable (`build_program`) and runs it
+        //< Caution: **The stop message must be the same on both** backends, which keep the wording
+        //< in separate places. **stdout at run time is a pipe (full buffering)**, as in CI's logs,
+        //< so a process that crashed part way leaves not one byte.
+    arena: = harness.arena()
+    p: = build_program(src, dir, stem, ksplc_args, llvm, cwd)
+    if p.exe.len == 0
+        return Built::{ .built = false, .code = .none, .out = p.why }
+    out: = harness.run(U8[][]::{ p.exe })
+    if out.exited_with(0)
+        return Built::{ .built = true, .code = .some(0), .out = out.out }
+    note: = arena.text().s(out.out)
+        .s("\n[harness] the executable ended with exit code \{out.code.unwrap_or(-1)\}\n").take()
+    return Built::{ .built = true, .code = out.code, .out = note }

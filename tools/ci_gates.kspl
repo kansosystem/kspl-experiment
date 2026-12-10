@@ -1,0 +1,974 @@
+//< The CI gates in one table: what each asks `make` for, which job runs it, and the summary
+//< **The table is the one place a gate is named.** `tools/ci.kspl` runs it, `make ci` and its
+//< siblings call that (`mk/ci.mk`), and `.github/workflows/ci.yml`'s matrices name the sets, held
+//< to `Set` by `tests/support/conventions_ci.kspl`. "What each platform runs" in
+//< `docs/SPEC-gates.md` is written from it by `make ci-table` (`with_platform_table`).
+import "std/chars"
+import "std/filepath"
+import "std/fs"
+import "std/io"
+import "std/list" { List }
+import "std/mem" { Arena }
+import "std/str" + { Str }
+import "std/strnum"
+import "std/subproc"
+import "std/sys"
+
+// **The root's checks read the table as values** (`tests/support/conventions_*.kspl`,
+// `docref_make.kspl`, `tests/suite/fmt_tree_test.kspl`), so [I0402] is off here.
+##lint(I0402 = off)
+
+enum Shard //< which job runs a gate on Linux and Windows
+    //< **A shard's name is what `make ci-shard-<name>` and the workflow's matrix use.**
+    //< Caution: **A shard costs a job's start-up** (checkout, MSYS2, stage1: about a shard's work,
+    //< more on Windows). So measure before adding one ("Where CI's time goes" in
+    //< `docs/DESIGN-repository.md`).
+    a //<
+        //< The first of the two shared jobs on Linux and Windows (`make ci-shard-a`)
+        //< **The two hold no difference in importance**: their gates are dealt so they take
+        //< about as long, as `suites_a` and `suites_b` deal the regression suites.
+    b //< the second (`make ci-shard-b`)
+    linux //<
+        //< A job of Linux alone (`make ci-shard-linux`)
+        //< Either only its image holds the tool, or the answer cannot differ by platform, so a
+        //< second platform would pay for the same answer. A gate of that kind can also stand in a
+        //< shared job's Linux run (`Gate.linux_only`), so the four Linux jobs end together.
+    linux_race //<
+        //< The other job of Linux alone (`make ci-shard-linux-race`): `test-race`, `test-holes`, and
+        //< gates moved from `linux` so the two end together
+        //< **`test-sanitize` alone fills most of `linux`**, and `test-race` ends well before it.
+        //< So the long gates that need no sanitizer stand here too.
+        //< Caution: **Keep `test-race` and `test-sanitize` in two jobs** ("Where CI's time goes,
+        //< and what shrinks it" in `docs/DESIGN-repository.md` says why).
+    none //<
+        //< Neither: macOS alone runs it (`Gate.macos`)
+        //< **It stands in for a package's copy**, which `test-extract` tests on Linux and Windows.
+
+enum Par //< how `make` is asked to run one gate's targets
+    serial //< one at a time
+    parallel //< `-j<jobs>`, the output as the targets write it
+    synced //<
+        //< `-j<jobs> --output-sync=target`: each target's output kept together
+        //< Caution: **Never in `ci-macos`.** Its system make is 3.81, which lacks
+        //< `--output-sync`; `run_set` in `tools/ci.kspl` refuses that combination. The complete
+        //< local `ci` on macOS selects GNU make for the shared sections.
+
+pub struct Gate //< one gate: what `make` is asked for, and where it runs
+    log: U8[] //< its log's name, `out/log/ci/<log>.log`
+    pub args: U8[] //< what `make` is given, the words parted by one space
+    par: Par //< whether `make` runs its targets side by side, and how their output is kept
+    verdict: Bool //<
+        //< It must also print `RESULT: ALL PASS`
+        //< ("How a run is read" in `docs/SPEC-gates.md`). False for a gate that is several targets'
+        //< worth, where one line would speak for the rest; `make` failing still fails it.
+    shard: Shard
+    macos: Bool //< `make ci-macos` runs it too, on a Mac by hand
+    stops: Bool //< a fall stops the set, since the gates after it build on what it built
+    early: Bool //<
+        //< With `--stop-at-first`, it runs right after the gates with `stops` (`run_order`)
+        //< **For a gate that falls often and quickly**, so a round that stops at it ends sooner.
+    linux_only: Bool //<
+        //< Of the shared jobs (`a`, `b`), only the Linux one runs it
+        //< **For a gate that `Shard.linux` would also suit**, put in a shared job because the Linux
+        //< job would otherwise end last. That job's start-up is paid already, so the move is free.
+    not_on: U8[] //<
+        //< The platforms `ci` and the shared jobs leave it out on, as `PLATFORM` spells them
+        //< **Only for a gate that cannot give a true answer there, or whose answer another gate
+        //< there gives**, never for a missing tool. The port it runs needs Linux, its baseline was
+        //< measured on Linux, or another gate builds the same tests the same way.
+    pub fails: U8[] //<
+        //< Its failure case, `<file>#<name>`: an input its check must reject
+        //< **A gate that cannot fail stays green while what it checks breaks.** A row that runs a
+        //< set of suites names none, as each suite names its own in its header. `make
+        //< test-conventions` checks that the file holds the name and that something runs it.
+    what: U8[] //< what it checks, in a few words: its row of the platform table (`platform_table`)
+    note: Sz //< the number of the note that says why a platform leaves it out there, or 0
+
+// Caution: **The order is the order they run in.** A gate can use what one before it built (the
+// self-host builds stage2, which perf-log measures again).
+pub const GATES: Gate[_] = ::{
+    Gate::{ .log = "selfhost", .args = "self-host", .par = .serial, .verdict = true, .shard = .a,
+        .macos = true, .stops = true, .early = false, .fails = "ksplc/Makefile#compare-fires",
+        .what = "self-hosting through the C backend: stage1 and stage2 emit the same C" },
+    // **Only macOS runs every package's tests in one program**: Linux and Windows run each
+    // package's own `make test` from a copy (`test-extract`, across both suite shares).
+    Gate::{ .log = "debug", .args = "debug", .par = .serial, .verdict = true, .shard = .none,
+        .macos = true, .stops = false, .early = false,
+        .fails = "std/tests/verdict_test.kspl#FALLS_MAIN",
+        .what = "every package's tests in one program, but those note 27 names", .note = 27 },
+    // tools/ has tests but no `Makefile`, so no copy runs them; `debug` holds them on macOS.
+    // **Not on Windows**: `debug_llvm` runs the same tests there, on the same Windows calls. Only
+    // the backend differs, and the C one is checked there on every package's copy.
+    Gate::{ .log = "debug_tools", .args = "debug-tools", .par = .serial, .verdict = true,
+        .shard = .b, .linux_only = true, .macos = false, .stops = false, .early = false,
+        .fails = "std/tests/verdict_test.kspl#FALLS_MAIN",
+        .what = "the tests of `tools/`, the one folder of tests without a `Makefile`", .note = 27 },
+    // **Lint runs in job b's Linux run**: its answer cannot differ by platform, and the
+    // Linux-only jobs would otherwise end last.
+    Gate::{ .log = "lint", .args = "lint", .par = .parallel, .verdict = true, .shard = .b,
+        .linux_only = true, .macos = false, .stops = false, .early = true,
+        .fails = "tests/suite/lint_gate_test.kspl#TEN_ERRORS_PROBE",
+        .what = "static analysis of every entry point; ksai's tests again with `#cfg(blas)` on",
+        .note = 26 },
+    // **Only this `-j` shrinks the suites' time**, and the order they start in settles it (`SUITES`
+    // in `mk/test.mk`, longest first; the halves are cut at `SUITES_B` there). Caution: **keep
+    // `--output-sync=target`**, or one suite's `RESULT:` lines scatter among another's.
+    Gate::{ .log = "suites_a", .args = "test-suites-a", .par = .synced, .verdict = false,
+        .shard = .a, .macos = false, .stops = false, .early = false,
+        .what = "half A of the regression suites (`SUITES_A` in `mk/test.mk`)" },
+    // On Linux the link check holds only what the QEMU run does not build: the RP2040 links and the
+    // RAM-text check. **One make for both**, so stage1's check is paid once (no verdict: one log).
+    Gate::{ .log = "link_abi", .args = "test-ksos-link test-llvm-abi", .par = .synced,
+        .verdict = false, .shard = .a, .macos = false, .stops = false, .early = false,
+        .fails = "tests/checkers/llvm_ir_abi_check.kspl#MISMATCHED_IR",
+        .what =
+        "bare-metal linking, `test-ksos-ramtext` first; the calling conventions agree in the IR",
+        .note = 6 },
+    // On a fall, run `make self-host`, then `make commit-seed`, and commit `ksplc/seed.c` with
+    // `ksplc/seed.sum`.
+    Gate::{ .log = "seed_sum", .args = "test-seed-sum", .par = .serial, .verdict = true,
+        .shard = .linux, .macos = false, .stops = false, .early = false,
+        .fails = "tools/seed_sum.kspl#altered",
+        .what = "the seed was re-baked after the last compiler change (`ksplc/seed.sum`)",
+        .note = 26 },
+    Gate::{ .log = "fm", .args = "test-freestanding-math", .par = .serial, .verdict = true,
+        .shard = .a, .macos = true, .stops = false, .early = false,
+        .fails = "tests/freestanding/harness.c#check_fires",
+        .what = "the math functions without an OS answer as the hosted ones", .note = 3 },
+    Gate::{ .log = "simd", .args = "test-simd", .par = .serial, .verdict = true, .shard = .a,
+        .macos = true, .stops = false, .early = false, .fails = "mk/test.mk#simd_none",
+        .what = "the loops that should vectorize are vectorized" },
+    // On a fall, remake the record with `make surface` and commit it with its diff.
+    Gate::{ .log = "surface", .args = "test-surface", .par = .serial, .verdict = true,
+        .shard = .linux, .macos = false, .stops = false, .early = true,
+        .fails = "tools/tests/page_test.kspl#surface.classify",
+        .what = "the published API matches its record", .note = 26 },
+    // The tutorial is generated from its program; `make tutorial` remakes it.
+    Gate::{ .log = "docs", .args = "test-docs", .par = .serial, .verdict = true, .shard = .linux,
+        .macos = false, .stops = false, .early = false,
+        .fails = "tools/tutorial.kspl#one line more",
+        .what = "each of the language's tutorials matches its program and output", .note = 26 },
+    Gate::{ .log = "suites_b", .args = "test-suites-b", .par = .synced, .verdict = false,
+        .shard = .b, .macos = false, .stops = false, .early = false,
+        .what = "half B of the regression suites (`SUITES_B` in `mk/test.mk`)" },
+    // The suites that read or translate the tree's text (`SUITES_TEXT` in `mk/test.mk`).
+    // **They stand in the race job**, which ends first, since `test-ksmd-browser` went to job b.
+    Gate::{ .log = "suites_text", .args = "test-suites-text", .par = .synced, .verdict = false,
+        .shard = .linux_race, .macos = false, .stops = false, .early = true,
+        .what = "the suites that read the tree's text (`SUITES_TEXT` in `mk/test.mk`)",
+        .note = 26 },
+    // **Only macOS runs it**: Linux and Windows reach the same training check through
+    // `test-extract` (ksai's own `make test`), which macOS does not run.
+    Gate::{ .log = "run", .args = "run", .par = .serial, .verdict = true, .shard = .none,
+        .macos = true, .stops = false, .early = false,
+        .fails = "tools/tests/repo_test.kspl#said_verdict", .what = "the AI engine, a smoke test",
+        .note = 25 },
+    Gate::{ .log = "selfhost_llvm", .args = "LLVM=1 self-host", .par = .serial, .verdict = true,
+        .shard = .b, .macos = true, .stops = false, .early = false,
+        .fails = "ksplc/Makefile#compare-fires", .what = "self-hosting through the LLVM backend" },
+    // Caution: **Put the run-time tests through the LLVM backend too.** A self-host that passes
+    // does not tread a shape ksplc itself never uses, so a broken genllvm goes unseen. Windows runs
+    // it as well: only Win64 passes arguments on the stack, where a wrong argument type shows.
+    // **Not on Linux**: `test-sanitize` builds every package's tests through LLVM there. Only
+    // `tools/` is left, and `debug_tools` runs its tests on the C backend.
+    Gate::{ .log = "debug_llvm", .args = "LLVM=1 debug", .par = .serial, .verdict = true,
+        .shard = .b, .macos = true, .stops = false, .early = false, .not_on = "linux",
+        .fails = "std/tests/verdict_test.kspl#FALLS_MAIN",
+        .what = "the tests of `debug`, built through the LLVM backend", .note = 28 },
+    // Peak memory, the tree types' exact sizes and counted instructions settle it; the time is only
+    // recorded (`tests/checkers/perf_guard.kspl`).
+    // **Linux alone**: the baseline is Linux's, so another platform's numbers say nothing.
+    Gate::{ .log = "perf", .args = "perf-log", .par = .serial, .verdict = false, .shard = .linux,
+        .macos = false, .stops = false, .early = false, .not_on = "win32 darwin",
+        .fails = "tests/checkers/perf_guard.kspl#limit_fires",
+        .what = "peak memory, the tree types' sizes and counted instructions", .note = 16 },
+    // macOS runs these compiler suites, which the shared jobs reach through both suite shares.
+    // It leaves out `perf` (the baseline is Linux's) and what is platform-independent; it keeps
+    // what meets Apple's toolchain only there (`fm`, `emit_runtime`).
+    Gate::{ .log = "lsp", .args = "test-lsp", .par = .serial, .verdict = true, .shard = .none,
+        .macos = true, .stops = false, .early = false,
+        .fails = "ksplc/tests/suite/lsp_test.kspl#DANGLING_SRC",
+        .what = "the language server, on ksplc's folder as its workspace" },
+    Gate::{ .log = "negative", .args = "test-negative", .par = .serial, .verdict = true,
+        .shard = .none, .macos = true, .stops = false, .early = false,
+        .fails = "ksplc/tests/suite/negative_test.kspl#tests/negative",
+        .what = "the programs ksplc must refuse fail with the expected error" },
+    Gate::{ .log = "equiv", .args = "test-equiv", .par = .serial, .verdict = true, .shard = .none,
+        .macos = true, .stops = false, .early = false,
+        .fails = "ksplc/tests/suite/equiv_test.kspl#TRAP_PROBE",
+        .what = "a program built on the C and the LLVM backend runs alike", .note = 1 },
+    Gate::{ .log = "emit_runtime", .args = "test-emit-runtime", .par = .serial, .verdict = true,
+        .shard = .none, .macos = true, .stops = false, .early = false,
+        .fails = "ksplc/tests/suite/emit_runtime_test.kspl#other_rt",
+        .what = "`ksplc emit-runtime` writes the runtime the generated C holds", .note = 4 },
+    // Each needs a tool only the devcontainer image holds: `<ucontext.h>`, `qemu-system-arm`,
+    // `desktop-file-validate`, libopenblas, ThreadSanitizer, the address and leak sanitizers. The
+    // browser gates below need node, wasm-ld and a browser, which the Windows runner has too.
+    // **A browser and the validator are required here**: the image bundles them, so their absence
+    // is a fault, not the place. The browser's switch is `REQUIRE_SWITCHES` in `mk/test.mk`, and
+    // the Windows job sets it too; the validator's is set by its row, as `make ksmd` needs none.
+    Gate::{ .log = "ksos_posix", .args = "test-ksos-posix", .par = .serial, .verdict = false,
+        .shard = .linux_race, .macos = false, .stops = false, .early = false, .not_on = "win32",
+        .fails = "lib/ksos/Makefile#test-ksos-cap", .what = "ksos's demos on the POSIX host port",
+        .note = 5 },
+    Gate::{ .log = "ksos_qemu", .args = "test-ksos-qemu", .par = .serial, .verdict = false,
+        .shard = .linux_race, .macos = false, .stops = false, .early = false,
+        .fails = "lib/ksos/Makefile#test-ksos-cap", .what = "ksos's bare-metal demos under QEMU",
+        .note = 7 },
+    // ksmd's page in Chromium, driven by real input events (`ksmd/tests/browser/main.mjs`).
+    // **The browser gates run on Linux and on Windows.** Windows runs them in the Chrome its
+    // runner image installs. Why each stands in job a or b is "Where CI's time goes, and what
+    // shrinks it" in `docs/DESIGN-repository.md`.
+    Gate::{ .log = "ksmd_browser", .args = "test-ksmd-browser", .par = .serial, .verdict = true,
+        .shard = .b, .macos = false, .stops = false, .early = false,
+        .fails = "ksmd/tests/browser/main.mjs#refused",
+        .what = "ksmd's page edited in a browser and served by ksmd's server; axe-core on it",
+        .note = 31 },
+    Gate::{ .log = "ksmd_desktop", .args = "test-ksmd-desktop KSMD_REQUIRE_DESKTOP=1",
+        .par = .serial, .verdict = true, .shard = .linux, .macos = false, .stops = false,
+        .early = false, .not_on = "win32 darwin", .fails = "mk/ksmd.mk#KSMD_BROKEN_ENTRY",
+        .what = "the `.desktop` entry `make ksmd` writes is valid, starts its program and installs",
+        .note = 23 },
+    // ksmd's launcher run as a double-click runs it, two opens at once included
+    // (`tools/tests/ksmd_launch.kspl`). **Linux alone**, so the launcher's lock on Windows goes
+    // unchecked ("What each platform runs" in `docs/SPEC-gates.md`).
+    Gate::{ .log = "ksmd_open", .args = "test-ksmd-open", .par = .serial, .verdict = true,
+        .shard = .a, .linux_only = true, .macos = false, .stops = false, .early = false,
+        .fails = "tools/tests/ksmd_launch.kspl#refused", .what = "the ksmd launcher", .note = 32 },
+    // The launcher's model server, then ksagent's chat page in Chromium, through kssrv, `ksagent
+    // watch` and a stand-in model server (`tools/tests/chat_launch.mjs`, `chat_page.mjs`).
+    // **Linux and Windows**, as the other browser gates.
+    Gate::{ .log = "ksagent_chat", .args = "test-ksagent-chat", .par = .serial, .verdict = true,
+        .shard = .a, .macos = false, .stops = false, .early = false,
+        .fails = "tools/tests/chat_page.mjs#otherTab",
+        .what = "the launcher's model server, then ksagent's chat page in a browser; axe-core on it",
+        .note = 33 },
+    // ksgui's two examples and its fixture, each run as a program and used through its page in
+    // Chromium (`tools/tests/ksgui_page.mjs`, `ksgui_bench.mjs`). **Linux and Windows**, as the
+    // other browser gates.
+    Gate::{ .log = "ksgui_browser", .args = "test-ksgui-browser", .par = .serial, .verdict = true,
+        .shard = .b, .macos = false, .stops = false, .early = false,
+        .fails = "tools/tests/ksgui_page.mjs#refusals",
+        .what =
+        "ksgui's examples and a fixture, each used through its page in a browser; axe-core on them",
+        .note = 37 },
+    // Caution: **Build and run the BLAS backend for real.** `make lint` reads its branch, but only
+    // a link shows whether the FFI is right.
+    Gate::{ .log = "blas", .args = "test-blas", .par = .serial, .verdict = true, .shard = .linux,
+        .macos = false, .stops = false, .early = false,
+        .fails = "std/tests/verdict_test.kspl#FALLS_MAIN",
+        .what = "ksai's unit tests with `BLAS=1`", .note = 15 },
+    Gate::{ .log = "race", .args = "test-race", .par = .serial, .verdict = true,
+        .shard = .linux_race, .macos = false, .stops = false, .early = false,
+        .fails = "tests/suite/race_test.kspl#RACY_SOURCE",
+        .what = "no data race that the tests reach, under ThreadSanitizer", .note = 17 },
+    // The packages' own tests build in seconds at `-O0`; std's run, which starts children and
+    // waits on sockets, is the longest part.
+    Gate::{ .log = "sanitize", .args = "test-sanitize", .par = .serial, .verdict = true,
+        .shard = .linux, .macos = false, .stops = false, .early = false,
+        .fails = "tests/suite/sanitize_test.kspl#PLANTED",
+        .what = "the packages' tests are clean under the memory and undefined-behaviour sanitizers",
+        .note = 29 },
+    // The known holes: each probe's verdict today, under the sanitizers it needs
+    // (`tests/suite/holes_test.kspl`). Many short builds, so it costs about half a minute.
+    Gate::{ .log = "holes", .args = "test-holes", .par = .serial, .verdict = true,
+        .shard = .linux_race, .macos = false, .stops = false, .early = false,
+        .fails = "tests/support/holes_mem.kspl#p04e_arena_from_buffer",
+        .what = "each known way to break memory or threads keeps its verdict", .note = 34 },
+}
+
+fn run_order(stop: Bool, arena: Arena$@): List<|Gate|> //<
+    //< The gates in the order a round runs them: the table's, or the order for `--stop-at-first`
+    //< **The stopping order puts the gates with `stops` first, then the `early` ones**, each part
+    //< in the table's order. A gate the others build on so still runs before them. Each `early`
+    //< gate falls often for the seconds it takes ("Ending a round at the first fall" in
+    //< `docs/SPEC-gates.md`).
+    $out: = List<|Gate|>(arena)
+    for part in Range(3)
+        for g in GATES
+            $at: Sz = 2
+            if !stop || g.stops
+                at = 0
+            else if g.early
+                at = 1
+            if at == part
+                out.push(g)
+    return out
+
+pub fn change_reaches(folder: U8[], arena: Arena$@): Bool //<
+    //< Whether the change reaches a file under `folder`
+    //< The change is what this branch holds beyond `origin/main`, what is not committed, and new
+    //< files. **Where git cannot say, and in GitHub's jobs, the answer is yes**, so what depends on
+    //< it runs.
+    if sys.get_env("GITHUB_ACTIONS").is_some()
+        return true
+    // **Names are read between NULs (`-z`)**: on lines, a name outside ASCII comes quoted, and
+    // would not start with the folder it is under.
+    asks: = U8[][5][3]::{::{ "git", "diff", "--name-only", "-z", "origin/main...HEAD" },
+        ::{ "git", "diff", "--name-only", "-z", "HEAD" },
+        ::{ "git", "ls-files", "-z", "--others", "--exclude-standard" } }
+    for argv in asks
+        got: =
+            subproc.run_capture(U8[][]::argv, "", 60000, CHANGE_CAP, arena) catch
+                return true
+        if !got.exited_with(0) || got.stdout_data.len >= CHANGE_CAP
+            return true
+        for name in(U8[]::got.stdout_data).split(0U8, arena)
+            if name.starts_with(folder)
+                return true
+    return false
+
+priv const CHANGE_CAP: Sz = 16777216 //< the bytes of names read; a list cut there counts as unknown
+
+impl Shard
+    fn linux_alone(r: Self): Bool //< whether a job of Linux alone runs it (`linux`, `linux_race`)
+        return r == Shard.linux || r == Shard.linux_race
+
+pub enum Set //< a set of gates one command runs, named as `make` names it
+    ci //<
+        //< `make ci`: every gate this host can answer, the Linux-only ones included
+        //< **For a person checking all on one machine**, where CI spreads the gates over platforms
+        //< so each answer is paid for once. A SKIP passes, and the round lists it
+        //< (`Judge.any_skip`).
+    ci_macos //< `make ci-macos`: the set a person runs on a Mac by hand
+    ci_shard_a //< `make ci-shard-a`
+    ci_shard_b //< `make ci-shard-b`
+    ci_shard_linux //< `make ci-shard-linux`: most of what Linux alone runs
+    ci_shard_linux_race //<
+        //< `make ci-shard-linux-race`: `test-race`, and some of what Linux alone runs
+
+pub fn set_from(name: U8[], arena: Arena$@): Set? //< the set a name spells, if any
+    //< **A name is the variant's with `_` written `-`** (`ci-shard-a`), so `make`, the workflow
+    //< and this table spell it one way.
+    for s in Set.variants()
+        if s.variant_name().replace("_", "-", arena).equals(name)
+            return .some(s)
+    return .none
+
+impl Set
+    fn runs(r: Self, gate: Gate, platform: U8[] = "linux"): Bool //< selected gates for this host
+        shared: = gate.shard == Shard.a || gate.shard == Shard.b
+        here: = //< a shared job on this host runs it
+            (!gate.linux_only || platform.equals("linux")) && !lists(gate.not_on, platform)
+        switch r
+        case .ci
+            // `Shard.none` is macOS's stand-in for the copies `test-extract` builds, which this set
+            // runs, so it would check the same thing twice.
+            return (shared || gate.shard.linux_alone()) && !lists(gate.not_on, platform)
+        case .ci_shard_linux
+            return gate.shard == Shard.linux
+        case .ci_shard_linux_race
+            return gate.shard == Shard.linux_race
+        case .ci_macos
+            return gate.macos
+        case .ci_shard_a
+            return gate.shard == Shard.a && here
+        case .ci_shard_b
+            return gate.shard == Shard.b && here
+
+// ==========================================
+// The platform table, written from `GATES`
+// **"What each platform runs" in `docs/SPEC-gates.md` holds this table, and no copy of it by
+// hand.** `make ci-table` writes it there, and `make test-conventions` fails while the two differ.
+// Why a platform leaves a gate out is a reason, not data, so it stays a note below the table.
+// ==========================================
+pub const GATES_DOC: U8[] = "docs/SPEC-gates.md" //< the document that holds the table
+const TABLE_HEADING: U8[] = "\n## What each platform runs\n" //< the section the table opens
+const IN_COPY: U8[] = "✅ in `test-extract`" //< the cell of a gate run there as its package's copy
+const TABLE_HEAD: U8[] =
+    "| Gate | What it checks | Linux | Windows | macOS, by hand | Note |\n| :-- | :-- | :-- | :-: | \
+        :-: | :-- |\n" //< the table's first two lines
+
+pub fn platform_table(arena: Arena$@): U8[] //<
+    //< The table, one row per gate in the table's order: the job that runs it, or ➖
+    //< **A cell says only what the rows say**: `Set.runs` decides each platform, as it does for
+    //< the round itself. A gate of `Shard.none` is run there in `test-extract`, as its copy. A `|`
+    //< in a row's text is escaped, so it cannot add a column.
+    t: = arena.text().s(TABLE_HEAD)
+    for g in GATES
+        t.s("| `").s(g.args).s("` | ")
+        for c in g.what
+            if c == '|'
+                t.c('\\')
+            t.c(c)
+        t.s(" | ")
+        copied: = g.shard == Shard.none
+        if Set.ci.runs(g)
+            t.s("✅ `ci-shard-").s(g.shard.variant_name().replace("_", "-", arena)).s("`")
+        else
+            t.s(IN_COPY if copied else "➖")
+        t.s(" | ")
+        windows: =
+            Set.ci_shard_a.runs(g, "win32") || Set.ci_shard_b.runs(g, "win32")
+        t.s("✅" if windows else IN_COPY if copied else "➖").s(" | ")
+        t.s("✅" if Set.ci_macos.runs(g) else "➖").s(" |")
+        if g.note > 0
+            t.s(" note \{g.note\}")
+        t.s(" |\n")
+    return t.take()
+
+pub fn with_platform_table(doc: U8[], arena: Arena$@): U8[]? //<
+    //< The document with its platform table written from `GATES`; none where it holds no table
+    //< **The table is the first run of lines opening with `|` in its section**, so the text around
+    //< it stays as written. A section with no table gives none, so another section's table is
+    //< never written over.
+    head: = doc.find_str(TABLE_HEADING).unwrap_or(doc.len)
+    if head == doc.len
+        return .none
+    body: = head + TABLE_HEADING.len
+    rest: = doc.sub_from(body)
+    open: = rest.find_str("\n|").unwrap_or(rest.len)
+    if open == rest.len || rest.find_str("\n#").unwrap_or(rest.len) < open
+        return .none
+    from: = body + open + 1
+    $to: = from
+    for to < doc.len && doc[to] == '|'
+        to += doc.sub_from(to).find_char('\n').unwrap_or(doc.len - to - 1) + 1
+    return .some(arena.text().s(doc.sub(0, from)).s(platform_table(arena)).s(doc.sub_from(to))
+        .take())
+
+pub fn platform_table_faults(doc: U8[], arena: Arena$@): List<|U8[]|> //<
+    //< What keeps the document's platform table from being `GATES`'s: empty when none does
+    //< **A row's note must stand among the notes**, as `* **note <n>**:`, or its pointer leads
+    //< nowhere.
+    $out: = List<|U8[]|>(arena)
+    got: = with_platform_table(doc, arena)
+    if got.is_none()
+        out.push("no table stands in \"What each platform runs\"")
+        return out
+    written: = got.unwrap_or("")
+    if !written.equals(doc)
+        mine: = doc.lines(arena)
+        want: = written.lines(arena)
+        $i: Sz = 0
+        for i < mine.len && i < want.len && mine.get(i).equals(want.get(i))
+            i += 1
+        line: = want.get(i) if i < want.len else "(the end)"
+        out
+            .push(arena.text().s("the table differs from `GATES` at ").s(line).take())
+    for g in GATES
+        if g.note > 0 &&
+            doc.find_str(arena.text().s("* **note \{g.note\}**: ").take()).is_none()
+            out
+                .push(arena.text().s(g.log).s("'s note \{g.note\} stands among no notes").take())
+    return out
+
+// ==========================================
+// The SKIP lines a round expects. **A SKIP no row holds fails its gate**: a tool gone missing from
+// a runner would otherwise pass in silence. A row names its platforms as make's `PLATFORM` spells
+// them. It also names a piece of the reason's line ("Some gates need a tool or a library that not
+// every machine has" in `docs/SPEC-gates.md`). **Linux is named least**: its image holds every
+// tool but Wine, and its container has `::1`.
+// ==========================================
+pub struct Expected_skip //< one SKIP a platform's round may print
+    on: U8[] //< the platforms it is expected on, space-separated: `linux`, `darwin`, `win32`
+    pub says: U8[] //< a piece of the line that tells its reason apart
+
+pub const EXPECTED_SKIPS: Expected_skip[_] = ::{
+    Expected_skip::{ .on = "linux", .says = "this machine has no IPv6 at all" },
+    Expected_skip::{ .on = "linux", .says = "the change reaches no file under" },
+    Expected_skip::{ .on = "win32 darwin", .says = "the loopback holds no `::1`" },
+    Expected_skip::{ .on = "win32 darwin", .says = "x86_64-w64-mingw32-gcc is not installed" },
+    Expected_skip::{ .on = "win32 darwin", .says = "the C compiler does not build for Linux" },
+    Expected_skip::{ .on = "darwin", .says = "no GNU make 4 runs here" },
+    Expected_skip::{ .on = "linux darwin",
+        .says = "a sanitizer's build does not keep time in step with the work" },
+    Expected_skip::{ .on = "linux win32 darwin", .says = "Wine is not installed" },
+    Expected_skip::{ .on = "win32", .says = "so none goes silent" },
+    Expected_skip::{ .on = "win32", .says = "which Windows does not have" },
+    Expected_skip::{ .on = "win32", .says = "Windows starts a browser without `xdg-open`" },
+    Expected_skip::{ .on = "win32", .says = "Windows starts its browsers from fixed folders" },
+    Expected_skip::{ .on = "win32 darwin", .says = "taskset is not installed" },
+    Expected_skip::{ .on = "win32 darwin", .says = "cannot grow a file past 2 GiB" },
+    Expected_skip::{ .on = "win32 darwin", .says = "no tool that marks a file read-only" },
+    Expected_skip::{ .on = "win32 darwin", .says = "which only Linux has" },
+    Expected_skip::{ .on = "win32", .says = "marks every new file executable" },
+    Expected_skip::{ .on = "win32", .says = "it hands over shell command lines" },
+    Expected_skip::{ .on = "win32", .says = "no POSIX mode" },
+    Expected_skip::{ .on = "win32", .says = "Windows has no FIFO a path names" },
+    Expected_skip::{ .on = "win32", .says = "Windows has no timer signal to stand in for one" },
+    Expected_skip::{ .on = "win32", .says = "Windows has no terminal `script` can give" },
+    Expected_skip::{ .on = "win32 darwin", .says = "holds no sanitizer runtime" },
+    Expected_skip::{ .on = "win32", .says = "cannot be made with `ln -s`" },
+    Expected_skip::{ .on = "win32", .says = "cannot be made with `mkfifo`" },
+    Expected_skip::{ .on = "win32", .says = "a link cannot be made here" },
+    Expected_skip::{ .on = "darwin", .says = "do not link here" },
+    Expected_skip::{ .on = "darwin", .says = "the libraries kscrypt binds are not installed" },
+    Expected_skip::{ .on = "win32", .says = "test-ksos-link" },
+    Expected_skip::{ .on = "win32", .says = "no ARM toolchain" },
+    Expected_skip::{ .on = "win32", .says = "this system cannot set one (ulimit -t)" },
+    Expected_skip::{ .on = "win32", .says = "Windows has no SIGPIPE" },
+    Expected_skip::{ .on = "win32", .says = "Windows has no signal that cuts a wait short" },
+    Expected_skip::{ .on = "win32 darwin", .says = "/proc/self/status" },
+    Expected_skip::{ .on = "win32 darwin", .says = "this OS has no /dev/full" },
+    Expected_skip::{ .on = "win32 darwin", .says = "nm is not installed" },
+    Expected_skip::{ .on = "win32 darwin", .says = "only one of the two C compilers is installed" },
+    Expected_skip::{ .on = "win32", .says = "Windows's permissions are an ACL" },
+    Expected_skip::{ .on = "win32", .says = "cannot open the folder to everyone" },
+    Expected_skip::{ .on = "win32 darwin", .says = "can hand a folder to another user" },
+    Expected_skip::{ .on = "win32 darwin", .says = "wasm-ld is not installed" },
+    Expected_skip::{ .on = "win32 darwin", .says = "clang's wasm32 builtins are not installed" },
+    Expected_skip::{ .on = "win32 darwin", .says = "node is not installed" },
+    Expected_skip::{ .on = "win32 darwin", .says = "does not take --target" },
+    Expected_skip::{ .on = "win32", .says = "a drive is a root on Windows" },
+    Expected_skip::{ .on = "win32", .says = "Windows's executable path resolves no link" },
+    Expected_skip::{ .on = "win32", .says = "`ln -s` makes no link on Windows" },
+    Expected_skip::{ .on = "win32 darwin",
+        .says = "the section-cutting option is not handed here" },
+    Expected_skip::{ .on = "win32 darwin", .says = "it is Linux only" },
+    Expected_skip::{ .on = "win32", .says = "the hook cannot be" },
+    Expected_skip::{ .on = "win32", .says = "which Windows does not start as a program" },
+    Expected_skip::{ .on = "win32", .says = "cannot build with ThreadSanitizer" },
+    Expected_skip::{ .on = "win32 darwin", .says = "the real-time clock is degraded" },
+    Expected_skip::{ .on = "win32 darwin", .says = "clock cannot measure a silence" },
+    Expected_skip::{ .on = "win32 darwin", .says = "it is not split" },
+    Expected_skip::{ .on = "darwin", .says = "neither Windows's sharing check nor /proc" },
+    Expected_skip::{ .on = "darwin", .says = "no util-linux `script`" },
+    Expected_skip::{ .on = "linux win32", .says = "reads a folder of any mode" },
+    // A Linux machine of its own can hold an older OpenSSL (Ubuntu 24.04 holds 3.0); then
+    // kscrypt's post-quantum tests skip, and its TLS tests still run.
+    Expected_skip::{ .on = "linux", .says = "it needs OpenSSL 3.5 or later" },
+}
+
+fn skip_lines(text: U8[], arena: Arena$@): List<|U8[]|> //< a log's lines that say a check skipped
+    //< **A line skips when it opens with the mark**, past any `#` and spaces before it: `SKIP …`,
+    //< `#   SKIP: …` or `RESULT: SKIPPED …`. A line that only names the word, as a check's label
+    //< can (`pass conventions: every SKIP reason …`), is no skip.
+    $out: = List<|U8[]|>(arena)
+    for line in text.lines(arena)
+        if is_skip_line(line)
+            out.push(line)
+    return out
+
+fn is_skip_line(line: U8[]): Bool //< whether a log's line says a check skipped (`skip_lines`)
+    $i: Sz = 0
+    for i < line.len && (line[i] == '#' || line[i] == ' ')
+        i += 1
+    rest: = line.sub_from(i)
+    return rest.starts_with("SKIP") || rest.starts_with("RESULT: SKIPPED")
+
+fn said_verdict(text: U8[], arena: Arena$@): Bool //<
+    //< Whether a log holds the verdict a passing gate prints, at the head of a line (`Gate.verdict`)
+    //< `RESULT: ALL PASS`, or `RESULT: SKIPPED` from a gate skipped whole for want of its tool.
+    //< **The skipped one passes only where a row holds it**, as every SKIP line (`Judge`).
+    for line in text.lines(arena)
+        if line.starts_with("RESULT: ALL PASS") || line.starts_with("RESULT: SKIPPED")
+            return true
+    return false
+
+// ==========================================
+// The SKIP lines a switch turned off lets through. **On Linux a switch makes a missing tool fail**
+// (`REQUIRE_SWITCHES` in `mk/test.mk`); a person whose machine lacks the tool turns it off, and the
+// gate skips instead. Such a skip is the person's own choice, so the round expects it, and names
+// the switch as it ends: it is not CI's verdict.
+// ==========================================
+pub struct Switch_skip //<
+    //< one SKIP a gate prints where a switch is turned off and the tool is missing
+    name: U8[] //< the switch, as `mk/test.mk` names it
+    pub says: U8[] //< a piece of the line that tells its reason apart
+
+pub const SWITCH_SKIPS: Switch_skip[_] = ::{
+    Switch_skip::{ .name = "KANSO_REQUIRE_ASAN", .says = "holds no sanitizer runtime" },
+    Switch_skip::{ .name = "KANSO_REQUIRE_ASAN",
+        .says = "cannot build with the address and undefined-behaviour sanitizers" },
+    Switch_skip::{ .name = "KANSO_REQUIRE_TSAN", .says = "cannot build with ThreadSanitizer" },
+    Switch_skip::{ .name = "KANSO_REQUIRE_BOTH_CC",
+        .says = "only one of the two C compilers is installed" },
+    Switch_skip::{ .name = "KANSO_REQUIRE_CHOWN", .says = "can hand a folder to another user" },
+    Switch_skip::{ .name = "KANSO_REQUIRE_MINGW",
+        .says = "x86_64-w64-mingw32-gcc is not installed" },
+    Switch_skip::{ .name = "KSCRYPT_REQUIRE_LIBS",
+        .says = "the libraries kscrypt binds are not installed" },
+    Switch_skip::{ .name = "KSCRYPT_REQUIRE_LIBS", .says = "do not link here" },
+    Switch_skip::{ .name = "KSOS_REQUIRE_ARM", .says = "no ARM toolchain" },
+    Switch_skip::{ .name = "KSOS_REQUIRE_ARM", .says = "test-ksos-link" },
+    Switch_skip::{ .name = "KSMD_REQUIRE_BROWSER", .says = "no browser" },
+}
+
+fn is_expected_skip(line: U8[], platform: U8[], relaxed: U8[]): Bool //<
+    //< Whether a row holds this SKIP line: one of the platform's, or one of a switch turned off
+    //< `relaxed` holds the switches turned off, space-separated (`--relaxed` in `tools/ci.kspl`).
+    for e in EXPECTED_SKIPS
+        if lists(e.on, platform) && line.find_str(e.says).is_some()
+            return true
+    for w in SWITCH_SKIPS
+        if lists(relaxed, w.name) && line.find_str(w.says).is_some()
+            return true
+    return false
+
+fn unknown_switch(relaxed: U8[], arena: Arena$@): U8[]? //<
+    //< A switch named in `relaxed` that no row of `SWITCH_SKIPS` names, if any
+    //< **Refused rather than ignored**: its gates' skips would fail the round with no row to blame.
+    for name in relaxed.split(' ', arena)
+        if name.len == 0
+            continue
+        $known: = false
+        for w in SWITCH_SKIPS
+            if w.name.equals(name)
+                known = true
+        if !known
+            return .some(name)
+    return .none
+
+priv fn lists(words: U8[], word: U8[]): Bool //< whether a space-separated list holds the word
+    $at: Sz = 0
+    for at < words.len
+        $end: = at
+        for end < words.len && words[end] != ' '
+            end += 1
+        if words.sub(at, end - at).equals(word)
+            return true
+        at = end + 1
+    return false
+
+// ==========================================
+// What a run leaves, and the summary read back from it
+// **One gate leaves two files**: its log, and `<log>.end` holding its exit code and seconds. So a
+// later `make ci-summary` (another process, another workflow step) reads what this one saw.
+// ==========================================
+
+const LOG_DIR: U8[] = "out/log/ci" //< where the gates' logs go
+const SUITE_LOG_DIR: U8[] = "out/log/suite" //< where each suite's own log goes (`SUITE_LOG_DIR`)
+const LOG_DIRS: U8[][] = U8[][]::{ LOG_DIR, SUITE_LOG_DIR } //< every folder a round's logs go to
+const END_EXT: U8[] = ".end" //< the file beside a log holding `<exit code> <seconds>`
+
+struct Judge //< what a SKIP line is held against: the round's platform and the switches off
+    platform: U8[] //< make's `PLATFORM`; empty where it names none, and then no SKIP is judged
+    relaxed: U8[] //< the switches turned off, space-separated (`--relaxed` in `tools/ci.kspl`)
+    any_skip: Bool //< every SKIP passes (`Set.ci`): a machine of one's own lacks what it lacks
+
+impl Judge
+    fn unexpected(r: Self@, line: U8[]): Bool //< whether a SKIP line fails its gate here
+        return !r.any_skip && r.platform.len > 0 &&
+            !is_expected_skip(line, r.platform, r.relaxed)
+
+struct Outcome //< what one gate left
+    log: U8[]
+    ok: Bool
+    sec: I64
+    skips: Sz //< its lines carrying `SKIP`: checks passing without running, by their own account
+    unexpected: Sz //< of those, the ones no row holds (`Judge.unexpected`)
+    causes: List<|Cause|> //< why it fell, empty where it passed (`causes`)
+
+fn log_path(log: U8[], arena: Arena$@): U8[] //< where a gate's log is
+    return arena.text().s(LOG_DIR).c('/').s(log).s(".log").take()
+
+fn end_path(log: U8[], arena: Arena$@): U8[] //< where a gate's exit code and seconds are
+    return arena.text().s(LOG_DIR).c('/').s(log).s(END_EXT).take()
+
+fn outcomes(judge: Judge@, arena: Arena$@): List<|Outcome|> //<
+    //< What the gates left, in the table's order
+    //< **A gate with no log did not run** and is left out; one with a log and no `.end` was cut
+    //< short, and counts as fallen.
+    $out: = List<|Outcome|>(arena)
+    for g in GATES
+        log: = log_path(g.log, arena)
+        if !fs.exists(log)
+            continue
+        ended: = io.read_file(end_path(g.log, arena), arena) catch ""
+        out
+            .push(outcome_of(g, io.read_file(log, arena) catch "", ended, judge, arena))
+    return out
+
+fn outcome_of(gate: Gate, text: U8[], ended: U8[], given: Judge@, arena: Arena$@): Outcome //<
+    //< What one gate left (`.end`: exit code, seconds, and optionally its execution platform)
+    $ok: = false
+    $sec: I64 = 0I64
+    words: = ended.trim_spaces().split(' ', arena)
+    $judge: = given$
+    if words.len == 2 || words.len == 3
+        ok = (words.get(0).to_i64() catch 1I64) == 0I64
+        sec = words.get(1).to_i64() catch 0I64
+        if words.len == 3
+            judge.platform = words.get(2)
+    skips: = skip_lines(text, arena)
+    $odd: Sz = 0
+    for line in skips
+        if judge.unexpected(line)
+            odd += 1
+    $why: = List<|Cause|>(arena)
+    if !ok
+        why = causes(text, gate.log, gate.verdict, judge@, arena)
+    return Outcome::{ .log = gate.log, .ok = ok, .sec = sec, .skips = skips.len, .unexpected = odd,
+        .causes = why }
+
+// ==========================================
+// One gate run under its cap
+// **A hung gate is stopped here, named**, not by the CI job's own limit. That limit cancels the
+// whole job and leaves no word of which gate hung. Locally, nothing else would stop it at all.
+// ==========================================
+
+priv const NOTICE_US: I64 = 15000000I64 //< how often a gate still running is named on the screen
+priv const OVER_CAP_HEAD: U8[] = "# gate " //< the cap's line, around the gate's log and the cap
+priv const OVER_CAP_MID: U8[] = " ran over "
+priv const OVER_CAP_TAIL: U8[] = " s and was stopped"
+
+fn run_capped(argv: U8[][], name: U8[], log: U8[], cap_s: I64, started: I64): I32 //<
+    //< Runs one gate's command to its end, naming it while it runs: its exit code, 127 unstarted
+    //< **Its output reaches the screen as it comes**; the command itself copies it into `log`.
+    //< **Past `cap_s`, it is stopped with all it started.** The line saying so goes to the
+    //< screen and the end of `log`, where `causes` names it first. The gate then fails with 1.
+    $child: = subproc.spawn_limited(argv, "", I32::(cap_s * 1000I64)) catch
+        return 127
+    $next: = started + NOTICE_US
+    for
+        // Waited on only until it comes back ended or timed out, it is never reaped before.
+        switch child.wait(I32::((next - sys.mono_us() + 999I64) / 1000I64)).unwrap_or(.ended(1))
+        case .ended(code)
+            return code
+        case .running
+            now: = sys.mono_us()
+            if now >= next
+                io.out()
+                    .s("# still running \{name\}: \{(now - started) / 1000000I64\}s (\{log\})\n")
+                    .flush()
+                next = now + NOTICE_US
+        case .timed_out
+            over_cap(name, log, cap_s)
+            return 1
+
+priv fn over_cap(name: U8[], log: U8[], cap_s: I64) //< says a gate was stopped at its cap
+    defer $line: = Str()
+    line.s(OVER_CAP_HEAD).s(name).s(OVER_CAP_MID).s("\{cap_s\}").s(OVER_CAP_TAIL).c('\n')
+    io.out().s(line.slice()).flush()
+    defer $f: = io.open(log, "ab") catch
+        return
+    f.s(line.slice())
+
+// ==========================================
+// Why a fallen gate fell, read from its log
+// **The summary ends with each cause.** So a round's last lines say why, with no search through
+// thousands above ("How a run is read" in `docs/SPEC-gates.md`). The gate's own marks are read,
+// and make's `*** [`, the one part of make's line no locale translates (`Error 1` is `エラー 1` in
+// Japanese).
+// ==========================================
+
+enum Cause_kind //< what one line of a fallen gate's log says, in the order the summary lists them
+    over_cap //< the runner's line saying the gate ran over its cap and was stopped (`run_capped`)
+    panic //< `panic: ` at the line's head: a test stopped there
+    fail //< `FAIL ` or `[FAIL]` at the line's head: a check that did not hold
+    unexpected_skip //< a SKIP line no row holds for the platform and the switches off
+    no_verdict //< no `RESULT: ALL PASS` from a gate that must print one (`Gate.verdict`)
+    result //< `RESULT: SOME FAILED`
+    make //< make's `*** [<target>]`: the target that stopped, not why
+    tail //< one of the log's last lines, where no line of the gate's own names a cause
+
+struct Cause //< one line of a fallen gate's log that says why it fell
+    kind: Cause_kind
+    line: U8[]
+
+const CAUSE_ORDER: Cause_kind[_] = ::{ Cause_kind.over_cap, Cause_kind.panic, Cause_kind.fail,
+    Cause_kind.unexpected_skip, Cause_kind.result, Cause_kind.make } //<
+        //< The kinds read from the lines, most telling first
+        //< `no_verdict` and `tail` are added after them, where the gate's own say nothing.
+
+const CAUSES_SHOWN: Sz = 6 //<
+    //< How many of a gate's causes the summary lists, the tail apart; its log holds the rest
+const TAIL_SHOWN: Sz = 8 //< how many of a log's last lines stand in where nothing names a cause
+const CAUSE_WIDTH: Sz = 400 //< the bytes of one line the summary keeps; its log holds it whole
+
+priv fn kind_of(line: U8[], log: U8[], judge: Judge@): Cause_kind? //<
+    //< the cause a line names, if any
+    //< Caution: **The cap's line counts for the gate it names alone.** A gate's own tests print
+    //< one for a fake gate, which is no cause of theirs.
+    t: = line.trim_spaces()
+    if t.starts_with(OVER_CAP_HEAD) && t.sub_from(OVER_CAP_HEAD.len).starts_with(log) &&
+        t.sub_from(OVER_CAP_HEAD.len + log.len).starts_with(OVER_CAP_MID) &&
+        t.ends_with(OVER_CAP_TAIL)
+        return .some(.over_cap)
+    if t.starts_with("panic: ")
+        return .some(.panic)
+    if t.starts_with("FAIL ") || t.starts_with("[FAIL]")
+        return .some(.fail)
+    if t.starts_with("RESULT: SOME FAILED")
+        return .some(.result)
+    if t.find_str("*** [").is_some()
+        return .some(.make)
+    if is_skip_line(t) && judge.unexpected(t)
+        return .some(.unexpected_skip)
+    return .none
+
+impl Cause_kind
+    fn own(r: Self): Bool //< whether a line of this kind is the gate's own word, not make's
+        return r != Cause_kind.make && r != Cause_kind.no_verdict && r != Cause_kind.tail
+
+fn causes(text: U8[], log: U8[], verdict: Bool, judge: Judge@, arena: Arena$@): List<|Cause|> //<
+    //< The lines of a fallen gate's log that say why, in `Cause_kind`'s order, each once
+    //< **The log's last lines stand in where no line of the gate's own names a cause** (a C
+    //< compiler's error, a crash). Make's line names only the target that stopped.
+    lines: = text.lines(arena)
+    $out: = List<|Cause|>(arena)
+    $own: = false
+    passed: = said_verdict(text, arena)
+    for k in CAUSE_ORDER
+        for line in lines
+            if got: = kind_of(line, log, judge)
+                if got == k && !holds(out@, line.trim_spaces())
+                    out.push(Cause::{ .kind = k, .line = line.trim_spaces() })
+                    own = own || k.own()
+    if own
+        return out
+    if verdict && !passed
+        out
+            .push(Cause::{ .kind = .no_verdict, .line = "it printed no `RESULT: ALL PASS` line" })
+    $from: = lines.len
+    $kept: Sz = 0
+    for from > 0 && kept < TAIL_SHOWN
+        from -= 1
+        if lines.get(from).trim_spaces().len > 0
+            kept += 1
+    for i in Range.from(from, lines.len)
+        if lines.get(i).trim_spaces().len > 0 &&
+            !holds(out@, lines.get(i).trim_spaces())
+            out.push(Cause::{ .kind = .tail, .line = lines.get(i).trim_end() })
+    return out
+
+priv fn holds(found: List<|Cause|>@, line: U8[]): Bool //< whether a cause already says this line
+    for i in Range(found.len)
+        if found.get(i).line.equals(line)
+            return true
+    return false
+
+fn put_cause(cause: Cause, out: Str$@) //< one cause as the summary marks it
+    //< **A line keeps its own mark** (`FAIL`, `panic:`, `RESULT:`, make's `***`). A SKIP line
+    //< carries one no expected line does. A line of the tail is set off as quoted.
+    if cause.kind == Cause_kind.unexpected_skip
+        out.s("UNEXPECTED ")
+    if cause.kind == Cause_kind.no_verdict
+        out.s("NO VERDICT: ")
+    if cause.kind == Cause_kind.tail
+        out.s("| ")
+    shown: = cause.line.utf8_head(CAUSE_WIDTH)
+    out.s(shown)
+    if shown.len < cause.line.len
+        out.s(" …")
+
+priv struct Tally //< the counts both summaries open or close with
+    failed: Sz
+    skipping: Sz //< gates with one SKIP line or more
+    unexpected: Sz //< SKIP lines no row holds, over every gate
+    sec: I64
+
+priv fn tally(outs: List<|Outcome|>@): Tally
+    $t: = Tally::{ .failed = 0, .skipping = 0, .unexpected = 0, .sec = 0I64 }
+    for i in Range(outs.len)
+        o: = outs.get(i)
+        if !o.ok
+            t.failed += 1
+        if o.skips > 0
+            t.skipping += 1
+        t.unexpected += o.unexpected
+        t.sec += o.sec
+    return t
+
+fn digest_plain(outs: List<|Outcome|>@, jobs: I64, judge: Judge@, out: Str$@) //<
+    //< For the screen: the gates, then why each fallen one fell, last, where a reader looks first
+    //< **A SKIP line is counted, not copied**: thirty expected ones would bury the line that failed
+    //< the gate. Each is in the gate's log, and one no row holds is listed as a cause.
+    t: = tally(outs)
+    out
+        .s("# the gates that ran (a SKIP line is a check that did not run; each gate's whole log is \
+            ").s(LOG_DIR).s("/<gate>.log)\n")
+    for i in Range(outs.len)
+        o: = outs.get(i)
+        defer $row: = Str()
+        row.s("#   ").s(o.log)
+        for $k: Sz = o.log.len; k < 15; k += 1
+            row.c(' ')
+        row.s("PASS" if o.ok else "FAIL").s(" \{o.sec\}s")
+        if o.skips > 0
+            for $k: = row.slice().len; k < 32; k += 1
+                row.c(' ')
+            row.s("\{o.skips\} SKIP line").s("" if o.skips == 1 else "s")
+            if o.unexpected > 0
+                row.s(", \{o.unexpected\} UNEXPECTED")
+        out.s(row.slice()).c('\n')
+    out
+        .s("# gates invoked: \{outs.len\} (\{t.failed\} FAIL, SKIP lines in \{t.skipping\}), gate \
+            seconds: \{t.sec\}, -j\{jobs\}\n")
+    if t.failed == 0
+        return
+    out.s("# why it failed:\n")
+    for i in Range(outs.len)
+        o: = outs.get(i)
+        if o.ok
+            continue
+        $named: Sz = 0
+        for k in Range(o.causes.len)
+            c: = o.causes.get(k)
+            if c.kind != Cause_kind.tail
+                named += 1
+            if named > CAUSES_SHOWN
+                continue
+            out.s("#   ").s(o.log).s(": ")
+            put_cause(c, out)
+            out.c('\n')
+        if named > CAUSES_SHOWN
+            out.s("#   ").s(o.log).s(": … and \{named - CAUSES_SHOWN\} more in its log\n")
+        out.s("#   ").s(o.log).s(": its whole log is ").s(LOG_DIR).c('/').s(o.log).s(".log\n")
+    if t.unexpected > 0
+        out
+            .s("# UNEXPECTED: no row of `EXPECTED_SKIPS` in tools/ci_gates.kspl holds that SKIP for \
+                ").s(judge.platform)
+            .s("; bring its tool back, or add the row where this platform cannot ").s("have it\n")
+
+fn early_end(at: U8[], by_switch: Bool, not_run: List<|U8[]|>@, out: Str$@) //<
+    //< The round's last lines where a fallen gate ended it: what did not run, and why it ended
+    //< **A gate not run is named as not run**, never left out: the list above holds only what ran.
+    out.s("# not run (\{not_run.len\}):")
+    for i in Range(not_run.len)
+        out.s(" " if i == 0 else ", ").s(not_run.get(i))
+    out.c('\n')
+    out.s("# ended early at ").s(at).s(": ")
+    if by_switch
+        out.s("STOP=1 ends the round at the first gate that fails")
+    else
+        out.s("the gates after it build on what it builds")
+    out.s(", so this round is not a full verdict\n")
+
+fn digest_md(outs: List<|Outcome|>@, jobs: I64, title: U8[], out: Str$@) //<
+    //< For the job's summary page
+    //< Caution: **No log body goes in**: near 1 MiB a summary fails without a word; the logs are
+    //< the round's artifacts.
+    t: = tally(outs)
+    out
+        .s("## \{title\} - \{outs.len - t.failed\} PASS / \{t.failed\} FAIL   (\{t.sec\}s, \
+            -j\{jobs\})\n\n")
+    out.s("| gate | verdict | sec |\n| :-- | :-- | --: |\n")
+    for i in Range(outs.len)
+        o: = outs.get(i)
+        out.s("| ").s(o.log).s(" | ").s("PASS" if o.ok else "**FAIL**").s(" | \{o.sec\} |\n")
+    if t.skipping > 0
+        out.s("\nSKIP:\n\n")
+        for i in Range(outs.len)
+            o: = outs.get(i)
+            if o.skips > 0
+                out.s("* `").s(o.log).s("`\n")
+    out
+        .s("\na fallen gate's reason is in the per-gate log among the same round's artifacts, \
+            log-*\n")
+
+fn reset_logs( //< removes what an earlier round left, so it is not counted again
+    //< Returns false where one stays.
+    //< Caution: **Remove the suites' times too** (`out/log/suite/*.times`): `make test-suites`
+    //< counts every one it finds.
+    //< Caution: **Stop the round on a file that stays.** An old log left in place reads as this
+    //< round's PASS for a gate that never ran. A folder that is not there holds nothing to remove.
+    dirs: U8[][], //< the folders a round's logs go to: `LOG_DIRS`
+    arena: Arena$@,
+): Bool
+    $all_gone: = true
+    for dir in dirs
+        // A folder that stands but cannot be listed is not empty: its old logs stay.
+        names: = fs.read_dir(dir, arena) catch
+            if fs.exists(dir)
+                io.err().s("ci: an earlier round's \{dir\} cannot be listed\n")
+                all_gone = false
+            continue
+        for name in names
+            if name.ends_with(".log") || name.ends_with(END_EXT) || name.ends_with(".times")
+                path: = filepath.join(dir, name, arena)
+                fs.remove_path(path) catch
+                    io.err().s("ci: an earlier round's \{path\} cannot be removed\n")
+                    all_gone = false
+    return all_gone

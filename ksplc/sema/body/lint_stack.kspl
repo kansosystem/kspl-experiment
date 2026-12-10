@@ -1,0 +1,145 @@
+//< [W0603] A value on the stack larger than the limit, in a build for bare metal
+//< A microcontroller's stack is a few kilobytes, and nothing stops a program that overruns it. So
+//< under `--freestanding` each local, each parameter passed by value and each temporary larger
+//< than the limit is reported. The limit is `[stack]` in `ksplc.toml`, else
+//< `STACK_VALUE_BYTES` in `ksplc/base/lint_codes.kspl`. **A temporary is what the backends make**:
+//< a value built where it is received makes none (`in_place_kind` in `large_value.kspl`). Nor
+//< does a local that is the caller's place (`is_callers_place`). A generic's body is read in no
+//< instance, since its sizes depend on the type arguments.
+import "ksplc/base/ast" { Ast_node }
+import "ksplc/base/ast_ext" as base_ast_ext
+import "ksplc/base/core" as base_core
+import "ksplc/base/lint_codes" as base_lint_codes
+import "ksplc/sema/body/large_value" as _sema_body_large_value // `in_place_kind`
+import "ksplc/sema/decl/layout" as _sema_decl_layout // `type_layout`
+import "ksplc/sema/session/ctx" { Sema_ctx }
+import "ksplc/sema/type/env" as sema_type_env
+import "ksplc/sema/type/query" as _sema_type_query // `is_pointer`
+import "std/list" // `equals`
+
+priv const CODE: U8[] = "W0603" //< the code every finding reports under
+
+priv const MAX_WALK_DEPTH: Sz = 1000 //< how deep the walk follows a statement's nesting
+
+priv struct Stack_walk //< one function's walk
+    ctx: Sema_ctx$@
+    limit: Sz //< the largest value let stand on the stack, in bytes
+    returns_out: Bool //< whether its `return` writes its value to the caller's place
+
+fn check_stack_values(ctx: Sema_ctx$@, fn_node: Ast_node$@, block: Ast_node$@) //<
+    //< Reports each value of one function's frame larger than the limit
+    if !base_core.config.is_freestanding || ctx.suppress_errors || ctx.is_instantiating() ||
+        fn_node == null || ctx.is_code_off(fn_node, CODE)
+        return
+    $w: = Stack_walk::{ .ctx = ctx,
+        .limit = base_lint_codes.stack_value_limit(fn_node.loc.file()),
+        .returns_out = ctx.fn_returns_through_pointer(fn_node) }
+    for p in base_ast_ext.Param_cursor(fn_node.get_fn_params(), false)
+        size: = w.size_of(p.param_type_id())
+        if size > w.limit
+            name: = p.find_text(.k_identifier)
+            msg: = ctx.clear_scratch()
+                .s("[W0603] Parameter '\{name\}' is passed by value: \{size\} bytes on the stack, \
+                    more than the limit of \{w.limit\}. Take it through a pointer ('T@')").slice()
+            w.report(p, msg)
+    w.walk(block, false, 0)
+
+impl Stack_walk
+    priv fn size_of(r: Self$@, type_id: I32): Sz //< the type's size; 0 for a scalar or a pointer
+        real_id: = r.ctx.env.get_clean_real_type(type_id)
+        if sema_type_env.is_unknown(real_id) || sema_type_env.is_void(real_id) ||
+            sema_type_env.is_builtin(real_id) || r.ctx.env.is_pointer(real_id)
+            return 0
+        return r.ctx.type_layout(real_id).size
+
+    priv fn report(r: Self$@, node: Ast_node$@, msg: U8[]) //< one finding
+        r.ctx.warn(node, msg)
+
+    priv fn walk(r: Self$@, node: Ast_node$@, fresh: Bool, depth: Sz) //<
+        //< Each finding under node; `fresh` where a place takes node's value fresh
+        if node == null || depth >= MAX_WALK_DEPTH
+            return
+        switch node.kind_id
+        case .k_decl_fn
+            return
+        case .k_decl_var
+            r.local(node)
+            r.walk(node.get_var_decl_expr(), true, depth + 1)
+            return
+        case .k_stmt_return
+            r.walk(node.get_return_expr(), r.returns_out, depth + 1)
+            return
+        case .k_stmt_expr
+            r.statement(node, depth)
+            return
+        case .k_struct_literal
+            if r.literal(node, fresh, depth)
+                return
+        case .k_expr_postfix
+            r.call(node, fresh)
+        default {}
+        for c in node.children
+            r.walk(c, false, depth + 1)
+
+    priv fn local(r: Self$@, decl: Ast_node$@) //< a local whose value is larger than the limit
+        if decl.is_callers_place()
+            return
+        value: = decl.get_var_decl_expr()
+        type_id: =
+            (value.type_id if decl.type_id == 0 && value != null && value.kind_id != .k_empty
+            else decl.type_id)
+        size: = r.size_of(type_id)
+        if size <= r.limit
+            return
+        id_node: = decl.get_var_decl_id()
+        name: = id_node.text if id_node != null else ""
+        msg: = r.ctx.clear_scratch()
+            .s("[W0603] Local '\{name\}' holds \{size\} bytes on the stack, more than the limit of \
+                \{r.limit\}. Keep a value this large in a global").slice()
+        r.report(id_node if id_node != null else decl, msg)
+
+    priv fn statement(r: Self$@, node: Ast_node$@, depth: Sz) //<
+        //< An assignment builds its value in a temporary (its value can read its target); `::{}`
+        //< fills the target with zeros, and makes none
+        left: = node.get_assign_left()
+        right: = node.get_assign_right()
+        r.walk(left, false, depth + 1)
+        if right == null
+            return
+        if right.kind_id == .k_struct_literal && r.ctx.in_place_kind(right) == .zeroed
+            return
+        r.walk(right, false, depth + 1)
+
+    priv fn literal(r: Self$@, node: Ast_node$@, fresh: Bool, depth: Sz): Bool //<
+        //< A literal: built in its place where one takes it fresh, else in a temporary; whether the
+        //< fields are walked here
+        if fresh
+            switch r.ctx.in_place_kind(node)
+            case .zeroed
+                return true
+            case .by_field
+                for c in node.children
+                    if c.kind_id == .k_expr_field_init
+                        r.walk(c.get_field_init_expr(), true, depth + 1)
+                return true
+            default {}
+        r.temporary(node, "This literal")
+        return false
+
+    priv fn call(r: Self$@, node: Ast_node$@, fresh: Bool) //<
+        //< A call's value: given its place where one takes it fresh, else held in a temporary
+        if !node.postfix_op_text().equals("(")
+            return
+        if fresh && r.ctx.in_place_kind(node) == .by_call
+            return
+        r.temporary(node, "This call's value")
+
+    priv fn temporary(r: Self$@, node: Ast_node$@, what: U8[]) //< a temporary larger than the limit
+        size: = r.size_of(node.type_id)
+        if size <= r.limit
+            return
+        msg: = r.ctx.clear_scratch()
+            .s("[W0603] \{what\} is built in a temporary of \{size\} bytes on the stack, more than \
+                the limit of \{r.limit\}. Build it in a new local or a 'return', or fill the place \
+                with an 'init' method").slice()
+        r.report(node, msg)

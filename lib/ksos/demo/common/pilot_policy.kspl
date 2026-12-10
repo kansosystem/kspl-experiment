@@ -1,0 +1,176 @@
+//< Reads the piloting policy it is given (one safetensors) and decides the car's next manoeuvre
+//< **The car decides alone, on a policy downloaded once**, so losing the link does not stop it.
+
+// ==========================================
+// Caution: **Check the version before reading.** The shapes do not show the features' order, the
+// activation or the manoeuvre table's meaning, and another version goes silently wrong.
+// ==========================================
+// What is in the one file (format version `encoding.FORMAT_VERSION`):
+//   fc1.weight [5, hidden] / fc1.bias [hidden]        … the input layer. The activation is SiLU
+//   fc2.weight [hidden, actions] / fc2.bias [actions] … the output layer (the logits)
+//   maneuvers  [actions, 3]                           … the manoeuvre's number -> lon, lat, rot
+//   __metadata__.kspl_pilot                           … the format's version
+//   __metadata__.far_mm                               … the limit for normalizing the distance [mm]
+// ==========================================
+import "ksai/examples/car_pilot/encoding"
+import "ksai/nn"
+import "ksai/safetensors" as st
+import "ksai/sampler"
+import "ksai/tensor" { Tensor }
+import "std/bytes" // U8[].get_u64_le's extension impl
+import "std/list"
+import "std/math"
+import "std/mem" { Arena }
+import "std/strfmt" as _strfmt
+import "std/strnum" // U8[].to_i64's extension impl
+
+enum Pilot_error
+    bad_blob //< it does not read as safetensors, or a tensor's bytes lie outside the file
+    too_deep //< the header nests deeper than a policy's (`MAX_HEADER_DEPTH`)
+    bad_version //< there is no `__metadata__.kspl_pilot`, or the version is unknown
+    bad_meta //< the metadata (far_mm) cannot be read
+    missing //< a required tensor is absent
+    bad_dtype //< a tensor's elements are not F32
+    bad_shape //< a tensor's shape differs from what this version expects
+    bad_value //< a manoeuvre value lies outside ±`encoding.DRIVE_MAX`, or is not a number
+
+struct Drive //< values that can be passed to the car's `motor.drive` as they are
+    //< **Positive = forward / right / clockwise**.
+    lon: I32
+    lat: I32
+    rot: I32
+
+struct Policy
+    priv mlp: nn.Mlp<|F32|>
+    priv maneuvers: Tensor<|F32|>
+    far_mm: I64
+    hidden: Sz
+    actions: Sz
+
+fn empty(): Policy //< a policy with nothing read into it yet
+    //< **Nothing may be decided with this**; it is only a placeholder until `load` returns. The
+    //< fields are private, so `Policy::{}` cannot be written from outside.
+    return Policy::{}
+
+priv const MAX_HEADER_DEPTH: Sz = 3 //<
+    //< the deepest nesting of `[` and `{` a policy's header may have
+    //< A policy's own is three: the header, a tensor's entry, its shape.
+    //< Caution: **Refuse a deeper header before the JSON parser sees it.** The parser recurses once
+    //< per level, about 176 bytes of stack each, and the car's task stack is 2560 bytes. Its own
+    //< limit is 500 levels, and on bare metal it cannot see where the stack ends (`std/stack_limit`
+    //< answers "not known" there), so a deep header would run past the stack into other memory.
+
+priv fn header_depth(blob: U8[]): Sz //<
+    //< How deep the header's `[` and `{` nest, counting none inside a string
+    //< 0 where blob has no whole header; `load_from_bytes` refuses those.
+    if blob.len < 8 || blob.get_u64_le(0) > U64::(blob.len - 8)
+        return 0
+    end: = 8 + Sz::blob.get_u64_le(0)
+    $depth: Sz = 0
+    $deepest: Sz = 0
+    $in_string: = false
+    $at: Sz = 8
+    for at < end
+        c: = blob[at]
+        at += 1
+        if in_string
+            if c == '\\'
+                at += 1 // the escaped character, which may be `"`
+            else if c == '"'
+                in_string = false
+            continue
+        if c == '"'
+            in_string = true
+        else if c == '[' || c == '{'
+            depth += 1
+            deepest = math.max(deepest, depth)
+        else if (c == ']' || c == '}') && depth > 0
+            depth -= 1
+    return deepest
+
+priv fn is_shape(tensor: Tensor<|F32|>, d0: Sz, d1: Sz): Bool //<
+    //< Whether `tensor` is exactly [d0, d1], or exactly [d0] when d1 is 0
+    //< Caution: **Check the rank, not only the sizes read.** `[5, 24, 1]` has the right first two
+    //< and three times the elements, and the matrix product stops the program on it.
+    if tensor.shape.len != (1 if d1 == 0 else 2) || tensor.shape[0] != d0
+        return false
+    return d1 == 0 || tensor.shape[1] == d1
+
+priv fn tensor(sf: st.Safetensors@, name: U8[], arena: Arena$@): Tensor<|F32|>!Pilot_error //<
+    //< One tensor, with the cause the car prints when it cannot be read
+    //< Caution: **Map each failure to its own cause.** Read as "missing", a file cut short sends
+    //< the reader to look for a tensor that is there.
+    return sf.get_tensor<|F32|>(name, arena) catch e
+        switch e
+        case .tensor_not_found
+            throw .missing
+        case .dtype_mismatch
+            throw .bad_dtype
+        case .shape_mismatch
+            throw .bad_shape
+        default
+            throw .bad_blob
+
+fn load(blob: U8[], arena: Arena$@): Policy!Pilot_error //<
+    //< Reads the one file given and returns a policy ready to decide with
+    //< blob belongs to the caller.
+    //< Caution: **Keep it alive as long as the returned Policy is used.** The weights point
+    //< straight into blob, zero copy (see get_tensor in ksai/safetensors).
+    if header_depth(blob) > MAX_HEADER_DEPTH
+        throw .too_deep
+    $sf: = st.Safetensors.load_from_bytes(blob, arena) catch
+        throw .bad_blob
+    meta: = sf.metadata().get("__metadata__")
+    if !meta.get("kspl_pilot").as_str().unwrap_or("").equals(encoding.FORMAT_VERSION)
+        throw .bad_version
+    far_mm: = meta.get("far_mm").as_str().unwrap_or("").to_i64() catch
+        throw .bad_meta
+    if far_mm <= 0I64
+        throw .bad_meta
+
+    w1: = tensor(sf@, "fc1.weight", arena)!
+    b1: = tensor(sf@, "fc1.bias", arena)!
+    w2: = tensor(sf@, "fc2.weight", arena)!
+    b2: = tensor(sf@, "fc2.bias", arena)!
+    man: = tensor(sf@, "maneuvers", arena)!
+
+    // Caution: Check every shape before building. Miss even one and a later matmul stops the
+    // program, and the car saves the file before its first decision.
+    if w1.shape.len != 2 || w2.shape.len != 2
+        throw .bad_shape
+    hidden: = w1.shape[1]
+    actions: = w2.shape[1]
+    if hidden == 0 || actions == 0 || !is_shape(w1, encoding.FEATURE_COUNT, hidden)
+        throw .bad_shape
+    if !is_shape(b1, hidden, 0) || !is_shape(w2, hidden, actions) || !is_shape(b2, actions, 0)
+        throw .bad_shape
+    if !is_shape(man, actions, encoding.DRIVE_FIELDS)
+        throw .bad_shape
+    // Caution: **Check every manoeuvre value too.** The car multiplies each by its cap in I32, and
+    // a huge value wraps there, so the wheels turn the other way. Written so a NaN fails too.
+    max: = F32::encoding.DRIVE_MAX
+    for i in Range(actions * encoding.DRIVE_FIELDS)
+        if !(man[i] >= -max && man[i] <= max)
+            throw .bad_value
+
+    // The same nn.Mlp as the producer: one forward pass, not a copy of the formula.
+    $mlp: = nn.Mlp<|F32|>(encoding.FEATURE_COUNT, hidden, actions, arena)
+    mlp.fc1.weights = w1
+    mlp.fc1.bias = b1
+    mlp.fc2.weights = w2
+    mlp.fc2.bias = b2
+    return Policy::{ .mlp = mlp, .maneuvers = man, .far_mm = far_mm, .hidden = hidden,
+        .actions = actions }
+
+fn decide(policy: Policy$@, dist_mm: I64, line: I64, compute: Arena$@): Drive //<
+    //< Decides the next manoeuvre from an observation
+    //< compute is the working arena the caller resets. **On a tie the lower number wins**
+    //< (`sampler.argmax`, like the producer's argmax): with nothing measured and no line all logits
+    //< are 0, and number 0 is "stop".
+    x: = encoding.features(dist_mm, line, policy.far_mm, compute)
+    best: = Sz::sampler.argmax(policy.mlp.forward(x))
+    // The manoeuvre table holds small integers as F32 (`load` checked their range), so truncation
+    // recovers them exactly.
+    row: = best * encoding.DRIVE_FIELDS
+    return Drive::{ .lon = I32::policy.maneuvers[row], .lat = I32::policy.maneuvers[row + 1],
+        .rot = I32::policy.maneuvers[row + 2] }

@@ -1,0 +1,224 @@
+#!/usr/bin/env -S ksplc run
+//< Writes and checks the record of the API a package publishes
+//< The API is the declarations published with `pub`.
+//< **The record is committed.** So an API change shows as a diff, and versions can be compared
+//< (`make surface` rewrites it, `make test-surface` fails when it is out of date).
+
+// ==========================================
+//     ksplc run tools/surface.kspl write <package>   # rewrites <package>/SURFACE.txt
+//     ksplc run tools/surface.kspl check <package>   # checks the record against the sources
+//     ksplc run tools/surface.kspl pages <package>   # writes the reference under out/docs/
+// ==========================================
+import "std/argparse"
+import "std/chars"
+import "std/filepath"
+import "std/fs"
+import "std/io"
+import "std/list" { List }
+import "std/mem" { Arena }
+import "std/str" { Str }
+import "std/subproc"
+import "std/sys"
+import "tools/surface_rows" as rows
+
+priv const RECORD_NAME: U8[] = "SURFACE.txt"
+priv const SOURCE_EXT: U8[] = ".kspl"
+priv const DEFAULT_KSPLC: U8[] = "out/ksplc_stage1.exe"
+priv const WORK_DIR: U8[] = "out/surface"
+priv const EMIT_TIMEOUT_MS: I32 = 300000
+priv const CAPTURE_CAP: Sz = 1 << 16
+
+// **A subfolder is API too** (a `pub` anywhere inside can be imported).
+
+priv const TEST_DIR: U8[] = "tests" //<
+    //< **`tests/` is skipped**: otherwise the API changes with every test added
+
+priv fn skip_dir(name: U8[]): Bool //< `tests/`, build output, and git's own folder
+    //< Caution: **Skip `out/` too.** A package's own tests write programs there. One read as a
+    //< source adds an entry, or a "could not be read" line, that the package never wrote.
+    return name.equals(TEST_DIR) || name.equals("out") || name.equals(".git")
+
+priv fn sources(pkg: U8[], arena: Arena$@): List<|U8[]|>!fs.Fs_error //<
+    //< The sources inside the package, by ascending path
+    //< **Both spellings are collected**: with one alone, the other's `pub` entries drop out
+    //< silently.
+    //< Caution: **Fix the order.** A directory's read order is the file system's, so unsorted, the
+    //< same tree gives a different record (`walk_files` sorts it).
+    paths: = fs.walk_files(pkg, skip_dir, arena)!
+    $out: = List<|U8[]|>(arena)
+    for p in paths
+        if p.ends_with(SOURCE_EXT)
+            out.push(p)
+    return out
+
+priv fn stem_of(path: U8[], arena: Arena$@): U8[] //< the temporary file's name
+    //< Caution: **Use the whole path**; with the file name alone, same-named files in different
+    //< folders overwrite one temporary file.
+    dot: = path.rfind_char('.').unwrap_or(0)
+    cut: = path if dot == 0 else path.sub(0, dot) // a name that opens with its `.` keeps it
+    s: = arena.text()
+    for ch in cut
+        s.c('_' if ch == '/' || ch == '\\' else ch)
+    return s.take()
+
+priv fn built(pkg: U8[], ksplc: U8[], arena: Arena$@): U8[]!fs.Fs_error //<
+    //< Runs `ksplc doc` on each file in turn and collects one package's API
+    //< **It stops at the first file that cannot be read**: a partial record would shrink silently,
+    //< its entries shown as removed. The record needs the source alone, so no file is compiled.
+    fs.mkdir_all(WORK_DIR)!
+    files: = sources(pkg, arena)!
+    defer $out: = Str()
+    for src in files
+        stem: = stem_of(src, arena)
+        tsv: = filepath.join(WORK_DIR, arena.text().s(stem).s(".tsv").take(), arena)
+        fs.remove_path(tsv) catch {}
+        // `ksplc doc` takes the logical name, and records only what is published by default.
+        argv: = U8[][]::{ ksplc, "--std-dir=std", "doc",
+            arena.text().s("--emit-surface=").s(tsv).take(), src.strip_suffix(SOURCE_EXT) }
+        _printed: = subproc.run(argv, "", EMIT_TIMEOUT_MS, CAPTURE_CAP, arena) catch e
+            e.describe(arena.text().s("writing out ").s(src).s("'s API").take(), ksplc)
+            throw .operation_failed
+        part: = io.read_file(tsv, null) catch
+            throw .operation_failed
+        out.s(part)
+    return arena.dup_str(out.slice())
+
+priv fn declarations_only(body: U8[], arena: Arena$@): U8[] //<
+    //< The built text without the rows that describe part of a declaration
+    //< **The record holds only the declarations** (the reason is at `rows.is_declaration`).
+    //< **Writing and checking both go through here**; filter only one and every parameter looks
+    //< missing to the other.
+    out: = arena.text()
+    defer $ls: = body.lines(null)
+    for ln in ls
+        if ln.len == 0
+            continue
+        one: = rows.rows_of(ln, arena)
+        if one.len > 0 && !rows.is_declaration(one.get(0))
+            continue
+        out.s(ln).c('\n')
+    return out.take()
+
+priv fn signatures_only(body: U8[], arena: Arena$@): U8[] //<
+    //< The declarations' rows without their summaries, as the record holds them
+    //< **Writing and checking both go through here**, so the two compare the same columns.
+    out: = arena.text()
+    for one in rows.rows_of(body, arena)
+        r: = rows.signature_only(one)
+        out.s(r.key).c('\t').s(r.text).c('\n')
+    return out.take()
+
+priv fn record_path(pkg: U8[], arena: Arena$@): U8[]
+    return filepath.join(pkg, RECORD_NAME, arena)
+
+priv const PAGES_DIR: U8[] = "out/docs" //< where `pages` writes the reference to browse
+    //< **It is build output, never committed**: the description in the source is the one copy, and
+    //< `ksplc doc` renders it whenever asked (7.4 in `ksplc/docs/SPEC-tools.md`).
+priv const PAGE_CAP: Sz = 1 << 24 //< the most of one rendering kept; std's largest is far below
+
+priv fn publishing(body: U8[], arena: Arena$@): List<|U8[]|>$@ //<
+    //< The files the record's declarations come from, each once and in order
+    out: = List<|U8[]|>.create(arena)
+    $had: U8[] = ""
+    for r in rows.rows_of(body, arena)
+        name: = rows.parts_of(r).file
+        if !name.equals(had)
+            out.push(name)
+        had = name
+    return out
+
+priv fn render_to(ksplc: U8[], target: U8[], path: U8[], arena: Arena$@): Void!fs.Fs_error //<
+    //< Writes what `ksplc doc <target>` prints to `path`
+    argv: = U8[][]::{ ksplc, "--std-dir=std", "doc", target }
+    printed: = subproc.run(argv, "", EMIT_TIMEOUT_MS, PAGE_CAP, arena) catch e
+        e.describe(arena.text().s("`ksplc doc ").s(target).s("`").take(), ksplc)
+        throw .operation_failed
+    fs.mkdir_all(filepath.get_dir_name(path))!
+    io.write_file(path, printed) catch
+        throw .operation_failed
+
+priv fn do_pages(pkg: U8[], ksplc: U8[], arena: Arena$@): Void!fs.Fs_error //<
+    //< Writes the package's listing and one page per publishing file under `PAGES_DIR`
+    //< **Each page is `ksplc doc`'s answer as it stands.** So a page here cannot say anything the
+    //< command would not. The pages are kept only to be browsed.
+    files: = publishing(declarations_only(built(pkg, ksplc, arena)!, arena), arena)
+    render_to(ksplc, pkg,
+        filepath.join(filepath.join(PAGES_DIR, pkg, arena), "index.md", arena), arena)!
+    for one in files
+        render_to(ksplc, one,
+            arena.text().s(PAGES_DIR).c('/').s(one).s(".md").take(), arena)!
+    io.out().s("wrote \{PAGES_DIR\}/\{pkg\}/ (\{files.len\} pages and index.md)\n")
+
+priv fn do_write(pkg: U8[], ksplc: U8[], arena: Arena$@): Void!fs.Fs_error
+    whole: = built(pkg, ksplc, arena)!
+    body: = signatures_only(declarations_only(whole, arena), arena)
+    path: = record_path(pkg, arena)
+    io.write_file(path, arena.text().s(rows.RECORD_HEAD).s(body).take()) catch
+        throw .operation_failed
+    io.out().s("wrote \{path\}\n")
+
+priv fn do_check(pkg: U8[], ksplc: U8[], arena: Arena$@): Sz!fs.Fs_error
+    path: = record_path(pkg, arena)
+    had: = io.read_file(path, null) catch
+        io.err().s("\{sys.program_name()\}: there is no \{path\}. Make it with `make surface`\n")
+        throw .not_found
+    whole: = built(pkg, ksplc, arena)!
+    body: = declarations_only(whole, arena)
+    defer $b: = Str()
+    $was: = rows.rows_of(had, arena)
+    $now: = rows.rows_of(signatures_only(body, arena), arena)
+    n: = rows.classify(was@, now@, b@)
+    defer $d: = Str()
+    $described: = rows.rows_of(body, arena)
+    m: = rows.undocumented(described@, d@)
+    defer $t: = Str()
+    k: = rows.drifted_twins(now@, t@, arena)
+    if n == 0 && m == 0 && k == 0
+        io.out().s("\{path\}: the API is as recorded, and every entry says what it is\n")
+        return 0
+    if n > 0
+        io.err().s("\{path\}: the API differs from the record (\{n\})\n").s(b.slice())
+            .s("To bring the record to the shape today, run `make surface` and commit the diff.\n")
+    if m > 0
+        io.err().s("\{path\}: published entries that say nothing of themselves (\{m\})\n")
+            .s(d.slice())
+            .s("Give each a `//<` on its own line (\"The documentation a declaration carries\" in ")
+            .s("docs/DESIGN-principles.md).\n")
+    if k > 0
+        io.err().s("\{path\}: a name declared once per #cfg whose twins differ (\{k\})\n")
+            .s(t.slice()).s("Give the twins one signature.\n")
+    return n + m + k
+
+fn main(): I32 //< writes or checks the record of a package's published API
+    defer arena: = Arena(64 * 1024 * 1024)
+    $ksplc: U8[] = ""
+    p: = argparse.Parser
+        .create(sys.program_name(), "make / match the record of the API a package publishes", arena)
+    p.subcommand("write", "remake <package>/SURFACE.txt")
+    p.subcommand("check", "match the record against the shape today (exit 1 if they differ)")
+    p.subcommand("pages", "write the reference to browse under out/docs/ (`ksplc doc`'s answers)")
+    p.positional("<package>")
+    p.str_opt("--ksplc", ksplc@, "the compiler to use (default out/ksplc_stage1.exe)")
+    p.parse_or_exit()
+    if p.command.is_none() || p.rest.len != 1
+        io.err().s("\{sys.program_name()\}: pass write, check or pages, and one package\n")
+        return 1
+    pkg: = p.rest.get(0).strip_suffix("/")
+    if !fs.is_dir(pkg)
+        io.err().s("\{sys.program_name()\}: there is no folder called \{pkg\}\n")
+        return 1
+    exe: = ksplc if ksplc.len > 0 else DEFAULT_KSPLC
+    if p.command.unwrap_or("").equals("pages")
+        do_pages(pkg, exe, arena) catch e
+            io.err().s("\{sys.program_name()\}: failed: \{e\}\n")
+            return 1
+        return 0
+    if p.command.unwrap_or("").equals("write")
+        do_write(pkg, exe, arena) catch e
+            io.err().s("\{sys.program_name()\}: failed: \{e\}\n")
+            return 1
+        return 0
+    n: = do_check(pkg, exe, arena) catch e
+        io.err().s("\{sys.program_name()\}: failed: \{e\}\n")
+        return 1
+    return 0 if n == 0 else 1

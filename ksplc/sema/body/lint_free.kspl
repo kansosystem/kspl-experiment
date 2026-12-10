@@ -1,0 +1,494 @@
+//< [W0109] A value a function creates and leaves unfreed on some way out, and [H0303] its spelling
+//< A local is checked where its type conforms to `Manual_free` and its initializer makes the value
+//< (a call or a struct literal). **The check reads one function's code as written**, as the other
+//< lints here do: the statements after the declaration, branch by branch. A value is ended where
+//< it is freed, a `defer` frees it, or it is handed on (returned, thrown, stored or passed by
+//< value). **A generic body is checked in each of its instances**, since nothing checks its
+//< template; one finding is printed once at its place in the source, whichever instance met it. A
+//< value in an arena is the arena's to free, so a value that keeps its arena in a field, made by a
+//< call that passes an arena other than the literal `null`, is skipped. **A value that keeps no
+//< arena is on the heap**, whatever the call is passed. Fields, values reached through a pointer
+//< and an arena held in a variable that is `null` at run time are not seen.
+import "ksplc/base/ast" { Ast_node }
+import "ksplc/base/ast_ext" as base_ast_ext
+import "ksplc/base/ast_place" as base_ast_place
+import "ksplc/base/core" as base_core
+import "ksplc/sema/flow/release" as sema_flow_release
+import "ksplc/sema/session/ctx" { Sema_ctx }
+import "ksplc/sema/type/arc" as sema_type_arc
+import "ksplc/sema/type/env" as sema_type_env
+import "ksplc/sema/type/query" as sema_type_query
+import "std/list"
+import "std/str"
+
+priv const ARENA_FQN: U8[] = "std.mem.Arena" //< the arena's type, as the analysis names it
+priv const OWN_ARENA_FQN: U8[] = "std.mem.Own_arena" //< an arena a value owns and frees
+
+priv enum Flow //< what the statements scanned so far leave on every path through them
+    open //< some path carries the value on, still owned
+    closed //< every path ended it, handed it on or left the function
+
+priv struct Scan //< what the scan of one value carries
+    ctx: Sema_ctx$@
+    decl: Ast_node$@ //< the value's declaration
+    name: U8[]
+    block: Ast_node$@ //< the block that declares it
+    ended_somewhere: Bool //< a path ended it, so the report at its end names the other paths
+    reported: Bool //< one value is reported once
+
+fn lint_unfreed(ctx: Sema_ctx$@, node: Ast_node$@) //<
+    //< Checks each value a block of the body creates; a closure's blocks are walked too
+    if !base_core.config.run_lint_checks || node == null
+        return
+    if node.kind_id == .k_stmt_block
+        check_block(ctx, node)
+    for child in node.children
+        lint_unfreed(ctx, child)
+
+priv fn check_block(ctx: Sema_ctx$@, block: Ast_node$@) //< checks each value one block creates
+    for i in Range(block.children.len)
+        decl: = block.get_child(i)
+        owned: = creates_owner(ctx, decl)
+        // **A pointer is read only up to the `defer` that frees it later in its block.** Whether
+        // a pointer from a call owns what it points at, the call does not say (`arena.create`).
+        borrowed: = !owned && points_at_owner(ctx, decl)
+        if !owned && !borrowed
+            continue
+        name: = decl.get_var_decl_id().text
+        hint_prefix_form(ctx, block, i, name)
+        $w: = Scan::{ .ctx = ctx, .decl = decl, .name = name, .block = block,
+            .ended_somewhere = false, .reported = false }
+        if borrowed && w.later_defer().is_none()
+            continue
+        if w.seq(block, i + 1, false) == .open && !w.reported && owned
+            report_open_end(ctx, decl, name, w.ended_somewhere)
+
+priv fn points_at_owner(ctx: Sema_ctx$@, decl: Ast_node$@): Bool //<
+    //< Whether decl declares a pointer to a value that `free()` releases (`Arena.new`'s result)
+    if decl.kind_id != .k_decl_var || decl.text.equals("var_synth") || decl.is_defer_declared()
+        return false
+    t_id: = decl.type_id
+    init: = decl.get_var_decl_expr()
+    return t_id != 0 && !ctx.is_type_argument(t_id) && !sema_type_env.is_unknown(t_id) &&
+        ctx.env.is_pointer(t_id) && ctx.env.has_release_contract(t_id) &&
+        decl.get_var_decl_id() != null && init != null && init.kind_id != .k_empty
+
+priv fn creates_owner(ctx: Sema_ctx$@, decl: Ast_node$@): Bool //<
+    //< Whether decl declares a value this function makes and must free
+    //< **A `defer` in front frees it already**, and a binding the compiler made (`var_synth`, the
+    //< collection of a `for … in`) owns nothing of its own. An arena held by value stands over a
+    //< buffer its caller owns (`Arena.from_buffer`); one on the heap is a pointer. **A value of a
+    //< type argument's type is left out** (Sema_ctx.is_type_argument): whether it must be freed
+    //< depends on the instance, and `defer` in front of it would not compile in one that is `I32`.
+    if decl.kind_id != .k_decl_var || decl.text.equals("var_synth") || decl.is_defer_declared()
+        return false
+    t_id: = decl.type_id
+    if t_id == 0 || sema_type_env.is_unknown(t_id) || ctx.is_type_argument(t_id) ||
+        ctx.env.is_pointer(t_id) || !ctx.env.has_release_contract(t_id) || is_arena(ctx, t_id)
+        return false
+    id: = decl.get_var_decl_id()
+    init: = decl.get_var_decl_expr()
+    if id == null || init == null || init.kind_id == .k_empty
+        return false
+    core: = maker(init)
+    keeps_arena: = holds_arena(ctx, t_id)
+    if core.kind_id == .k_struct_literal
+        return !keeps_arena
+    if core.kind_id != .k_expr_postfix || !core.postfix_op_text().equals("(") ||
+        reads_element(ctx, core, t_id)
+        return false
+    // **A value that keeps no arena is on the heap, whatever arena the call is passed.** Its
+    // `free()` has no arena to hand its memory back to, so an arena the call takes cannot own it
+    // (a `Str` built by a function that takes an arena for its scratch work).
+    if !keeps_arena
+        return true
+    // **A value that keeps an arena is made here only where this call chose the heap**
+    // (`List<|T|>(null)`). From any other call it can live in an arena the callee chose.
+    $arena_arg: = Arena_arg.none
+    core.find_arena_arg(ctx, arena_arg@)
+    return arena_arg == .null_given
+
+priv enum Arena_arg //< what arena the making call passes, if any
+    none //< it passes none
+    null_given //< it passes the literal `null`, so the value is on the heap
+    other //< it passes an arena, which then owns the value
+
+priv fn maker(init: Ast_node$@): Ast_node$@ //<
+    //< The expression that makes the value: past a `catch` and a `!`
+    $e: = init
+    for e != null
+        k: = e.kind_id
+        if (k == .k_expr_catch || k == .k_expr_catch_chain) && e.children.len > 0
+            e = e.get_child(0)
+        else if k == .k_expr_postfix && e.postfix_op_text().equals("!")
+            e = e.get_postfix_receiver()
+        else
+            return e
+    return init
+
+priv fn reads_element(ctx: Sema_ctx$@, call: Ast_node$@, t_id: I32): Bool //<
+    //< Whether the call is a method of a container holding such values (`alts.get(i)`)
+    //< It hands out a copy of an element, which the container still owns.
+    access: = call.get_postfix_receiver()
+    if access == null || access.kind_id != .k_method_access
+        return false
+    recv: = access.get_postfix_receiver()
+    if recv == null || recv.type_id == 0
+        return false
+    if inst: = ctx.env
+        .instance_of(ctx.env.get_clean_real_type(ctx.env.strip_ptr_full(recv.type_id)))
+        want: = ctx.env.get_clean_real_type(t_id)
+        for a in inst.args
+            if ctx.env.get_clean_real_type(a) == want
+                return true
+    return false
+
+priv const ARENA_FIELD_DEPTH: Sz = 4 //< how many levels of fields held by value are read
+
+priv fn holds_arena(ctx: Sema_ctx$@, t_id: I32, depth: Sz = 0): Bool //<
+    //< Whether the type keeps the arena it lives in, in a field (`List`'s `arena`, a `Doc`'s own)
+    //< **A field held by value is read too** (a struct whose `List` field keeps the arena): its
+    //< `free()` hands that field's memory back to the arena. A field behind a pointer is not.
+    if depth >= ARENA_FIELD_DEPTH
+        return false
+    switch ctx.env.get_info(ctx.env.get_clean_real_type(t_id))
+    case .struct_type(def)
+        for f in def.fields_list
+            if is_arena(ctx, f.type_id) ||
+                ctx.env.get_str(ctx.env.get_clean_real_type(f.type_id)).equals(OWN_ARENA_FQN)
+                return true
+            if !ctx.env.is_pointer(f.type_id) && holds_arena(ctx, f.type_id, depth + 1)
+                return true
+    default {}
+    return false
+
+impl Ast_node
+    priv fn find_arena_arg(r: Self$@, ctx: Sema_ctx$@, found: Arena_arg$@) //<
+        //< Notes the arenas the call chain passes, anywhere in it (`http.headers(arena).build()`)
+        //< Another arena than the literal `null` wins: the value then lives in it.
+        if r == null || r.kind_id == .k_expr_fn_lit
+            return
+        // **A `null` is read as the heap chosen for an arena**: once it is typed, it no longer
+        // says which parameter it fills.
+        if r.kind_id == .k_expr_args
+            for arg in r.children
+                if arg.kind_id == .k_null
+                    if found$ == .none
+                        found$ = .null_given
+                else if is_arena(ctx, arg.type_id)
+                    found$ = .other
+        for child in r.children
+            child.find_arena_arg(ctx, found)
+
+    priv fn refs_decl(r: Self$@, decl: Ast_node$@): Bool //< whether the subtree names the local
+        if r == null
+            return false
+        if r.is_path_or_ident() && r.def_node == decl
+            return true
+        for child in r.children
+            if child.refs_decl(decl)
+                return true
+        return false
+
+    priv fn frees_local(r: Self$@, ctx: Sema_ctx$@, decl: Ast_node$@): Bool //<
+        //< Whether the subtree holds `x.free()` on the local, through `Manual_free`
+        if r == null
+            return false
+        // The call `x.free()` has two levels; the member access under the "(" is the one checked.
+        if r.kind_id == .k_method_access
+            if receiver: = r.get_free_call_receiver(ctx)
+                if receiver.is_path_or_ident() && receiver.def_node == decl
+                    return true
+        for child in r.children
+            if child.frees_local(ctx, decl)
+                return true
+        return false
+
+    priv fn frees_only(r: Self$@, ctx: Sema_ctx$@, decl: Ast_node$@): Bool //<
+        //< Whether a `defer`'s body is the one statement `x.free()` on the local
+        if block: = r.get_defer_block()
+            return block.children.len == 1 && block.get_child(0).kind_id == .k_stmt_expr &&
+                block.frees_local(ctx, decl)
+        return false
+
+    priv fn hands_on(r: Self$@, ctx: Sema_ctx$@, decl: Ast_node$@, parent: Ast_node$@): Bool //<
+        //< Whether the subtree frees the local or hands it on
+        //< Handed on is passed by value, stored whole (into a variable, a field, a struct or an
+        //< array), given away by `take()` or `keep()`, or freed by a function it is passed to. A
+        //< closure that names it counts too: what it does
+        //< with it is its own body's.
+        if r == null
+            return false
+        if r.kind_id == .k_expr_fn_lit
+            return r.refs_decl(decl)
+        if r.kind_id == .k_method_access
+            if receiver: = r.get_free_call_receiver(ctx)
+                if receiver.def_node == decl
+                    return true
+            member: = r.get_postfix_member()
+            recv: = r.get_postfix_receiver()
+            if member != null &&
+                (member.text.equals("take") || member.text.equals("keep")) && recv != null &&
+                recv.def_node == decl
+                return true
+        if r.kind_id == .k_expr_postfix && r.postfix_op_text().equals("(") &&
+            r.frees_through_call(ctx, decl)
+            return true
+        if r.is_path_or_ident() && r.def_node == decl && parent != null
+            return parent.stores(r)
+        for child in r.children
+            if child.hands_on(ctx, decl, r)
+                return true
+        return false
+
+    priv fn frees_through_call(r: Self$@, ctx: Sema_ctx$@, decl: Ast_node$@): Bool //<
+        //< Whether the call hands the local to a function that always frees that parameter
+        //< One level, as the use-after-free check reads it (`body_frees_param_directly`): a
+        //< helper that checks a file's close and frees it ends the file.
+        for pa in sema_flow_release.Passed_arg_cursor(r)
+            if pa.arg.names_decl(decl) &&
+                pa.callee_fn.body_frees_param_directly(pa.param_name, ctx, pa.arg.type_id)
+                return true
+        return false
+
+    priv fn names_decl(r: Self$@, decl: Ast_node@): Bool //<
+        //< Whether the expression is the local itself, past an `@` or a cast (`x@`, `T$@::x`)
+        $e: = r
+        for e != null && e.kind_id == .k_expr_postfix
+            op: = e.postfix_op_text()
+            if !op.equals("@") && !op.equals("::")
+                break
+            e = e.get_postfix_receiver()
+        return e != null && e.is_path_or_ident() && e.def_node == decl
+
+    priv fn stores(parent: Self$@, name: Ast_node@): Bool //<
+        //< Whether parent takes the name as a whole value: an argument, a field's value, an
+        //< element, the right side of `=`, or a declaration's value (but a `for … in`'s own copy)
+        k: = parent.kind_id
+        if k == .k_expr_args || k == .k_expr_field_init || k == .k_struct_literal ||
+            k == .k_result_wrap
+            return true
+        if k == .k_stmt_expr
+            return parent.children.len == 3 && parent.get_child(2) == name &&
+                parent.get_child(1).text.equals("=")
+        if k == .k_decl_var
+            return parent.get_var_decl_expr() == name && !parent.text.equals("var_synth")
+        return false
+
+    priv fn way_out(r: Self$@, in_loop: Bool): Ast_node$@? //<
+        //< The first node in the subtree that leaves the block holding it
+        //< That is a `!`, a `return`, a `throw`, or a `break` or `continue` that targets no loop
+        //< inside the subtree. A closure's body is its own function, so an exit there leaves only
+        //< the closure.
+        if r == null || r.kind_id == .k_expr_fn_lit
+            return .none
+        k: = r.kind_id
+        if k == .k_expr_postfix && r.postfix_op_text().equals("!")
+            return .some(r)
+        if k == .k_stmt_return || k == .k_stmt_throw ||
+            ((k == .k_stmt_break || k == .k_stmt_continue) && !in_loop)
+            return .some(r)
+        nested: = in_loop || k == .k_stmt_for
+        for child in r.children
+            if way: = child.way_out(nested)
+                return .some(way)
+        return .none
+
+fn is_arena(ctx: Sema_ctx$@, id: I32): Bool //<
+    //< whether the type is `std.mem.Arena` or a pointer to it
+    if id == 0 || sema_type_env.is_unknown(id)
+        return false
+    return ctx.env.get_str(ctx.env.get_clean_real_type(ctx.env.strip_ptr_full(id)))
+        .equals(ARENA_FQN)
+
+priv fn hint_prefix_form(ctx: Sema_ctx$@, block: Ast_node$@, i: Sz, name: U8[]) //<
+    //< [H0303] `defer x.free()` right after the declaration of `x`, which `defer` in front says
+    //< **One way to write one cleanup** (Principle 6). Any other cleanup keeps the two lines.
+    if i + 1 >= block.children.len
+        return
+    next: = block.get_child(i + 1)
+    if next.kind_id != .k_stmt_defer || next.made_by_compiler() ||
+        !next.frees_only(ctx, block.get_child(i))
+        return
+    shown: = written_name(ctx, block.get_child(i), name)
+    ctx.clear_scratch()
+        .s("[H0303] 'defer \{name\}.free()' follows the declaration of '\{name\}'. Put 'defer' in \
+            front of the declaration instead ('defer \{shown\}: = …'), and remove this line.")
+    ctx.hint(next, ctx.scratch.slice())
+
+priv fn written_name(ctx: Sema_ctx$@, decl: Ast_node$@, name: U8[]): U8[] //<
+    //< The name as `defer` in front of its declaration needs it, with a `$` where it must be mutable
+    //< It is mutable where its declaration says so, or where the type's `free` writes its receiver
+    //< (`Self$@`): without the `$`, the suggested line would not compile.
+    kw: = decl.safe_get_child(1)
+    if (kw != null && kw.text.equals("var")) || free_writes_receiver(ctx, decl.type_id)
+        return base_core.arena.text().s("$").s(name).take()
+    return name
+
+priv fn free_writes_receiver(ctx: Sema_ctx@, type_id: I32): Bool //<
+    //< Whether the type's `free` takes its receiver as a writable pointer (`Self$@`)
+    //< A binding that holds a pointer (`Arena(…)`'s result) is passed as it is, so it never needs
+    //< one.
+    if type_id == 0 || sema_type_env.is_unknown(type_id) || ctx.env.is_pointer(type_id)
+        return false
+    entry: = ctx.env.id_to_type.get(ctx.env.receiver_base_id(type_id))
+    if entry == null
+        return false
+    free_sym: = entry.peek_method("free").unwrap_or(null)
+    if free_sym == null || free_sym.node == null
+        return false
+    p_list: = free_sym.node.get_fn_params()
+    if p_list == null
+        return false
+    for p in base_ast_ext.Param_cursor(p_list, false)
+        type_node: = p.get_decl_type_node()
+        return type_node != null && type_node.spells_writable_ptr()
+    return false
+
+priv fn report_open_end(ctx: Sema_ctx$@, decl: Ast_node$@, name: U8[], ended_somewhere: Bool) //<
+    //< Reports [W0109] at the declaration of a value that reaches its block's end unfreed
+    shown: = written_name(ctx, decl, name)
+    ctx.clear_scratch()
+    if ended_somewhere
+        ctx.scratch
+            .s("[W0109] '\{name\}' is not freed on every path to the end of its block. Put 'defer' \
+                in front of its declaration ('defer \{shown\}: = …'), or free it on each path.")
+    else
+        ctx.scratch
+            .s("[W0109] '\{name\}' is never freed. Put 'defer' in front of its declaration ('defer \
+                \{shown\}: = …'), or hand it on.")
+    at: = decl.get_var_decl_id()
+    ctx.warn(at if at != null else decl, ctx.scratch.slice())
+
+impl Scan
+    priv fn seq(r: Self$@, block: Ast_node$@, from: Sz, in_loop: Bool): Flow //<
+        //< What the statements of block from `from` on leave
+        for j in Range.from(from, block.children.len)
+            if r.stmt(block.get_child(j), in_loop) == .closed
+                return .closed
+        return .open
+
+    priv fn branch(r: Self$@, node: Ast_node$@, in_loop: Bool): Flow //<
+        //< What one branch leaves: a block's statements, or one statement (`else if`)
+        if node == null
+            return .open
+        if node.kind_id == .k_stmt_block
+            return r.seq(node, 0, in_loop)
+        return r.stmt(node, in_loop)
+
+    priv fn stmt(r: Self$@, node: Ast_node$@, in_loop: Bool): Flow //< what one statement leaves
+        k: = node.kind_id
+        if k == .k_stmt_defer
+            return r.ended(.closed) if node.frees_local(r.ctx, r.decl) else .open
+        if k == .k_stmt_return || k == .k_stmt_throw
+            // It hands the value on where the value itself goes out, not a part read from it.
+            e: = node.get_return_expr()
+            if e != null &&
+                (e.names_decl(r.decl) || e.hands_on(r.ctx, r.decl, node))
+                return r.ended(.closed)
+            r.leak(node)
+            return .closed
+        if k == .k_stmt_break || k == .k_stmt_continue
+            if !in_loop
+                r.leak(node)
+            return .closed
+        if k == .k_stmt_if
+            if node.get_if_cond().hands_on(r.ctx, r.decl, null)
+                return r.ended(.closed)
+            then_flow: = r.branch(node.get_if_then_block(), in_loop)
+            else_flow: = r.branch(node.get_if_else_block(), in_loop)
+            return .closed if then_flow == .closed && else_flow == .closed else .open
+        if k == .k_stmt_switch
+            return r.switch_flow(node, in_loop)
+        if k == .k_stmt_for
+            return r.loop_flow(node)
+        if k == .k_stmt_block
+            return r.seq(node, 0, in_loop)
+        if k == .k_stmt_labeled_block
+            return r.branch(node.get_labeled_block_inner(), true)
+        if node.hands_on(r.ctx, r.decl, null)
+            return r.ended(.closed)
+        if way: = node.way_out(in_loop)
+            r.leak(way)
+        return .open
+
+    priv fn switch_flow(r: Self$@, node: Ast_node$@, in_loop: Bool): Flow //<
+        //< A `switch` ends the value where every arm does; its subject can hand it on too
+        if node.get_switch_cond().hands_on(r.ctx, r.decl, null)
+            return r.ended(.closed)
+        $all: = true
+        $arms: Sz = 0
+        for child in node.children
+            if child.kind_id == .k_stmt_block
+                arms += 1
+                if r.seq(child, 0, in_loop) == .open
+                    all = false
+        return .closed if all && arms > 0 else .open
+
+    priv fn loop_flow(r: Self$@, node: Ast_node$@): Flow //<
+        //< A loop runs its body any number of times, so only a way out of it is read for sure
+        //< **A body that ends the value on some pass counts as ending it**, as a loop that frees
+        //< and leaves is common, and the passes cannot be counted from the code.
+        body: = node.get_loop_block()
+        if body != null && r.seq(body, 0, true) == .closed
+            return .closed
+        if node.hands_on(r.ctx, r.decl, null)
+            return r.ended(.closed)
+        return .closed if node.is_endless_loop() else .open
+
+    priv fn ended(r: Self$@, flow: Flow): Flow //<
+        //< notes that a path ended the value, and passes `flow` on
+        r.ended_somewhere = true
+        return flow
+
+    priv fn leak(r: Self$@, way: Ast_node$@) //<
+        //< Reports [W0109] at a way out that leaves with the value still owned
+        //< A `defer` later in the declaring block that frees it is named, with its line.
+        if r.reported
+            return
+        k: = way.kind_id
+        // The function's last `return` is where a value nothing frees reaches its end.
+        if k == .k_stmt_return && way == r.block.last_child() && r.later_defer().is_none()
+            r.reported = true
+            report_open_end(r.ctx, r.decl, r.name, r.ended_somewhere)
+            return
+        if k == .k_stmt_return || k == .k_stmt_throw
+            e: = way.get_return_expr()
+            if e != null &&
+                (e.names_decl(r.decl) || e.hands_on(r.ctx, r.decl, way))
+                return
+        r.reported = true
+        $what: U8[] = "!"
+        if k == .k_stmt_return
+            what = "return"
+        else if k == .k_stmt_throw
+            what = "throw"
+        else if k == .k_stmt_break
+            what = "break"
+        else if k == .k_stmt_continue
+            what = "continue"
+        bound: = r.ctx.line_of(r.decl.loc)
+        r.ctx.clear_scratch().s("[W0109] '\{r.name\}' leaks if this '\{what\}' exits. ")
+        if later: = r.later_defer()
+            r.ctx.scratch
+                .s("Its 'defer \{r.name\}.free()' is registered only on line \
+                    \{r.ctx.line_of(later.loc)\}. ")
+        else
+            r.ctx.scratch.s("Nothing frees it on this way out. ")
+        r.ctx.scratch
+            .s("Put 'defer' in front of its declaration on line \{bound\} ('defer \{r.shown()\}: = \
+                …'), which frees it on every way out.")
+        r.ctx.warn(way, r.ctx.scratch.slice())
+
+    priv fn shown(r: Self$@): U8[] //< the name as its declaration writes it
+        return written_name(r.ctx, r.decl, r.name)
+
+    priv fn later_defer(r: Self$@): Ast_node$@? //<
+        //< a `defer` later in the declaring block that frees it
+        $after: = false
+        for s in r.block.children
+            if s == r.decl
+                after = true
+            else if after && s.kind_id == .k_stmt_defer && s.frees_local(r.ctx, r.decl)
+                return .some(s)
+        return .none

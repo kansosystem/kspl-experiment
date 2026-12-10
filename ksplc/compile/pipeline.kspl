@@ -1,0 +1,568 @@
+//< The main body of the compilation pipeline
+//< The Compiler that chains parse -> sema -> lower -> codegen, and its error type Compile_error,
+//< shared by the CLI (main) and the LSP (lsp/worker).
+import "kspeg/engine" as kspeg
+import "ksplc/base/ast" as base_ast + { Ast_node }
+import "ksplc/base/core" as base_core
+import "ksplc/base/diag" as base_diag
+import "ksplc/base/lint_codes" as base_lint_codes
+import "ksplc/base/locate" as base_locate
+import "ksplc/base/package" as base_package
+import "ksplc/base/stats" as base_stats
+import "ksplc/compile/source_checks"
+import "ksplc/fmt/file" as fmt_file
+import "ksplc/fmt/style" as fmt_style
+import "ksplc/gen/c/ctx" as gen_c_ctx + { Genc_ctx }
+import "ksplc/gen/c/root" as gen_c_root
+import "ksplc/gen/llvm/ctx" { Genllvm_ctx }
+import "ksplc/gen/llvm/module" as gen_llvm_module
+import "ksplc/gen/runtime" as gen_runtime
+import "ksplc/lower/abi" as lower_abi
+import "ksplc/lower/prune" as lower_prune
+import "ksplc/lower/root" as lower_root
+import "ksplc/lower/verify" as lower_verify
+import "ksplc/parse/ast_cache" as parse_ast_cache
+import "ksplc/parse/desugar" as parse_desugar
+import "ksplc/parse/layout" as parse_layout
+import "ksplc/parse/load" as parse_load
+// Where the extension methods check_one_main, check_main_signature and the other checks on the
+// whole program live (imported explicitly).
+import "ksplc/sema/body/analyze" as sema_body_analyze
+import "ksplc/sema/body/closed" as _sema_body_closed // `check_closed_package`
+import "ksplc/sema/body/expr" as sema_body_expr
+import "ksplc/sema/body/infer" as sema_body_infer
+import "ksplc/sema/decl/access" as _sema_decl_access // `refuse_one_thread_globals` and spawns
+import "ksplc/sema/decl/collect" as sema_decl_collect
+import "ksplc/sema/decl/layout" as sema_decl_layout
+import "ksplc/sema/decl/mono_queue" as sema_decl_mono_queue
+import "ksplc/sema/session/ctx" { Bodies, Sema_ctx, Sema_error }
+import "ksplc/sema/session/prof" as sema_session_prof
+import "ksplc/sema/type/env" as sema_type_env
+import "ksplc/sema/type/scope" { Sema_symbol }
+import "std/chars"
+import "std/filepath"
+import "std/fs"
+import "std/io"
+import "std/list" { List }
+import "std/map" { Map }
+import "std/mem" { Arena_headroom }
+import "std/str" { Str }
+import "std/strfmt"
+import "std/sys"
+
+fn emit_runtime(out_path: U8[]): Void!Compile_error //<
+    //< It writes the runtime's source as one translation unit (`emit-runtime`)
+    //< The user builds it with their own tools rather than using a prebuilt `.a` ("Embedding the
+    //< runtime" in ksplc/docs/DESIGN-backends.md). **The contents change with `--freestanding`**,
+    //< so emit it with the same options as the generated C it links with. **No analysis runs at
+    //< all.**
+    defer $staged: = Staged_outputs()
+    defer $out_file: = staged.open(out_path)!
+    gen_runtime.write_unit(out_file@)
+    staged.close(out_file@, out_path)!
+    staged.commit()!
+
+priv const DETAIL_SHARE_PERCENT: I64 = 5I64 //<
+    //< The share of the compile time a phase must take before its detail table prints
+    //< **`--stats` prints only what helps to tune the compiler.** With a warm AST cache, parsing
+    //< takes a few ms of several seconds, and the rules' table ranks rules nobody would tune. Even
+    //< a phase made free would save under five percent. The same share decides whether `Other`
+    //< prints.
+
+priv fn worth_detail(part: I64, whole: I64): Bool //< whether part is at least the share of whole
+    return part * 100I64 >= whole * DETAIL_SHARE_PERCENT
+
+priv fn print_left_out(block: U8[], phase: U8[], us: I64) //< the line that stands for a table
+    //< **Say that the table was left out, and why**: a missing block alone leaves the reader
+    //< guessing whether it broke.
+    defer $sb: = Str()
+    sb.s("\n\{block\} left out: \{phase\} took \{Sz::(us / 1000):,\} ms, under ")
+        .s("\{DETAIL_SHARE_PERCENT\}% of the compile time\n")
+    io.err().s(sb.slice())
+
+fn print_stats_report(elapsed_us: I64, arena_used: Sz, arena_cap: Sz, arena_head: Arena_headroom,
+    peak_heap: Sz) //<
+        //< It prints `--stats`' report once, on standard error; only this function lays it out
+        //< **Put the summary (`[Overall]`) at the end**: a terminal shows the last screen;
+        //< `make perf-log` uses `cat`.
+        //< Caution: **Do not change the names `Compile time` / `AST Node bytes` / `AST Kids bytes`
+        //< / `AST Arena headroom` / `System Peak Memory`.** `tests/checkers/perf_guard.kspl` reads
+        //< those five lines.
+    if !base_core.config.enable_stats
+        return
+    timed: = sys.timing_available()
+    // Without a clock no share is known, so the rules' table prints: its counts need no clock.
+    // The bodies' table needs one and prints nothing then.
+    kspeg_us: = parse_load.prof.kspeg_us
+    if !timed || worth_detail(kspeg_us, elapsed_us)
+        parse_load.prof.print_kspeg()
+    else
+        print_left_out("[KSPEG Rule]", "parsing", kspeg_us)
+    infer_us: = sema_session_prof.prof.infer_us
+    if timed && worth_detail(infer_us, elapsed_us)
+        sema_session_prof.prof.print_bodies()
+    else if timed
+        print_left_out("[Sema Body]", "inference", infer_us)
+
+    print_short_fn(timed)
+
+    io.err().s("\n[Layer]\n")
+    print_layer("Parse", base_stats.stages.parse)
+    if timed
+        print_part("File I/O:    ", parse_load.prof.io_us, "")
+        print_part("KSPEG Parse: ", kspeg_us, "")
+        print_part("AST Conv:    ", parse_load.prof.ast_conv_us, "")
+        print_part("AST Norm:    ", parse_load.prof.norm_us, "")
+        print_part("Cache I/O:   ", parse_load.prof.cache_us, "")
+    else
+        io.err().s("  - File I/O / KSPEG Parse / AST Conv / AST Norm / Cache I/O: N/A\n")
+    parse_ast_cache.print_stats()
+    print_layer("Desugar", base_stats.stages.desugar)
+    print_layer("Sema", base_stats.stages.sema)
+    // Caution: **Print Sema's parts right after its total**, so the sum can be checked.
+    sp: = sema_session_prof.prof
+    bodies: = base_core.arena.text().s(" (\{Sz::sp.body_count:,\} bodies)").take()
+    if timed
+        print_part("Collect:     ", sp.collect_us, "")
+        print_part("Infer:       ", infer_us, bodies)
+        print_part("Constraints: ", sp.constraints_us, "")
+        print_part("Layouts:     ", sp.layouts_us, "")
+    else
+        io.err().s("  - Collect / Infer / Constraints / Layouts: N/A\n")
+        io.err().s("  - Bodies analyzed: \{Sz::sp.body_count:,\}\n")
+    // Caution: **Keep the string `Generic impls: `**: `tests/suite/cli_test.kspl` looks for it.
+    reads: = base_stats.impl_reads
+    defer $gi: = Str()
+    gi.s("  - Generic impls: \{Sz::reads.impls:,\} read by \{Sz::reads.asks:,\} asks\n")
+    io.err().s(gi.slice())
+    print_layer("Lower & ABI", base_stats.stages.lower)
+    defer $pr: = Str()
+    pr
+        .s("  - Pruned fns:  \{lower_prune.stats.fn_dropped:6,\} of \
+            \{lower_prune.stats.fn_defs:,\}\n")
+    io.err().s(pr.slice())
+    print_layer("Backend Gen", base_stats.stages.backend)
+    // Caution: **Print the remainder once it is a real share**: `Compile time` and `AST Arena
+    // usage` minus the stages' total (start-up, argument parsing, allocations after a stage).
+    // Without it, a growing unmeasured stage goes unnoticed; below the share it is noise.
+    measured: = base_stats.stages.total()
+    other: = base_stats.Stage::{ .us = elapsed_us - measured.us,
+        .bytes = arena_used - measured.bytes }
+    if !timed || worth_detail(other.us, elapsed_us) || worth_detail(other.bytes, arena_used)
+        print_layer("Other", other)
+
+    defer $tail: = Str()
+    tail.s("\n[Overall]\n")
+    if timed
+        tail.s("Compile time      : \{Sz::(elapsed_us / 1000):,\} ms\n")
+    else
+        tail
+            .s("Compile time      : N/A (real-time measurement is supported on the C backend \
+                alone)\n")
+    // The two factors of the tree's memory use. **When raising this number, check the count it is
+    // multiplied by** (8 bytes each changes tens of MB).
+    // `tests/checkers/perf_guard.kspl` checks it.
+    tail.s("AST Node bytes    : \{sizeof(Ast_node)\}\n")
+        .s("AST Kids bytes    : \{sizeof(List<|Ast_node$@|>)\}\n")
+    tail.s("AST Arena usage   : \{arena_used:,\} / \{arena_cap:,\} bytes\n")
+        .s("AST Arena headroom: \{arena_head.free:,\} bytes before next chunk \
+            (+\{arena_head.step:,\} bytes)\n").s("System Peak Memory: \{peak_heap:,\} bytes\n\n")
+    io.err().s(tail.slice())
+
+priv fn print_short_fn(timed: Bool) //< `[Short Fn]`: what the literals that leave out types cost
+    //< **The head line always prints**, so a missing block is not read as a broken one. The rows
+    //< print where a literal leaves out a type. The times are in microseconds, as `[Sema Body]`'s
+    //< are: the whole mechanism takes under a millisecond on most programs.
+    //< Caution: **Keep the string `[Short Fn] `**: `tests/suite/cli_test.kspl` looks for it.
+    sf: = base_stats.short_fn
+    defer $sb: = Str()
+    sb
+        .s("\n[Short Fn] \{Sz::sf.literals:,\} function literals, \{Sz::sf.short:,\} leave out a \
+            type\n")
+    if sf.short > 0
+        waited: = sf.wait_fills + sf.round_typed - sf.round_bound
+        sb.s("  - Typed at the place:       \{Sz::(sf.place_fills - sf.wait_fills):6,\}\n")
+            .s("  - Waited in a generic call: \{Sz::waited:6,\}\n")
+            .s("  - Typed by a first use:     \{Sz::(sf.use_fills + sf.round_bound):6,\}\n")
+            .s("  - Most rounds in one call:  \{Sz::sf.max_rounds:6,\}\n")
+            .s("  - Trial readings:           \{Sz::sf.trials:6,\}, \{Sz::sf.trial.bytes:,\} bytes")
+        if timed
+            sb.s(", \{Sz::sf.trial.us:,\} us\n")
+                .s("  - All rounds:               \{Sz::sf.round_us:6,\} us\n")
+        else
+            sb.s("\n")
+    io.err().s(sb.slice())
+
+priv fn print_part(label: U8[], us: I64, note: U8[]) //< one line of a stage's breakdown
+    //< **A part that took under 1 ms is left out**: its `0 ms` line tells nothing to tune.
+    if us < 1000I64
+        return
+    defer $sb: = Str()
+    sb.s("  - \{label\}\{Sz::(us / 1000):6,\} ms\{note\}\n")
+    io.err().s(sb.slice())
+
+priv fn print_layer(label: U8[], stage: base_stats.Stage) //< one stage's line
+    //< **The time and the arena use share one line**, so the log alone says which stage grew. Where
+    //< the clock is broken it says `N/A`, not a misleading `0 ms`.
+    //< Caution: **Print the bytes there too**: the memory allocated is measured the same way on a
+    //< target without a clock.
+    defer $sb: = Str()
+    if sys.timing_available()
+        sb.s("\{label\}: \{Sz::(stage.us / 1000):,\} ms, \{stage.bytes:,\} bytes\n")
+    else
+        sb.s("\{label\}: N/A, \{stage.bytes:,\} bytes\n")
+    io.err().s(sb.slice())
+
+enum Compile_error
+    parse(err: parse_load.Parse_error)
+    sema(err: Sema_error)
+    io(err: io.Io_error) //<
+        //< an I/O error belonging to no particular phase, such as writing the output
+    codegen //<
+        //< code generation failed, as on an unreadable embed; the diagnostic is already printed
+    fmt_failed //<
+        //< `ksplc fmt` failed on some files (diagnostics printed); the rest are formatted first
+
+struct Staged_outputs //< the files a compile writes, under temporary names until all are whole
+    //< **A failed or killed compile leaves the older outputs as they were**, so `make` never takes
+    //< a cut file as up to date. Each file is written beside its target and renamed onto it once
+    //< every file was written whole ("Basic use" in ksplc/docs/SPEC-tools.md).
+    //< Caution: **The data is not forced onto the disk before the rename.** A compile can run
+    //< again, so a power cut costs one rebuild; a wait for the disk would slow every build.
+    tmps: List<|U8[]|> //< each file's temporary name, on the arena; emptied by `commit`
+    paths: List<|U8[]|> //< the target each one is renamed onto, in the same order
+
+impl Staged_outputs
+    fn new(): Staged_outputs
+        return Staged_outputs::{ .tmps = List<|U8[]|>(base_core.arena),
+            .paths = List<|U8[]|>(base_core.arena) }
+
+    fn open(r: Self$@, path: U8[]): io.File_stream!Compile_error //< opens the file for `path`
+        //< Caution: **Write a device or a FIFO where it is** (`/dev/null` named as the output).
+        //< A rename would put a plain file in place of its name.
+        info: = fs.stat(path) catch _e
+            return r.open_beside(path)
+        if info.kind == fs.File_kind.other
+            return io.open(path, "w") catch
+                throw .io(.write_failed(path))
+        return r.open_beside(path)
+
+    priv fn open_beside(r: Self$@, path: U8[]): io.File_stream!Compile_error
+        tmp: = base_core.arena.text().s(path).s(".tmp\{Sz::sys.mono_us() | 1\}").take()
+        file: = io.open(tmp, "w") catch
+            throw .io(.write_failed(path))
+        r.tmps.push(tmp)
+        r.paths.push(path)
+        return file
+
+    fn close(_r: Self$@, file: io.File_stream$@, path: U8[]): Void!Compile_error //<
+        //< It closes one file `open` gave, failing where any of its data was refused
+        //< A full disk refuses a write without a word until this point.
+        file.sync() catch
+            throw .io(.write_failed(path))
+        file.free()
+
+    fn write_whole(r: Self$@, path: U8[], text: U8[]): Void!Compile_error //<
+        //< It writes text as the file for `path`, under a temporary name until `commit`
+        defer $file: = r.open(path)!
+        file.s(text)
+        r.close(file@, path)!
+
+    fn commit(r: Self$@): Void!Compile_error //< renames every file onto its target
+        for i in Range(r.tmps.len)
+            fs.rename_path(r.tmps.get(i), r.paths.get(i)) catch
+                throw .io(.write_failed(r.paths.get(i)))
+            r.tmps.set(i, "")
+
+impl Staged_outputs: Manual_free
+    fn free(r: Self$@) //< removes the temporary files `commit` did not rename
+        for tmp in r.tmps
+            if tmp.len > 0
+                fs.remove_path(tmp) catch {}
+
+fn open_stages() //< sets up what the stages share for the whole run; `main` calls it once
+    parse_load.init()
+
+fn close_stages() //< frees what `open_stages` set up, once the run is over
+    parse_load.fin()
+
+fn mend_supplied(raw: U8[], name: U8[]): U8[] //<
+    //< A source handed over whole (standard input), mended as the loader mends a file it opens
+    //< **Its layout notes are recorded under `name`**, so sema reports them as a file's.
+    notes: = List<|parse_layout.Note|>.create(base_core.arena)
+    mended: = parse_load.mend_as_read(raw, name, notes)
+    parse_load.record_layout_notes(name, notes)
+    return mended.code
+
+fn format_source(raw: U8[], name: U8[], base_parser: kspeg.Target$@): U8[]!fmt_file.Fmt_error //<
+    //< A source formatted as `ksplc fmt` writes it with its default style, for the editor
+    //< **The language server reaches the formatter through here**, as it reaches every stage: it
+    //< drives the compiler from outside (the layers in `../README.md`).
+    return fmt_file.format_bytes(raw, name, base_parser, fmt_style.Config.default_fmt())!
+
+priv fn note_std_missing(entry: U8[], note: U8[]) //<
+    //< In the editor, it puts the note on the document's first line too
+    //< **Without it the editor goes silent**: no diagnostic, and no hover or jump either. The
+    //< standard error reaches only the server's log, which the editor hides by default.
+    if !base_core.config.is_lsp || base_core.arena == null
+        return
+    base_diag.lsp_diags.list
+        .push(base_diag.Lsp_diagnostic::{ .file = base_core.arena
+        .dup_str(base_diag.shown_file(entry)), .severity = .error, .line = 0, .col = 0, .len = 0,
+        .msg = base_core.arena.dup_str(note.strip_suffix("\n")) })
+
+struct Compiler
+    base_parser: kspeg.Target$@
+    source_map: Map<|U8[], U8$[]|>$@
+    loaded_files: List<|U8$[]|>$@
+    root_file: Ast_node$@
+    sema: Sema_ctx$@
+    has_load_error: Bool
+    is_valid: Bool
+
+impl Compiler
+    fn new(base_parser: kspeg.Target$@): Compiler$@
+        source_map: = base_core.arena
+            .create(Map<|U8[], U8$[]|>.new_with_cap(128, null))
+        loaded_files: = List<|U8$[]|>.create(base_core.arena)
+        root_file: = Ast_node(.k_file, "file", base_ast.Loc.at("", 0))
+        return base_core.arena
+            .create(Compiler::{
+            .base_parser = base_parser,
+            .source_map = source_map,
+            .loaded_files = loaded_files,
+            .root_file = root_file,
+        })
+
+    // Caution: **`src_is_disk` is the caller's promise that the override is the file's own bytes.**
+    // It lets the AST cache keep them; a buffer being edited must not claim it.
+    fn parse_file(r: Self$@, file_path: U8[], src_override: U8[]?, src_is_disk: Bool):
+        Void!Compile_error
+        // **A logical name is always relative to the project root** or the package's top. With an
+        // absolute path, the mangled names change per machine (`name_entry` in base/package.kspl).
+        // **A file in another folder named `std` is refused before anything is read**
+        // (`refused_entry` in base/package.kspl). The language server shows the reason on the
+        // document itself (`build_document_state` in lsp/worker.kspl).
+        refused: = base_package.refused_entry(file_path)
+        if refused.len > 0
+            r.has_load_error = true
+            if !base_core.config.is_lsp
+                base_diag.print_unplaced("", 0, refused)
+            throw .parse(.syntax_error)
+        clean_mod: = base_package.name_entry(file_path).strip_kspl_ext()
+        perm_file: = base_core.arena.dup_str(clean_mod)
+
+        if r.root_file.loc.file().len == 0
+            r.root_file.loc = r.root_file.loc.with_file(perm_file)
+
+        if supplied: = src_override
+            p_path: = base_core.arena.dup_str(file_path)
+            p_src: = base_core.arena.dup_str(supplied)
+            r.source_map.set(p_path, p_src)
+            if !perm_file.equals(p_path)
+                r.source_map.set(perm_file, p_src)
+
+        // Caution: **Put std/lang into the tree first**: every file imports it implicitly, so it
+        // must come before collect's Pass 0. loaded_files makes sure it is read once.
+        lang_file: = base_locate.LANG_FILE_PATH
+        if !perm_file.equals(lang_file)
+            lang_stack: = List<|U8$[]|>.create(base_core.arena)
+            parse_load.load_and_parse_file(lang_file, r.loaded_files, r.root_file, r.base_parser,
+                r.source_map, lang_stack, false) catch e
+                    r.has_load_error = true
+                    // **Std is missing as a whole**: say where it was looked for before the bare
+                    // line.
+                    switch e
+                    case .io(io_err)
+                        switch io_err
+                        case .file_not_found
+                            note: = base_locate.std_missing_note()
+                            io.err().s(note)
+                            note_std_missing(perm_file, note)
+                        default {}
+                    default {}
+                    throw .parse(e)
+        import_stack: = List<|U8$[]|>.create(base_core.arena)
+        parse_load.load_and_parse_file(perm_file, r.loaded_files, r.root_file, r.base_parser,
+            r.source_map, import_stack, src_is_disk) catch e
+                r.has_load_error = true
+                throw .parse(e)
+
+    // Caution: **`Bodies.main_file` is only for the editor's document view.** It checks only
+    // `main_file`'s bodies, so nothing that needs another file's call sites (references, renaming,
+    // call hierarchy) may be built on it. Compiling and linting pass `everywhere`.
+    fn run_semantic_analysis(r: Self$@, main_file: U8[], is_lint: Bool, suppress_errors: Bool,
+        bodies: Bodies): Void!Sema_error
+        // Desugar runs here, once over root_file, not in parse_file, which the LSP's workspace walk
+        // (lsp/worker.build_workspace_state) calls per file. ksplc.toml is checked here too.
+        // Run the checks in lint mode, or when the command line raised a code to an error. A
+        // ksplc.toml or a `##lint` in this analysis's files can turn them on after this.
+        base_core.config.run_lint_checks = is_lint || base_core.config.cli_raises_lint
+        for loaded in r.loaded_files
+            base_lint_codes.validate_config_for_file(loaded)
+
+        t1: = sys.mono_us()
+        // A failed closure synthesis has already reported its diagnostic. **It stops the run only
+        // where diagnostics are shown**, so a half-desugared tree cannot cause a distant error.
+        // When they are suppressed, going on lets the rest of a workspace answer. See "One bad file
+        // does not poison" in `ksplc/docs/DESIGN-tools.md`.
+        quiet: = suppress_errors || r.has_load_error
+        if !parse_desugar.run(r.root_file, r.base_parser, r.source_map) && !quiet
+            throw .analysis_failed
+        base_stats.stages.desugar = base_stats.end_stage(t1, sys.mono_us())
+
+        env: = sema_type_env.Env()
+        // On the global heap.
+        scope_map: = Map<|I32, Sema_symbol$@|>.new_with_cap(2048, null)
+        global_scope: = base_core.arena.create(scope_map)
+        // Caution: **Every function that receives an entry file goes through here.** A raw name
+        // differs from the logical name `parse_file` made, which shows up far away as "not one lint
+        // diagnostic is reported" (`name_entry` in base/package.kspl).
+        entry: = base_package.name_entry(main_file)
+        init_src: = r.source_map.get(entry).unwrap_or("")
+
+        ctx: = base_core.arena
+            .create(Sema_ctx(init_src, entry, env, global_scope, r.source_map))
+        // The only way decl calls into body (infer_expr_fn in sema/session/ctx.kspl).
+        // Caution: Insert it before sema_decl_collect.run, whose constant folding is its first
+        // user.
+        ctx.infer_expr_fn = sema_body_expr.infer_expr_of
+        base_core.config.is_lint = is_lint
+        ctx.suppress_errors = suppress_errors || r.has_load_error
+        ctx.bodies = bodies
+        r.sema = ctx
+
+        t3: = sys.mono_us()
+        sema_session_prof.prof.init()
+        sema_decl_collect.run(r.root_file, ctx, r.base_parser)!
+        t_collect: = sys.mono_us()
+        sema_session_prof.prof.collect_us = t_collect - t3
+        // Caution: **After Pass 0 of the collecting, not before it** (the reason is at
+        // `report_all`).
+        // **Only where diagnostics are shown.** It reads the text and changes nothing else. So a
+        // suppressed run (the editor's workspace view) would compute them only to drop them.
+        if !ctx.suppress_errors
+            source_checks.report_all(r.loaded_files, r.source_map, r.root_file, ctx)
+        r.is_valid = true
+        sema_body_infer.run(r.root_file, ctx) catch
+            r.is_valid = false
+        t_infer: = sys.mono_us()
+        sema_session_prof.prof.infer_us = t_infer - t_collect
+        // The postponed generic constraints: infer flushes them per body, but **what the last body
+        // pushed** is flushed here. Without it a violation passes silently (the reason is at
+        // Pending_constraint in sema/session/state.kspl).
+        ctx.drain_pending_constraints()
+        t_constraints: = sys.mono_us()
+        sema_session_prof.prof.constraints_us = t_constraints - t_infer
+        // It checks once, after every file is loaded (main may be in another file).
+        ctx.check_one_main()
+        ctx.check_main_signature()
+        ctx.check_shebang_main()
+        ctx.check_library_shape(r.root_file)
+        ctx.check_closed_package(r.root_file)
+        ctx.check_c_symbols_agree()
+        ctx.mark_c_symbols_published()
+        ctx.check_type_layouts(r.root_file)
+        ctx.refuse_one_thread_globals(r.root_file)
+        ctx.refuse_one_thread_spawns()
+        t4: = sys.mono_us()
+        sema_session_prof.prof.layouts_us = t4 - t_constraints
+        base_stats.stages.sema = base_stats.end_stage(t3, t4)
+
+        r.is_valid = r.is_valid && !ctx.has_error()
+        if !r.is_valid
+            throw .analysis_failed
+
+    fn run_lower_and_codegen(r: Self$@, out_path: U8[], staged: Staged_outputs$@):
+        Void!Compile_error //<
+            //< Lowers the program and writes its code into `staged`, which the caller commits
+            //< **The caller commits once its other outputs are written too** (the deps, the libs,
+            //< the interfaces): a compile that fails after the code leaves every older file whole.
+        if !r.is_valid || r.sema == null || r.root_file == null
+            throw .sema(.analysis_failed)
+
+        t3: = sys.mono_us()
+        lower_root.run(r.sema, r.root_file)
+        defer $runtime_names: = gen_runtime.c_names()
+        lower_abi.run(r.root_file, r.sema, runtime_names.slice())
+        // Caution: **Call it after all synthesis is done** (the reason is at
+        // prune_unreachable_fns).
+        lower_prune.prune_unreachable_fns(r.root_file, r.sema)
+        // **Call it right after the functions**: a type only a signature names goes with its
+        // function.
+        lower_prune.prune_unreachable_types(r.root_file, r.sema)
+        // **Check it last in lower's run.** Earlier, it misses the types vtable / abi wrote (the
+        // ABI conversion inserts `@` and `$` and computes those types itself).
+        lower_verify.run(r.sema, r.root_file)
+
+        t4: = sys.mono_us()
+        base_stats.stages.lower = base_stats.end_stage(t3, t4)
+
+        $codegen_failed: = false
+        switch base_core.config.target
+        case .c
+            units: = base_core.unit_count_or_one()
+            if units > 1
+                codegen_failed = r.emit_c_units(staged, out_path, units)!
+            else
+                codegen_failed = r.emit_c_part(staged, out_path, gen_c_ctx.WHOLE_OUTPUT)!
+        case .llvm
+            defer $out_file: = staged.open(out_path)!
+            defer cg: = Genllvm_ctx(out_file@, r.sema, r.source_map)
+            gen_llvm_module.run(r.root_file, cg, r.root_file.loc.file())
+            cg.flush()
+            staged.close(out_file@, out_path)!
+            codegen_failed = cg.had_error
+        // A failed generation leaves the older output in place: its temporary files go at free.
+        if codegen_failed
+            throw .codegen
+
+        base_stats.stages.backend = base_stats.end_stage(t4, sys.mono_us())
+
+    priv fn emit_c_units(r: Self$@, staged: Staged_outputs$@, out_path: U8[], units: Sz):
+        Bool!Compile_error //<
+            //< It writes the generated C split into several translation units
+            //< `out_path` gives only the `<stem>` (its last extension dropped); **no file of that
+            //< name is created**, and every `.c` is linked. It walks the AST units+1 times, a new
+            //< Ctx per walk. `<stem>.h`     … the shared header every unit `#include`s (types,
+            //< prototypes, extern) `<stem>.<i>.c` … unit i's definitions (i from 0 to units-1)
+        stem: = filepath.strip_last_ext(out_path)
+        defer $path: = Str()
+        path.s(stem).s(".h")
+        // The `#include` names the file, not a path, as it is next to the `.c`; it is copied to
+        // another Builder because the loop rebuilds path.
+        defer $header_name: = Str()
+        header_name.s(filepath.get_file_name(path.slice()))
+
+        shared: = gen_c_ctx.Emit_split::{ .part = .shared_decls, .unit_count = units,
+            .unit_index = 0, .shared_header = "" }
+        // Caution: **Pass each path as an arena copy.** A failed open carries the path out in its
+        // error, which main prints after this frame's `path` is freed (it read freed memory).
+        $failed: = r.emit_c_part(staged, base_core.arena.dup_str(path.slice()), shared)!
+
+        for i in Range(units)
+            path.clear()
+            path.s(stem).s(".\{i\}.c")
+            unit: = gen_c_ctx.Emit_split::{ .part = .unit, .unit_count = units, .unit_index = i,
+                .shared_header = header_name.slice() }
+            failed =
+                r.emit_c_part(staged, base_core.arena.dup_str(path.slice()), unit)! || failed
+        return failed
+
+    priv fn emit_c_part(r: Self$@, staged: Staged_outputs$@, path: U8[],
+        split: gen_c_ctx.Emit_split): Bool!Compile_error //<
+            //< It writes one file of the generated C, the part `split` names, under a temporary name
+        defer $out_file: = staged.open(path)!
+        defer cg: = Genc_ctx(out_file@, r.sema, r.source_map, split)
+        gen_c_root.run(r.root_file, cg)
+        cg.flush()
+        staged.close(out_file@, path)!
+        failed: = cg.had_error
+        return failed
+
+impl Compiler: Manual_free
+    fn free(r: Self$@)
+        if r.source_map != null
+            r.source_map.free()
+        if r.sema != null
+            r.sema.free()

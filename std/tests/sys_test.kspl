@@ -1,0 +1,686 @@
+//< Tests of `std/sys` and `std/subproc`: the environment, the clocks, children
+import "std/chars"
+import "std/filepath"
+import "std/fs"
+import "std/io"
+import "std/list" { List }
+import "std/mem" { Arena }
+import "std/str" { Str }
+import "std/subproc"
+import "std/sys"
+import "std/tests/scratch"
+import "std/verdict"
+
+// ==========================================
+// std/sys: reading an environment variable that is not set.
+// ==========================================
+fn test_env_unset()
+    verdict.start("[Sys] reading an environment variable that is not set...")
+    if _v: = sys.get_env("KSPL_TEST_ENV_DOES_NOT_EXIST_XYZ")
+        panic("get_env should return none for an unset variable")
+    verdict.pass("get_env returned none for an unset variable.")
+
+// ==========================================
+// std/sys: setting and deleting an environment variable. **An empty value cannot be set** (the
+// reason is at `set_env` in `std/sys.kspl`).
+// ==========================================
+fn test_env_set_unset()
+    verdict.start("[Sys] setting and deleting an environment variable (set_env / unset_env)...")
+    name: = "KSPL_TEST_ENV_SET_UNSET"
+
+    sys.set_env(name, "value1") catch panic("set_env should succeed")
+    switch sys.get_env(name)
+    case .some(v)
+        assert(v.equals("value1"), "get_env must return what set_env wrote")
+    case .none
+        panic("get_env must find the variable set_env wrote")
+
+    // An empty value is refused, and **the previous value must remain**: the caller reads the
+    // refusal as "nothing happened".
+    $empty_refused: = false
+    sys.set_env(name, "") catch e
+        empty_refused = e == sys.Env_error.empty_value
+    assert(empty_refused, "set_env must refuse an empty value as empty_value")
+    switch sys.get_env(name)
+    case .some(v)
+        assert(v.equals("value1"), "a refused set_env must leave the old value alone")
+    case .none
+        panic("a refused set_env must not remove the variable")
+
+    // A value past 4096 characters reads back whole: held in a fixed buffer, it would read as
+    // unset.
+    defer $long: = Str()
+    for _i in Range(5000)
+        long.c('v')
+    sys.set_env(name, long.slice()) catch panic("set_env takes a value of 5000 characters")
+    switch sys.get_env(name)
+    case .some(v)
+        assert(v.equals(long.slice()), "get_env returns a value of 5000 characters whole")
+    case .none
+        panic("get_env must find a value of 5000 characters")
+
+    // A name holding `=` gives nothing on every OS. Asked as it is, glibc would find `name` here,
+    // whose value starts with `x=`, and give `y`.
+    sys.set_env(name, "x=y") catch panic("set_env takes a value holding =")
+    if _v: = sys.get_env("KSPL_TEST_ENV_SET_UNSET=x")
+        panic("get_env must give nothing for a name holding =")
+    if _v: = sys.get_env("")
+        panic("get_env must give nothing for an empty name")
+
+    sys.unset_env(name) catch panic("unset_env should succeed")
+    if _v: = sys.get_env(name)
+        panic("unset_env must remove the variable")
+
+    // A name holding `=` is refused alike on every OS: POSIX refuses it, and Windows would cut the
+    // name there and set another variable.
+    $eq_refused: = false
+    sys.set_env("KSPL_TEST=ENV", "v") catch e
+        eq_refused = e == sys.Env_error.bad_name
+    assert(eq_refused, "set_env must refuse a name holding `=` as bad_name")
+
+    // Deleting a name that was never there is a success too.
+    sys.unset_env("KSPL_TEST_ENV_NEVER_SET_XYZ") catch panic("unset_env on a missing name succeeds")
+
+    verdict
+        .pass("an empty value was refused and nothing changed, and unset_env is the only route for \
+            deleting.")
+
+priv fn set_refusal(name: U8[], value: U8[]): U8[] //< why `set_env` refused, by name; `set` if not
+    sys.set_env(name, value) catch e
+        switch e
+        case .empty_value
+            return "empty_value"
+        case .bad_name
+            return "bad_name"
+        case .bad_value
+            return "bad_value"
+        case .refused
+            return "refused"
+    return "set"
+
+fn test_env_refuses_what_c_cannot_hold() //< a NUL or an empty name is refused before the OS sees it
+    //< **C ends a text at its first NUL**, so a name or value holding one would set a shorter
+    //< variable than the one asked for. Each is refused by name, and nothing is set.
+    verdict.start("[Sys] set_env and unset_env refuse a NUL and an empty name...")
+    name: = "KSPL_TEST_ENV_NUL"
+    verdict.check("a value holding a NUL is bad_value",
+        set_refusal(name, "a\0b").equals("bad_value"), "")
+    verdict.check("nothing is set after a refused value", sys.get_env(name).is_none(), "")
+    verdict.check("a name holding a NUL is bad_name",
+        set_refusal("KSPL_TEST\0ENV", "v").equals("bad_name"), "")
+    verdict.check("nothing is set under the name's head",
+        sys.get_env("KSPL_TEST").is_none(), "")
+    verdict.check("an empty name is bad_name", set_refusal("", "v").equals("bad_name"), "")
+    $unset_refused: = false
+    sys.unset_env("") catch e
+        unset_refused = e == sys.Env_error.bad_name
+    verdict.check("unset_env refuses an empty name as bad_name", unset_refused, "")
+    verdict.pass("A NUL in a name or value, and an empty name, are refused and set nothing.")
+
+// ==========================================
+// std/sys: a variable set to the empty text reads as that text, not as unset, on every OS.
+// Windows's API answers 0 for both, so a reader that looks at the count alone loses the variable.
+// ==========================================
+
+// The child that says what it reads for the variable its parent set to the empty text.
+priv const EMPTY_ENV_SRC: U8[] =
+    """import "std/io"
+import "std/sys"
+
+fn main()
+  if v: = sys.get_env("KSPL_TEST_ENV_EMPTY")
+    io.out().s("set to [").s(v).s("]\n")
+  else
+    io.out().s("unset\n")
+"""
+
+fn test_env_empty(ksplc: U8[], arena: Arena$@) //< ksplc runs the child
+    //< **`set_env` refuses the empty text**, so `env NAME=` gives it to the child instead.
+    verdict.start("[Sys] reading an environment variable set to the empty text...")
+    src: = child_path("empty_env", EMPTY_ENV_SRC, arena)
+    r: =
+        subproc.run_capture(U8[][]::{ "env", "KSPL_TEST_ENV_EMPTY=", ksplc, "run", src }, "",
+        300000, 4096, arena) catch panic("`env` must start the child")
+    assert_run(r.exited_with(0), r@, "the child must run", arena)
+    assert_run(r.stdout_data.equals("set to []\n"), r@,
+        "a variable set to the empty text reads as set", arena)
+    verdict.pass("A variable set to the empty text reads as the empty text, not as unset.")
+
+// Caution: **Do not rely on the absolute value** of the monotonic clock; it has no fixed origin.
+// The test reads only "it does not go back" and "it advances once work is done". **Handle an
+// environment with no clock separately** (`timing_available()`), or the test fails there.
+
+// The child that says whether it can run on one CPU alone.
+priv const CPU_PROBE_SRC: U8[] =
+    """import "std/io"
+import "std/sys"
+
+fn main(): I32
+  io.out().s("one cpu\n" if sys.cpu_count() == 1 else "more cpus\n")
+  return 0
+
+"""
+
+fn test_cpu_count_affinity(ksplc: U8[], arena: Arena$@) //<
+    //< That cpu_count follows the CPUs a process can run on, not the machine's count
+    //< ksplc runs the probe (`run_std` passes it), pinned to one CPU by `taskset` where it is
+    //< there.
+    verdict.start("[Sys] cpu_count follows the CPUs the process may run on...")
+    assert(sys.cpu_count() >= 1, "cpu_count is never 0")
+    if sys.is_windows()
+        verdict
+            .skip("pinning a child to one CPU is checked with taskset, which Windows does not have")
+        return
+    src: = child_path("cpu_probe", CPU_PROBE_SRC, arena)
+    r: =
+        subproc.run_capture(U8[][]::{ "taskset", "-c", "0", ksplc, "run", src }, "", 120000, 4096,
+        arena) catch
+            verdict.skip("taskset is not installed")
+            return
+    assert_run(r.stdout_data.equals("one cpu\n"), r@, "a process pinned to one CPU counts one",
+        arena)
+    verdict.pass("A process pinned to one CPU counts one.")
+
+fn test_mono_clock()
+    verdict.start("[Time] monotonically increasing real time...")
+    if !sys.timing_available()
+        verdict.skip("the real-time clock is degraded")
+        return
+    t0: = sys.mono_us()
+    assert(sys.mono_us() >= t0, "reading it again does not go back")
+    // Seeing it advance takes waiting: over an interval shorter than one tick, the same value
+    // returns. **Wait on the clock itself**: a loop of arithmetic is folded away when optimized.
+    $advanced: = false
+    for _i in Range(100000000)
+        if sys.mono_us() > t0
+            advanced = true
+            break
+    assert(advanced, "it advances once work is done")
+    verdict.pass("confirmed that it does not go back and that it advances once work is done.")
+
+fn test_deadline_saturates() //< a deadline past the I64 limits stops at the limit
+    //< `ms * 1000` once wrapped, so the longest wait gave a deadline in the past.
+    verdict.start("[Time] a deadline past the I64 limits stops at the limit...")
+    last: = 9223372036854775807I64
+    first: = -9223372036854775807I64 - 1
+    t0: = sys.mono_us()
+    verdict.check("the longest wait gives the largest I64", sys.deadline_after_ms(last) == last, "")
+    verdict.check("a wait just past the limit gives the largest I64",
+        sys.deadline_after_ms(last / 1000I64) == last, "")
+    verdict.check("the most negative wait gives the smallest I64",
+        sys.deadline_after_ms(first) == first, "")
+    verdict.check("a wait of one second still lies ahead", sys.deadline_after_ms(1000I64) > t0, "")
+    verdict.pass("A deadline past either I64 limit stops at it, and a short one lies ahead.")
+
+fn test_exe_path() //< this program's own path, and a buffer too small for it
+    verdict.start("[Sys] the path of this program's executable...")
+    $buf: U8[4096] = ::{}
+    switch sys.exe_path(U8$[]::buf)
+    case .some(at)
+        assert(filepath.is_absolute(at), "the executable's path starts from the root")
+        assert(fs.can_run(at), "the executable's path names a program that can be started")
+        // Caution: **A cut path names another file**, so one that does not fit gives nothing.
+        $small: U8[4] = ::{}
+        if _cut: = sys.exe_path(U8$[]::small)
+            panic("exe_path should give nothing where the path does not fit")
+    case .none
+        panic("Linux, macOS and Windows each say where the executable is")
+    verdict
+        .pass("exe_path names this program from the root, and gives nothing where it does not fit.")
+
+fn test_wall_clock()
+    verdict.start("[Time] the wall clock reads a plausible epoch second...")
+    // Only plausibility can be checked: 2020-01-01 to 2100-01-01.
+    t: = sys.wall_seconds()
+    assert(t >= 1577836800I64 && t < 4102444800I64, "now() should return a plausible epoch second")
+    verdict.pass("the wall clock read a second between 2020 and 2100.")
+
+fn test_fs_read_only(arena: Arena$@) //<
+    //< That a read-only file is removed, and replaced by a rename, as on POSIX
+    //< POSIX looks at the folder's permission, not the file's; Windows refuses both while the file
+    //< carries its read-only mark.
+    verdict.start("[Fs] removing a read-only file, and renaming over one...")
+    dir: = "out/tmp/kspl_test_fs_read_only"
+    fs.mkdir_all(dir) catch panic("mkdir_all should succeed under out/tmp")
+    gone: = "out/tmp/kspl_test_fs_read_only/gone.txt"
+    kept: = "out/tmp/kspl_test_fs_read_only/kept.txt"
+    incoming: = "out/tmp/kspl_test_fs_read_only/incoming.txt"
+    io.write_file(gone, "old") catch panic("the file must be writable")
+    io.write_file(kept, "old") catch panic("the file must be writable")
+    io.write_file(incoming, "new") catch panic("the file must be writable")
+    before: = fs.is_read_only(kept)
+    if !scratch.mark_read_only(dir, "gone.txt", arena) ||
+        !scratch.mark_read_only(dir, "kept.txt", arena)
+        scratch.remove_tree(dir, arena)
+        verdict.skip("this machine has no tool that marks a file read-only")
+        return
+    // **`is_read_only` reads the mark the OS's own tool set**, and only a file carries one.
+    marked: = fs.is_read_only(kept) && !before && !fs.is_read_only(incoming)
+    elsewhere: =
+        fs.is_read_only(dir) || fs.is_read_only(filepath.join(dir, "absent.txt", arena))
+    $removed: = true
+    fs.remove_path(gone) catch
+        removed = false
+    $renamed: = true
+    fs.rename_path(incoming, kept) catch
+        renamed = false
+    body: = io.read_file_capped(kept, 16, arena) catch
+        fallback ""
+    scratch.remove_tree(dir, arena)
+    assert(marked, "is_read_only is true for a marked file alone")
+    assert(!elsewhere, "a folder is not read-only, nor is a path where nothing stands")
+    assert(removed, "a read-only file is removed")
+    assert(renamed && body.equals("new"), "a rename replaces a read-only file")
+    verdict.pass("A read-only file says so, is removed, and a rename replaces one, as on POSIX.")
+
+priv const ARGS_BELOW_SRC: U8[] = //< a child that reads the argument before the program's name
+    """import "std/io"
+import "std/sys"
+
+fn main()
+  i: Sz = -1
+  io.out().s(sys.args()[i])
+"""
+
+fn child_stops_with( //< whether a program run as a child stopped and said why
+    //< Caution: **Test a refusal that ends the process this way.** Run here, it would end the
+    //< tests; and a crash ends a child too, so the reason must be in what it wrote.
+    ksplc: U8[], //< the compiler that runs the child
+    name: U8[], //< the child's file name, unique per test
+    src: U8[], //< the child's whole program
+    why: U8[], //< what its standard error must hold
+    arena: Arena$@,
+): Bool
+    return stops_with(child_argv(ksplc, name, src, arena), why, arena)
+
+fn stops_with( //< whether a child stopped and said why, its argv given whole
+    //< A run under Wine passes a child built beforehand, as `ksplc run` needs a C compiler there.
+    argv: U8[][], //< the child and its arguments
+    why: U8[], //< what its standard error must hold
+    arena: Arena$@,
+): Bool
+    r: = run_to_end(argv, arena)
+    return !r.exited_with(0) && r.stderr_data.find_str(why).is_some()
+
+fn run_to_end(argv: U8[][], arena: Arena$@): subproc.Run_result //<
+    //< Runs a child and stops the test unless it started and came to an end
+    r: = subproc.run_capture(argv, "", 300000, 1 << 20, arena) catch panic("the child must start")
+    assert_run(r.exit_code.is_some(), r@, "the child must start and come to an end", arena)
+    return r
+
+fn expect_output( //< stops the test unless a child put out `want` and ended on `want_code`
+    result: subproc.Run_result,
+    what: U8[], //< names the child in the message
+    want: U8[], //< all it should put out on standard output
+    want_code: I32,
+    arena: Arena$@,
+)
+    // A child's standard output is text mode on Windows, so its lines arrive as CRLF.
+    got: = result.stdout_data.replace("\r\n", "\n", arena)
+    if got.equals(want) && result.exited_with(want_code)
+        return
+    panic(arena.text().s(what).s(" put out\n").s(got)
+        .s("and ended on \{result.exit_code.unwrap_or(-1)\}, where it should put out\n").s(want)
+        .s("and end on \{want_code\}\n").s(result.stderr_data).take())
+
+fn test_args_index_refused(ksplc: U8[], arena: Arena$@) //< ksplc runs the child
+    verdict.start("[Sys] an argument read below index 0...")
+    // Without the refusal the read lands before `argv`, and the child crashes with nothing said.
+    named: =
+        child_stops_with(ksplc, "args_below", ARGS_BELOW_SRC, "args: index out of bounds", arena)
+    assert(named, "a negative index must stop the program with the reason, not crash it")
+    verdict.pass("an index below 0 is refused as out of bounds, as one past the end is.")
+
+fn test_can_run() //< that the answer to "can it be started" is correct per environment
+    //< **Using `is_executable` for "can it be started" is always false on Windows.** Windows has no
+    //< execute bit, so code that uses it unchanged can start nothing, on Windows only (a language
+    //< server would never start there). This test pins that "decided by the extension" and "decided
+    //< by the execute bit" agree in both environments.
+    verdict.start("[Fs] the answer to whether it can be started is correct per environment...")
+    dir: = "out/tmp/kspl_test_can_run"
+    fs.remove_path("out/tmp/kspl_test_can_run/tool.exe") catch {}
+    fs.remove_path("out/tmp/kspl_test_can_run/note.txt") catch {}
+    fs.remove_path(dir) catch {}
+    fs.mkdir(dir) catch panic("mkdir should succeed for a fresh path")
+    exe: = "out/tmp/kspl_test_can_run/tool.exe"
+    txt: = "out/tmp/kspl_test_can_run/note.txt"
+    io.write_file(exe, "MZ") catch panic("write_file should succeed")
+    io.write_file(txt, "hi") catch panic("write_file should succeed")
+    // **An absent path and a folder cannot be started in either environment.**
+    assert(!fs.can_run("out/tmp/kspl_test_can_run/nope.exe"), "an absent path cannot be started")
+    assert(!fs.can_run(dir), "a folder cannot be started")
+    // Caution: **If a file just written already has the bit, the filesystem set it, not this code**
+    // (it was created 0666 under the umask). A Windows folder mounted into Docker, or any mount
+    // without POSIX permissions, marks every file executable. So "without the bit" cannot be set
+    // up.
+    bitless: = sys.is_windows() || !fs.is_executable(exe)
+    if sys.is_windows()
+        // **The extension decides**; there is no execute bit.
+        assert(fs.can_run(exe), "on Windows a .exe can be started")
+        assert(!fs.can_run(txt), "on Windows a .txt cannot be started")
+        assert(!fs.is_executable(exe), "Windows has no execute bit")
+    else if bitless
+        // **The bit decides**, not the extension.
+        assert(!fs.can_run(exe), "on POSIX, even named .exe it cannot be started without the bit")
+        assert(fs.can_run("/bin/sh") || !fs.exists("/bin/sh"),
+            "on POSIX a path with the bit set can be started")
+    fs.remove_path(exe) catch {}
+    fs.remove_path(txt) catch {}
+    fs.remove_path(dir) catch {}
+    if !bitless
+        verdict.skip("this filesystem marks every new file executable (no POSIX permissions)")
+        return
+    verdict
+        .pass("whether it can be started is decided by the extension on Windows and by the execute \
+            bit on POSIX.")
+
+// ==========================================
+// What the tests that start a child share: a time cap, the stand-in, and a check that shows the run
+// ==========================================
+const FINISH_CAP_MS: I32 = 60000 //< the cap on a child that must finish of itself
+    //< Generous, as only a stalled child reaches it; one that ends returns at once.
+    //< **Give it to every child a check needs to end.** A runner busy with the race gate can
+    //< take seconds to start even `ls`, and a short limit then fails the check.
+
+priv $stand_in_built: Bool = false //< whether `stand_in` built the program in this run
+
+fn stand_in(ksplc: U8[], arena: Arena$@): U8[] //<
+    //< The full path of the stand-in program ([`stand_in.kspl`](stand_in.kspl)), built at the first call
+    //< **A test that starts a child starts this program**, not `/bin/sh` or `/bin/echo`, so it
+    //< runs on Windows too. It is built again in each run, so a change to its source counts.
+    exe: = filepath.absolute("out/tmp/kspl_test_child/stand_in.exe", arena) catch
+        panic("the stand-in's path must be absolute")
+    if !stand_in_built
+        fs.mkdir_all("out/tmp/kspl_test_child")
+            catch panic("mkdir_all should succeed under out/tmp")
+        // **The source is found through ksplc's std folder**: the tests run in std's folder or in
+        // the repository's, and a path from either one misses in the other.
+        std_dir: =
+            subproc.run(U8[][]::{ ksplc, "info", "std-dir" }, "", 60000, 4096, arena) catch
+                panic("ksplc must name its std folder")
+        src: = filepath.join(std_dir.trim_end(), "tests/stand_in.kspl", arena)
+        built: =
+            subproc.run_capture(U8[][]::{ ksplc, src, exe }, "", 300000, 1 << 16, arena) catch
+                panic("ksplc must start to build the stand-in")
+        assert_run(built.exited_with(0), built@, "the stand-in must build", arena)
+        stand_in_built = true
+    return exe
+
+fn assert_run(ok: Bool, run: subproc.Run_result@, what: U8[], arena: Arena$@) //<
+    //< Stops the test where `ok` fails, after writing how the run ended and all it wrote
+    //< **A failed check shows what the child gave**, so a failure on a loaded machine can be read.
+    if ok
+        return
+    io.err().s("FAIL ").s(what).s("\n  got: ").s(told(run, arena)).c('\n')
+    assert(false, "the run gave what is written above")
+
+priv fn told(run: subproc.Run_result@, arena: Arena$@): U8[] //< how a run ended and what it wrote
+    b: = arena.text()
+    if code: = run.exit_code
+        b.s("exit code \{code\}")
+    else
+        b.s("no exit code (stopped at its limit)")
+    b.s(", stdout \"").s(run.stdout_data).s("\", stderr \"").s(run.stderr_data).s("\"")
+    if run.output_cut
+        b.s(", cut at the cap")
+    return b.take()
+
+// ==========================================
+// std/subproc: a child that cannot start is a failed start on every OS, not an exit code. On POSIX
+// the fork succeeds and the failure comes after it, so a 127 here would be indistinguishable from a
+// program that exits 127.
+// ==========================================
+fn test_start_failures(ksplc: U8[], arena: Arena$@) //< ksplc is a program that exists
+    verdict.start("[Sys] a child that cannot start is a failed start...")
+    dir: = "out/tmp/kspl_test_start_failures"
+    fs.mkdir_all(dir) catch panic("mkdir_all should succeed under out/tmp")
+    unnamed: = U8[][]::{ "kspl_no_such_program" }
+    assert(subproc.run_capture(unnamed, "", FINISH_CAP_MS, 4096, arena).is_err(),
+        "a name PATH does not hold must be a failed start")
+    absent: = filepath.join(dir, "absent", arena)
+    assert(subproc.run_capture(U8[][]::{ absent }, "", FINISH_CAP_MS, 4096, arena).is_err(),
+        "a path naming no file must be a failed start")
+    no_dir: = filepath.join(dir, "no_such_dir", arena)
+    in_no_dir: = U8[][]::{ ksplc, "info", "keywords" }
+    assert(subproc.run_capture(in_no_dir, no_dir, FINISH_CAP_MS, 4096, arena).is_err(),
+        "a working directory that does not exist must be a failed start")
+    $thrown: = false
+    _code: = subproc.spawn_wait(U8[][]::{ absent }, "") catch
+        thrown = true
+        fallback 0
+    assert(thrown, "spawn_wait must throw spawn_failed for a program that is not there")
+    verdict
+        .pass("a missing program, a missing path and a missing working directory fail the start.")
+
+// ==========================================
+// std/subproc: a relative program path with a directory part is read from the child's working
+// directory on every OS. The test's own directory is not ksplc's, so read from it the path names
+// nothing and the start fails.
+// ==========================================
+fn test_relative_program_with_cwd(ksplc: U8[], arena: Arena$@) //< ksplc is the child
+    verdict.start("[Sys] a relative program path is read from the working directory given...")
+    full: = filepath.absolute(ksplc, arena) catch panic("the compiler's path must be made absolute")
+    dir: = filepath.get_dir_name(full)
+    $k: = dir.len
+    for k < full.len && filepath.is_path_sep(full[k])
+        k += 1
+    rel: = arena.text().s(".").c(full[dir.len]).s(full.sub_from(k)).take()
+    r: =
+        subproc.run_capture(U8[][]::{ rel, "info", "keywords" }, dir, 60000, 4096, arena) catch
+            panic("a relative program path must be read from the working directory given")
+    assert_run(r.exited_with(0) && r.stdout_data.len > 0, r@, "the program found there must run",
+        arena)
+    verdict.pass("./<program> with a working directory runs the program in that directory.")
+
+// ==========================================
+// std/subproc: how a child ended is one code on every OS. A crash and a panic are 128 + the
+// signal POSIX raises (Windows reports them as its own codes). An exit(3) stays 3, though msvcrt's
+// abort() also exits 3. Windows's exit(-1), once an "unfinished" sentinel, reads as finished.
+// ==========================================
+priv const CRASH_SRC: U8[] = //< a child that writes through a pointer to nothing it owns
+    """#raw_address
+fn main()
+  p: I32$@ = I32$@::(Sz::16)
+  p$ = 1
+"""
+priv const ABORT_SRC: U8[] = //< a child that panics, which ends in `abort()`
+    """fn main()
+  panic("the child stops here")
+"""
+priv const EXIT_THREE_SRC: U8[] = //< a child that exits 3 of its own accord
+    """import "std/sys"
+
+fn main()
+  sys.exit(3)
+"""
+priv const EXIT_MINUS_ONE_SRC: U8[] = //< a child that exits -1
+    """import "std/sys"
+
+fn main()
+  sys.exit(-1)
+"""
+
+fn ran_to_zero(argv: U8[][], arena: Arena$@): Bool //< whether the tool started and ended with 0
+    r: = subproc.run_capture(argv, "", 60000, 4096, arena) catch
+        return false
+    return r.exited_with(0)
+
+fn child_argv(ksplc: U8[], name: U8[], src: U8[], arena: Arena$@): U8[][] //<
+    //< Writes a child's program and returns the argv that runs it with `ksplc run`
+    argv: = List<|U8[]|>.create(arena)
+    argv.push(ksplc)
+    argv.push("run")
+    argv.push(child_path(name, src, arena))
+    return argv.slice()
+
+fn child_path(name: U8[], src: U8[], arena: Arena$@): U8[] //<
+    //< Writes a child's program and returns its path; `name` is unique per child
+    dir: = "out/tmp/kspl_test_child"
+    fs.mkdir_all(dir) catch panic("mkdir_all should succeed under out/tmp")
+    path: = filepath.join(dir, arena.text().s(name).s(".kspl").take(), arena)
+    io.write_file(path, src) catch panic("the child must be writable")
+    return path
+
+fn expect_endings( //< runs the four children and checks how each one ended
+    //< The argvs are given whole, so a run under Wine can pass children built beforehand.
+    crash: U8[][],
+    abort: U8[][],
+    exit_three: U8[][],
+    exit_minus_one: U8[][],
+    arena: Arena$@,
+)
+    c: = subproc.run_capture(crash, "", 300000, 1 << 16, arena)
+        catch panic("the crashing child must start")
+    assert_run(c.exit_code.is_some(), c@, "the crashing child must start and come to an end", arena)
+    assert_run(c.exited_with(139), c@, "a crash must read as 128 + SIGSEGV on every OS", arena)
+    a: = subproc.run_capture(abort, "", 300000, 1 << 16, arena)
+        catch panic("the aborting child must start")
+    assert_run(a.exit_code.is_some(), a@, "the aborting child must start and come to an end", arena)
+    assert_run(a.exited_with(134), a@, "a panic must read as 128 + SIGABRT on every OS", arena)
+    three: = subproc.run_capture(exit_three, "", 300000, 1 << 16, arena)
+        catch panic("the child exiting 3 must start")
+    assert_run(three.exit_code.is_some(), three@, "the child exiting 3 must start and end", arena)
+    assert_run(three.exited_with(3), three@,
+        "an exit(3) must read as 3 on every OS, not as an abort", arena)
+    $child: = subproc.spawn_piped(exit_minus_one, "") catch panic("the child must start")
+    deadline: = sys.mono_us() + 300000000I64
+    $code: I32 = 0
+    $ended: = false
+    for !ended && sys.mono_us() < deadline
+        if got: = child.exit_code()
+            code = got
+            ended = true
+        else
+            sys.sleep_ms(10)
+    child.kill()
+    assert(ended, "a child that exits -1 must read as finished")
+    assert(code == (-1 if sys.is_windows() else 255), "exit(-1) must keep the code the OS gives it")
+
+fn test_exit_codes(ksplc: U8[], arena: Arena$@) //< ksplc runs the children
+    verdict.start("[Sys] a crash, a panic, exit(3) and exit(-1) end with one code on every OS...")
+    expect_endings(child_argv(ksplc, "crash", CRASH_SRC, arena),
+        child_argv(ksplc, "abort", ABORT_SRC, arena),
+        child_argv(ksplc, "exit_three", EXIT_THREE_SRC, arena),
+        child_argv(ksplc, "exit_minus_one", EXIT_MINUS_ONE_SRC, arena), arena)
+    verdict
+        .pass("a crash is 139, a panic 134, exit(3) 3, and a child exiting -1 reads as finished.")
+
+// ==========================================
+// std/io: a file open when a child starts is not handed to it. Holding a copy, the child would keep
+// the file open for as long as it runs (and on Windows, unremovable).
+// ==========================================
+fn test_child_holds_no_file(ksplc: U8[], arena: Arena$@) //<
+    //< ksplc is the child on Windows (`ksplc lsp` lives until its standard input closes)
+    verdict.start("[Sys] a child started while a file is open does not hold it...")
+    fs.mkdir_all("out/tmp/kspl_test_child_file") catch panic("the work directory must be creatable")
+    path: = "out/tmp/kspl_test_child_file/held.txt"
+    $file: = io.open(path, "wb") catch panic("the file must open for writing")
+    if sys.is_windows()
+        // A rename over an open file fails on Windows, whatever sharing it was opened with. So a
+        // handle the child held refuses this replacement.
+        $child: = subproc.spawn_piped(U8[][]::{ ksplc, "lsp" }, "")
+            catch panic("the child must start")
+        file.free()
+        $replaced: = true
+        fs.replace_file(path, "", .kept) catch
+            replaced = false
+        child.close_stdin()
+        child.kill()
+        assert(replaced, "a file closed while a child started before runs can be replaced")
+    else if fs.exists("/proc/self/fd")
+        listing: =
+            subproc.run_capture(U8[][]::{ "/bin/sh", "-c", "ls -l /proc/self/fd" }, "",
+            FINISH_CAP_MS, 65536, arena) catch panic("the child must start")
+        file.free()
+        assert_run(listing.exited_with(0), listing@, "the child must list its open files", arena)
+        assert_run(listing.stdout_data.find_str("held.txt").is_none(), listing@,
+            "a child does not hold a file it was not handed", arena)
+    else
+        file.free()
+        verdict
+            .skip("this OS has neither Windows's sharing check nor /proc to look into a child with")
+        return
+    verdict.pass("A child started while a file was open does not hold it.")
+
+// ==========================================
+// std/fs: a FIFO is told from a regular file. Here, not in `fs_test.kspl`, as making one starts
+// a child (`mkfifo`).
+// ==========================================
+fn test_fs_stat_fifo() //<
+    //< A FIFO's metadata reports neither a file nor a directory
+    //< **Served or copied as a file, its read waits for a writer that can never come.**
+    verdict.start("[Fs] stat tells a FIFO from a regular file...")
+    if sys.is_windows()
+        verdict.skip("Windows has no FIFO a path names")
+        return
+    fifo: = "out/tmp/kspl_test_fs_fifo"
+    fs.remove_path(fifo) catch {}
+    defer arena: = Arena(4096)
+    made: =
+        subproc.run_capture(U8[][]::{ "mkfifo", fifo }, "", FINISH_CAP_MS, 4096, arena)
+        catch panic("mkfifo must start")
+    assert_run(made.exited_with(0), made@, "mkfifo should make a FIFO under out/tmp", arena)
+    info: = fs.stat(fifo) catch panic("stat should succeed for a FIFO")
+    assert(info.kind == fs.File_kind.other, "a FIFO's metadata should report neither kind")
+    assert(!fs.is_dir(fifo), "a FIFO is no directory")
+    // **A copy refuses it without waiting**: a plain open of a FIFO waits for a writer.
+    copy: = "out/tmp/kspl_test_fs_fifo_copy"
+    fs.remove_path(copy) catch {}
+    $refused: = false
+    fs.copy_file(fifo, copy) catch
+        refused = true
+    assert(refused && !fs.exists(copy), "copy_file should refuse a FIFO, and leave no copy")
+    fs.remove_path(fifo) catch panic("a FIFO should be removable")
+    verdict
+        .pass("stat reports a FIFO as neither a regular file nor a directory, and copy_file refuses \
+            it.")
+
+priv const PUT_BACK_SRC: U8[] = //<
+    //< a child that puts the crash handler back, then writes through null
+    """import "std/sys"
+
+fn mine(_sig: I32)
+  return
+
+fn main(): I32
+  before: = sys.set_signal_handler(11, mine)
+  sys.set_signal_handler(11, before)
+  p: I32$@ = null
+  p$ = 1
+  return 0
+"""
+
+priv const RAISED_SRC: U8[] = "import \"std/sys\"\n\nfn main()\n  sys.raise_signal(11)\n" //<
+    //< a child that sends itself SIGSEGV
+
+fn test_crash_line_kept(ksplc: U8[], arena: Arena$@) //< ksplc runs the children
+    //< **The crash line names a fault rightly**, after its handler was put back, and for a signal
+    //< sent A handler passed back once lost its flags, and read a siginfo never given. A SIGSEGV
+    //< that `raise` sent read the sender's pid as a fault's address.
+    verdict.start("[Sys] the crash line after a handler is put back, and for a SIGSEGV sent...")
+    if sys.is_windows()
+        verdict
+            .skip("it puts a POSIX signal's handler back and raises SIGSEGV, which Windows does not \
+                have")
+        return
+    put_back: =
+        subproc.run_capture(child_argv(ksplc, "put_back", PUT_BACK_SRC, arena), "", 300000, 1 << 16,
+        arena) catch panic("the child must start")
+    assert_run(put_back.exited_with(139) &&
+        put_back.stderr_data.find_str("crash: null pointer dereference").is_some(), put_back@,
+        "a handler put back still names a write through null", arena)
+    raised: =
+        subproc.run_capture(child_argv(ksplc, "raised", RAISED_SRC, arena), "", 300000, 1 << 16,
+        arena) catch panic("the child must start")
+    // **macOS cannot tell a sent SIGSEGV from a fault.** Its kernel gives both a fault's code and
+    // no sender, so there the line names a fault. It still says SIGSEGV, and the code is 139.
+    // `uname -s` tells macOS apart, as in `tools/ci.kspl`: std has no predicate for it.
+    uname: =
+        subproc.run_capture(U8[][]::{ "uname", "-s" }, "", FINISH_CAP_MS, 4096, arena) catch
+            panic("uname must start on POSIX")
+    macos: = uname.stdout_data.trim_end().equals("Darwin")
+    said: = "crash: " if macos else "crash: sent by another process"
+    assert_run(raised.exited_with(139) && raised.stderr_data.find_str(said).is_some() &&
+        raised.stderr_data.find_str("SIGSEGV").is_some(), raised@,
+        "a SIGSEGV that raise sent is named as sent, not as a fault", arena)
+    verdict.pass("a handler put back keeps naming faults, and a sent SIGSEGV is named as sent.")

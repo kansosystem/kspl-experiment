@@ -1,0 +1,240 @@
+//< The few lines that build the LSP params sent to `ksplc lsp`, and read back what it answers
+//< Not a suite. The suites that drive the language server use it: ksplc's own, on the files they
+//< are given, and the root's, over the repository's whole tree.
+//< **The framing is not here.** `std/jsonrpc` handles the Content-Length frame, the id, standard
+//< error and the timeout. Here is only "which LSP method gets what".
+//< **It knows no harness.** The caller passes the workspace, so the root's suites can use it.
+//< What they call is `pub`.
+//< Caution: **Start it with `KSPLC_STD_DIR` set.** The language server rejects `--std-dir=` (the
+//< analysis worker is a separate process), so only the environment tells it where std is.
+import "ksplc/tests/support/jsonrpc_client"
+import "ksplc/tests/support/lsp_read" { col_in_line, decl_line, end_text }
+import "std/chars"
+import "std/json" + { Json_builder }
+import "std/jsonrpc"
+import "std/list" { List }
+import "std/mem" { Arena }
+import "std/str" + { Str }
+import "std/subproc"
+import "std/url"
+import "std/verdict"
+
+pub const READ_MS: I32 = 15000 //< how long the answer to a request that walks no files may take
+
+pub const WALK_MS: I32 = 120000 //< how long a request that walks the workspace may take
+    //< References and a rename read every file of the workspace, so a loaded machine (a Windows
+    //< `make ci` at `-j12`) takes many times `READ_MS` over them.
+
+pub const SEND_MS: I32 = 15000 //< how long the server may go without reading what is sent to it
+    //< A send that fails is not checked where it is made: the request after it then fails, and its
+    //< check names the server's standard error.
+
+pub fn start(exe: U8[], extra: U8[][], cwd: U8[], arena: Arena$@):
+    jsonrpc_client.Client!subproc.Spawn_error //<
+        //< It starts `ksplc lsp`, with `extra` after the subcommand (empty for none)
+        //< **`cwd` is the workspace**: imports, the walk and the paths returned are relative to it.
+        //< Empty inherits the caller's working directory.
+    $argv: = List<|U8[]|>(arena)
+    argv.push(exe)
+    argv.push("lsp")
+    argv.push_all(extra)
+    return jsonrpc_client.spawn(argv.slice(), cwd)
+
+pub fn start_ready(exe: U8[], extra: U8[][], cwd: U8[], arena: Arena$@):
+    jsonrpc_client.Client!subproc.Spawn_error //<
+        //< It starts `ksplc lsp` as `start` does, then sends `initialize`
+        //< **The answer to `initialize` is not checked.** A check that needs it calls `start` and
+        //< asks itself.
+    $c: = start(exe, extra, cwd, arena)!
+    _init: = c.request("initialize", empty_obj(arena), READ_MS, arena) catch {}
+    return c
+
+// ==========================================
+// The two spellings a client names a document by
+// Caution: **Both are in use, so test both.** An editor sends the absolute `file://` URI, other
+// clients the workspace-relative path; tested in only one, half the clients see nothing.
+// ==========================================
+pub fn uri_of(top: U8[], rel: U8[], arena: Arena$@): U8[] //<
+    //< The absolute `file://` URI of `rel`, under the workspace `top`
+    //< Caution: **Spell the separators `/`**, as the server does (`to_absolute` in
+    //< `../../base/locate.kspl`); a Windows working directory's `\` would never equal the answer.
+    return arena.text().s("file://").s(slashed(top, arena)).c('/').s(rel).take()
+
+pub fn encoded_uri_of(top: U8[], rel: U8[], arena: Arena$@): U8[] //<
+    //< The `file://` URI of `rel` under `top` as an editor writes it: `/` before a drive, a space
+    //< and a Japanese letter as `%XX`
+    path: = arena.text().s(slashed(top, arena)).c('/').s(rel).take()
+    out: = arena.text().s("file://")
+    if !path.starts_with("/")
+        out.c('/')
+    // Use the general URL encoder, not a copy of the server's escaping loop.
+    out
+        .s(url.encode(path, arena).replace("%2F", "/", arena).replace("%3A", ":", arena))
+    return out.take()
+
+pub fn rel_of(top: U8[], uri: U8[], arena: Arena$@): U8[] //<
+    //< The workspace-relative path a returned URI names, whichever spelling it came back in
+    local: = uri.strip_prefix("file://")
+    root: = slashed(top, arena)
+    if !local.starts_with(root) || local.len <= root.len + 1
+        return arena.dup_str(local)
+    return arena.dup_str(local.sub_from(root.len + 1))
+
+priv fn slashed(path: U8[], arena: Arena$@): U8[] //< `path` with each `\` spelt `/`
+    return path.replace("\\", "/", arena)
+
+pub fn did_open(uri: U8[], text: U8[], arena: Arena$@): json.Value //<
+    //< The params of `textDocument/didOpen`
+    //< The `languageId` is the one an editor sends for a `.kspl` (`kspl`, the extension's
+    //< language).
+    $b: = Json_builder(arena)
+    lang: = "kspl"
+    doc: = b.obj().set("uri", b.str_val(uri)).set("languageId", b.str_val(lang))
+        .set("version", b.int_val(1I64)).set("text", b.str_val(text)).build()
+    return b.obj().set("textDocument", doc).build()
+
+pub fn open(client: jsonrpc_client.Client@, uri: U8[], text: U8[], arena: Arena$@) //<
+    //< It sends didOpen for `uri` with `text`
+    client.notify("textDocument/didOpen", did_open(uri, text, arena), SEND_MS, arena) catch {}
+
+pub fn close(client: jsonrpc_client.Client@, uri: U8[], arena: Arena$@) //<
+    //< It sends didClose for `uri`
+    //< **A check closes what it opened where the server is later made to recover** (the `lsp`
+    //< suite's crash and hang hooks), by `defer` right after its didOpen. The worker the
+    //< supervisor remakes analyses every open document again while the editor is idle. So a
+    //< document left behind is work the recovery's request can find under way.
+    client.notify("textDocument/didClose", at_doc(uri, arena), SEND_MS, arena) catch {}
+
+fn at_doc(uri: U8[], arena: Arena$@): json.Value //<
+    //< The params pointing at only the document (`textDocument`)
+    //< For a query that needs no position (`documentSymbol` and the like).
+    $b: = Json_builder(arena)
+    return b.obj()
+        .set("textDocument", b.obj().set("uri", b.str_val(uri)).build()).build()
+
+pub fn at_pos(uri: U8[], line: Sz, character: Sz, arena: Arena$@): json.Value //<
+    //< The params pointing at a position (`textDocument` + `position`)
+    $b: = Json_builder(arena)
+    doc: = b.obj().set("uri", b.str_val(uri)).build()
+    pos: = b.obj().set("line", b.int_val(line)).set("character", b.int_val(character)).build()
+    return b.obj().set("textDocument", doc).set("position", pos).build()
+
+pub fn empty_obj(arena: Arena$@): json.Value //< `{}`, the params of a request that takes none
+    $b: = Json_builder(arena)
+    return b.obj().build()
+
+pub fn answer( //< the reply to a request; `null` when none comes, so the check reading it fails
+    client: jsonrpc_client.Client$@,
+    method: U8[], //< the LSP method asked
+    params: json.Value, //< what it is asked with
+    timeout_ms: I32, //< how long the round trip may take
+    arena: Arena$@, //< where the reply goes
+): json.Value
+    got: = client.request(method, params, timeout_ms, arena) catch
+        return .null_val
+    return got.val
+
+pub fn hover( //< the reply to a hover at a position
+    client: jsonrpc_client.Client$@,
+    uri: U8[], //< the document
+    line: Sz, //< the line, from 0
+    character: Sz, //< the column, from 0
+    arena: Arena$@, //< where the reply goes
+): json.Doc!jsonrpc.Rpc_end
+    return client.request("textDocument/hover", at_pos(uri, line, character, arena), READ_MS, arena)
+
+pub fn hover_text(msg: json.Value): U8[] //< `result.contents.value` (the hover's body)
+    //< Empty where there is none.
+    return msg.get("result").get("contents").get("value").as_str().unwrap_or("")
+
+pub struct Spot //< a position in a document's text, found by the text so no column is hardcoded
+    line: U8[] //< the start of its line
+    needle: U8[] //< the text it stands in, first found in that line
+    step: Sz //< how many characters into `needle`
+    name: U8[] //< what stands there, for a check's label; empty where the caller writes the label
+    want: U8[] //< a piece of the hover's answer; empty where the answer is `null`
+
+pub fn pos_at(uri: U8[], src: U8[], spot: Spot, arena: Arena$@): json.Value //<
+    //< The params pointing at a spot in `uri`, whose text is `src`
+    col: = col_in_line(src, spot.line, spot.needle, arena) + spot.step
+    return at_pos(uri, decl_line(src, spot.line, arena), col, arena)
+
+pub fn hover_at( //< the reply to a hover at a spot in an open document
+    client: jsonrpc_client.Client$@,
+    uri: U8[], //< the document
+    src: U8[], //< its text, which the spot is found in
+    spot: Spot,
+    timeout_ms: I32, //< how long the round trip may take
+    arena: Arena$@, //< where the reply goes
+): json.Value!jsonrpc.Rpc_end
+    return client
+        .request("textDocument/hover", pos_at(uri, src, spot, arena), timeout_ms, arena)!.val
+
+pub fn hover_text_at( //< the hover's body at a spot in an open document; empty where there is none
+    client: jsonrpc_client.Client$@,
+    uri: U8[], //< the document
+    src: U8[], //< its text, which the spot is found in
+    spot: Spot,
+    timeout_ms: I32, //< how long the round trip may take
+    arena: Arena$@, //< where the reply goes
+): U8[]!jsonrpc.Rpc_end
+    return hover_text(hover_at(client, uri, src, spot, timeout_ms, arena)!)
+
+pub fn check_hover( //< it checks that the hover at a spot holds `spot.want`
+    client: jsonrpc_client.Client$@,
+    label: U8[], //< what the check is called
+    uri: U8[], //< the document
+    src: U8[], //< its text
+    spot: Spot,
+    arena: Arena$@,
+)
+    text: = hover_text_at(client, uri, src, spot, READ_MS, arena) catch e
+        verdict.check(label, false, end_text(e))
+        return
+    verdict.check(label, text.find_str(spot.want).is_some(), why_quoted(client, text, arena))
+
+pub fn published( //< the params of the next publishDiagnostics for the URI ending `tail`
+    //< None when none came within `tries` messages.
+    client: jsonrpc_client.Client$@,
+    tail: U8[], //< the end of the document's URI
+    tries: Sz, //< how many messages to read before giving up
+    wait_ms: I32, //< how long each message may take
+    arena: Arena$@, //< where the messages go
+): json.Value?
+    for _k in Range(tries)
+        msg: = client.read_msg(wait_ms, arena) catch
+            break
+        if !msg.val.get("method").as_str().unwrap_or("").equals("textDocument/publishDiagnostics")
+            continue
+        p: = msg.val.get("params")
+        if p.get("uri").as_str().unwrap_or("").ends_with(tail)
+            return .some(p)
+    return .none
+
+// ==========================================
+// Explaining why a request failed
+// Caution: **Include the supervisor's log.** `result: null` is both "nothing at that position" and
+// "the worker crashed and the supervisor answered null"; the response cannot tell.
+// ==========================================
+pub fn why(client: jsonrpc_client.Client$@, msg: U8[], arena: Arena$@): U8[] //<
+    //< `msg` with the supervisor's log
+    return arena.text().s(msg).s(" | supervisor: ").s(client.err_tail()).take()
+
+pub fn why_quoted(client: jsonrpc_client.Client$@, text: U8[], arena: Arena$@): U8[] //<
+    //< `text` in quotes, with the supervisor's log
+    return why(client, arena.text().s("'").s(text).s("'").take(), arena)
+
+pub fn dump(value: json.Value, arena: Arena$@): U8[] //< `value` as JSON text, cut to 300 bytes
+    defer $b: = Str()
+    value.dump(b@)
+    text: = b.slice()
+    keep: = 300
+    return arena.dup_str(text if text.len <= keep else text.sub(0, keep))
+
+pub fn join(items: List<|U8[]|>@, arena: Arena$@): U8[] //< the items as `[a, b, c]`
+    b: = arena.text().s("[")
+    for i in Range(items.len)
+        if i > 0
+            b.s(", ")
+        b.s(items.get(i))
+    return b.s("]").take()

@@ -1,0 +1,223 @@
+//< ksmd's own endpoints: the window's place, and a page's own functions and their build
+//< `/api/window` keeps the window's place and size, with `--window`. The others build a page's
+//< own functions, with `--builder`.
+//< **They exist only in ksmd's server** (`ksmd/port/server.kspl`), and only with their option. The
+//< kssrv library guards them as it guards its own local endpoints: the token, the host and the
+//< loopback ("Building a page's own functions" in `ksmd/docs/SPEC-server.md`).
+//< **Nothing is built until the person allows that exact file.** The record (`--allowed`) keeps,
+//< for each functions file, the SHA-256 of its path and of the bytes the person allowed. A file
+//< whose bytes changed since is not allowed, so it asks again. Each line is `<path> <content>`.
+import "kssrv/api"
+import "kssrv/conn"
+import "kssrv/place"
+import "std/chars"
+import "std/fs"
+import "std/http"
+import "std/io"
+import "std/json" + { Json_builder }
+import "std/list" { List }
+import "std/mem" { Arena }
+import "std/sha256"
+import "std/str" { Str }
+import "std/subproc"
+
+struct Own //< what ksmd's own endpoints use; the server's `--window`, `--builder` and `--allowed`
+    window: U8[] //< the file that keeps the window's place (`kssrv/place`); empty for none
+    builder: U8[] //< the program that builds a page's own functions
+    allowed: U8[] //< the file that records which functions files the person allowed to build
+        //< It stands outside the root, so no page and no document can write it through the file
+        //< endpoints (`check` in `ksmd/port/server.kspl`).
+
+impl Own: conn.Endpoints
+    fn methods(r: Self@, path: U8[]): U8[]?
+        if path.equals("/api/window") && r.window.len > 0
+            return .some("GET, PUT")
+        if r.builder.len == 0
+            return .none
+        if path.equals("/api/allow")
+            return .some("GET, POST, DELETE")
+        if path.equals("/api/build")
+            return .some("POST")
+        return .none
+
+    fn queue(r: Self@, connection: conn.Conn$@, target: conn.Target, req: http.Request$@,
+        ctx: conn.Ctx$@, keep: Bool)
+        if target.path.equals("/api/window")
+            queue_api_window(connection, req, r, keep)
+        else if target.path.equals("/api/build")
+            queue_api_build(connection, target.query, r, ctx.root, keep)
+        else
+            queue_api_allow(connection, target.query, req, r, ctx.root, keep)
+
+priv fn queue_api_window(connection: conn.Conn$@, req: http.Request@, own: Own@, keep: Bool) //<
+    //< `/api/window`: the place and size the window was left at, kept between runs
+    //< GET answers `{"x":…,"y":…,"width":…,"height":…}`, or `{}` where none is kept. PUT keeps
+    //< the place its body names, as the page reports it (`kssrv/page/place.js`). A body that is
+    //< not four whole numbers with sides in range is a 400.
+    $b: = Json_builder(connection.arena)
+    if req.method.equals("GET")
+        if at: = place.read(own.window, connection.arena)
+            val: = b.obj().set("x", b.int_val(at.x)).set("y", b.int_val(at.y))
+                .set("width", b.int_val(at.width)).set("height", b.int_val(at.height)).build()
+            api.queue_json(connection, 200, val, keep)
+            return
+        api.queue_json(connection, 200, b.obj().build(), keep)
+        return
+    doc: = json.parse(req.body, connection.arena) catch _e
+        api.queue_json_error(connection, 400)
+        return
+    $numbers: I64[4] = ::{}
+    names: = U8[][4]::{ "x", "y", "width", "height" }
+    for i in Range(4)
+        numbers[i] = doc.val.get(names[i]).as_int64() catch
+            api.queue_json_error(connection, 400)
+            return
+    for side in I64[2]::{ numbers[2], numbers[3] }
+        if side < I64::place.MIN_SIDE || side > I64::place.MAX_SIDE
+            api.queue_json_error(connection, 400)
+            return
+    at: = place.Bounds::{ .x = numbers[0], .y = numbers[1], .width = Sz::numbers[2],
+        .height = Sz::numbers[3] }
+    place.write(own.window, at) catch
+        api.queue_json_error(connection, 500)
+        return
+    api.queue_json(connection, 200, b.obj().build(), keep)
+
+priv const MAX_ALLOWED: Sz = 1024 //< the most files the record keeps; past it the oldest goes
+priv const MAX_RECORD: Sz = MAX_ALLOWED * (2 * sha256.HEX_LEN + 2) //< the record's most bytes
+
+priv fn record_lines(own: Own@, arena: Arena$@): U8[][]? //<
+    //< The record's well-formed lines, oldest first; none where it stands but cannot be read
+    if !fs.exists(own.allowed)
+        return .some(U8[][]::{})
+    text: = io.read_file_capped(own.allowed, MAX_RECORD, arena) catch
+        return .none
+    $kept: = List<|U8[]|>(arena)
+    for line in text.lines(arena)
+        if line.len == 2 * sha256.HEX_LEN + 1 && line[sha256.HEX_LEN] == ' ' &&
+            api.is_digest(line.sub(0, sha256.HEX_LEN)) &&
+            api.is_digest(line.sub_from(sha256.HEX_LEN + 1))
+            kept.push(line)
+    return .some(kept.slice())
+
+priv fn is_allowed(own: Own@, path: U8[], content: U8[], arena: Arena$@): Bool //<
+    //< Whether the person allowed the file at `path` holding the bytes whose digest is `content`
+    key: = api.hex_of(sha256.hash(path), arena)
+    lines: U8[][] = record_lines(own, arena) catch
+        return false
+    for line in lines
+        if line.starts_with(key) && line.sub_from(sha256.HEX_LEN + 1).equals(content)
+            return true
+    return false
+
+priv fn record(own: Own@, path: U8[], content: U8[]?, arena: Arena$@): Bool //<
+    //< Records that the file at `path` may be built with the bytes `content` names, or with none
+    //< **One line per file**: an allow replaces the file's earlier one. False where the record
+    //< cannot be read or written; the record then stays as it was.
+    key: = api.hex_of(sha256.hash(path), arena)
+    lines: U8[][] = record_lines(own, arena) catch
+        return false
+    $kept: = List<|U8[]|>(arena)
+    for line in lines
+        if !line.starts_with(key)
+            kept.push(line)
+    if now: = content
+        kept.push(arena.text().s(key).c(' ').s(now).take())
+    text: = arena.text()
+    first: = kept.len - MAX_ALLOWED if kept.len > MAX_ALLOWED else 0
+    for i in Range.from(first, kept.len)
+        text.s(kept.get(i)).c('\n')
+    fs.replace_file(own.allowed, text.take(), .owner_only) catch
+        return false
+    return true
+
+priv fn queue_api_allow(connection: conn.Conn$@, query: U8[], req: http.Request@, own: Own@,
+    root: U8[], keep: Bool) //<
+        //< `/api/allow?path=<file>`: whether the person allowed a functions file's bytes to be built
+        //< GET answers `{"allowed":…}` for the bytes the file holds now. POST allows the bytes that
+        //< `X-Kanso-If-Content` names, and refuses with 409 when the file holds others. DELETE
+        //< takes the allow back.
+        //< Caution: **Only the person's own act on the page sends a POST.** The token keeps every
+        //< other program out; a document's content never reaches this endpoint.
+    path: U8[] = api.path_or_refuse(connection, query, root, true, .allowed) catch
+        return
+    if req.method.equals("DELETE")
+        if !record(own, path, .none, connection.arena)
+            api.queue_json_error(connection, 500)
+            return
+        queue_allowed(connection, false, keep)
+        return
+    if conn.regular_file_size(path).is_none()
+        api.queue_json_error(connection, 404)
+        return
+    content: U8[] = api.content_digest(path, connection.arena) catch
+        api.queue_json_error(connection, 500)
+        return
+    if req.method.equals("GET")
+        queue_allowed(connection, is_allowed(own, path, content, connection.arena), keep)
+        return
+    expected: = req.headers.find("X-Kanso-If-Content").unwrap_or("")
+    if !api.is_digest(expected)
+        api.queue_json_error(connection, 400)
+        return
+    if !expected.equals(content)
+        api.queue_json_error(connection, 409)
+        return
+    if !record(own, path, .some(content), connection.arena)
+        api.queue_json_error(connection, 500)
+        return
+    queue_allowed(connection, true, keep)
+
+priv fn queue_allowed(connection: conn.Conn$@, allowed: Bool, keep: Bool) //< `{"allowed":…}`
+    $b: = Json_builder(connection.arena)
+    api.queue_json(connection, 200,
+        b.obj().set("allowed", b.bool_val(allowed)).build(), keep)
+
+priv fn queue_refusal(connection: conn.Conn$@, status: I32, why: U8[]) //<
+    //< A refusal whose JSON `error` says why in words the page shows as they are
+    $b: = Json_builder(connection.arena)
+    val: = b.obj().set("error", b.str_val(why)).set("status", b.int_val(status)).build()
+    api.queue_json(connection, status, val, false)
+
+priv const BUILD_MS: I32 = 60000 //< how long one build may take
+priv const MAX_BUILT: Sz = 16 * 1024 * 1024 //< the most bytes of wasm, or of a message, kept
+
+priv fn queue_api_build(connection: conn.Conn$@, query: U8[], own: Own@, root: U8[], keep: Bool) //<
+    //< `POST /api/build?path=<file>`: the wasm of a person's own functions in that file
+    //< `--builder` builds it (`ksmd/port/server.kspl`); the answer is the wasm, or a 422 whose
+    //< JSON `error` is the builder's message.
+    //< A file whose bytes the person has not allowed is a 403, and nothing starts.
+    //< **The server waits for the build**, since it holds no request open while a child runs.
+    //< Only this page waits; `BUILD_MS` bounds it.
+    path: U8[] = api.path_or_refuse(connection, query, root, true, .allowed) catch
+        return
+    if conn.regular_file_size(path).is_none()
+        api.queue_json_error(connection, 404)
+        return
+    content: U8[] = api.content_digest(path, connection.arena) catch
+        api.queue_json_error(connection, 500)
+        return
+    if !is_allowed(own, path, content, connection.arena)
+        queue_refusal(connection, 403, "this file's functions are not allowed to run")
+        return
+    // **Messages name the file as the page does**, by its path from the root.
+    shown: U8[] = api.path_param(connection, query) catch
+        return
+    // Caution: **The builder gets the digest too**, and builds only bytes that match it. A file
+    // changed between this check and the builder's read is then refused, not built.
+    got: =
+        subproc.run_capture(U8[][]::{ own.builder, path, shown, content }, "", BUILD_MS, MAX_BUILT,
+        connection.arena) catch
+            api.queue_json_error(connection, 500)
+            return
+    // Caution: **A module cut at the cap is no module**: sent with 200, the page would fail to
+    // load it with no reason given.
+    if got.exited_with(0) && !got.output_cut
+        conn.queue_response(connection, 200, "application/wasm", got.stdout_data, keep)
+        return
+    $why: = "the build took longer than 60 s"
+    if !got.exited_with(0) && got.exit_code.is_some()
+        why = got.text(connection.arena)
+    else if got.output_cut
+        why = "the built module is larger than 16 MiB"
+    queue_refusal(connection, 422, why)

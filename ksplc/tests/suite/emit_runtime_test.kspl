@@ -1,0 +1,396 @@
+#!/usr/bin/env -S ksplc run
+//< It checks `ksplc emit-runtime` writes the same C runtime the generated C embeds
+//< When the runtime written alone and the one embedded at the generated C's head disagree, **both
+//< pass on their own**. An LLVM artefact linked with the one would run other code than the C one
+//< ("The runtime written alone, and its version symbol" in `ksplc/docs/DESIGN-backends.md`).
+//< Caution: **Do not copy the content into this file.** A copy misses the embedded and the
+//< distributed runtime breaking the same way; compare against the generated C itself.
+import "ksplc/tests/support/harness"
+import "ksplc/tests/support/harness_build"
+import "std/chars"
+import "std/filepath"
+import "std/io"
+import "std/list" { List }
+import "std/mem" { Arena }
+import "std/str" { Str }
+import "std/strfmt" as _strfmt
+import "std/verdict"
+
+priv const ABI_DEF: U8[] = "\nvoid kspl_runtime_abi_" //<
+    //< The version symbol's body, present only at the end of the distributed runtime
+    //< It is where it joins the runtime itself.
+
+priv const IMPL_MARK: U8[] = "/* ---- kspl runtime implementation half ---- */\n" //<
+    //< The mark for the start of the definition half
+    //< The source is `IMPL_HALF_MARK` in `ksplc/gen/runtime.kspl`.
+
+// Keep it using the runtime: an empty generated C makes "the head agrees" pass trivially.
+priv const PROG: U8[] = """import "std/io"
+fn main() { io.out().s("hi\n"); }
+"""
+
+priv struct Text //< the result of one generation
+    ok: Bool
+    body: U8[]
+    why: U8[]
+
+priv const HELPER_MARK: U8[] = "/* helper: " //<
+    //< How the mark line of a static inline helper opens, in the runtime's headers
+    //< A helper runs from it to the next empty line or mark. The generated C holds only those it
+    //< calls, after the rest of the declaration half (`put_header` in `ksplc/gen/runtime.kspl`).
+
+priv fn without_helpers(decls: U8[], helpers: Str$@, arena: Arena$@): U8[] //<
+    //< The declaration half with its helpers left out; the helpers go to `helpers`
+    out: = arena.text()
+    $open: = false
+    for line in decls.lines(arena)
+        if line.starts_with(HELPER_MARK)
+            open = true
+        else if line.len == 0
+            open = false
+        if open
+            helpers.s(line).c('\n')
+        else
+            out.s(line).c('\n')
+    return out.take()
+
+priv fn missing(why: U8[]): Text
+    return Text::{ .ok = false, .body = "", .why = why }
+
+priv fn emit(dir: U8[], tag: U8[], extra: U8[][], arena: Arena$@): Text //<
+    //< It reads `ksplc emit-runtime`'s output
+    path: = filepath.join(dir, arena.text().s("kspl_runtime_\{tag\}.c").take(), arena)
+    $args: = List<|U8[]|>(arena)
+    args.push_all(extra)
+    args.push("emit-runtime")
+    args.push(path)
+    r: = harness.ksplc_bare(args.slice())
+    if !r.exited_with(0)
+        return missing(arena.text().s("the output failed: \{r.out\}").take())
+    text: = harness.read_generated(path)
+    if text.len == 0
+        return missing(arena.text().s("the file has not been made: \{path\}").take())
+    return Text::{ .ok = true, .body = text, .why = "" }
+
+priv fn in_order(first: Sz?, then: Sz?, last: Sz?): Bool //< whether all three are found, in order
+    if a: = first
+        if b: = then
+            if c: = last
+                return a < b && b < c
+    return false
+
+priv fn place(at: Sz?, arena: Arena$@): U8[] //< where a search found its text, for a message
+    if i: = at
+        return arena.text().s("\{i\}").take()
+    return "none"
+
+priv fn check_startup_calls(tag: U8[], gen: Text, arena: Arena$@) //<
+    //< The calls the generated `main` must make before `kspl_main`
+    //< **This is the only gate either one has on this machine.** Both are empty outside Windows, so
+    //< nothing here runs what they do. This pins down that the generated `main` still calls them,
+    //< in that order, before the program's own code (`STARTUP_CALLS` in `../../gen/entry.kspl`).
+    if !gen.ok
+        return
+    name: = arena.text().s("\{tag\}'s generated main sets up the console and the byte mode first")
+        .take()
+    if tag.equals("freestanding")
+        // A freestanding artefact holds no `main` and no C runtime.
+        verdict.check(name, gen.body.find_str("kspl_io_set_stdio_binary();").is_none(),
+            "a freestanding artefact must not carry the hosted startup calls")
+        return
+    // Caution: **Search only inside `main`.** `kspl_main` is declared further up the file, so a
+    // search over the whole text finds that declaration and reports the order as wrong.
+    entry: = gen.body.find_str("int main(int _argc, char **_argv) {") catch
+        verdict.check(name, false, "the generated C holds no hosted entry point")
+        return
+    body: = gen.body.sub_from(entry)
+    console_at: = body.find_str("kspl_io_init_console();")
+    binary_at: = body.find_str("kspl_io_set_stdio_binary();")
+    call_at: = body.find_str("kspl_main(")
+    verdict.check(name, in_order(console_at, binary_at, call_at),
+        arena.text().s("inside main: console at \{place(console_at, arena)\}, ")
+        .s("byte mode at \{place(binary_at, arena)\}, kspl_main at \{place(call_at, arena)\}; ")
+        .s("every one must be found, in that order").take())
+
+priv fn line_before(body: U8[], opens: U8[], arena: Arena$@): U8[] //<
+    //< The last `#line` before the definition that starts with `opens`, or ""
+    //< A definition opens its body on that line; the declaration half's line does not.
+    $last: U8[] = ""
+    for line in body.lines(arena)
+        if line.starts_with("#line ")
+            last = line
+        else if line.starts_with(opens) && line.find_char('{').is_some()
+            return last
+    return ""
+
+priv fn check_names_its_files(tag: U8[], gen: Text, arena: Arena$@) //<
+    //< A runtime function's place is named by the runtime file that holds it
+    //< **The runtime follows the program's last `#line`.** Without one of its own, a sanitizer's
+    //< report named a runtime function by the program's last file, at a line past its end.
+    if !gen.ok
+        return
+    floor_file: = "freestanding.c" if tag.equals("freestanding") else "hosted_thread.c"
+    for i in Range(2)
+        opens: = "KSPL_LINK void kspl_trace_record(" if i == 0 else "KSPL_LINK Sz kspl_stack_floor("
+        file: = "core.c" if i == 0 else floor_file
+        named: = line_before(gen.body, opens, arena)
+        quoted: = arena.text().s("\"ksplc/gen/runtime/\{file\}\"").take()
+        verdict.check(arena.text().s("under \{tag\}, `\{opens\}` is placed in \{file\}").take(),
+            named.starts_with("#line ") && named.ends_with(quoted),
+            arena.text().s("the last #line before it: \{named\}").take())
+
+priv fn generated(dir: U8[], tag: U8[], extra: U8[][], arena: Arena$@): Text //<
+    //< It reads the generated C made under the same settings
+    src: = filepath.join(dir, arena.text().s("rt_prog_\{tag\}.kspl").take(), arena)
+    out_c: = filepath.join(dir, arena.text().s("rt_prog_\{tag\}.c").take(), arena)
+    io.write_file(src, PROG) catch
+        return missing("cannot write the material")
+    $args: = List<|U8[]|>(arena)
+    args.push_all(extra)
+    args.push(src)
+    args.push(out_c)
+    r: = harness.ksplc(args.slice())
+    if !r.exited_with(0)
+        return missing(arena.text().s("the generation failed: \{r.out\}").take())
+    text: = harness.read_generated(out_c)
+    if text.len == 0
+        return missing("the generated C cannot be read")
+    return Text::{ .ok = true, .body = text, .why = "" }
+
+priv fn target_probe(dir: U8[], arena: Arena$@): verdict.Run_out //<
+    //< Whether the C compiler takes `--target` (code 0), building one small file for ELF
+    //< Caution: On a tool that cannot (a C compiler with no `--target`), print a SKIP. Do not pass
+    //< silently: not failing is not the same as having checked.
+    probe_c: = filepath.join(dir, "target_probe.c", arena)
+    io.write_file(probe_c, "int kspl_probe(void) { return 0; }\n") catch {}
+    return harness
+        .run(U8[][]::{ harness.cc(),
+        arena.text().s("--target=\{LOCK_FREE_TRIPLES[2]\}").take(), "-std=c99", "-c", probe_c, "-o",
+        filepath.join(dir, "target_probe.o", arena) })
+
+priv const ATOMIC_NAMES: U8[][7] = ::{ "kspl_atomic_add(", "kspl_atomic_cas(", "kspl_atomic_load(",
+    "kspl_atomic_store(", "kspl_atomic_add_relaxed(", "kspl_atomic_cas_relaxed(",
+    "kspl_atomic_load_relaxed(" } //< the atomics the runtime defines, as they open a definition
+
+priv const LOCK_FREE_TRIPLES: U8[][5] = ::{ "x86_64-pc-windows-msvc", "x86_64-w64-mingw32",
+    "x86_64-pc-linux-gnu", "x86_64-apple-darwin", "thumbv7m-none-eabi" } //<
+        //< Targets whose pointer atomics are lock-free, so the runtime defines the atomics itself
+        //< **MSVC is the one that matters.** Clang there defines only `__CLANG_ATOMIC_*`. A guard
+        //< asking `__GCC_ATOMIC_*` alone left them out, seen only at the link on Windows.
+
+priv const NO_LOCK_FREE_TRIPLE: U8[] = "thumbv6m-none-eabi" //<
+    //< Armv6-M, with no LDREX/STREX: the atomics are left out, and the port layer defines four
+    //< Caution: **Always test it**: a guard that lets everything through passes the list above.
+
+priv const GNU_C_MARK: U8[] = "#define KSPL_GNU_C 1" //<
+    //< The line inside the `#if` that decides whether the C compiler takes GNU C
+    //< The atomics' guard asks it, so the fragment holds that `#if` first.
+
+priv fn guard_block(body: U8[], mark: U8[], arena: Arena$@): U8[] //<
+    //< The `#if` … `#endif` around the first line that holds mark, cut from the runtime, or ""
+    //< The innermost `#if` opened before that line is the guard itself. A mark that names a
+    //< function counts only on the line that opens its definition.
+    $block: = List<|U8[]|>(arena)
+    $inside: = false
+    $found: = false
+    for line in body.lines(arena)
+        if line.starts_with("#if")
+            block = List<|U8[]|>(arena)
+            inside = true
+        if inside
+            block.push(line)
+        if !found && line.find_str(mark).is_some() &&
+            (mark[0] == '#' || line.ends_with("{"))
+            found = inside
+        if line.starts_with("#endif")
+            if found
+                text: = arena.text()
+                for l in block
+                    text.s(l).s("\n")
+                return text.take()
+            inside = false
+    return ""
+
+priv fn check_atomics(dir: U8[], body: U8[], arena: Arena$@) //<
+    //< The atomics' guard, run through the preprocessor for each target: kept, or left out
+    on_name: = "the runtime defines the atomics wherever pointer atomics are lock-free"
+    off_name: = "the runtime leaves the atomics out on a core without them"
+    gnu_c: = guard_block(body, GNU_C_MARK, arena)
+    atomics: = guard_block(body, ATOMIC_NAMES[0], arena)
+    block: = arena.text().s(gnu_c).s(atomics).take()
+    if gnu_c.len == 0 || atomics.len == 0
+        verdict.check(on_name, false, "the atomics' guard cannot be cut out of the runtime")
+        verdict.check(off_name, false, "the atomics' guard cannot be cut out of the runtime")
+        return
+    src: = filepath.join(dir, "atomics_frag.c", arena)
+    io.write_file(src, block) catch
+        verdict.check(on_name, false, "the fragment cannot be written")
+        return
+    probe: = target_probe(dir, arena)
+    if !probe.exited_with(0)
+        why: = arena.text().s("the C compiler does not take --target\n\{probe.out\}").take()
+        verdict.skip_check(on_name, why)
+        verdict.skip_check(off_name, why)
+        return
+    $bad: = List<|U8[]|>(arena)
+    for t in LOCK_FREE_TRIPLES
+        r: = harness
+            .run(U8[][]::{ harness.cc(), arena.text().s("--target=\{t\}").take(), "-E", "-P", src })
+        for n in ATOMIC_NAMES
+            if !r.exited_with(0) || r.out.find_str(n).is_none()
+                bad.push(arena.text().s("\{t\}: no \{n\}").take())
+    why: = arena.text()
+    for b in bad
+        why.s(b).s("\n")
+    verdict.check(on_name, bad.len == 0, why.take())
+    off: = harness
+        .run(U8[][]::{ harness.cc(),
+        arena.text().s("--target=\{NO_LOCK_FREE_TRIPLE\}").take(), "-E", "-P", src })
+    verdict.check(off_name,
+        off.exited_with(0) && off.out.find_str("kspl_atomic_").is_none(),
+        arena.text().s("under \{NO_LOCK_FREE_TRIPLE\}:\n\{off.out\}").take())
+    // A compiler without GNU C has no builtins, so the port defines the atomics.
+    plain: = harness.run(U8[][]::{ harness.cc(), "-DKSPL_NO_GNU", "-E", "-P", src })
+    verdict.check("the runtime leaves the atomics out without GNU C",
+        plain.exited_with(0) && plain.out.find_str("kspl_atomic_").is_none(), plain.out)
+
+fn main(): I32
+    arena: = harness.begin(512 * 1024 * 1024)
+    dir: = harness.sandbox("emit_runtime")
+    work: = dir
+    cc: = harness.cc()
+    io.out().s("# ksplc emit-runtime\n")
+
+    // The LLVM artefact holds no runtime and links with `emit-runtime`'s output.
+    // Caution: **Pin down `kspl_*`'s bodies in the IR as "no define, only a declare"** (the
+    // reference to the version symbol is checked the same way).
+    llvm_src: = filepath.join(work, "rt_llvm.kspl", arena)
+    llvm_ll: = filepath.join(work, "rt_llvm.ll", arena)
+    io.write_file(llvm_src, PROG) catch
+        return harness.fatal("cannot write the material")
+    llvm: = harness.ksplc(U8[][]::{ "--to=llvm", llvm_src, llvm_ll })
+    verdict.check("the LLVM IR can be generated", llvm.exited_with(0), llvm.out)
+    if llvm.exited_with(0)
+        ir: = harness.read_generated(llvm_ll)
+        declares_only: =
+            ir.find_str("declare void @kspl_io_init_console()").is_some() &&
+            ir.find_str("declare void @kspl_runtime_abi_").is_some() &&
+            ir.find_str("define i64 @kspl_thread_spawn").is_none() &&
+            ir.find_str("define ptr @kspl_os_argv").is_none()
+        verdict.check("the LLVM IR only declares the runtime and does not define it", declares_only,
+            "kspl_*'s bodies are left in the IR, or there is no reference to the version symbol")
+        // The LLVM entry point makes the C entry point's startup calls, in the same order.
+        $entry_ir: U8[] = ""
+        if main_at: = ir.find_str("define i32 @main(")
+            entry_ir = ir.sub_from(main_at)
+        console_at: = entry_ir.find_str("call void @kspl_io_init_console()")
+        binary_at: = entry_ir.find_str("call void @kspl_io_set_stdio_binary()")
+        call_at: = entry_ir.find_str("@kspl_main(")
+        verdict.check("the LLVM main sets up the console and the byte mode first, as C's does",
+            ir.find_str("declare void @kspl_io_set_stdio_binary()").is_some() &&
+            in_order(console_at, binary_at, call_at),
+            arena.text().s("inside main: console at \{place(console_at, arena)\}, ")
+            .s("byte mode at \{place(binary_at, arena)\}, kspl_main at \{place(call_at, arena)\}; ")
+            .s("every one must be declared and found, in that order").take())
+        llvm_exe: = filepath.join(work, "rt_llvm.exe", arena)
+        built: = harness_build.build_llvm_exe(U8[][]::{ llvm_ll }, llvm_exe,
+            U8[][]::harness_build.LLVM_CFLAGS)
+        $ran_ok: = false
+        if built.exited_with(0)
+            ran: = harness.run(U8[][]::{ llvm_exe })
+            ran_ok = ran.exited_with(0)
+        verdict.check("the LLVM artefact links with emit-runtime's runtime and runs",
+            built.exited_with(0) && ran_ok, built.out)
+
+    $hosted: = missing("")
+    for i in Range(2)
+        tag: = "hosted" if i == 0 else "freestanding"
+        extra: = U8[][]::{ .ptr = null, .len = 0 } if i == 0 else U8[][]::{ "--freestanding" }
+        rt: = emit(work, tag, extra, arena)
+        verdict.check(arena.text().s("\{tag\}'s runtime can be written out").take(), rt.ok, rt.why)
+        if i == 0
+            hosted = rt
+        if !rt.ok
+            continue
+        gen: = generated(work, tag, extra, arena)
+        verdict.check(arena.text().s("the generated C can be made under \{tag\}").take(), gen.ok,
+            gen.why)
+        if !gen.ok
+            continue
+        check_startup_calls(tag, gen, arena)
+        check_names_its_files(tag, gen, arena)
+        // Caution: Check **the position** rather than "it contains". Otherwise the declaration half
+        // moving after the generated body, or the definition half slipping into the middle, goes
+        // unnoticed. In the distributed runtime the halves are contiguous, the version symbol's
+        // body at the end.
+        runtime: = rt.body.sub(0, rt.body.find_str(ABI_DEF).unwrap_or(rt.body.len))
+        mark: = runtime.find_str(IMPL_MARK)
+        verdict.check(arena.text().s("\{tag\}'s distributing side has the body half's mark").take(),
+            mark.is_some(), arena.text().s("not found: \{IMPL_MARK\}").take())
+        mark_at: Sz = mark catch
+            continue
+        defer $helpers: = Str()
+        decls: = without_helpers(runtime.sub(0, mark_at), helpers@, arena)
+        impl_half: = runtime.sub(mark_at, runtime.len - mark_at)
+        verdict.check(arena.text()
+            .s("\{tag\}'s distributing side's declaration half agrees with the generated C's head")
+            .take(), gen.body.starts_with(decls),
+            arena.text().s("distributing \{decls.len\} bytes / embedded \{gen.body.len\} bytes")
+            .take())
+        // The program calls `kspl_bounds_check` through `std/io`, so a helper follows the head.
+        after: = gen.body.sub_from(decls.len)
+        first: = after.sub(0, after.find_char('\n').unwrap_or(after.len))
+        verdict.check(arena.text()
+            .s("\{tag\}'s generated C goes on after its head with a helper, as distributed").take(),
+            first.starts_with(HELPER_MARK) && helpers.slice().find_str(first).is_some(), first)
+        verdict.check(arena.text()
+            .s("\{tag\}'s distributing side's body half agrees with the generated C's tail").take(),
+            gen.body.len >= impl_half.len &&
+            gen.body.sub(gen.body.len - impl_half.len, impl_half.len).equals(impl_half),
+            arena.text().s("distributing \{impl_half.len\} bytes / embedded \{gen.body.len\} bytes")
+            .take())
+
+    // **Without the version symbol's body at the end, "it agrees with the head" above loses where
+    // to cut and passes trivially.** It holds under every object format.
+    if !hosted.ok
+        return harness.finish()
+    verdict.check("the version symbol is present in the runtime written out",
+        hosted.body.find_str(ABI_DEF).is_some(),
+        arena.text().s("not found: \{ABI_DEF\}").take())
+
+    // The receiver builds only this one file, so it must build on its own.
+    rt_c: = filepath.join(work, "kspl_runtime_hosted.c", arena)
+    rt_o: = filepath.join(work, "kspl_runtime_hosted.o", arena)
+    standalone: = harness.run(U8[][]::{ cc, "-std=c99", "-c", rt_c, "-o", rt_o })
+    verdict.check("the runtime written out becomes a .o on its own", standalone.exited_with(0),
+        standalone.out)
+    check_atomics(work, hosted.body, arena)
+
+    // If the two are the same, `--freestanding` is not taking effect on the runtime's selection.
+    free_text: = harness
+        .read_generated(filepath.join(work, "kspl_runtime_freestanding.c", arena))
+    verdict.check("--freestanding changes the content",
+        free_text.len > 0 && !hosted.body.equals(free_text),
+        "the hosted and bare-metal versions have become the same content")
+
+    // --- the version symbol stops a runtime of another version ---
+    //
+    // Caution: **Test the mismatching versions too.** The matching link above alone lets through a
+    // version symbol that is not actually referenced (`--gc-sections` dropping the reference, say).
+    // **A check that waits on a failed one fails with it**, naming it. A SKIP says the machine
+    // lacks something, and a round would read this one as a missing tool.
+    if !llvm.exited_with(0)
+        verdict.check("the LLVM artefact does not link with a runtime of a different version",
+            false, "it needs the LLVM IR, whose generation failed above")
+        return harness.finish()
+    // A runtime of a different version (standing for another ksplc's); only the symbol names
+    // change.
+    other_rt: = filepath.join(work, "kspl_runtime_other.c", arena)
+    io.write_file(other_rt,
+        hosted.body.replace(ABI_DEF, arena.text().s("\{ABI_DEF\}x").take(), arena)) catch
+            return harness.fatal("the stand-in runtime cannot be written")
+    bad: = harness_build.build_exe(U8[][]::{ llvm_ll, other_rt },
+        filepath.join(work, "rt_llvm_bad.exe", arena), U8[][]::harness_build.LLVM_CFLAGS)
+    verdict.check("the LLVM artefact does not link with a runtime of a different version",
+        !bad.exited_with(0), "the link passed (the version symbol is not referenced)")
+    return harness.finish()

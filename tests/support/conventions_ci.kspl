@@ -1,0 +1,672 @@
+//< The workflow's jobs, and how the conditions that run them are written (not the suite)
+//< **One `if:` line decides whether a job runs.** GitHub is silent on a condition that does not
+//< take effect. So a job run by mistake and one never run both go unseen. Only this file
+//< stops them.
+//< Note: The workflow is compared with `tools/ci_gates.kspl`, and so is the platform table of
+//< `docs/SPEC-gates.md`. Disagreements inside ksplc are checked by `conventions_match.kspl`.
+import "ksplc/tests/support/harness" as ksplc_harness
+import "std/chars" // `trim_spaces`
+import "std/filepath"
+import "std/io"
+import "std/list" { List }
+import "std/mem" { Arena }
+import "std/str" // `strip_prefix` / `find_str`
+import "std/verdict"
+import "tests/support/conventions_scan" as scan + { Sample }
+import "tests/support/extract"
+import "tests/support/harness"
+import "tests/support/harness_text" as htext
+import "tools/ci_gates"
+
+priv fn check_extracted_suite_shares(arena: Arena$@)
+    $bad: = List<|U8[]|>(arena)
+    want_core: Bool[_] = ::{ true, false, false, true, true, false, false, true }
+    for i in Range(want_core.len)
+        core: = extract.in_part(i, .core)
+        rest: = extract.in_part(i, .rest)
+        if !extract.in_part(i, .all) || core == rest || core != want_core[i]
+            bad
+                .push(arena.text().s("suite position \{i\} was assigned incorrectly").take())
+    verdict.check_list("the extracted compiler suite shares are complete and disjoint", 8,
+        "positions", bad@, "deal successive pairs in opposite directions between core and rest")
+
+priv fn missing_exec(mode: U8[], body: U8[]): Bool //<
+    //< Git's regular-file mode lacks execute permission
+    return mode.equals("100644") && body.starts_with("#!")
+
+priv fn check_shebang_modes(arena: Arena$@) //< checks Git's index, including on Windows
+    modes: U8[][_] = ::{ "100644", "100755", "100644", "120000", "100644" }
+    bodies: U8[][_] = ::{ "#!/bin/sh\n", "#!/bin/sh\n", "# comment\n", "#!/bin/sh", "\n#!/bin/sh" }
+    want: Bool[_] = ::{ true, false, false, false, false }
+    $samples: = List<|U8[]|>(arena)
+    for i in Range(want.len)
+        if missing_exec(modes[i], bodies[i]) != want[i]
+            samples
+                .push(arena.text().s("mode sample \{i\} was read the other way").take())
+    verdict.check_list("the shebang permission check can fire", want.len, "samples", samples@,
+        "mend the judgment, not the samples")
+    result: = ksplc_harness.run(U8[][]::{ "git", "ls-files", "--stage", "-z" })
+    if !verdict.check("git lists indexed file modes",
+        result.exited_with(0) && result.out.len > 0, result.out)
+        return
+    $bad: = List<|U8[]|>(arena)
+    $seen: Sz = 0
+    for record in result.out.split(0, arena)
+        if record.len == 0
+            continue
+        $tab: Sz = 0
+        switch record.find_char('\t')
+        case .some(at)
+            tab = at
+        case .none
+            bad.push("git returned a file mode without a path")
+            continue
+        if !record.starts_with("100644 ") && !record.starts_with("100755 ")
+            continue
+        rel: = record.sub_from(tab + 1)
+        body: =
+            io.read_file_capped(filepath.join(harness.root(), rel, arena), 2, arena) catch
+                bad
+                    .push(arena.text().s(rel).s(": cannot read its shebang").take())
+                continue
+        seen += 1
+        if missing_exec(record.sub(0, 6), body)
+            bad.push(rel)
+    verdict.check_list("every tracked shebang file has Git's executable bit", seen, "files", bad@,
+        "run git update-index --chmod=+x -- <path>; also chmod +x <path> on Unix")
+
+priv const CI_YML: U8[] = ".github/workflows/ci.yml"
+priv const JOBS_HEAD: U8[] = "jobs:"
+priv const INPUTS_HEAD: U8[] = "    inputs:"
+priv const JOB_PAD: U8[] = "  "
+priv const INPUT_PAD: U8[] = "      "
+priv const GUARD_HEAD: U8[] = "    if:"
+
+priv fn key_at(line: U8[], pad: U8[]): U8[] //< takes the name out of a `<indent><name>:` line
+    //< It returns empty for a line with a different indent and for a comment.
+    if !line.starts_with(pad) || line.starts_with(" ", pad.len)
+        return ""
+    rest: = line.sub_from(pad.len)
+    if at: = rest.find_char(':')
+        name: = rest.sub(0, at)
+        if name.len > 0 && name.find_char(' ').is_none()
+            return name
+    return ""
+
+priv fn job_blocks(yml: U8[], names: List<|U8[]|>$@, bodies: List<|U8[]|>$@, arena: Arena$@) //<
+    //< Lists the jobs under `jobs:`, by name and body
+    //< Caution: **Cut the body at that job's range**: a `workflow_dispatch` input may share a job's
+    //< name (`check_dispatch_switches` below), so an unanchored search reads another job's inside.
+    $off: Sz = 0
+    $head: Sz = 0
+    $seen: = false
+    for line in yml.lines(arena)
+        // `lines` drops a `\r` at a line's end, so count the step from the original line.
+        $step: = line.len + 1
+        if off + line.len < yml.len && (yml.ptr + off + line.len)$ == '\r'
+            step += 1
+        if !seen
+            seen = line.equals(JOBS_HEAD)
+        else
+            name: = key_at(line, JOB_PAD)
+            if name.len > 0
+                if names.len > 0
+                    bodies.push(yml.sub(head, off - head))
+                names.push(name)
+                head = off
+        off += step
+    if names.len > 0
+        bodies.push(yml.sub_from(head))
+
+priv fn dispatch_inputs_of(yml: U8[], arena: Arena$@): List<|U8[]|> //<
+    //< The names listed under `workflow_dispatch`'s `inputs:`
+    $out: = List<|U8[]|>(arena)
+    $inside: = false
+    for line in yml.lines(arena)
+        if !inside
+            inside = line.equals(INPUTS_HEAD)
+            continue
+        // Once outside `workflow_dispatch:` it is over (a comment may stand inside).
+        if line.trim_spaces().len > 0 && !line.starts_with("    ")
+            break
+        name: = key_at(line, INPUT_PAD)
+        if name.len > 0
+            out.push(name)
+    return out
+
+priv fn guard_of(body: U8[], arena: Arena$@): U8[] //<
+    //< The `if:` line of a job's body (empty where there is none)
+    for line in body.lines(arena)
+        if line.starts_with(GUARD_HEAD)
+            return line
+    return ""
+
+priv const GATES_SRC: U8[] = "tools/ci_gates.kspl" //<
+    //< The CI's sets and the targets the workflow's matrices run agree
+    //< Caution: **A set missing from the `.yml` silently stops running.** The runner refuses a set
+    //< holding no gate but cannot see the CI's matrix; this is the second link.
+priv const SHARD_PREFIX: U8[] = "ci-shard-" //< the sets one job of `ci` runs
+priv const MATRIX_HEAD: U8[] = "target: ["
+priv const LINUX_ONLY: U8[][_] = ::{ "ci-shard-linux", "ci-shard-linux-race" } //<
+    //< What only the Linux runner runs (qemu, BLAS, the sanitizers), in two jobs
+
+priv fn listed(names: U8[][], name: U8[]): Bool //< whether names holds name
+    for n in names
+        if n.equals(name)
+            return true
+    return false
+
+priv fn body_of(names: List<|U8[]|>@, bodies: List<|U8[]|>@, job: U8[]): U8[] //<
+    //< Looks up a job's body by name (empty where there is none)
+    for i in Range(names.len)
+        if names.get(i).equals(job)
+            return bodies.get(i)
+    return ""
+
+priv fn matrix_of(body: U8[], arena: Arena$@): List<|U8[]|> //<
+    //< Returns the elements of a `target: [...]` in a job's body
+    //< Caution: **Search only within the body** (what `job_blocks` cut). Searching the whole file,
+    //< it reads another job's matrix as its own.
+    $out: = List<|U8[]|>(arena)
+    if head: = body.find_str(MATRIX_HEAD)
+        rest: = body.sub_from(head + MATRIX_HEAD.len)
+        if end: = rest.find_char(']')
+            for w in rest.sub(0, end).split(',', arena)
+                t: = w.trim_spaces()
+                if t.len > 0
+                    out.push(t)
+    return out
+
+priv fn check_job(body: U8[], job: U8[], want: List<|U8[]|>@, bad: List<|U8[]|>$@, arena: Arena$@) //<
+    //< Compares the targets a job should run with the ones its matrix lists
+    $got: = matrix_of(body, arena)
+    where: = arena.text().s(job).s(" in ").s(CI_YML).take()
+    if got.len == 0
+        bad.push(arena.text().s("there is no matrix in ").s(where).take())
+        return
+    scan.diff_into(want, got@, GATES_SRC, where, bad, arena)
+    scan.diff_into(got@, want, where, GATES_SRC, bad, arena)
+
+priv fn check_ci_shards(arena: Arena$@)
+    $bad: = List<|U8[]|>(arena)
+    $want: = List<|U8[]|>(arena)
+    for set in ci_gates.Set.variants()
+        name: = set.variant_name().replace("_", "-", arena)
+        if name.starts_with(SHARD_PREFIX) && !listed(U8[][]::LINUX_ONLY, name)
+            want.push(name)
+    if want.len == 0
+        verdict.check("the CI's shards agree with the workflow's matrix", false,
+            arena.text().s(GATES_SRC).s(" holds no `ci_shard_` set").take())
+        return
+    $names: = List<|U8[]|>(arena)
+    $bodies: = List<|U8[]|>(arena)
+    job_blocks(harness.read_under_root(CI_YML), names@, bodies@, arena)
+    // **Linux has two more**: what runs only there is in shards of its own (`LINUX_ONLY`).
+    $with_linux: = List<|U8[]|>(arena)
+    for i in Range(want.len)
+        with_linux.push(want.get(i))
+    for name in LINUX_ONLY
+        with_linux.push(name)
+    check_job(body_of(names@, bodies@, "linux"), "linux", with_linux@, bad@, arena)
+    check_job(body_of(names@, bodies@, "windows-ucrt64"), "windows-ucrt64", want@, bad@, arena)
+    verdict.check_list("the CI's shards agree with the workflow's matrix", want.len, "shards", bad@,
+        "add a shard and line it up in the .yml's matrix too (Set in tools/ci_gates.kspl is the \
+            origin)")
+
+priv fn check_dispatch_switches(arena: Arena$@) //<
+    //< A job's `if:` matches the input of the manual start
+    //< Caution: **Add only one side and either direction breaks silently**: an input alone "can be
+    //< pressed and does nothing" (Principle 5); a job alone runs whatever is chosen. The names
+    //< match so nobody has to remember the pairing.
+    yml: = harness.read_under_root(CI_YML)
+    $names: = List<|U8[]|>(arena)
+    $bodies: = List<|U8[]|>(arena)
+    job_blocks(yml, names@, bodies@, arena)
+    got: = dispatch_inputs_of(yml, arena)
+    if names.len == 0 || got.len == 0
+        verdict.check("a job's if: matches its input", false,
+            arena.text().s("could not read the jobs or the inputs out of ").s(CI_YML).take())
+        return
+    $bad: = List<|U8[]|>(arena)
+    scan.diff_into(names@, got@, "the jobs", "workflow_dispatch's inputs", bad@, arena)
+    scan.diff_into(got@, names@, "workflow_dispatch's inputs", "the jobs", bad@, arena)
+    for i in Range(names.len)
+        guard: = guard_of(bodies.get(i), arena)
+        want: = arena.text().s("inputs['").s(names.get(i)).s("']").take()
+        if guard.find_str(want).is_none()
+            bad
+                .push(arena.text().s(names.get(i)).s("'s if: does not look at ").s(want).take())
+    verdict.check_list("a job's if: matches its input", names.len, "jobs", bad@,
+        "add a job and add an input of the same name and an if: too (.github/workflows/ci.yml)")
+
+priv const LINT_MK: U8[] = "mk/lint.mk" //<
+    //< The static analysis' entry points, which make derives, agree with the tree
+    //< Caution: **A source holding `fn main` that is missing from the list is never linted.** The
+    //< analysis walks imports, so **an entry point nobody imports is not covered**. make finds the
+    //< entry points by its own copy of `is_entry` (`lint_main_prog`), and this check holds the two.
+
+priv const FIXTURES_HEAD: U8[] = "LINT_FIXTURES := " //<
+    //< The make list of the folders whose sources only their suite lints
+
+priv fn lint_sources(arena: Arena$@): List<|U8[]|> //<
+    //< Sources searched for an entry point, less the folders in `LINT_FIXTURES`
+    $out: = List<|U8[]|>(arena)
+    out.push("*.kspl")
+    for d in htext.make_list(harness.read_under_root(LINT_MK), FIXTURES_HEAD, arena)
+        out.push(arena.text().s(":!").s(d).s("/*").take())
+    return out
+
+priv fn is_entry(src: U8[], arena: Arena$@): Bool //<
+    //< Whether a source defines `main`: a line opening with it, outside a `"""` string
+    //< A suite writes the programs it runs into such strings, and they are not this file's entry.
+    //< A `pub fn main` is an entry too: read as `fn main` alone, it slipped out of the gate.
+    $raw: = false
+    for line in src.lines(arena)
+        if !raw && (line.starts_with("fn main(") || line.starts_with("pub fn main("))
+            return true
+        raw = scan.flip_raw(line, raw)
+    return false
+
+// Caution: **Keep a `main` inside a string on the miss side**: it is what a plain search hits.
+priv const ENTRY_SAMPLES: Sample[_] = ::{
+    Sample::{ .text = "fn main(): I32\n  return 0\n", .hits = true },
+    Sample::{ .text = "import \"std/io\"\n\nfn main() {\n}\n", .hits = true },
+    Sample::{ .text = "priv const S: U8[] =\n  \"\"\"x\nfn main()\n\"\"\"\n", .hits = false },
+    Sample::{ .text = "pub fn main(): I32\n  return 0\n", .hits = true },
+    Sample::{ .text = "fn mainly(): I32\n", .hits = false },
+    Sample::{ .text = "  // fn main(): I32\n", .hits = false },
+    Sample::{ .text = "// a \"\"\" in a comment\nfn main()\n", .hits = true },
+}
+
+priv fn lint_targets(arena: Arena$@): List<|U8[]|> //<
+    //< Every entry point the lint lists name, as make itself expands them
+    $out: = List<|U8[]|>(arena)
+    r: = harness
+        .make(U8[][]::{ "LOGGING=1", "-s", "--no-print-directory", "--eval",
+        "lint-print: ; @echo $(LINT_TARGETS) $(LINT_TARGETS_FREE) $(LINT_TARGETS_OWN)",
+        "lint-print" })
+    if !r.exited_with(0)
+        return out
+    for w in r.out.trim_spaces().split(' ', arena)
+        if w.len > 0
+            out.push(w)
+    return out
+
+priv fn check_lint_entries(arena: Arena$@)
+    $bad: = scan.misjudged(Sample[]::ENTRY_SAMPLES, is_entry, arena)
+    listed: = lint_targets(arena)
+    if listed.len == 0
+        bad
+            .push(arena.text().s("make could not print the lint lists of ").s(LINT_MK).take())
+    $seen: Sz = 0
+    $sources: = lint_sources(arena)
+    for rel in harness.tracked_matching(sources.slice())
+        if !is_entry(harness.read_under_root(rel), arena)
+            continue
+        seen += 1
+        if !listed.contains(rel)
+            bad.push(rel)
+    verdict.check_list("no entry point of the static analysis has leaked out", seen, "entry points",
+        bad@,
+        arena.text().s("make `lint_main_prog` in ").s(LINT_MK)
+        .s(" read a `main` as `is_entry` does, or add its folder to `LINT_FIXTURES` with why")
+        .take())
+
+// ==========================================
+// The platform table is the gates' table
+// **"What each platform runs" in `docs/SPEC-gates.md` is written by `make ci-table`**
+// (`with_platform_table` in `tools/ci_gates.kspl`). So a gate changed without the table, or the
+// table edited by hand, fails here, as a stale API record fails `make test-surface`.
+// ==========================================
+priv const ARGS_MARK: U8[] = ".args = \""
+priv const TEST_MK: U8[] = "mk/test.mk" //< the file whose `LINUX_SUITES` lists suites with gates
+priv const LINUX_SUITES_HEAD: U8[] = "LINUX_SUITES := "
+priv const STALE_DOC: U8[] =
+    "# d\n\n## What each platform runs\n\nText.\n\n| old |\n| :-- |\n\nAfter.\n" //<
+        //< A document whose table is not the gates': its check must fail, and the text around stays
+priv const NO_TABLE_DOC: U8[] =
+    "# d\n\n## What each platform runs\n\nText.\n\n## Other\n\n| kept |\n| :-- |\n" //<
+        //< A section with no table: another section's table must not be written over
+
+priv fn check_platform_table(arena: Arena$@)
+    $bad: = List<|U8[]|>(arena)
+    if ci_gates.platform_table_faults(STALE_DOC, arena).len == 0
+        bad.push("a stale table passed")
+    written: = ci_gates.with_platform_table(STALE_DOC, arena).unwrap_or("")
+    if written.find_str("| old |").is_some() || !written.ends_with("|\n\nAfter.\n") ||
+        !written.starts_with("# d\n\n## What each platform runs\n\nText.\n\n| Gate |")
+        bad.push("the table was not written in the stale one's place alone")
+    if ci_gates.with_platform_table(NO_TABLE_DOC, arena).is_some()
+        bad.push("a section with no table had another section's table written over")
+    for fault in ci_gates.platform_table_faults(harness.read_under_root(ci_gates.GATES_DOC), arena)
+        bad.push(fault)
+    verdict.check_list("the platform table is written from `GATES`", ci_gates.GATES.len, "gates",
+        bad@,
+        arena.text().s("run `make ci-table`, and write each note a row names below the table in ")
+        .s(ci_gates.GATES_DOC).take())
+
+priv fn check_linux_suites_gated(arena: Arena$@) //<
+    //< Each suite out of `test-suites` (`LINUX_SUITES`) has a gate of its own
+    //< **No half of the suites runs it.** So a name added to the list, but not to the gates' table,
+    //< runs on no platform, and every round stays green.
+    $gated: = List<|U8[]|>(arena)
+    for args in scan.find_all(harness.read_under_root(GATES_SRC), ARGS_MARK, "\"", arena)
+        for w in args.split(' ', arena)
+            scan.push_unique(gated@, w)
+    $bad: = List<|U8[]|>(arena)
+    names: = htext.make_list(harness.read_under_root(TEST_MK), LINUX_SUITES_HEAD, arena)
+    for name in names
+        if !gated.contains(arena.text().s("test-").s(name).take())
+            bad.push(name)
+    verdict.check_list("each suite out of `test-suites` has a gate of its own", names.len, "suites",
+        bad@, arena.text().s("give it a `Gate` in ").s(GATES_SRC).take())
+
+priv const BLAS_HOME: U8[] = "lib/ksai/" //<
+    //< The one package `make test-blas` builds with `BLAS=1`
+    //< **A `#cfg(blas)` elsewhere is never built**: `make lint` analyses it, but no gate links or
+    //< runs it ("note 15" in `docs/SPEC-gates.md`).
+
+priv fn holds_blas(src: U8[], arena: Arena$@): Bool //<
+    //< Whether a source puts a declaration under the `blas` flag, outside a `"""` string
+    //< A suite's material writes the attribute into such strings as data, not as its own.
+    $raw: = false
+    for line in src.lines(arena)
+        t: = line.trim_start()
+        if !raw && t.starts_with("#cfg(") && t.find_str("blas").is_some()
+            return true
+        raw = scan.flip_raw(line, raw)
+    return false
+
+// Caution: **Keep one inside a string and one in a comment on the miss side**: a plain search hits
+// both.
+priv const BLAS_SAMPLES: Sample[_] = ::{
+    Sample::{ .text = "#cfg(blas)\nfn f()\n", .hits = true },
+    Sample::{ .text = "    #cfg(!blas)\n    x = 1\n", .hits = true },
+    Sample::{ .text = "priv const S: U8[] =\n  \"\"\"x\n#cfg(blas)\n\"\"\"\n", .hits = false },
+    Sample::{ .text = "// #cfg(blas) is read by make lint\n", .hits = false },
+    Sample::{ .text = "#cfg(llvm)\nfn f()\n", .hits = false },
+}
+
+priv fn check_blas_home(arena: Arena$@)
+    $bad: = scan.misjudged(Sample[]::BLAS_SAMPLES, holds_blas, arena)
+    $files: = harness.tracked_matching(U8[][]::scan.KSPL_SPECS)
+    for rel in files.slice()
+        if !rel.starts_with(BLAS_HOME) && holds_blas(harness.read_under_root(rel), arena)
+            bad.push(rel)
+    verdict.check_list("`#cfg(blas)` stands only in ksai, the one package `make test-blas` builds",
+        files.len, "files", bad@,
+        "move it into ksai, or have `make test-blas` in `mk/test.mk` build its package too")
+
+// ==========================================
+// Windows's packages come from one list
+// **CI's Windows jobs and a person's setup install `tools/msys2-packages.txt`**, the counterpart
+// of `.devcontainer/Dockerfile`. A workflow that sets MSYS2 up by itself installs a list of its
+// own, and a person following `docs/HOWTO-build.md` meets a missing command CI never saw.
+// ==========================================
+priv const MSYS2_LIST: U8[] = "tools/msys2-packages.txt"
+priv const MSYS2_ACTION: U8[] = ".github/actions/msys2-ucrt64/action.yml"
+priv const MSYS2_DOC: U8[] = "docs/HOWTO-build.md"
+priv const MSYS2_READER: U8[] = "sed 's/#.*//' tools/msys2-packages.txt" //<
+    //< How the action and the document read the list, so the two read the same names
+
+priv fn sets_up_msys2(text: U8[], arena: Arena$@): Bool //<
+    //< Whether a workflow's text uses the MSYS2 action directly, outside a comment
+    for line in text.lines(arena)
+        t: = line.trim_spaces()
+        rest: = t.strip_prefix("- ")
+        if rest.starts_with("uses: msys2/setup-msys2@")
+            return true
+    return false
+
+// Caution: **Keep a comment and the local action on the miss side**: a plain search hits both.
+priv const MSYS2_SAMPLES: Sample[_] = ::{
+    Sample::{ .text = "      - uses: msys2/setup-msys2@ec48f7c5 # v2\n", .hits = true },
+    Sample::{ .text = "      - name: MSYS2\n        uses: msys2/setup-msys2@v2\n", .hits = true },
+    Sample::{ .text = "      # msys2/setup-msys2@v2 sits behind the action\n", .hits = false },
+    Sample::{ .text = "      # - uses: msys2/setup-msys2@v2\n", .hits = false },
+    Sample::{ .text = "      - uses: ./.github/actions/msys2-ucrt64\n", .hits = false },
+}
+
+priv fn packages_in(list: U8[], arena: Arena$@): Sz //< how many packages the list names
+    $n: Sz = 0
+    for line in list.lines(arena)
+        for w in line.sub(0, line.find_char('#').unwrap_or(line.len)).split(' ', arena)
+            if w.trim_spaces().len > 0
+                n += 1
+    return n
+
+priv fn check_msys2_list(arena: Arena$@)
+    $bad: = scan.misjudged(Sample[]::MSYS2_SAMPLES, sets_up_msys2, arena)
+    if packages_in(harness.read_under_root(MSYS2_LIST), arena) == 0
+        bad.push(arena.text().s(MSYS2_LIST).s(" names no package").take())
+    action: = harness.read_under_root(MSYS2_ACTION)
+    if !sets_up_msys2(action, arena)
+        bad.push(arena.text().s(MSYS2_ACTION).s(" does not set MSYS2 up").take())
+    for rel in U8[][]::{ MSYS2_ACTION, MSYS2_DOC }
+        if harness.read_under_root(rel).find_str(MSYS2_READER).is_none()
+            bad
+                .push(arena.text().s(rel).s(" does not read the list as `").s(MSYS2_READER).s("`")
+                .take())
+    $seen: Sz = 0
+    for rel in harness.tracked_matching(U8[][]::{ "*.yml", "*.yaml" })
+        if !rel.starts_with(".github/") || rel.equals(MSYS2_ACTION)
+            continue
+        seen += 1
+        if sets_up_msys2(harness.read_under_root(rel), arena)
+            bad.push(arena.text().s(rel).s(" sets MSYS2 up by itself").take())
+    verdict.check_list("Windows's packages come from one list", seen, "workflow files", bad@,
+        arena.text().s("set MSYS2 up through ").s(MSYS2_ACTION).s(", and add a package to ")
+        .s(MSYS2_LIST).take())
+
+priv fn check_job_timeouts(arena: Arena$@) //< every workflow job states its own time limit
+    //< **A job with no `timeout-minutes:` falls back to GitHub's 360 minutes**, and one hung test
+    //< then bills six hours, twice over on Windows ("How CI runs" in `docs/SPEC-gates.md`).
+    $bad: = List<|U8[]|>(arena)
+    $seen: Sz = 0
+    for path in U8[][]::{ CI_YML, ".github/workflows/release.yml" }
+        yml: = harness.read_under_root(path)
+        $names: = List<|U8[]|>(arena)
+        $bodies: = List<|U8[]|>(arena)
+        job_blocks(yml, names@, bodies@, arena)
+        if names.len == 0
+            bad
+                .push(arena.text().s("could not read the jobs out of ").s(path).take())
+        seen += names.len
+        for i in Range(names.len)
+            if bodies.get(i).find_str("\n    timeout-minutes: ").is_none()
+                bad
+                    .push(arena.text().s(path).s(": job ").s(names.get(i))
+                    .s(" states no timeout-minutes").take())
+    verdict.check_list("every workflow job states timeout-minutes", seen, "jobs", bad@,
+        "add `timeout-minutes:` to the job, sized from its longest recent run")
+
+// ==========================================
+// Every runner is named by its image's version
+// **GitHub moves a `-latest` label to the next image on its own day.** So a round would change
+// its compiler and system libraries with no commit behind it ("How CI runs" in
+// `docs/SPEC-gates.md`).
+// ==========================================
+priv fn names_latest(text: U8[], arena: Arena$@): Bool //<
+    //< Whether a workflow's text names a `-latest` label, outside a comment
+    for line in text.lines(arena)
+        $code: = line
+        if line.trim_spaces().starts_with("#")
+            continue
+        if at: = line.find_str(" #")
+            code = line.sub(0, at)
+        if code.find_str("-latest").is_some()
+            return true
+    return false
+
+// Caution: **Keep a comment, a trailing comment and a matrix variable on the miss side.** A plain
+// search hits the first two. A check that reads only `runs-on:` misses a matrix's `os:`.
+priv const LATEST_SAMPLES: Sample[_] = ::{
+    Sample::{ .text = "    runs-on: ubuntu-latest\n", .hits = true },
+    Sample::{ .text = "          - { os: macos-latest, slug: macos-arm64 }\n", .hits = true },
+    Sample::{ .text = "    runs-on: macos-latest-large\n", .hits = true },
+    Sample::{ .text = "    runs-on: ubuntu-24.04\n", .hits = false },
+    Sample::{ .text = "    # not ubuntu-latest, which moves\n", .hits = false },
+    Sample::{ .text = "    runs-on: windows-2025 # not windows-latest\n", .hits = false },
+    Sample::{ .text = "    runs-on: ${{ matrix.os }}\n", .hits = false },
+}
+
+priv fn check_runner_pins(arena: Arena$@)
+    $bad: = scan.misjudged(Sample[]::LATEST_SAMPLES, names_latest, arena)
+    $seen: Sz = 0
+    for rel in harness.tracked_matching(U8[][]::{ "*.yml", "*.yaml" })
+        if !rel.starts_with(".github/")
+            continue
+        seen += 1
+        if names_latest(harness.read_under_root(rel), arena)
+            bad.push(rel)
+    verdict.check_list("every runner is named by its image's version, never `-latest`", seen,
+        "workflow files", bad@,
+        "name the image the label stands for today (`ubuntu-24.04`, not `ubuntu-latest`)")
+
+// ==========================================
+// A dev container's step passes GITHUB_ACTIONS
+// **The container gets none of the runner's environment unless the step names it**, and
+// tools/ci.kspl writes a gate's error mark only where GITHUB_ACTIONS is set (`annotate`). Without
+// it a red round on Linux names no cause on its page.
+// ==========================================
+priv const CONTAINER_STEP: U8[] = "uses: devcontainers/ci@" //< how a dev container's step starts
+
+priv fn check_container_env(arena: Arena$@)
+    $bad: = List<|U8[]|>(arena)
+    $seen: Sz = 0
+    for rel in harness.tracked_matching(U8[][]::{ "*.yml", "*.yaml" })
+        if !rel.starts_with(".github/")
+            continue
+        $rest: = harness.read_under_root(rel)
+        for rest.find_str(CONTAINER_STEP).is_some()
+            // The step's `with:` runs to the next step, which starts at `      - `.
+            rest = rest.sub_from(rest.find_str(CONTAINER_STEP).unwrap_or(0) + 1)
+            step: = rest.sub(0, rest.find_str("\n      - ").unwrap_or(rest.len))
+            seen += 1
+            if step.find_str("\n          env: |\n").is_none() ||
+                step.find_str("\n            GITHUB_ACTIONS\n").is_none()
+                bad
+                    .push(arena.text().s(rel).s(": a devcontainers/ci step").take())
+    verdict.check_list("every dev container step passes GITHUB_ACTIONS to its gates", seen, "steps",
+        bad@, "add `env: |` with the line `GITHUB_ACTIONS` to the step's `with:`")
+
+// ==========================================
+// Every outside action and base image is named by its hash
+// **Whoever holds an outside repository can move its tag or branch to other code**, and the next
+// round then runs that code with the round's token. A 40-hex commit, or an image's `@sha256:`
+// digest, names one content for good. The comment after it says which release that is.
+// ==========================================
+priv fn is_hex_run(text: U8[], count: Sz): Bool //< whether it is `count` lower-case hex digits
+    if text.len != count
+        return false
+    for c in text
+        if !(c.is_digit() || (c >= 'a' && c <= 'f'))
+            return false
+    return true
+
+priv fn names_unpinned_action(text: U8[], arena: Arena$@): Bool //<
+    //< Whether a workflow's text names an outside action by anything but a commit hash
+    //< A local action (`./`) comes with the commit itself. A `docker://` image needs its digest.
+    for line in text.lines(arena)
+        rest: = line.trim_spaces().strip_prefix("- ")
+        if !rest.starts_with("uses:")
+            continue
+        $ref: = rest.sub_from(5)
+        if at: = ref.find_str(" #")
+            ref = ref.sub(0, at)
+        ref = ref.trim_spaces()
+        if ref.starts_with("./")
+            continue
+        if ref.starts_with("docker://")
+            if at: = ref.find_str("@sha256:")
+                if is_hex_run(ref.sub_from(at + 8), 64)
+                    continue
+            return true
+        switch ref.rfind_char('@')
+        case .none
+            return true
+        case .some(at)
+            if !is_hex_run(ref.sub_from(at + 1), 40)
+                return true
+    return false
+
+// Caution: **Keep a comment and a local action on the miss side, and a hash in a comment on the
+// hit side.** A check that reads the whole line takes the comment for the ref.
+priv const ACTION_PIN_SAMPLES: Sample[_] = ::{
+    Sample::{ .text = "      - uses: actions/checkout@v7\n", .hits = true },
+    Sample::{ .text = "        uses: actions/checkout@main # 3d3c42e5\n", .hits = true },
+    Sample::{ .text = "      - uses: actions/checkout@3d3c42e5\n", .hits = true },
+    Sample::{ .text = "      - uses: docker://alpine:3.20\n", .hits = true },
+    Sample::{ .text = "      - uses: actions/checkout\n", .hits = true },
+    Sample::{ .text =
+        "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\n",
+        .hits = false },
+    Sample::{ .text = "      - uses: ./.github/actions/msys2-ucrt64\n", .hits = false },
+    Sample::{ .text = "      # - uses: actions/checkout@v7\n", .hits = false },
+    Sample::{ .text =
+        "      - uses: \
+            docker://alpine@sha256:6a06111c3b0a8600feadb270aec771dc239bf407b25625f93f44ab00e11f4d3c\n",
+        .hits = false },
+}
+
+priv fn names_unpinned_image(text: U8[], arena: Arena$@): Bool //<
+    //< Whether a Dockerfile starts from an image named by anything but its `@sha256:` digest
+    for line in text.lines(arena)
+        t: = line.trim_spaces()
+        if !t.starts_with("FROM ")
+            continue
+        $image: = t.sub_from(5).trim_spaces()
+        if sp: = image.find_char(' ')
+            image = image.sub(0, sp)
+        switch image.find_str("@sha256:")
+        case .none
+            return true
+        case .some(at)
+            if !is_hex_run(image.sub_from(at + 8), 64)
+                return true
+    return false
+
+priv const IMAGE_PIN_SAMPLES: Sample[_] = ::{
+    Sample::{ .text = "FROM ubuntu:26.04\n", .hits = true },
+    Sample::{ .text = "FROM ubuntu:26.04@sha256:6a06 AS base\n", .hits = true },
+    Sample::{ .text =
+        "FROM \
+            ubuntu:26.04@sha256:6a06111c3b0a8600feadb270aec771dc239bf407b25625f93f44ab00e11f4d3c\n",
+        .hits = false },
+    Sample::{ .text = "# FROM ubuntu:26.04\n", .hits = false },
+}
+
+priv const DOCKERFILE: U8[] = ".devcontainer/Dockerfile" //< CI's Linux image
+
+priv fn check_action_pins(arena: Arena$@)
+    $bad: = scan.misjudged(Sample[]::ACTION_PIN_SAMPLES, names_unpinned_action, arena)
+    for s in scan.misjudged(Sample[]::IMAGE_PIN_SAMPLES, names_unpinned_image, arena)
+        bad.push(s)
+    $seen: Sz = 0
+    for rel in harness.tracked_matching(U8[][]::{ "*.yml", "*.yaml" })
+        if !rel.starts_with(".github/")
+            continue
+        seen += 1
+        if names_unpinned_action(harness.read_under_root(rel), arena)
+            bad.push(rel)
+    seen += 1
+    if names_unpinned_image(harness.read_under_root(DOCKERFILE), arena)
+        bad.push(DOCKERFILE)
+    verdict.check_list("every outside action and base image is named by its hash", seen, "files",
+        bad@, "name an action by its 40-hex commit (`@<hash> # v7.0.1`), an image by `@sha256:`")
+
+fn run(arena: Arena$@) //< this section's entry point
+    //< Caution: **Call it from `conventions_match.kspl`'s `run`** (there is one suite).
+    check_shebang_modes(arena)
+    check_extracted_suite_shares(arena)
+    check_msys2_list(arena)
+    check_dispatch_switches(arena)
+    check_job_timeouts(arena)
+    check_runner_pins(arena)
+    check_action_pins(arena)
+    check_container_env(arena)
+    check_ci_shards(arena)
+    check_platform_table(arena)
+    check_linux_suites_gated(arena)
+    check_blas_home(arena)
+    check_lint_entries(arena)

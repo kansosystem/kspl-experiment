@@ -1,0 +1,413 @@
+//< Makes sure a model server answers where ksagent asks: uses one that answers, or starts one
+//< It starts llama.cpp's `llama-server` when it is on PATH, otherwise ksai's `chat_server` beside
+//< this program, and waits until the model is loaded. Where neither is there, it stops with the
+//< command that builds `chat_server`. **Only the server it started is stopped**,
+//< by `Model_run.stop`, or by the Ctrl+C that stops the launcher (`subproc.spawn_beside`). The
+//< reasons are "Starting the model server" in `tools/docs/DESIGN-tools.md`.
+import "ksagent/defaults"
+import "std/chars"
+import "std/filepath"
+import "std/fs"
+import "std/io"
+import "std/list" { List }
+import "std/mem" { Arena }
+import "std/rand"
+import "std/str"
+import "std/strfmt" as _strfmt
+import "std/subproc"
+import "std/sys"
+import "tools/opener"
+import "tools/opener_aim" as aim
+
+priv const LLAMA: U8[] = "llama-server" //< llama.cpp's server, looked up in PATH
+priv const LLAMA_OPTIONS: U8[][] = U8[][]::{ "--flash-attn", "on", "--cache-type-k", "q8_0",
+    "--cache-type-v", "q8_0", "--no-slots" } //<
+        //< **llama-server's options, after the two `start` puts first**: `--jinja`, or it offers
+        //< no tool calls, which ksagent works through; and `-c`, the conversation's length in
+        //< tokens, which ksagent gives (`CONTEXT_TOKENS`).
+        //< `--no-slots` closes `GET /slots`, which shows the prompts that are being answered.
+        //<
+        //< **The conversation's memory (its key and value cache) is kept at 8 bits**, not the
+        //< default 16, so 32,768 tokens and the first model fit a graphics card with 6 GB. An 8-bit
+        //< value cache needs flash attention, so `--flash-attn on`, a form llama.cpp takes from
+        //< b6325.
+        //<
+        //< At 8 bits, 32 numbers take 34 bytes. Qwen3-4B keeps 36 layers × 8 heads × 128 × 2
+        //< numbers a token: 76.5 KiB, so 2.4 GiB in all (4.5 GiB at 16 bits). Qwen3.5-9B keeps 8
+        //< layers × 4 heads × 256 × 2: 17 KiB, so 0.53 GiB. Its other 24 layers keep a fixed 0.2
+        //< GiB for its 4 slots. `data/README.md` gives the sums.
+priv const KEY_ENV: U8[] = "LLAMA_API_KEY" //< where llama-server takes its API key from
+    //< **The environment, not `--api-key`**: the command line shows in the process list.
+priv const KEY_BYTES: Sz = 24 //< the random bytes of a key made here
+    //< Caution: **Make it long enough that guessing cannot find it**: it is all that stops a web
+    //< page, or another user on the machine, from asking the model server.
+priv const CHAT_NAMES: U8[][] = U8[][]::{ "chat_server.exe", "chat_server" } //<
+    //< The names ksai's chat server is looked for by, beside this program
+const SLOW_TIMEOUT: U8[] = "--timeout=3600" //< what ksagent waits for one reply from chat_server
+    //< **chat_server reads a prompt several times slower than llama-server**, so ksagent's own
+    //< limit of 600 seconds would end a question it is still answering.
+priv const ANSWER_WAIT_MS: I32 = 5000 //< how long one question to a server may take
+priv const NOTE_EVERY_S: I64 = 10 //< how often the wait says that it still waits [s]
+priv const TAIL_LINES: Sz = 12 //< how many of a failed server's last lines are shown
+
+struct Known_model //< a model `data/README.md` lists, and where it is downloaded from
+    file: U8[] //< its file name in `data/`, and in the repository it is downloaded from
+    size: U8[] //< its size, for the person deciding to download it
+    repo: U8[] //< the Hugging Face repository that holds it
+        //< Caution: **Keep the URL as `data/README.md` and the tutorial write it**
+        //< (`tell_download`): `tools/tests/chat_launch.mjs` looks for the printed command in both.
+
+priv const FIRST: Known_model = Known_model::{ .file = "Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
+    .size = "2.5 GB", .repo = "unsloth/Qwen3-4B-Instruct-2507-GGUF" } //<
+        //< **The default**, the first model `data/README.md` lists
+priv const SECOND: Known_model = Known_model::{ .file = "Qwen3.5-9B-Q3_K_M.gguf", .size = "4.7 GB",
+    .repo = "unsloth/Qwen3.5-9B-GGUF" } //<
+        //< The second model `data/README.md` lists
+priv const MODELS: Known_model[] = Known_model[]::{ FIRST, SECOND } //< the models it can name
+
+struct Model_plan //< what the person asked for, and where this program's files are
+    url: U8[] //< the address ksagent asks
+    model_file: U8[] //< the file in `data/` to start; empty for `FIRST`
+    wait_s: I64 //< how long a server can take to load its model [s]
+    beside: U8[] //< the folder this program, kssrv and `chat_server` are built into
+    tmp: U8[] //< where the log of a server started goes
+
+struct Model_run //< the model server ksagent asks
+    name: U8[] //< what answers: `llama-server`, `chat_server`, or a server not started here
+    slow: Bool //< whether ksagent needs `SLOW_TIMEOUT`
+    log: U8[] //< the started server's log; empty for one not started here
+    child: subproc.Child? //< the server this run started; none for one it found
+    key: U8[] //< the API key ksagent sends; empty leaves `KSAGENT_API_KEY` as it is
+    key_file: U8[] //< the file this run wrote its key to, deleted when it stops; empty for none
+
+priv fn say(): Writer //< standard output, with this program's name begun on a line
+    return io.out().s(sys.program_name()).s(": ")
+
+priv fn warn(): Writer //< standard error, with this program's name begun on a line
+    return io.err().s(sys.program_name()).s(": ")
+
+impl Model_run
+    fn stop(r: Self$@) //< stops the server this run started, and says so; leaves any other alone
+        if r.halt()
+            say().s("stopped \{r.name\}, which this command started\n")
+
+    priv fn halt(r: Self$@): Bool //< stops the server this run started; false where there is none
+        if c: = r.child
+            $started: = c
+            started.kill()
+            r.child = .none
+            r.forget_key()
+            return true
+        return false
+
+    priv fn forget_key(r: Self$@) //< deletes the key file this run wrote, once its server is gone
+        if r.key_file.len > 0
+            fs.remove_path(r.key_file) catch {}
+            r.key_file = ""
+
+    fn wait(r: Self$@): I32 //< waits for the server this run started to end; 0 at once for another
+        if c: = r.child
+            $started: = c
+            r.child = .none
+            code: = started.wait().unwrap_or(1)
+            r.forget_key()
+            warn().s("\{r.name\} ended with exit code \{code\} (its log: \{r.log\})\n")
+            return code
+        return 0
+
+priv enum Probe //< what answers at the model server's port
+    nothing //< nothing listens there
+    other(what: U8[]) //< something answers, but not as a model server
+    locked //< a model server that asks for an API key this run does not hold
+    loading //< a model server, still loading its model
+    ready //< a model server that can answer a question
+
+priv fn get(at: I32, target: U8[], key: U8[], arena: Arena$@): opener.Local_answer //<
+    //< Asks one GET of the loopback port, with the API key where there is one
+    return opener.ask_local(at, "GET", target, key, U8[][]::{}, ANSWER_WAIT_MS, arena)
+
+priv fn probe(at: I32, key: U8[], arena: Arena$@): Probe //< what answers at the port
+    //< **A model server is one whose `GET /v1/models` lists models.** llama-server answers it while
+    //< it loads, too, and then answers `GET /health` with 503 until it is ready. chat_server
+    //< listens only once it is ready, and has no `/health`. A llama-server that has a key answers
+    //< 401 to a request without it.
+    models: = get(at, "/v1/models", key, arena)
+    if models.status == -1
+        return .nothing
+    if models.status == 503
+        return .loading
+    if models.status == 401
+        return .locked
+    if models.status != 200 || models.body.find_str("\"data\"").is_none()
+        if models.status == 0
+            return .other("no HTTP answer")
+        return .other(arena.text().s("HTTP \{models.status\} to GET /v1/models").take())
+    return .loading if get(at, "/health", key, arena).status == 503 else .ready
+
+impl Probe
+    priv fn is_ready(r: Self): Bool //< whether the probe found a server that can answer
+        switch r
+        case .ready
+            return true
+        default
+            return false
+
+    priv fn is_nothing(r: Self): Bool //< whether nothing listens at the port
+        switch r
+        case .nothing
+            return true
+        default
+            return false
+
+    priv fn is_locked(r: Self): Bool //< whether the server there refused the key sent
+        switch r
+        case .locked
+            return true
+        default
+            return false
+
+fn default_file(): U8[] //< the model file started where none is named: the first in the list
+    return FIRST.file
+
+fn url_at(port: U8[], arena: Arena$@): U8[]? //< the model server's address on this machine
+    //< **Empty means `DEFAULT_URL`**, where ksagent asks unless told. None where `port` is not a
+    //< port number.
+    if port.len == 0
+        return .some(defaults.DEFAULT_URL)
+    at: = aim.port_num(port)
+    if at == 0
+        return .none
+    return .some(arena.text().s("http://127.0.0.1:\{at\}").take())
+
+fn ensure(plan: Model_plan, arena: Arena$@): Model_run? //<
+    //< The model server ksagent can ask, started here where none answers
+    //< It is the one at `plan.url`, on this machine. **None, with the reason and what to do said,
+    //< where there is none.**
+    at: = aim.port_num(aim.port_in_url(plan.url))
+    key_file: = key_path(plan, at, arena)
+    kept: = kept_key(key_file, arena)
+    env: = sys.get_env(defaults.API_KEY_ENV).unwrap_or("")
+    $held: = kept if kept.len > 0 else env
+    $seen: = probe(at, held, arena)
+    // Caution: **A key file whose server is gone is stale; delete it.** The server a launcher
+    // started takes the key it wrote, so a port where nothing answers, or where the key is
+    // refused, has another server or none. Kept, the file would stand in for `KSAGENT_API_KEY` for
+    // good, and the message below would name a setting that changes nothing.
+    if kept.len > 0 && (seen.is_nothing() || seen.is_locked())
+        fs.remove_path(key_file) catch {}
+        if seen.is_locked() && env.len > 0 && !env.equals(kept)
+            held = env
+            seen = probe(at, held, arena)
+    found: = Model_run::{ .name = "the model server", .slow = false, .log = "", .child = .none,
+        .key = held, .key_file = "" }
+    switch seen
+    case .ready
+        if names_in_vain(plan)
+            return .none
+        say()
+            .s("model server: using the one already answering at \{plan.url\} (it keeps running \
+                when this ends)\n")
+        return .some(found)
+    case .loading
+        if names_in_vain(plan)
+            return .none
+        say().s("model server: one at \{plan.url\} is still loading its model\n")
+        $run: = found
+        return .some(run) if wait_ready(run@, plan, at, arena) else .none
+    case .other(what)
+        warn()
+            .s("port \{at\} answers, but not as a model server (\{what\}). Stop the program using \
+                it, or name another port: make chat DIR=<folder> PORT=<port>\n")
+        return .none
+    case .locked
+        if env.len > 0
+            warn()
+                .s("the model server at \{plan.url\} refuses the API key in \
+                    \{defaults.API_KEY_ENV\}. Set it to the server's key, stop the server, or name \
+                    another port: make chat DIR=<folder> PORT=<port>\n")
+            return .none
+        warn()
+            .s("the model server at \{plan.url\} asks for an API key that this command does not \
+                hold. Set \{defaults.API_KEY_ENV\} to its key, stop it, or name another port: make \
+                chat DIR=<folder> PORT=<port>\n")
+        return .none
+    case .nothing
+        say().s("model server: nothing answers at \{plan.url\}, so this command starts one\n")
+        $run: = start(plan, at, arena) catch
+            return .none
+        return .some(run) if wait_ready(run@, plan, at, arena) else .none
+
+fn key_path(plan: Model_plan, at: I32, arena: Arena$@): U8[] //< where a started server's key is
+    //< **Beside its log**, so that a second launcher can use a server the first one started.
+    return filepath.join(plan.tmp, arena.text().s("model.\{at\}.key").take(), arena)
+
+priv fn kept_key(file: U8[], arena: Arena$@): U8[] //<
+    //< The key a launcher wrote for the port, where its file is there and private; empty for none
+    //< **It is tried before `KSAGENT_API_KEY`** (`ensure`), so a second launcher uses a server the
+    //< first one started.
+    trust: = fs.secret_trust(file)
+    if trust == .own || trust == .unchecked
+        body: = io.read_file(file, arena) catch ""
+        return body.trim_spaces()
+    return ""
+
+priv fn new_key(arena: Arena$@): U8[]? //< a new random key, as hex; none where the OS has none
+    $raw: U8[KEY_BYTES] = ::{}
+    rand.fill(U8$[]::raw) catch _e
+        return .none
+    out: = arena.text()
+    for i in Range(KEY_BYTES)
+        out.c((raw[i] >> 4U8).to_hex_lower()).c((raw[i] & 0x0fU8).to_hex_lower())
+    return .some(out.take())
+
+priv fn names_in_vain(plan: Model_plan): Bool //< true, said, where a model file was named
+    //< Caution: **A file named for a server not started here would do nothing** (Principle 5 in
+    //< `docs/DESIGN-principles.md`): that server keeps its own model.
+    if plan.model_file.len == 0
+        return false
+    warn()
+        .s("the model server at \{plan.url\} is not started here, and keeps its own model, so \
+            MODEL=\{plan.model_file\} would change nothing. Stop that server, or leave MODEL out\n")
+    return true
+
+priv fn known(file: U8[]): Known_model? //< the listed model with that file name
+    for m in MODELS
+        if m.file.equals(file)
+            return .some(m)
+    return .none
+
+priv fn start(plan: Model_plan, at: I32, arena: Arena$@): Model_run? //<
+    //< Starts llama-server on the model file, or chat_server where llama-server is not on PATH
+    //< **None, with the reason said, where neither starts.**
+    file: = plan.model_file if plan.model_file.len > 0 else FIRST.file
+    full: = filepath.absolute(plan.beside, arena) catch plan.beside
+    tidy: = aim.plain(full, arena)
+    root: = aim.parent_of(tidy if tidy.len > 0 else full)
+    model: = filepath.join(filepath.join(root, "data", arena), file, arena)
+    if !fs.exists(model) || fs.is_dir(model)
+        tell_download(file, root)
+        return .none
+    port: = arena.text().s("\{at\}").take()
+    log: = filepath.join(plan.tmp, arena.text().s("model.\{at\}.log").take(), arena)
+    shown: = arena.text().s("data/").s(file).take()
+    $llama: = List<|U8[]|>(arena)
+    llama.push(LLAMA)
+    llama.push("-m")
+    llama.push(model)
+    llama.push("--jinja")
+    llama.push("-c")
+    llama.push(arena.text().s("\{defaults.CONTEXT_TOKENS\}").take())
+    llama.push_all(LLAMA_OPTIONS)
+    llama.push("--port")
+    llama.push(port)
+    // **A key made for each start keeps web pages and other users out**: llama-server checks no
+    // Host, and answers the CORS request of any page.
+    key: = new_key(arena) catch
+        warn().s("cannot read the OS's random source to make the model server's API key\n")
+        return .none
+    key_file: = key_path(plan, at, arena)
+    fs.replace_file(key_file, key, .owner_only) catch
+        warn().s("cannot write the model server's API key to \{key_file\}\n")
+        return .none
+    sys.set_env(KEY_ENV, key) catch
+        warn().s("cannot give the model server its API key\n")
+        fs.remove_path(key_file) catch {}
+        return .none
+    // **A program that is not on PATH fails to start, on every OS**, so starting it is the test.
+    started: = spawned(llama.slice(), log)
+    // **Only llama-server gets the key this way**: the programs started later need not hold it.
+    sys.unset_env(KEY_ENV) catch {}
+    if c: = started
+        say()
+            .s("model server: starting llama-server on \{shown\} (it is on PATH, and uses the \
+                graphics card)\n")
+        return .some(Model_run::{ .name = LLAMA, .slow = false, .log = log, .child = .some(c),
+            .key = key, .key_file = key_file })
+    fs.remove_path(key_file) catch {}
+    // Caution: **Name the build, do not start it**: llama.cpp is the better choice, and a build
+    // started here would commit the person to answers that take minutes. A program `make` started
+    // would also need make's name and settings to run it again.
+    chat: = chat_beside(plan.beside, arena)
+    if chat.len == 0
+        warn()
+            .s("llama-server is not on PATH, and chat_server is not built beside this program. \
+                Install llama.cpp (ksagent/docs/TUTORIAL-ask-about-your-files.md), then run this \
+                again. Or build chat_server, which runs on the CPU only and takes minutes per \
+                answer: make chat-server NATIVE=1\n")
+        return .none
+    argv: U8[][3] = ::{ chat, model, arena.text().s("--port=\{at\}").take() }
+    c: = spawned(U8[][]::argv, log) catch
+        warn().s("cannot start \{chat\} (its log: \{log\})\n")
+        return .none
+    say()
+        .s("model server: starting chat_server on \{shown\}, since llama-server is not on PATH. It \
+            runs on the CPU only, so an answer takes minutes\n")
+    // **chat_server takes no key**: it answers only a request whose Host is this machine.
+    return .some(Model_run::{ .name = "chat_server", .slow = true, .log = log,
+        .child = .some(c), .key = "", .key_file = "" })
+
+priv fn spawned(argv: U8[][], log: U8[]): subproc.Child? //< the child started, both outputs to log
+    c: = subproc.spawn_beside(argv, "", log, log) catch
+        return .none
+    return .some(c)
+
+priv fn chat_beside(beside: U8[], arena: Arena$@): U8[] //< chat_server beside this program, or ""
+    for one in CHAT_NAMES
+        at: = filepath.join(beside, one, arena)
+        if fs.can_run(at)
+            return at
+    return ""
+
+priv fn tell_download(file: U8[], root: U8[]) //< says that the model file is missing, and the fix
+    if m: = known(file)
+        warn().s("data/\{file\} is not there. Download it (\{m.size\}) in \{root\} with:\n")
+        io.err()
+            .s("  curl -L -o data/\{file\} \
+                https://huggingface.co/\{m.repo\}/resolve/main/\{file\}\n")
+        return
+    warn()
+        .s("data/\{file\} is not there. Put that GGUF file in the folder data in \{root\}, or leave \
+            MODEL out to use \{FIRST.file\}\n")
+
+priv fn wait_ready(run: Model_run$@, plan: Model_plan, at: I32, arena: Arena$@): Bool //<
+    //< Waits until the server answers questions; false, said, where it ended or took too long
+    //< Caution: **Say that it waits, and keep saying it**: loading takes seconds to minutes, and
+    //< a silent wait reads as a hang.
+    say().s("waiting for \{run.name\} to load the model (seconds to a minute)\n")
+    began: = sys.mono_us()
+    $noted: I64 = 0
+    for
+        if c: = run.child
+            if !c.alive()
+                run.child = .none
+                warn().s("\{run.name\} stopped before it was ready. Its last lines:\n")
+                tell_tail(run.log, arena)
+                return false
+        if probe(at, run.key, arena).is_ready()
+            say().s("model server: ready at \{plan.url\}\n")
+            return true
+        waited: = (sys.mono_us() - began) / 1000000I64
+        if waited >= plan.wait_s
+            warn().s("\{run.name\} was not ready after \{waited\} seconds")
+            if run.halt()
+                io.err().s(", so it was stopped. Its last lines:\n")
+                tell_tail(run.log, arena)
+            else
+                io.err().s(". Stop it, then run this again\n")
+            return false
+        if waited >= noted + NOTE_EVERY_S
+            noted = waited
+            say().s("  still loading (\{waited\} s)\n")
+        sys.sleep_ms(500)
+
+priv fn tell_tail(log: U8[], arena: Arena$@) //< shows a failed server's last lines, and the fix
+    body: = io.read_file(log, arena) catch ""
+    lines: = body.lines(arena)
+    from: = lines.len - TAIL_LINES if lines.len > TAIL_LINES else 0
+    for i in Range(lines.len - from)
+        io.err().s("  | ").s(lines.get(from + i)).s("\n")
+    io.err().s("  the whole log: \{log\}\n")
+    if body.find_str("out of memory").is_some()
+        warn()
+            .s("the model does not fit in memory: close programs that use the graphics card, or use \
+                a smaller model (data/README.md)\n")

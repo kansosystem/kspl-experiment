@@ -1,0 +1,699 @@
+//< TCP and UDP sockets over both IPv4 and IPv6
+//< **A TCP client tries the candidate addresses in overlapping attempts; a server binds only one.**
+//< How a name that resolves to both IPv4 and IPv6 is handled is in "Connecting by name tries the
+//< candidates overlapped" in `std/docs/DESIGN-system.md`. UDP takes addresses only ("A datagram
+//< goes whole, to an address" there): `resolve` or `Resolve` turns a name into them.
+
+// ==========================================
+// The socket calls are the POSIX (socket(2)) and Windows (Winsock2) code in
+// `ksplc/gen/runtime/hosted_net.c`, which the LLVM builds link too; the overlapped connect is here.
+// ==========================================
+import "std/mem" + { Arena, dealloc }
+import "std/thread" + { Atomic_sz, Thread, Thread_error }
+
+extern fn kspl_tcp_listen(host_ptr: U8@, host_len: Sz, port: I32, backlog: I32): I64
+extern fn kspl_tcp_accept(handle: I64): I64
+extern fn kspl_tcp_peer(handle: I64, host_out: U8$@, host_cap: Sz, host_len_out: Sz$@,
+    port_out: I32$@): I32
+extern fn kspl_tcp_send(handle: I64, buf: U8@, len: Sz): I32
+extern fn kspl_tcp_recv(handle: I64, buf: U8$@, cap: Sz): I32
+extern fn kspl_tcp_close(handle: I64) //< closes a socket
+extern fn kspl_net_local_port(handle: I64): I32 //< the port a socket is bound to, or -1
+
+extern fn kspl_net_set_nonblocking(handle: I64): Bool //<
+    //< Makes handle non-blocking, for std/reactor.kspl
+    //< The definition and details are in the section on asynchronous-I/O reactor primitives in
+    //< ksplc/gen/runtime/hosted_net.c.
+extern fn kspl_net_set_blocking(handle: I64): Bool //< puts handle back to blocking
+extern fn kspl_net_would_block(): Bool
+extern fn kspl_tcp_connect_nonblocking(host_ptr: U8@, host_len: Sz, port: I32): I64
+extern fn kspl_net_connect_result(handle: I64): I32
+extern fn kspl_net_shutdown_write(handle: I64): I32
+extern fn kspl_net_raw_fd(handle: I64): I32 //<
+    //< the OS's socket number inside a handle, or -1 for none
+extern fn kspl_udp_bind(host_ptr: U8@, host_len: Sz, port: I32): I64
+extern fn kspl_udp_send_to(handle: I64, buf: U8@, len: Sz, host_ptr: U8@, host_len: Sz, port: I32):
+    I32
+extern fn kspl_udp_recv_from(handle: I64, buf: U8$@, cap: Sz, host_out: U8$@, host_cap: Sz,
+    host_len_out: Sz$@, port_out: I32$@, cut_out: I32$@): I32
+
+// Resolves a name to every candidate as address text; the count, -1 unresolved, -2 short.
+extern fn kspl_net_resolve_all(host_ptr: U8@, host_len: Sz, texts: U8$@, stride: Sz, lens: Sz$@,
+    cap: Sz): I32
+// The same declaration as std/reactor's, held here so a connect does not bring the reactor in.
+extern fn kspl_net_poll(handles: I64$@, interest: U8$@, count: Sz, timeout_ms: I32,
+    revents_out: U8$@): I32
+extern fn kspl_mono_us(): I64
+
+pub const ADDR_TEXT_MAX: Sz = 46 //< a buffer size that any address in text form fits in
+    //< C's INET6_ADDRSTRLEN. **A buffer that is too small is refused, not truncated**: a truncated
+    //< `2001:db8::1` reads as another address, `2001:db8:`, in logs and in matching.
+
+pub enum Net_error //< why a socket operation failed
+    bind_failed //< the listen or bind failed: the port is in use, permission is missing, and so on
+    connect_failed //< the address resolved, but no candidate connected
+        //< For `start_connect` and `finish_connect`: the peer refused, or could not be reached.
+    accept_failed //< the waiting connection could not be accepted
+    io_failed //< the send or receive failed (a disconnection, for example)
+    would_block //< in non-blocking mode, the socket is just not ready yet
+    set_option_failed //< changing a socket option failed
+    resolve_failed //< the host name did not resolve to an address
+        //< **Keep "it did not resolve" apart from "it did not connect".** Otherwise a wrong name
+        //< and a missing peer look the same, and nobody can tell which to fix.
+    addr_buffer_too_small //< the buffer for the address is shorter than `ADDR_TEXT_MAX`
+    bad_port //< the port is outside 0 to 65535, which a socket address cannot hold
+    timed_out //<
+        //< the peer did not answer within the wait (`read_for`, `connect_for`, or `connect`'s 30 s)
+    datagram_too_large //< the datagram is longer than one UDP datagram can carry
+        //< Over IPv4 that is 65507 bytes, and an OS can set a lower limit. Nothing was sent.
+
+impl Net_error
+    priv fn would_block_or(other: Self): Net_error //<
+        //< would_block if the socket is just not ready yet; otherwise the real I/O error `other`
+        return .would_block if kspl_net_would_block() else other
+
+priv const DEFAULT_BACKLOG: I32 = 128
+
+priv const PORT_MAX: I32 = 65535 //< the largest port: a socket address holds 16 bits
+
+priv fn checked_port(port: I32): Void!Net_error //< refuses a port no socket address can hold
+    //< Caution: **Refuse, never wrap.** C's 16-bit field would turn 83659 into 18123 and -1 into
+    //< 65535, so the socket would bind or reach another port in silence.
+    if port < 0 || port > PORT_MAX
+        throw .bad_port
+
+priv fn bound_port(handle: I64): I32!Net_error //< the port a socket is bound to
+    p: = kspl_net_local_port(handle)
+    if p < 0
+        throw .io_failed
+    return p
+
+priv fn transferred(result: I32): Sz!Net_error //<
+    //< Turns the return value of a C send or receive (negative on failure) into a byte count
+    //< write and read both use this one check.
+    if result < 0
+        throw Net_error.io_failed.would_block_or()
+    return Sz::result
+
+priv fn handle_wait_ready(handle: I64, want: U8, timeout_ms: I32): Void!Net_error //<
+    //< Waits until the socket is ready for `want`; `timed_out` past `timeout_ms`
+    //< Both a stream's waits and `Udp_socket.recv_from_for` take this one wait.
+    $h: I64[1] = ::{ handle }
+    $wanted: U8[1] = ::{ want }
+    $got: U8[1] = ::{}
+    ready: =
+        kspl_net_poll((I64$[]::h).ptr, (U8$[]::wanted).ptr, 1, timeout_ms, (U8$[]::got).ptr)
+    if ready < 0
+        throw .io_failed
+    if ready == 0
+        throw .timed_out
+
+// ============================ Tcp_listener ============================
+priv fn handle_set_nonblocking(handle: I64): Void!Net_error //< makes a handle non-blocking
+    //< Both socket types use it. **It can fail, so it returns `!Net_error`.** A discarded
+    //< `Bool` passes without a word, but a dropped result is a compile error
+    //< ("Absent or failed: one rule" in std/docs/DESIGN-core.md).
+    if !kspl_net_set_nonblocking(handle)
+        throw .set_option_failed
+
+pub struct Tcp_listener //< a socket that waits for incoming connections
+    priv handle: I64
+
+impl Tcp_listener
+    pub fn bind( //< starts listening on the address and port
+        //< "0.0.0.0" listens on every IPv4 interface, "::" on every IPv6 one. **"::" does not
+        //< accept IPv4 clients**, whatever the system default ("Connecting by name tries the
+        //< candidates overlapped" in std/docs/DESIGN-system.md). To accept both, open two
+        //< listeners.
+        host: U8[], //< the address to listen on; empty means `"0.0.0.0"`
+        port: I32, //< the port to listen on; 0 lets the OS choose a free one (see `port`)
+    ): Tcp_listener$@!Net_error
+        checked_port(port)!
+        h: = kspl_tcp_listen(host.ptr, host.len, port, DEFAULT_BACKLOG)
+        if h < 0
+            throw .resolve_failed
+        if h == 0
+            throw .bind_failed
+        return mem.new(Tcp_listener::{ .handle = h })
+
+    pub fn accept(r: Self$@): Tcp_stream$@!Net_error //< accepts the next waiting connection
+        //< The stream it returns is blocking on every OS, whatever the listener's mode.
+        h: = kspl_tcp_accept(r.handle)
+        if h == 0
+            throw Net_error.accept_failed.would_block_or()
+        return Tcp_stream.connected_stream(h)
+
+    pub fn port(r: Self@): I32!Net_error //< the port it listens on, the OS's choice for a 0
+        return bound_port(r.handle)!
+
+    pub fn raw_handle(r: Self@): I64 //<
+        //< the raw handle, the only thing `std/reactor` uses to register the socket
+        //< Only for registering; send/recv/accept still go only through this type's methods.
+        return r.handle
+
+    pub fn set_nonblocking(r: Self@): Void!Net_error //<
+        //< makes it non-blocking, for use with `std/reactor`
+        handle_set_nonblocking(r.handle)!
+
+// ============================ Byte_stream ============================
+pub trait Byte_stream //< a connection whose bytes are read and written, each with a wait
+    //< `Tcp_stream` is one. So is a stream with TLS on top, which a library outside `std` gives.
+    //< `std/http` and `std/http_body` read and write through it, so HTTP works over either.
+    fn read_for( //< receives at most `buf.len` bytes, waiting at most `timeout_ms` for the first
+        //< 0 means the peer ended the stream. Past the wait it fails with `timed_out`.
+        r: Self,
+        buf: U8$[], //< where the bytes go; at least one byte long
+        timeout_ms: I32, //< how long to wait for something to read
+    ): Sz!Net_error
+    fn write_all_for( //< sends every byte, all within `timeout_ms`, or fails with `timed_out`
+        r: Self,
+        buf: U8[], //< the bytes sent
+        timeout_ms: I32, //< how long the whole send can take
+    ): Void!Net_error
+
+// ============================ Tcp_stream ============================
+pub struct Tcp_stream //< one connection that can be written to and read from
+    priv handle: I64
+
+priv const ATTEMPT_DELAY_MS: I32 = 250 //<
+    //< How long one attempt runs before the next starts beside it (RFC 8305's Attempt Delay)
+priv const MAX_CANDIDATES: Sz = 8 //<
+    //< How many candidates a connect holds: the runtime's `KSPL_ADDR_MAX`, its bound on one name
+    //< Caution: **A holder shorter than the runtime's bound fails every connect**, refused there.
+priv const CANDIDATE_TEXT_MAX: Sz = 112 //< the room for one candidate's text, with its scope
+priv const CANDIDATE_HOLD: Sz = MAX_CANDIDATES * CANDIDATE_TEXT_MAX
+priv const POLL_WRITABLE: U8 = 0x2 //< `std/reactor`'s `WRITABLE`, the mark kspl_net_poll takes
+priv const POLL_READABLE: U8 = 0x1 //< `std/reactor`'s `READABLE`
+priv const CONNECT_WAIT_MS: I64 = 30000I64 //< how long a connect waits for any candidate at all
+    //< Caution: **Bound it here.** A candidate whose packets are dropped never refuses. The OS's
+    //< own limit is minutes, so a connect to a dead address would hang its caller that long.
+
+priv struct Round //< what one round of the attempts settled
+    winner: I64 //< the attempt that connected (the others are closed), or 0
+    left: Sz //< how many attempts are still in flight, packed at the front
+
+priv fn wait_writable(live: I64$[], revents: U8$[], wait_ms: I32): Bool //<
+    //< Waits up to `wait_ms` for any of them to settle; false where the wait itself fails
+    //< What the wait reported per attempt lands in `revents`, in `live`'s order.
+    //< Caution: **Never wait without a bound.** Windows's `WSAPoll` does not report a failed
+    //< connection, so only the round's own look at each socket can see it.
+    $interest: U8[MAX_CANDIDATES] = ::{}
+    for i in Range(live.len)
+        interest[i] = POLL_WRITABLE
+        revents[i] = 0
+    r: =
+        kspl_net_poll(live.ptr, (U8$[]::interest).ptr, live.len, wait_ms, revents.ptr)
+    return r >= 0
+
+priv fn start_attempt(address: U8[], port: I32): I64!Net_error //<
+    //< Starts one non-blocking connect to an address and returns its handle at once
+    //< Both `start_connect` and the overlapped attempts start each connect here.
+    h: = kspl_tcp_connect_nonblocking(address.ptr, address.len, port)
+    if h < 0
+        throw .resolve_failed // a name, or text that is no address
+    if h == 0
+        throw .connect_failed // refused at once, or no socket started
+    return h
+
+priv fn attempt_state(handle: I64, revents: U8): I32 //<
+    //< Where one connect stands: 1 connected, -1 failed, 0 still in flight
+    //< `revents` is what a wait just reported for the socket. A refusal is the socket's own answer
+    //< (`kspl_net_connect_result`), which a wait on Windows never reports. **A success needs both
+    //< the wait's writable and the socket's answer.** On Windows the socket alone can call an
+    //< attempt still in flight connected. The first such attempt would then win over the one that
+    //< did connect.
+    state: = kspl_net_connect_result(handle)
+    if state == 1 && (revents & POLL_WRITABLE) == 0
+        return 0
+    return state
+
+priv fn settle_round(live: I64$[], revents: U8$[]): Round //<
+    //< Looks at each attempt: the first connected one wins, a refused one is closed
+    //< Caution: **On a win, close only what is still open**: the kept ones already packed in front,
+    //< and the ones not yet looked at. A refused one is closed, and its slot can hold another.
+    $left: Sz = 0
+    for i in Range(live.len)
+        state: = attempt_state(live[i], revents[i])
+        if state == 1
+            for j in Range(left)
+                kspl_tcp_close(live[j])
+            for j in Range(live.len - i - 1)
+                kspl_tcp_close(live[i + 1 + j])
+            return Round::{ .winner = live[i], .left = 0 }
+        if state < 0
+            kspl_tcp_close(live[i])
+            continue
+        live[left] = live[i]
+        left += 1
+    return Round::{ .winner = 0, .left = left }
+
+fn connect_over( //< the overlapped attempts `Tcp_stream.connect` makes over resolved candidates
+    //< It starts one every attempt delay, in their order, and takes the first that connects; the
+    //< one it returns is blocking. Package-wide, so `std/tests` can hand it candidates of its own.
+    candidates: U8[][], //< address texts, at most `MAX_CANDIDATES`, in the order to try them
+    port: I32, //< the port on each
+    wait_ms: I64, //< how long to wait for any candidate at all (`connect` gives `CONNECT_WAIT_MS`)
+): Tcp_stream$@!Net_error
+    // **The wait bounds every attempt, the last candidate's start included.** Each wait for the
+    // attempts ends at the next attempt's start or at the deadline, whichever comes first.
+    checked_port(port)!
+    deadline: = kspl_mono_us() + wait_ms * 1000I64
+    $live: I64[MAX_CANDIDATES] = ::{}
+    flight: = I64$[]::live
+    $seen: U8[MAX_CANDIDATES] = ::{}
+    marks: = U8$[]::seen
+    $in_flight: Sz = 0
+    $next: Sz = 0
+    for next < candidates.len || in_flight > 0
+        if next < candidates.len && in_flight < MAX_CANDIDATES
+            text: = candidates[next]
+            next += 1
+            live[in_flight] = start_attempt(text, port) catch
+                continue // this candidate cannot start; the next one starts at once
+            in_flight += 1
+        if in_flight == 0
+            continue
+        open: = I64$[]::{ .ptr = flight.ptr, .len = in_flight }
+        got: = U8$[]::{ .ptr = marks.ptr, .len = in_flight }
+        left_ms: = (deadline - kspl_mono_us()) / 1000I64
+        step: = I32::left_ms if left_ms < I64::ATTEMPT_DELAY_MS else ATTEMPT_DELAY_MS
+        if !wait_writable(open, got, step if step > 0 else 0)
+            break
+        won: = settle_round(open, got)
+        if won.winner != 0
+            if !kspl_net_set_blocking(won.winner)
+                kspl_tcp_close(won.winner)
+                throw .connect_failed
+            return Tcp_stream.connected_stream(won.winner)
+        in_flight = won.left
+        if in_flight > 0 && kspl_mono_us() >= deadline
+            for i in Range(in_flight)
+                kspl_tcp_close(live[i])
+            throw .timed_out
+    for i in Range(in_flight)
+        kspl_tcp_close(live[i])
+    throw .connect_failed
+
+pub struct Peer_addr //< the address of the peer of a connection
+    //< The result of peer(); the address text goes into the caller's host_out.
+    pub host_len: Sz //< how many bytes of address text were written into the caller's buffer
+    pub port: I32 //< the peer's port
+
+impl Tcp_stream
+    priv fn connected_stream(handle: I64): Tcp_stream$@ //< wraps a successfully opened socket
+        return mem.new(Tcp_stream::{ .handle = handle })
+
+    pub fn connect( //< connects by name, trying the candidate addresses in overlapping attempts
+        //< The connection it returns is blocking. Why the attempts overlap is "Connecting by name
+        //< tries the candidates overlapped" in `std/docs/DESIGN-system.md`. It gives up after 30
+        //< seconds, `timed_out`; `connect_for` takes the wait.
+        host: U8[], //< the name or address to connect to
+        port: I32, //< the port on that host
+    ): Tcp_stream$@!Net_error
+        return Tcp_stream.connect_for(host, port, I32::CONNECT_WAIT_MS)
+
+    pub fn connect_for( //< connects as `connect` does, giving up after `wait_ms`
+        //< For a tool that tries several hosts in turn: a host that drops the packets makes
+        //< `connect` wait 30 seconds. Past the wait it throws `timed_out`.
+        //< Caution: **The wait does not bound the name's lookup.** The OS's resolver has no wait to
+        //< pass. Give an address, not a name, where the lookup itself can hang.
+        host: U8[], //< the name or address to connect to
+        port: I32, //< the port on that host
+        wait_ms: I32, //< how long the attempts may take in all; 0 or less looks once
+    ): Tcp_stream$@!Net_error
+        found: = resolve(host)!
+        $candidates: U8[][MAX_CANDIDATES] = ::{}
+        for i in Range(found.count)
+            candidates[i] = found.get(i)
+        return connect_over((U8[][]::candidates).sub(0, found.count), port,
+            wait_ms if wait_ms > 0 else 0I64)
+
+    pub fn start_connect( //< starts connecting to an address, and returns at once
+        //< For one event loop, where no call may wait. Its stream is non-blocking and still
+        //< connecting until `finish_connect` returns. Why it takes an address only, and has no
+        //< wait, is "A connect that returns at once" in `std/docs/DESIGN-system.md`.
+        //< Caution: **The caller keeps the deadline**, and frees the stream once it passes.
+        address: U8[], //< an IPv4 or IPv6 address as text; a name is refused as `resolve_failed`
+        port: I32, //< the port at that address
+    ): Tcp_stream$@!Net_error
+        checked_port(port)!
+        return Tcp_stream.connected_stream(start_attempt(address, port)!)
+
+    pub fn finish_connect(r: Self@): Void!Net_error //<
+        //< Whether the connect that `start_connect` began has finished; it never waits
+        //< Connected, it returns and the stream stays non-blocking. In flight, it throws
+        //< `would_block`; refused or unreachable, `connect_failed`. Call it on each turn of a loop.
+        //< Caution: **Free the stream after `connect_failed`; do not ask again.** The OS clears the
+        //< reason once read, so a second call would give `would_block` for good.
+        $h: I64[1] = ::{ r.handle }
+        $wanted: U8[1] = ::{ POLL_WRITABLE }
+        $got: U8[1] = ::{}
+        if kspl_net_poll((I64$[]::h).ptr, (U8$[]::wanted).ptr, 1, 0, (U8$[]::got).ptr) < 0
+            throw .io_failed
+        state: = attempt_state(r.handle, got[0])
+        if state < 0
+            throw .connect_failed
+        if state == 0
+            throw .would_block
+
+    pub fn write( //< sends and returns how much was sent; a partial send is normal
+        //< To send everything, use `write_all` (a separate name, as in Rust, because a missing loop
+        //< silently truncates).
+        r: Self@,
+        buf: U8[], //< the bytes to send
+    ): Sz!Net_error
+        return transferred(kspl_tcp_send(r.handle, buf.ptr, buf.len))
+
+    pub fn write_all( //< sends every byte in a loop; a non-blocking socket can still fail
+        //< On a non-blocking socket it throws would_block rather than spinning. The amount
+        //< already sent is then lost. To resume a partial send, use write and track the progress
+        //< yourself.
+        r: Self@,
+        buf: U8[], //< the bytes sent
+    ): Void!Net_error
+        $sent: Sz = 0
+        for sent < buf.len
+            n: = r.write(buf.sub(sent, buf.len - sent))!
+            if n == 0
+                throw .io_failed // no progress is possible (the peer closed)
+            sent += n
+
+    priv fn send_until(r: Self@, buf: U8[], deadline: I64): Void!Net_error //<
+        //< Sends every byte of a non-blocking stream, waiting for room until the deadline
+        $sent: Sz = 0
+        for sent < buf.len
+            n: = r.write(buf.sub_from(sent)) catch e
+                if e != .would_block
+                    throw e
+                r.wait_for_room(deadline)!
+                continue
+            if n == 0
+                throw .io_failed // no progress is possible (the peer closed)
+            sent += n
+
+    priv fn wait_for_room(r: Self@, deadline: I64): Void!Net_error //<
+        //< Waits until the stream can take more bytes; `timed_out` once the deadline has passed
+        left_ms: = (deadline - kspl_mono_us()) / 1000I64
+        if left_ms <= 0I64
+            throw .timed_out
+        handle_wait_ready(r.handle, POLL_WRITABLE,
+            I32::(left_ms if left_ms < 0x7FFFFFFFI64 else 0x7FFFFFFFI64))!
+
+    pub fn read( //< receives and returns how much arrived; 0 means the peer closed
+        //< An empty buffer fails with `io_failed`.
+        r: Self@,
+        buf: U8$[], //< where the bytes go; at least one byte long
+    ): Sz!Net_error
+        // Caution: **Refuse an empty buffer, never pass it on.** A receive of 0 bytes returns 0,
+        // which says the peer closed while it is still there.
+        if buf.len == 0
+            throw .io_failed
+        return transferred(kspl_tcp_recv(r.handle, buf.ptr, buf.len))
+
+    pub fn peer( //< the address of the peer
+        //< For a stream that `accept` returned, it is the client; for one that connected, the
+        //< server.
+        r: Self@,
+        host_out: U8$[], //< where the address text goes; at least `ADDR_TEXT_MAX` long
+    ): Peer_addr!Net_error
+        if host_out.len < ADDR_TEXT_MAX
+            throw .addr_buffer_too_small
+        $host_len: Sz = 0
+        $port: I32 = 0
+        if kspl_tcp_peer(r.handle, host_out.ptr, host_out.len, host_len@, port@) < 0
+            throw .io_failed // the peer is already gone
+        return Peer_addr::{ .host_len = host_len, .port = port }
+
+    pub fn raw_handle(r: Self@): I64 //<
+        //< the raw handle, the only thing `std/reactor` uses to register the socket
+        return r.handle
+
+    pub fn raw_fd(r: Self@): I32 //<
+        //< the OS's socket number, for a C library that reads and writes the socket itself
+        //< Caution: **Do not also read or write through this type**: the bytes would interleave
+        //< with that library's. `free()` still closes the socket.
+        return kspl_net_raw_fd(r.handle)
+
+    pub fn set_blocking(r: Self@): Void!Net_error //< restores blocking reads and writes
+        if !kspl_net_set_blocking(r.handle)
+            throw .io_failed
+
+    pub fn set_nonblocking(r: Self@): Void!Net_error //<
+        //< makes it non-blocking, for use with `std/reactor`
+        handle_set_nonblocking(r.handle)!
+
+    pub fn shut_write(r: Self@): Void!Net_error //<
+        //< closes only the sending half, to signal the end
+        //< **This is not a disconnection.** The peer's `read` returns 0, while this side **can
+        //< still read and wait for a response**.
+        //< Caution: **Do not use it instead of closing** (only `free` releases the memory).
+        if kspl_net_shutdown_write(r.handle) != 0
+            throw .io_failed // the peer is already gone, or the socket is already closed
+
+impl Tcp_stream: Byte_stream //< a blocking stream with a wait on each read and on a whole send
+    pub fn read_for( //< receives as `read` does, waiting at most `timeout_ms` for the first byte
+        //< For a blocking stream whose peer can go quiet: `read` would wait for it for good.
+        r: Self@,
+        buf: U8$[], //< where the bytes go
+        timeout_ms: I32, //< how long to wait for something to read; `timed_out` past it
+    ): Sz!Net_error
+        if buf.len == 0
+            throw .io_failed // as `read` refuses it, before any wait
+        handle_wait_ready(r.handle, POLL_READABLE, timeout_ms)!
+        return r.read(buf)!
+
+    pub fn write_all_for( //< sends every byte as `write_all` does, all within `timeout_ms`
+        //< For a peer that can stop reading: once the OS's buffer is full, `write_all` waits for it
+        //< for good. Past the time it throws `timed_out`, and how much was sent is not known.
+        //< Caution: **The stream is blocking when it returns**, as `connect` and `accept` make it.
+        //< Do not use it on a stream that `std/reactor` drives.
+        r: Self@,
+        buf: U8[], //< the bytes sent
+        timeout_ms: I32, //< how long the whole send can take; a non-positive time is past at once
+    ): Void!Net_error
+        deadline: = kspl_mono_us() + I64::timeout_ms * 1000I64
+        r.set_nonblocking()!
+        r.send_until(buf, deadline) catch e
+            r.set_blocking() catch {}
+            throw e
+        r.set_blocking()!
+
+// ============================ Name lookup ============================
+pub struct Addresses //< the addresses a name resolved to, as text, in the OS's order
+    //< Held inline, so a lookup needs no arena. An address keeps its scope (`fe80::1%eth0`), so
+    //< `send_to` or `start_connect` given the text reaches the same socket address.
+    pub count: Sz //< how many it holds: at least 1, at most 8
+    priv texts: U8[CANDIDATE_HOLD]
+    priv lens: Sz[MAX_CANDIDATES]
+
+impl Addresses
+    pub fn get( //< the address at `i`, as text; valid while this result is
+        r: Self@,
+        i: Sz, //< from 0 to `count - 1`; any other stops the program, as an index past an end does
+    ): U8[]
+        if i < 0 || i >= r.count
+            panic("net.Addresses.get: the index is past the addresses held")
+        return U8[]::{ .ptr = r.texts[i * CANDIDATE_TEXT_MAX]@, .len = r.lens[i] }
+
+priv fn lookup_into(name: U8[], out: Addresses$@): Bool //<
+    //< Asks the OS for a name's addresses, and waits; false where the name does not resolve
+    got: =
+        kspl_net_resolve_all(name.ptr, name.len, (U8$[]::out.texts).ptr, CANDIDATE_TEXT_MAX,
+        (Sz$[]::out.lens).ptr, MAX_CANDIDATES)
+    if got == -1
+        return false
+    if got < 0
+        panic("std/net: the runtime keeps more candidates than net.Addresses holds")
+    out.count = got
+    return true
+
+pub fn resolve( //< looks a name up, and waits for the OS's answer
+    //< An address given as text comes back as itself. **The wait has no bound**: the OS's lookup
+    //< takes none, and cannot be cancelled. An event loop starts a `Resolve` instead.
+    name: U8[], //< a host name, or an IPv4 or IPv6 address as text; an empty one does not resolve
+): Addresses!Net_error //< the addresses, or `resolve_failed`
+    $found: = Addresses::{}
+    if !lookup_into(name, found@)
+        throw .resolve_failed
+    return found
+
+priv struct Lookup //<
+    //< what a `Resolve` and its thread share; the second of the two to leave frees it
+    name: U8$[] //< a copy of the name on the heap, the lookup's own
+    found: Addresses //< the answer, once `done` is 1
+    failed: Bool //< the name did not resolve, once `done` is 1
+    done: Atomic_sz //< 1 once the thread has written the answer
+    holders: Atomic_sz //< the two parties that still hold it: the caller and the thread
+
+priv fn leave_lookup(lookup: Lookup$@): Bool //<
+    //< drops one holder; true where it was the last, and freed it
+    if lookup.holders.fetch_add(-1) != 1
+        return false
+    dealloc(Void$@::lookup.name.ptr)
+    dealloc(Void$@::lookup)
+    return true
+
+extern fn std_net_lookup_thread(lookup: Lookup$@): Void$@ //< the thread of one `Resolve`
+    //< Caution: **Do not touch `lookup` once it is left**: the caller may have freed it already.
+    lookup.failed = !lookup_into(lookup.name, lookup.found@)
+    lookup.done.store(1)
+    if leave_lookup(lookup)
+        thread.detached_ended() // the caller gave up first and let the thread go
+    return null
+
+pub struct Resolve //< a name's lookup on a thread of its own, for a loop that must not wait
+    //< `poll` answers at once. Why a thread, and what happens on `free` before the answer, is
+    //< "Looking a name up, with a wait or without" in `std/docs/DESIGN-system.md`.
+    //< Caution: **The caller keeps the deadline**, and frees it once the deadline passes.
+    priv lookup: Lookup$@
+    priv thread: Thread
+
+impl Resolve
+    pub fn start( //< starts looking a name up on a thread of its own, and returns at once
+        name: U8[], //< a host name, or an IPv4 or IPv6 address as text
+    ): Resolve$@!Thread_error //< fails only where the OS cannot start the thread
+        heap: Arena$@ = null
+        shared: = mem
+            .new(Lookup::{
+            .name = heap.dup_str(name),
+            .found = Addresses::{},
+            .failed = false,
+            .done = Atomic_sz(0),
+            .holders = Atomic_sz(2),
+        })
+        t: = Thread.spawn(std_net_lookup_thread, shared) catch e
+            dealloc(Void$@::shared.name.ptr)
+            dealloc(Void$@::shared)
+            throw e
+        return mem.new(Resolve::{ .lookup = shared, .thread = t })
+
+    pub fn poll(r: Self@): Addresses!Net_error //< the answer, or `would_block` while the OS works
+        //< It never waits. Once answered, each call gives the same answer.
+        shared: = r.lookup
+        if shared.done.load() == 0
+            throw .would_block
+        if shared.failed
+            throw .resolve_failed
+        return shared.found
+
+impl Resolve: Manual_free //< `free()` ends the caller's share, whether or not the answer came
+    pub fn free(r: Self$@) //< frees it; a lookup still running ends on its own
+        //< **It never waits for the OS.** The thread then frees what it holds once its lookup ends.
+        if leave_lookup(r.lookup)
+            r.thread.free() // the thread has left already: this waits only for it to return
+        else
+            r.thread.detach()
+        dealloc(Void$@::r)
+
+// ============================ Udp_socket ============================
+pub struct Udp_received //< one datagram that `recv_from` took: its size and its sender
+    pub size: Sz //< how many bytes went into the buffer
+    pub truncated: Bool //< the datagram was longer than the buffer, and the rest is lost
+    pub port: I32 //< the sender's port
+    priv address_text: U8[ADDR_TEXT_MAX] //< held inline, so a receive needs no arena
+    priv address_len: Sz
+
+impl Udp_received
+    pub fn address(r: Self@): U8[] //<
+        //< the sender's address as text, such as `127.0.0.1`; valid while this result is
+        return U8[]::{ .ptr = r.address_text[0]@, .len = r.address_len }
+
+pub struct Udp_socket //< a socket that sends and receives datagrams, each one whole or not at all
+    //< **It is non-blocking from `bind` on**: `recv_from` returns at once, and `std/reactor` can
+    //< watch `raw_handle` with no other step. "A datagram goes whole, to an address" in
+    //< `std/docs/DESIGN-system.md` gives the reasons.
+    priv handle: I64
+
+impl Udp_socket
+    pub fn bind( //< opens a socket on a local address and port
+        //< "0.0.0.0" takes datagrams on every IPv4 interface, "::" on every IPv6 one. **The
+        //< socket keeps that family**: an IPv4 socket cannot send to an IPv6 address.
+        address: U8[], //< an IPv4 or IPv6 address as text; a name or an empty text is refused
+        port: I32, //< the local port; 0 lets the OS choose a free one (see `local_port`)
+    ): Udp_socket$@!Net_error
+        checked_port(port)!
+        h: = kspl_udp_bind(address.ptr, address.len, port)
+        if h < 0
+            throw .resolve_failed // a name, or text that is no address
+        if h == 0
+            throw .bind_failed
+        return mem.new(Udp_socket::{ .handle = h })
+
+    pub fn local_port(r: Self@): I32!Net_error //< the port it is bound to, the OS's choice for a 0
+        return bound_port(r.handle)!
+
+    pub fn send_to( //< sends one datagram, whole, and returns its size
+        //< Failures: `datagram_too_large` past what one datagram carries; `would_block` while the
+        //< OS's buffer is full; `io_failed` for an address of the socket's other family.
+        r: Self@,
+        data: U8[], //< the datagram's bytes
+        address: U8[], //< where it goes, as an address; a name is refused as `resolve_failed`
+        port: I32, //< the port at that address
+    ): Sz!Net_error
+        checked_port(port)!
+        n: =
+            kspl_udp_send_to(r.handle, data.ptr, data.len, address.ptr, address.len, port)
+        if n == -2
+            throw .resolve_failed
+        if n == -3
+            throw .io_failed // the address is of the other family
+        if n == -4
+            throw .datagram_too_large
+        return transferred(n)!
+
+    pub fn recv_from( //< takes the next datagram and its sender, and returns at once
+        //< With none waiting, it throws `would_block`. A datagram longer than `buf` fills it, and
+        //< the result says `truncated`; the rest is lost. An empty `buf` fails with `io_failed`.
+        r: Self@,
+        buf: U8$[], //< where the datagram goes; at least one byte long
+    ): Udp_received!Net_error
+        // Caution: **Refuse an empty buffer.** The OS would take a datagram into it, and lose it.
+        if buf.len == 0
+            throw .io_failed
+        $text: U8[ADDR_TEXT_MAX] = ::{}
+        $text_len: Sz = 0
+        $port: I32 = 0
+        $cut: I32 = 0
+        n: =
+            kspl_udp_recv_from(r.handle, buf.ptr, buf.len, (U8$[]::text).ptr, ADDR_TEXT_MAX,
+            text_len@, port@, cut@)
+        if n == -2
+            throw .io_failed // the sender's address could not be written as text
+        size: = transferred(n)!
+        return Udp_received::{
+            .size = size,
+            .truncated = cut != 0,
+            .port = port,
+            .address_text = text,
+            .address_len = text_len,
+        }
+
+    pub fn recv_from_for( //< takes a datagram as `recv_from` does, waiting at most `timeout_ms`
+        //< Past the wait it throws `timed_out`. It waits once, so it can still throw `would_block`
+        //< where the OS drops what woke it, such as a datagram with a bad checksum.
+        r: Self@,
+        buf: U8$[], //< where the datagram goes; at least one byte long
+        timeout_ms: I32, //< how long to wait for a datagram; 0 or less looks once
+    ): Udp_received!Net_error
+        if buf.len == 0
+            throw .io_failed // as `recv_from` refuses it, before any wait
+        handle_wait_ready(r.handle, POLL_READABLE, timeout_ms)!
+        return r.recv_from(buf)!
+
+    pub fn raw_handle(r: Self@): I64 //<
+        //< the raw handle, the only thing `std/reactor` uses to register the socket
+        return r.handle
+
+impl Udp_socket: Manual_free //< it owns its socket and memory and frees them with `free()`
+    pub fn free(r: Self$@) //< closes the socket and frees it
+        kspl_tcp_close(r.handle)
+        dealloc(Void$@::r)
+
+impl Tcp_listener: Manual_free //< it owns its resources and frees them with `free()`
+    pub fn free(r: Self$@) //< closes the listener and frees it
+        kspl_tcp_close(r.handle)
+        dealloc(Void$@::r)
+impl Tcp_stream: Manual_free //< it owns its socket and memory and frees them with `free()`
+    pub fn free(r: Self$@) //< closes the connection and frees it
+        kspl_tcp_close(r.handle)
+        dealloc(Void$@::r)

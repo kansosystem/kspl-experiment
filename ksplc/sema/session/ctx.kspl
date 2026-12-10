@@ -1,0 +1,981 @@
+//< `Sema_ctx`, the context one whole analysis carries, and the diagnostics it reports
+//< It holds what every part of Sema reads: the current file and its source, the symbol table, the
+//< environment. It also holds the analysis's switches, a body walk's flags (`Fn_ctx`) and each
+//< concern's state (`sema/session/state.kspl`). Every diagnostic goes through `report_diagnostic`,
+//< which applies the `##lint` levels. Declaring a symbol is checked here (`declare_symbol`).
+import "ksplc/base/ast" { Ast_node, Loc, Span_info, is_anon_fn_name }
+import "ksplc/base/ast_ext" as _base_ast_ext // `is_implicit_name`
+import "ksplc/base/core" as base_core
+import "ksplc/base/diag" as base_diag
+import "ksplc/base/lines" as base_lines
+import "ksplc/base/lint_codes" as base_lint_codes
+import "ksplc/sema/session/c_boundary" as sema_session_c_boundary
+import "ksplc/sema/session/import_table" as sema_session_import_table
+import "ksplc/sema/session/mismatch" as sema_session_mismatch
+import "ksplc/sema/session/state" { Generic_arg, Alias_info, Import_symbol_info, Pending_inst,
+    Pending_constraint, Pending_methods, Trait_inst, Diagnostic_counts, Generic_state, Mono_state,
+    Alias_state, Import_hit, Import_symbol_state, Lint_setting_entry, Type_layout, Folded_layout,
+    Diag_state, Layout_state, Resolving_state, Static_state, Static_value, Const_fold,
+    Const_fold_float, Pointee_param }
+import "ksplc/sema/type/display" as sema_type_display
+import "ksplc/sema/type/env" as sema_type_env
+import "ksplc/sema/type/naming" as sema_type_naming
+import "ksplc/sema/type/query" as sema_type_query
+import "ksplc/sema/type/scope" as sema_type_scope + { Sema_symbol }
+import "std/chars"
+import "std/list" { List }
+import "std/map" { Map }
+import "std/math"
+import "std/str" { Str }
+
+priv const MAX_ERRORS: I32 = 50 //< the errors a run reports, the cap's own line counted
+    //< "Compilation stops at 50 errors" in ksplc/docs/SPEC-tools.md fixes it; change both together.
+priv const MAX_INSTANCE_NOTES: Sz = 8 //< the instantiations an error in a generic's body names
+
+struct Jump_label
+    name: U8[]
+    is_loop: Bool
+    name_node: Ast_node$@ //<
+        //< The identifier naming the label where one is written, null elsewhere
+        //< A `break` / `continue` that names it points here (the editor's jump uses it).
+    stmt: Ast_node$@ //< the statement a `break` to this level leaves (`mark_left_by_break`)
+
+struct Fn_ctx
+    name: U8[]
+    decl: Ast_node$@ //<
+        //< The declaration of the function whose body is analysed; null outside a body
+        //< `mark_used` reads it, so a function that only calls itself stays unused ([W0206]).
+    ret_id: I32
+    impl_name: U8[]
+    fallback_type: I32
+    catch_depth: Sz
+    catch_on_option: Bool //<
+        //< True while the innermost `catch` block is one on an Option
+        //< That block must leave, so a `fallback` in it is refused (infer_option_catch in
+        //< `../body/expr.kspl`).
+    in_fallback_value: Bool //<
+        //< True only while a `fallback`'s alternative value is analysed
+        //< **It limits to here the rule that lets a non-returning call (`#noreturn`) stand in a
+        //< value position** (sema/body/coerce.kspl). Widened, `return panic(…);` would pass too,
+        //< and genc would emit the C `return <Void>`.
+    catch_value_unread: Bool //<
+        //< True only while an expression whose value nobody can read is analysed
+        //< That is a bare expression statement, or a binding whose name starts with `_`. **A catch
+        //< block there needs no `fallback`**, because the zero it would produce reaches no reader.
+        //< Caution: **The catch that reads the flag clears it.** Left set, a `catch` nested in that
+        //< expression's arguments would get the exemption, and there the value is read.
+    in_defer: Bool
+    defer_boundary: Sz
+    assign_target: Ast_node$@ //< the left side of the `=` being analysed; null otherwise
+    literal_negated: Bool //<
+        //< Whether the literal being inferred is directly under a unary minus
+        //< `-1` is a unary minus on the literal `1`, so without this the range check rejects a
+        //< correct minimum such as `I8 = -128`. Only the unary minus sets it, and only over a
+        //< literal (saved and restored).
+    callee: Ast_node$@ //<
+        //< The expression a call is about to call, while it is inferred; null otherwise
+        //< **A function's name anywhere else is a value**, which a generic one can be only as a
+        //< specialization (sema/body/resolve_path.kspl). The call's own route infers its type
+        //< arguments from the arguments (sema/body/call.kspl).
+    errors_before: I32 //<
+        //< The error mark (`error_mark`) when this function's body began; 0 outside a body
+        //< `has_error_in_fn` compares against it, so an error in one function does not silence
+        //< the diagnostics of the next.
+    effective_vis: sema_type_scope.Visibility //<
+        //< The effective visibility of the function being analysed
+        //< For a method it is min(the impl's target type, the method itself). check_type_vis_leak
+        //< compares the return type's visibility with it.
+    raw_address: Bool //<
+        //< Whether the code analysed now may make a pointer from an integer
+        //< True in the body of a function marked `#raw_address`, and in the initializer of a
+        //< top-level `const` or `var` so marked (`check_pointer_cast_source` in
+        //< `../body/postfix.kspl`).
+    body_depth: I32 //<
+        //< The scope_depth of the function's own block, one inside its parameters' scope
+        //< A parameter and a local of that block both live until the function returns, so the
+        //< escape check counts every depth up to this one as this one (`frame_depth` in
+        //< `../body/stmt_escape.kspl`).
+
+enum Sema_error
+    analysis_failed
+    not_constant
+    division_by_zero
+    invalid_argument
+    nesting_too_deep //<
+        //< The constant fold was stopped at the depth limit
+        //< The limit is max_constexpr_depth in sema/decl/eval.kspl.
+        //< Caution: **Keep it apart from not_constant**, a normal result in a speculative fold.
+        //< Merged into it, the cutoff reaches the user as an unrelated diagnostic, such as a wrong
+        //< array size ("Implementation limits" in docs/SPEC-programming-language.md).
+
+enum Bodies //< which function bodies an analysis checks
+    //< Every file's declarations are collected whatever this says; only bodies are left out.
+    main_file //< only `main_file`'s: the editor's view of one document (hover, diagnostics)
+    everywhere //< every file's: compiling and linting
+    mentioning(name: U8[]) //<
+        //< `main_file`'s, and every other body that mentions `name` or a generic that does
+        //< The workspace view (references, renaming, the call hierarchy) uses it. A site naming
+        //< `name` lives in a body that mentions it, or in an instance of a generic that does
+        //< (`wanted_names` in `../body/infer.kspl`).
+
+struct Spawn_arg //< a `Thread.spawn<|T|>`'s T, checked again once every body is checked
+    type_id: I32 //< the T
+    site: Ast_node$@ //< the call, where a refusal is reported
+
+struct Sema_ctx
+    symtab: sema_type_scope.Symbol_table$@
+    fn_ctx: Fn_ctx
+    source: U8$[]
+    file_name: U8[]
+    main_file: U8[] //<
+        //< The file the lint or the compilation targets
+        //< It is kept separately because set_current_file changes file_name.
+    env: sema_type_env.Env$@
+    generics: Generic_state
+    mono: Mono_state
+    aliases: Alias_state
+    import_symbols: Import_symbol_state
+    import_reach: Map<|U8[], Import_hit|>$@ //<
+        //< "importing file::imported file" -> the line that imports it (build_import_reach)
+        //< Null until is_file_imported first asks, and again whenever an import line is added.
+    diags: Diag_state
+    suppress_errors: Bool
+    bodies: Bodies //< which files' function bodies are checked
+    suite_files: Map<|U8[], Bool|>$@ //<
+        //< The files a suite reaches, in a program; null otherwise
+        //< `synthesize_suite_runs` fills it and [W0503] reads it (`../decl/suite.kspl`).
+    body_names: Map<|U8[], Bool|>$@ //<
+        //< The names a body must mention to be checked under `Bodies.mentioning`; null otherwise
+    source_map: Map<|U8[], U8$[]|>$@ //<
+        //< every loaded file's source by name, for a diagnostic's line
+    jump_stack: List<|Jump_label|>$@ //< the loops and labelled blocks enclosing the statement
+    scratch: Str //< the one builder in which a diagnostic's message is assembled
+    pointees: Map<|U8[], Pointee_param|>$@ //<
+        //< [I0602] each `T$@` parameter by where it is written; null until lint meets one
+    spawn_args: List<|Spawn_arg|>$@ //<
+        //< The spawns whose T passed when its call was checked (`refuse_one_thread_spawns`)
+    priv in_generic_instance: Bool //<
+        //< Whether a monomorphized template body is being analysed
+        //< That is while sema/body/infer.kspl's pending queue is drained. Read it only through
+        //< is_instantiating().
+    layout: Layout_state
+    resolving: Resolving_state
+    statics: Static_state //< the decisions on top-level initializers (`../body/static_init.kspl`)
+    self_scopes: I32 //<
+        //< How many `impl` and `trait` declarations the type walk stands in
+        //< `Self` names a type only inside one (`validate_all_type_exprs` in
+        //< `../decl/type_check.kspl`).
+    infer_expr_fn: fn(node: Ast_node$@, ctx: Sema_ctx$@, expected_id: I32): I32!Sema_error //<
+        //< Hands an expression's type inference to the layer above (ksplc/sema/body)
+        //< **This is the only way decl can call body.** If decl imported body, parse would reject
+        //< it as a circular import across directories (ksplc/parse/load.kspl). Only
+        //< `sizeof(<expr>)` needs it, since decl's constant folding (an array length, an enum tag)
+        //< runs before inference.
+        //< Caution: **Do not add more uses.** Each one blurs the layering between decl and body.
+
+impl Sema_ctx
+    fn find_generic_arg(r: Self$@, param_name: U8[]): Generic_arg? //<
+        //< Looks up the current binding of a type variable by name
+        //< **This is the only function that looks up a binding by name.** **Search from the end:**
+        //< instantiations nest, and the same name (`T`) is pushed once per level
+        //< (`Keep<|Keep<|List_chain<|T|>, T|>, T|>`).
+        //< Caution: **Do not copy the search elsewhere.** With two copies, a wrong direction in one
+        //< surfaces only as "the same tree resolved two ways gives different types".
+        for j in Range(r.generics.args.len).rev()
+            g_arg: = r.generics.args.get(j)
+            if r.env.get_str(g_arg.param_name_id).equals(param_name)
+                return .some(g_arg)
+        return .none
+
+    fn new(source: U8$[], file_name: U8[], env: sema_type_env.Env$@,
+        global_scope: Map<|I32, Sema_symbol$@|>$@, source_map: Map<|U8[], U8$[]|>$@): Sema_ctx
+        symtab: = sema_type_scope.Symbol_table(global_scope)
+        symtab.current_file = env.file_env_for(file_name)
+
+        return Sema_ctx::{
+            .symtab = symtab,
+            .fn_ctx = Fn_ctx::{ .name = "", .impl_name = "" },
+            .source = source,
+            .file_name = file_name,
+            .main_file = file_name,
+            .env = env,
+            .generics = Generic_state::{
+                .templates = base_core.arena
+                    .create(Map<|U8[], Ast_node$@|>.new_with_cap(256, null)),
+                .impls = base_core.arena.create(List<|Ast_node$@|>(null)),
+                .impls_by_target = base_core.arena
+                    .create(Map<|U8[], List<|Ast_node$@|>$@|>(base_core.arena)),
+                .impls_indexed = 0,
+                .specific_methods = base_core.arena
+                    .create(Map<|U8[], Ast_node$@|>(base_core.arena)),
+                .method_impls = base_core.arena
+                    .create(Map<|Sz, Ast_node$@|>(base_core.arena)),
+                .trait_insts = List<|Trait_inst|>.create(base_core.arena),
+                .args = base_core.arena.create(List<|Generic_arg|>(null)),
+                .pending = List<|Pending_inst|>.create(base_core.arena),
+                .analysing = -1,
+            },
+            .mono = Mono_state::{
+                .trait_inst_seen = base_core.arena
+                    .create(Map<|U8[], Bool|>(base_core.arena)),
+                .pending_methods = List<|Pending_methods|>.create(base_core.arena),
+                .pending_constraints = List<|Pending_constraint|>.create(base_core.arena),
+                .deferred_methods = base_core.arena
+                    .create(Map<|I32, Pending_methods|>(base_core.arena)),
+                .constraint_failed = base_core.arena
+                    .create(Map<|U8[], Bool|>(base_core.arena)),
+                .conformance_reported = base_core.arena
+                    .create(Map<|I64, Bool|>(base_core.arena)),
+                .current_inst_name = "",
+            },
+            .aliases = Alias_state::{
+                .files = base_core.arena
+                    .create(Map<|U8[], Alias_info$@|>.new_with_cap(64, null)),
+                .withheld = base_core.arena
+                    .create(Map<|U8[], U8[]|>.new_with_cap(16, null)),
+                .written_methods = base_core.arena.create(Map<|U8[], Bool|>(null)),
+            },
+            .import_symbols = Import_symbol_state::{
+                .files = base_core.arena
+                    .create(Map<|U8[], Import_symbol_info$@|>.new_with_cap(64, null)),
+            },
+            .diags = Diag_state::{
+                .counts = Diagnostic_counts::{ .codes = List<|U8[]|>.create(base_core.arena) },
+                .reported = base_core.arena
+                    .create(Map<|U8[], I32|>.new_with_cap(64, null)),
+                .undefined_at = base_core.arena
+                    .create(Map<|U8[], Bool|>.new_with_cap(16, null)),
+                .default_origin = base_core.arena.create(Map<|Sz, Loc|>(base_core.arena)),
+                .lint_settings = List<|Lint_setting_entry|>.create(base_core.arena),
+                .line_starts = base_core.arena
+                    .create(Map<|U8[], List<|Sz|>$@|>(base_core.arena)),
+            },
+            .suppress_errors = false,
+            // Every caller but the editor wants every body; the editor narrows it per request.
+            .bodies = .everywhere,
+            .body_names = null,
+            .source_map = source_map,
+            .jump_stack = base_core.arena.create(List<|Jump_label|>(null)),
+            .scratch = Str(),
+            .spawn_args = List<|Spawn_arg|>.create(base_core.arena),
+            .layout = Layout_state::{
+                .memo = base_core.arena
+                    .create(Map<|I32, Type_layout|>.new_with_cap(64, null)),
+                .folded = List<|Folded_layout|>.create(base_core.arena),
+                .folded_keys = base_core.arena.create(Map<|U8[], Bool|>(base_core.arena)),
+                .large = base_core.arena.create(Map<|I32, Bool|>(base_core.arena)),
+            },
+            .resolving = Resolving_state::{
+                .aliases = base_core.arena.create(List<|U8[]|>(null)),
+                .alias_steps = base_core.arena.create(Map<|I32, Sz|>(base_core.arena)),
+                .consts = base_core.arena.create(Map<|Sz, Bool|>(null)),
+                .cut_path = List<|Sz|>.create(base_core.arena),
+                .cut_reported = base_core.arena.create(Map<|Sz, Bool|>(base_core.arena)),
+                .missing_types = base_core.arena
+                    .create(Map<|U8[], Bool|>(base_core.arena)),
+                .registries = List<|I32|>.create(base_core.arena),
+            },
+            .statics = Static_state::{
+                .values = base_core.arena.create(Map<|Sz, Static_value|>(base_core.arena)),
+                .picks = base_core.arena.create(Map<|Sz, Ast_node$@|>(base_core.arena)),
+                .ints = base_core.arena.create(Map<|Sz, Const_fold|>(base_core.arena)),
+                .floats = base_core.arena
+                    .create(Map<|Sz, Const_fold_float|>(base_core.arena)),
+            },
+        }
+
+    fn line_starts_for(r: Self$@, file: U8[], src: U8[]): List<|Sz|>$@ //<
+        //< Returns the table of line-start offsets for file
+        //< Built on the first call and reused afterwards. This only holds the cache; how the table
+        //< is built and read is in base/core.kspl.
+        if existing: = r.diags.line_starts.get(file)
+            return existing
+        starts: = src.line_starts(base_core.arena)
+        r.diags.line_starts.set(base_core.arena.dup_str(file), starts)
+        return starts
+
+    fn line_of(r: Self$@, loc: Loc): Sz //< that position's line number (from 1)
+        //< Returns 0 where it cannot be determined.
+        //< Caution: **Do not use an offset as a line number.** `Loc` holds a byte position, with no
+        //< column or line. `#line`, the boundary checks and the default argument `caller_line` all
+        //< go through here.
+        if loc.file().len == 0 || r.source_map == null
+            return 0
+        src: = base_core.source_of(r.source_map, loc.file())
+        if src.len == 0
+            return 0
+        at: = loc.offset if loc.offset <= src.len else src.len
+        return base_lines.line_for_offset(r.line_starts_for(loc.file(), src), at)
+
+    fn clear_scratch(r: Self$@): Str$@
+        return r.scratch.clear()
+    fn mark_used(r: Self$@, sym: Sema_symbol$@) //<
+        //< It marks `sym` used, unless the body analysed now is `sym`'s own
+        //< **A call to itself is no use** ([W0206]): a private function that only calls itself is
+        //< dead all the same.
+        if sym.node == null || sym.node != r.fn_ctx.decl
+            sym.flags.is_used = true
+    fn mangled_in_scratch(r: Self$@, type_id: I32): U8$[] //<
+        //< A type's mangled name, written into scratch: valid until scratch is used again
+        return r.env.mangled_into(type_id, r.scratch@)
+
+    fn has_error(r: Self@): Bool
+        return r.diags.counts.errors > 0
+    fn error_mark(r: Self@): I32 //<
+        //< A mark to compare against later, to tell whether an error was met in between
+        //< A repeat kept from printing counts as met (Diag_state.errors_met).
+        return r.diags.errors_met
+    fn has_error_in_fn(r: Self@): Bool //<
+        //< Whether an error was reported since the current function's body began
+        //< Caution: **Use it, not `has_error`, to hold back a diagnostic that would only repeat an
+        //< earlier one.** The cascade it guards against stays inside one body; counted over the
+        //< whole compilation, one mistake would silence every function after it.
+        return r.diags.errors_met > r.fn_ctx.errors_before
+
+    fn err(r: Self$@, node: Ast_node$@, msg: U8[])
+        r.report_diagnostic(node, .error, msg)
+    fn check_param_type(r: Self$@, param: Ast_node$@, t_id: I32) //<
+        //< Refuses a parameter whose type is missing or Void, naming it
+        //< **One wording for a function and a trait's prototype** (`infer_fn`, `trait_check`). An
+        //< omitted type resolves as "Unknown": normalisation writes the empty type in.
+        name: = param.find_text(.k_identifier)
+        if sema_type_env.is_unknown(t_id)
+            r.clear_scratch().s("parameter '\{name\}' has no type. Write '\{name\}: <type>'")
+        else if sema_type_env.is_void(t_id)
+            r.clear_scratch().s("parameter '\{name\}' must not be Void. Void holds no value")
+        else
+            return
+        r.err(param, r.scratch.slice())
+    fn warn(r: Self$@, node: Ast_node$@, msg: U8[])
+        r.report_diagnostic(node, .warning, msg)
+    fn information(r: Self$@, node: Ast_node$@, msg: U8[])
+        r.report_diagnostic(node, .information, msg)
+    fn hint(r: Self$@, node: Ast_node$@, msg: U8[])
+        r.report_diagnostic(node, .hint, msg)
+    fn hint_over(r: Self$@, node: Ast_node$@, span: Sz, msg: U8[]) //<
+        //< A hint from node's start over span bytes, where the node's span is not the text meant
+        r.report_core(r.file_for_node(node), r.source_for_node(node),
+            node.get_span_offset().offset, span, node != null, .hint, msg)
+
+    fn make_fqn(r: Self$@, name: U8[]): U8[] //<
+        //< The fully qualified name, qualified by the current file
+        //< The built-in `Unknown` / `Void` are not qualified. It lives here, not in `resolve`.
+        //< There, ctx would have to import resolve and be pulled into the declarations' mutual
+        //< recursion. That is a large tangle, since many files use ctx.
+        if r.file_name.len > 0 && !name.equals(base_core.UNKNOWN_TYPE_NAME) &&
+            !name.equals("Void")
+            return r.build_mod_fqn(r.file_name, name)
+        return base_core.pools.name_text(name)
+
+    fn build_mod_fqn(_r: Self$@, file_path: U8[], name: U8[]): U8[] //<
+        //< The FQN of name in the file at file_path (`std.io.Writer`), kept as long as the pools
+        //< **The caller keeps it as it is**, with no copy: it is the one copy name_text in
+        //< ksplc/base/core.kspl holds. It is built in a builder of its own, so a name held in
+        //< the context's scratch is read intact.
+        defer $b: = Str()
+        b.s_path_as_dots(file_path).c('.').s(name)
+        return base_core.pools.name_text(b.slice())
+
+    fn is_instantiating(r: Self$@): Bool //<
+        //< Whether a generic's instantiation (the analysis of a template body) is in progress
+        //< Caution: Emit no diagnostic whose result depends on the type arguments during this. The
+        //< same source position is analysed once per type argument. So one instantiation's result
+        //< becomes advice that breaks the build if followed. check_unnecessary_cast in coerce.kspl
+        //< and lint_empty_block in lint_stmt.kspl hold back for this reason.
+        return r.in_generic_instance || r.generics.inst_site != null
+
+    fn is_type_argument(r: Self@, type_id: I32): Bool //<
+        //< Whether the type, or what it points at, is one a bound type argument stands for
+        //< **A check of a value of that type varies with the instance** (`T` is `I32` in one and
+        //< a `List` in another), so a check that must not do so (is_instantiating) leaves it out.
+        //< Another type the body names is the same in every instance.
+        want: = r.env.get_clean_real_type(r.env.strip_ptr_full(type_id))
+        for g_arg in r.generics.args
+            if !g_arg.is_const && r.env.get_clean_real_type(g_arg.bound_type_id) == want
+                return true
+        return false
+
+    fn set_in_generic_instance(r: Self$@, value: Bool)
+        r.in_generic_instance = value
+
+    priv fn lint_level_for_file(r: Self@, file: U8[], code: U8[]): base_lint_codes.Lint_level //<
+        //< A code's level in `file`: its `##lint(...)` setting, else base_lint_codes.base_level_for
+        //< **`##lint(...)` is keyed by the source's name**: the file the diagnostic's node belongs
+        //< to, which during monomorphization is not the current file.
+        for entry in r.diags.lint_settings
+            if entry.file.equals(file) && entry.code.equals(code)
+                return entry.level
+        return base_lint_codes.base_level_for(file, code)
+
+    fn is_code_off(r: Self@, node: Ast_node$@, code: U8[]): Bool //<
+        //< Whether a diagnostic with that code at node would be dropped as switched off
+        //< **Ask it before work done only for that diagnostic.** Otherwise a check off by default
+        //< (W0601) would pay its whole cost on every declaration and print nothing.
+        //< lint_level_for_file alone decides the level, as in report_core.
+        switch r.lint_level_for_file(r.file_for_node(node), code)
+        case .off
+            return true
+        default {}
+        return false
+
+    priv fn source_for_node(r: Self$@, node: Ast_node$@): U8$[] //<
+        //< Gets the source text for a diagnostic **from the file that node belongs to**
+        //< During monomorphization the current file is the template's. So a diagnostic on a node of
+        //< the user's code (a generic's bound violation) would take its line and caret from the
+        //< template's text.
+        if node == null
+            return r.source
+        return r.source_for_file(node.loc.file())
+
+    priv fn source_for_file(r: Self$@, file: U8[]): U8$[] //<
+        //< The source text of that file; the current file's where the name is empty or unknown
+        if file.len == 0 || file.equals(r.file_name)
+            return r.source
+        src: = base_core.source_of(r.source_map, file)
+        return src if src.len > 0 else r.source
+
+    priv fn file_for_node(r: Self@, node: Ast_node@): U8[]
+        if node == null || node.loc.file().len == 0
+            return r.file_name
+        return node.loc.file()
+
+    fn report_diagnostic_at(r: Self$@, file: U8[], src: U8[], offset: Sz, span: Sz,
+        sev: base_diag.Diagnostic_severity, msg: U8[]) //<
+            //< Reports a diagnostic at a file's position
+            //< **A diagnostic without a node comes here** (a misaligned indent column and the like,
+            //< found before the analysis).
+            //< Caution: **Counting and de-duplication happen in one place, the core below.**
+            //< Printed any other way, it shows on screen but not in the summary, and slips past the
+            //< lint gate, which reads the summary.
+        r.report_core(file, src, offset, span, true, sev, msg)
+
+    fn report_diagnostic(r: Self$@, node: Ast_node$@, sev: base_diag.Diagnostic_severity,
+        msg: U8[])
+        // **A warning from a trait's default body is reported in the trait, once.** The body is
+        // copied into each impl and stands there, so every copy would repeat it at its impl's
+        // line. An error stays at the impl: it can hold for that implementing type alone.
+        if sev != base_diag.Diagnostic_severity.error && r.report_in_trait(node, sev, msg)
+            return
+        info: = written_span(node)
+        r.report_core(r.file_for_node(node), r.source_for_node(node), info.offset, info.span,
+            node != null, sev, msg)
+
+    fn err_in_trait(r: Self$@, node: Ast_node$@, msg: U8[]) //<
+        //< Reports an error at the place in the trait where a copied default body writes node
+        //< **Only for an error that the body's own text causes**, such as a call its copied
+        //< receiver cannot make. Any other node is reported where it stands.
+        if !r.report_in_trait(node, .error, msg)
+            r.err(node, msg)
+
+    priv fn report_in_trait(r: Self$@, node: Ast_node$@, sev: base_diag.Diagnostic_severity,
+        msg: U8[]): Bool //<
+            //< Reports at node's place in the trait, if node is in a copied default body
+        origin: = r.diags.default_origin.get(Sz::node) catch
+            return false
+        r.report_core(origin.file(), r.source_for_file(origin.file()), origin.offset,
+            written_span(node).span, true, sev, msg)
+        return true
+
+    fn names_file(r: Self@, node: Ast_node@): U8[] //<
+        //< The file in which the names node writes are looked up: the file its text stands in
+        //< **For a trait's default body copied into an impl, that is the trait's file.** The copy
+        //< stands at its impl, whose file can hold other imports and other `priv` names. For a
+        //< type argument of the impl written into the copy, it is the impl's file.
+        if origin: = r.diags.default_origin.get(Sz::node)
+            return origin.file()
+        return node.loc.file()
+
+    fn enter_written_file(r: Self$@, node: Ast_node@): U8[] //<
+        //< Makes current the file a node of a copied default body is written in
+        //< It returns the file that was current, for the caller to set back. Any other node
+        //< changes nothing. **The copy mixes two files**: the trait's text, and each type argument
+        //< the impl wrote (write_impl_args in `../decl/trait_default.kspl`). So what reads a
+        //< written type or name of the copy enters that node's file first.
+        prev: = r.file_name
+        if origin: = r.diags.default_origin.get(Sz::node)
+            r.set_current_file(origin.file())
+        return prev
+
+    fn carry_default_origin(r: Self$@, from: Ast_node$@, clone: Ast_node$@) //<
+        //< Gives a clone of a copied default body the places in the trait its original holds
+        //< For a generic impl's instance: its warnings are the body's own too.
+        //< Caution: **Call it on a fresh clone**, while both trees have one shape.
+        origin: = r.diags.default_origin.get(Sz::from) catch
+            return
+        r.diags.default_origin.set(Sz::clone, origin)
+        for i in Range(from.children.len)
+            r.carry_default_origin(from.children.get(i), clone.children.get(i))
+
+    priv fn report_core(r: Self$@, file: U8[], src: U8[], offset: Sz, span: Sz, has_pos: Bool,
+        sev: base_diag.Diagnostic_severity, msg: U8[]) //<
+            //< The diagnostic's core, **where reports from a node and from a file's position meet**
+            //< Caution: **Do not copy the level resolution, de-duplication, counting or printing
+            //< anywhere else** (Principle 6). `has_pos` adds the position to the de-duplication
+            //< key; without it a diagnostic is identified by its text alone.
+        if r.suppress_errors
+            return
+        // A diagnostic with a code goes through its level: off drops it, error promotes it. The
+        // promotion comes **before** the lint-mode-only filter on information and hints. A user who
+        // asked for error wants it rejected in an ordinary build too.
+        $eff_sev: = sev
+        code: = base_diag.code_of(msg)
+        if code.len > 0
+            switch r.lint_level_for_file(file, code)
+            case .off
+                return
+            case .error
+                eff_sev = .error
+            default {}
+        if !base_core.config.is_lint &&
+            (eff_sev == base_diag.Diagnostic_severity.information ||
+            eff_sev == base_diag.Diagnostic_severity.hint)
+            return
+        if eff_sev == base_diag.Diagnostic_severity.error
+            r.diags.errors_met += 1
+        defer $key_sb: = Str()
+        if has_pos
+            key_sb.s("\{file\}:\{offset\}:")
+        // **One error per place in a generic's body**, whichever instance found it. Each instance
+        // repeats the same mistake with its own type in the text (`type 'I32' has no field…`, then
+        // `'I64'`). The copies bury the diagnostics after them.
+        if has_pos && r.in_generic_instance && eff_sev == base_diag.Diagnostic_severity.error
+            key_sb.s("error in an instance")
+        else
+            key_sb.s(msg)
+        dup_key: = key_sb.slice()
+        already_reported: = r.diags.reported.get(dup_key).unwrap_or(0)
+        if already_reported == 1
+            return
+        perm_key: = base_core.arena.dup_str(dup_key)
+        r.diags.reported.set(perm_key, 1)
+
+        // The cap's own line is the 50th error ("Compilation stops at 50 errors" in
+        // ksplc/docs/SPEC-tools.md). It is printed in place of the error that would have been it.
+        if eff_sev == base_diag.Diagnostic_severity.error &&
+            r.diags.counts.errors >= MAX_ERRORS - 1
+            if r.diags.counts.errors == MAX_ERRORS - 1
+                starts: = r.line_starts_for(file, src)
+                defer $cap: = Str()
+                cap.s("Too many errors (>= \{MAX_ERRORS\}). Further errors are suppressed.")
+                base_diag.print_diagnostic(file, src, offset, span, cap.slice(), eff_sev, starts)
+                r.diags.counts.errors += 1
+            return
+        switch eff_sev
+        case .error
+            r.diags.counts.errors += 1
+        case .warning
+            r.diags.counts.warnings += 1
+        case .information
+            r.diags.counts.infos += 1
+        case .hint
+            r.diags.counts.hints += 1
+
+        starts: = r.line_starts_for(file, src)
+        // **An error in a generic's body names the instantiation that met it.** The line alone is
+        // the template's, and the mistake can be the type argument the caller gave.
+        $shown: = msg
+        if eff_sev == base_diag.Diagnostic_severity.error && r.in_generic_instance
+            shown = r.instance_notes(msg)
+        base_diag.print_diagnostic(file, src, offset, span, shown, eff_sev, starts)
+        if code.len > 0 && base_lint_codes.is_known(code)
+            r.note_code(code)
+
+    priv fn instance_notes(r: Self$@, msg: U8[]): U8[] //<
+        //< msg followed by a Note per instantiation the analysed body stands in, innermost first
+        //< **Each names what asked for it** (`in 'f<|P|>', instantiated at a.kspl:12:5`), up to
+        //< max_instance_notes; the outermost is the caller's own line. An entry with no name is a
+        //< closure's body, which its function's entry stands for. A note that would repeat the one
+        //< before it (a polymorphic recursion, its nesting elided) is left to the closing `…`.
+        $at: = r.generics.analysing
+        if at < 0
+            return msg
+        out: = base_core.arena.text().s(msg)
+        $n: Sz = 0
+        $prev: U8[] = ""
+        $more: = false
+        for at >= 0 && at < r.generics.pending.len
+            p: = r.generics.pending.get(at)
+            at = p.from
+            if p.shown.len == 0
+                continue // a closure's body, named by the function that writes it
+            note: = base_core.arena.text().s("in '").s(p.shown).s("'")
+            if p.site != null
+                note.s(", instantiated at ").s(r.place_of(p.site))
+            text: = note.take()
+            if text.equals(prev)
+                more = true
+                continue
+            if n == MAX_INSTANCE_NOTES
+                more = true
+                break
+            out.s("\n  Note: ").s(text).s(".")
+            prev = text
+            n += 1
+        if more
+            out.s("\n  Note: … and more instantiations above it.")
+        return out.take()
+
+    priv fn place_of(r: Self$@, node: Ast_node$@): U8[] //<
+        //< A node's `file:line:column`, counted as a diagnostic's heading counts, on the arena
+        file: = r.file_for_node(node)
+        src: = r.source_for_node(node)
+        offset: = node.get_span_offset().offset
+        info: = src.get_line_info(math.min(offset, src.len), r.line_starts_for(file, src))
+        return base_core.arena.text().s(base_diag.shown_file(file))
+            .s(":\{info.line\}:\{info.disp_col\}").take()
+
+    priv fn note_code(r: Self$@, code: U8[]) //< records an emitted code, once, for the summary
+        //< Only a code the registry knows reaches here. The summary tells the reader to run
+        //< `ksplc explain` on each, and a bracketed word that is not a code has no section to
+        //< print.
+        //< Caution: **Copy it.** The code is a view into the message, and a message is often built
+        //< in the scratch buffer the next diagnostic overwrites.
+        if !r.diags.counts.codes.contains(code)
+            r.diags.counts.codes.push(base_core.arena.dup_str(code))
+
+    fn report_type_mismatch(r: Self$@, node: Ast_node$@, expected_id: I32, actual_id: I32)
+        // Either side Unknown means an error was already reported upstream. **An alias of Unknown
+        // counts too**: a refused typedef (circular, too deep) leaves its aliases standing on it.
+        if sema_type_env.is_unknown(r.env.get_real_type(expected_id)) ||
+            sema_type_env.is_unknown(r.env.get_real_type(actual_id))
+            return
+        defer $exp: = r.env.display_str(expected_id)
+        r.clear_scratch().s("expected '\{exp.slice()\}', but got ")
+        sema_session_mismatch.write_actual(r.env, actual_id, r.scratch@)
+        // Where the only difference is an inner level made read-only, say **why** it is rejected.
+        // "the types differ" does not explain why one level (`U8$[]`→`U8[]`) is accepted and two
+        // are not.
+        // Caution: Put it in the error text, not a hint. A hint or an information appears only in
+        // lint mode and misses someone stuck in a build.
+        if r.env.needs_deep_const_add(actual_id, expected_id)
+            r.scratch
+                .s(": only the outermost element/pointee can be made read-only implicitly. Declare \
+                    the inner stage read-only from the start ('U8[]$[]'), lend it at the descriptor \
+                    stage, or cast explicitly ('\{exp.slice()\}::(...)')")
+        // An array becomes a slice only by a written cast; Rust and C convert implicitly, so a
+        // reader from either expects it to work.
+        if r.env.is_array(actual_id) && r.env.is_slice(expected_id)
+            r.scratch
+                .s("\n  Note: a fixed-length array becomes a slice only by an explicit cast: \
+                    '\{exp.slice()\}::(...)'.")
+        sema_session_mismatch.closure_capture_note(r.env, actual_id, r.scratch@)
+        sema_session_mismatch.address_hint(r.env, node, expected_id, actual_id, r.scratch@)
+        sema_session_mismatch.option_hint(r.env, node, expected_id, actual_id, r.scratch@)
+        r.err(node, r.scratch.slice())
+
+    fn note_undefined_at(r: Self$@, node: Ast_node$@) //<
+        //< records where an undefined name was reported
+        //< A call's callee is resolved as a name before the call is. So its undefined head is
+        //< reported there first, and the call's own report is skipped (`undefined_reported_at`).
+        defer $key: = Str()
+        r.offset_key(node, key@)
+        r.diags.undefined_at.set(base_core.arena.dup_str(key.slice()), true)
+
+    fn undefined_reported_at(r: Self@, node: Ast_node$@): Bool //<
+        //< whether one was reported where node starts
+        defer $key: = Str()
+        r.offset_key(node, key@)
+        return r.diags.undefined_at.get(key.slice()).unwrap_or(false)
+
+    priv fn offset_key(r: Self@, node: Ast_node$@, out: Str$@) //< "file:offset" of node
+        info: = node.get_span_offset()
+        out.s(r.file_for_node(node)).c(':').s("\{info.offset\}")
+
+    fn report_undefined_symbol(r: Self$@, node: Ast_node$@, name: U8[])
+        r.clear_scratch().s("undefined path or identifier '\{name\}'")
+        if !r.append_anon_fn_capture_note(name)
+            head: = name.fqn_head()
+            r.append_withheld_alias_note(head)
+        r.err(node, r.scratch.slice())
+
+    fn append_withheld_alias_note(r: Self$@, name: U8[]): Bool //<
+        //< Writes to scratch how to import a name that a selective import left out; true if written
+        //< The name not found is a file's name that a selective import does not bind.
+        //< `import "p" { A }` binds only `A`, so `p.` stands for nothing (`add_withheld_alias`).
+        //< Caution: Keep the wording in this one place. Name resolution fails at an undefined
+        //< identifier, an undefined callee or constant, and an unknown alias in a type. With a
+        //< copy, only one of them gets each fix.
+        defer $key: = Str()
+        key.s(r.file_name).s("::").s(name)
+        path: = r.aliases.withheld.get(key.slice()).unwrap_or("")
+        if path.len == 0
+            return false
+        r.scratch
+            .s("\n  Hint: 'import \"\{path\}\" { ... }' imports only the listed names. It does not \
+                make '\{name\}.' available. Add a '+' to bring in the file's name as well: 'import \
+                \"\{path\}\" + { ... }'.")
+        return true
+
+    fn withheld_name_of(r: Self$@, path: U8[]): U8[] //<
+        //< The file's name that this file's selective import of `path` leaves out, or ""
+        defer $prefix: = Str()
+        prefix.s(r.file_name).s("::")
+        for e in r.aliases.withheld.items()
+            if e.key.starts_with(prefix.slice()) && e.value.equals(path)
+                return e.key.sub_from(prefix.slice().len)
+        return ""
+
+    priv fn current_fn_source_name(r: Self$@): U8[] //<
+        //< The name the function being checked has in the source, an instance's as its template's
+        //< A function literal that leaves out types is checked as an instance of a generic.
+        decl: = r.fn_ctx.decl
+        return r.env.source_fn_name(decl) if decl != null else r.fn_ctx.name
+
+    fn shown_current_fn(r: Self$@): U8[] //<
+        //< The function being checked, as a diagnostic names it
+        //< **A function literal has no name the writer wrote**: it is `_anon_fn_1`, or the `call`
+        //< of the environment the compiler made for a closure.
+        name: = r.current_fn_source_name()
+        if is_anon_fn_name(name)
+            return "this anonymous function"
+        owner_id: = r.env.type_to_id.get(r.fn_ctx.impl_name).unwrap_or(0)
+        if owner_id != 0 && r.env.closure_trait(owner_id) != 0
+            return "this closure"
+        return base_core.arena.text().s("function '\{name\}'").take()
+
+    fn append_anon_fn_capture_note(r: Self$@, name: U8[]): Bool //<
+        //< Writes to scratch that an anonymous function cannot capture the name; true if written
+        //< It applies where a name is not found in an anonymous function's body. The body is lifted
+        //< to the top level, out of reach of the enclosing function's locals, type arguments and
+        //< receiver.
+        //< Caution: Keep the wording in this one place (the reason is at
+        //< append_withheld_alias_note). Put it in the error text, not an information, which appears
+        //< only in lint mode.
+        if !is_anon_fn_name(r.current_fn_source_name())
+            return false
+        r.scratch
+            .s("\n  Hint: an anonymous function cannot capture '\{name\}' from the enclosing scope. \
+                Its body becomes a top-level function. Pass it as a parameter.")
+        return true
+
+    priv fn append_closure_note(r: Self$@) //< writes to scratch that adding `;` makes it a closure
+        //< Even with zero captures, a `;` makes it a `Callable` ("Why capture is made explicit and
+        //< escape is forbidden" in docs/DESIGN-programming-language.md). That **the presence of `;`
+        //< decides the type** is not visible in the text. Unexplained, the user sees only "the
+        //< types do not match, though I just passed a function".
+        //< Caution: Keep the wording in this one place. Two situations need it: a function pointer
+        //< passed to a `Callable`'s position, and a function value bound with no type annotation.
+        r.scratch
+            .s("\n  Hint: a plain function is a function pointer. A closure produces a 'Callable'. \
+                Add ';' before the signature's closing parenthesis ('fn(x: I32; n: I32): Bool { … \
+                }'), even when there are no captures ('fn(x: I32; )').")
+
+    fn append_missing_capture_list_note(r: Self$@, expected_id: I32) //<
+        //< Adds the explanation above only where a function pointer is passed for a `Callable`
+        if r.env.get_str(r.env.get_clean_real_type(expected_id)).find_str("Callable").is_none()
+            return
+        r.append_closure_note()
+
+    fn report_redefinition(r: Self$@, node: Ast_node$@, name: U8[])
+        r.clear_scratch().s("symbol '\{name\}' is already declared in this scope")
+        r.err(node, r.scratch.slice())
+
+    fn set_current_file(r: Self$@, file_name: U8[]) //< changes the current file
+        //< **Setting the same file does nothing** (the table lookup below is not needed).
+        //< Caution: **Report progress on each change** (`report_progress` in `base/core.kspl`).
+        //< Every pass goes through here, so no pass adds its own, and `report_progress` throttles
+        //< the calls.
+        if file_name.len == 0 || r.file_name.equals(file_name)
+            return
+        base_core.report_progress()
+        r.file_name = file_name
+        src: = base_core.source_of(r.source_map, file_name)
+        if src.len > 0
+            r.source = src
+        r.symtab.current_file = r.env.file_env_for(file_name)
+
+    fn check_snake_case(r: Self$@, name: U8[], node: Ast_node$@, kind_name: U8[])
+        if !r.suppress_errors && base_core.config.run_lint_checks && name.len > 0 &&
+            !name.starts_with("_")
+            $is_snake: = true
+            for i_s in Range(name.len)
+                ch: = (name.ptr + i_s)$
+                if ch.is_upper()
+                    is_snake = false
+                    break
+            if !is_snake
+                r.clear_scratch()
+                    .s("[I0502] \{kind_name\} '\{name\}' does not use snake_case. Rename it using \
+                        snake_case.")
+                r.information(node, r.scratch.slice())
+
+    fn declare_symbol(r: Self$@, name: U8[], sym: Sema_symbol$@, export_global: Bool): Bool
+        $target_node: = sym.node
+        if target_node != null
+            id_node: = target_node.find_child(.k_identifier)
+            if id_node != null
+                target_node = id_node
+
+        if r.check_c_keyword_collision(name, target_node)
+            return false
+
+        if r.symtab.has_in_current_scope(name)
+            r.report_redefinition(target_node, name)
+            return false
+
+        // A collision with a name brought in by `import "path" { A };` is always an error, so no
+        // implicit "first wins / last wins" arises. The implicit import (std/lang) does not count:
+        // it yields to a declaration of the same name (imported_symbol_fqn in
+        // ksplc/sema/session/import_table.kspl).
+        if r.has_explicit_import_symbol(r.file_name, name)
+            r.report_redefinition(target_node, name)
+            return false
+
+        if export_global && sym.vis != sema_type_scope.Visibility.file_private
+            id: = base_core.pools.intern_name(name)
+            existing_global: = r.symtab.global_scope.get(id).unwrap_or(null)
+            if existing_global != null
+                r.clear_scratch().s("global symbol '\{name\}' is already defined")
+                r.err(target_node, r.scratch.slice())
+                return false
+
+        if !r.suppress_errors && name.len > 0 && !name.starts_with("_")
+            if r.symtab.scope_stack.len > 0 && !sym.flags.is_global
+                r.report_hidden_name(name, target_node)
+            if base_core.config.run_lint_checks && !sym.flags.is_ext &&
+                !sym.flags.is_generated_instance && name.find_char('.').is_none()
+                r.lint_declared_name(name, sym, target_node)
+
+        r.symtab.define_symbol(name, sym, export_global)
+        return true
+
+    priv fn report_hidden_name(r: Self$@, name: U8[], target_node: Ast_node$@) //<
+        //< [I0501] Reports a local that hides an outer local
+        //< A local that hides an imported module is reported where it is read ([W0502],
+        //< `warn_hidden_module` in `../body/dot.kspl`).
+        existing_sym: = r.symtab.resolve(name).unwrap_or(null)
+        if existing_sym != null && !existing_sym.flags.is_global &&
+            existing_sym.kind.is_var_or_const()
+            r.clear_scratch()
+                .s("[I0501] Declaration of '\{name\}' shadows an existing declaration in an outer \
+                    scope.")
+            r.information(target_node, r.scratch.slice())
+
+    priv fn lint_declared_name(r: Self$@, name: U8[], sym: Sema_symbol$@, target_node: Ast_node$@) //<
+        //< [I0502] Reports a name off its kind's convention
+        //< A type uses Initial_upper_snake_case, an explicit constant UPPER_SNAKE_CASE, and an
+        //< ordinary value snake_case.
+        if sym.kind.is_type()
+            if !is_initial_upper_snake(name)
+                r.clear_scratch()
+                    .s("[I0502] Type name '\{name\}' does not use Initial_upper_snake_case. \
+                        Uppercase only the first letter; lowercase all later letters.")
+                r.information(target_node, r.scratch.slice())
+            return
+        if !sym.kind.is_value()
+            return
+        switch sym.kind
+        case .constant
+            if sym.node == null || sym.node.kind_id != .k_decl_const
+                r.check_snake_case(name, target_node, "Identifier")
+                return
+            if !is_upper_snake(name)
+                r.clear_scratch()
+                    .s("[I0502] Constant '\{name\}' does not use UPPER_SNAKE_CASE. Uppercase all \
+                        letters and separate words with underscores.")
+                r.information(target_node, r.scratch.slice())
+            return
+        default {}
+        r.check_snake_case(name, target_node, "Identifier")
+
+// It releases what it owns with `free()`; see `Manual_free` in std/lang.kspl for why it conforms.
+impl Sema_ctx: Manual_free
+    fn free(r: Self$@)
+        r.symtab.free()
+        r.generics.templates.free()
+        r.generics.impls.free()
+        r.generics.args.free()
+        r.aliases.files.free()
+        r.aliases.withheld.free()
+        r.aliases.written_methods.free()
+        r.import_symbols.files.free()
+        r.drop_import_reach()
+        r.env.free()
+        r.symtab.global_scope.free()
+        // source_map's lifetime is managed by Doc_state, so it is not freed here.
+        r.resolving.aliases.free()
+        r.jump_stack.free()
+        r.diags.reported.free()
+        r.diags.undefined_at.free()
+        r.diags.lint_settings.free()
+        r.scratch.free()
+        r.layout.memo.free()
+        r.resolving.consts.free()
+
+fn join_dotted_name(base_name: U8[], sub_name: U8[]): U8[] //<
+    //< `base_name.sub_name`, a member's name under its owner's (`Enum.variant`), kept by name_text
+    defer $b: = Str()
+    b.s(base_name).c('.').s(sub_name)
+    return base_core.pools.name_text(b.slice())
+
+impl Ast_node
+    fn collect_lint_decl(r: Ast_node@, ctx: Sema_ctx$@) //<
+        //< `##lint(CODE = level, ...)`: sets the level of the codes listed, for this whole file
+        //< Caution: The code and the level are both matched against their source in
+        //< ksplc/base/lint_codes.kspl, and an unknown one is an error. Unmatched, a typo like
+        //< `##lint(I004 = off)` quietly does nothing, and the diagnostic meant to be suppressed is
+        //< not (Principle 5 of docs/DESIGN-principles.md).
+        for setting in r.children
+            // Caution: **This is the only place that may quietly skip anything but `CODE =
+            // level`.** What it skips is the `##`, the name and the parentheses; the argument's
+            // shape itself is knocked back before the call (`check_directive` in
+            // sema/decl/attrs.kspl). Take that away and a specification written as an expression
+            // goes through with not one of them in effect.
+            if setting.kind_id != .k_lint_setting
+                continue
+            // The `"="` of `lint_setting = Identifier "=" Identifier` stays a child, so take the
+            // first and second identifiers, not subscripts (by subscript the level comes out as
+            // `=`).
+            $code_node: Ast_node$@ = null
+            $level_node: Ast_node$@ = null
+            for part in setting.children
+                if part.kind_id != .k_identifier
+                    continue
+                if code_node == null
+                    code_node = part
+                else if level_node == null
+                    level_node = part
+            if code_node == null || level_node == null
+                continue
+            if !base_lint_codes.is_known(code_node.text)
+                ctx.err(code_node, base_lint_codes.unknown_code_msg(code_node.text))
+                continue
+            switch base_lint_codes.Lint_level.from_variant_name(level_node.text)
+            case .some(level)
+                ctx.diags.lint_settings
+                    .push(Lint_setting_entry::{ .file = r.loc.file(), .code = code_node.text,
+                    .level = level })
+                // Promoting to error also runs that check; this Pass 0 comes before every check, so
+                // it is in time.
+                switch level
+                case .error
+                    base_core.config.run_lint_checks = true
+                default {}
+            case .none
+                ctx.clear_scratch()
+                    .s("unknown lint level '\{level_node.text\}' (expected 'off', 'on', or 'error')")
+                ctx.err(level_node, ctx.scratch.slice())
+
+priv fn is_initial_upper_snake(name: U8[]): Bool //<
+    //< whether only the first letter of name is uppercase
+    if name.len == 0 || !(name.ptr + 0).is_upper()
+        return false
+    for i in Range.from(1, name.len)
+        if (name.ptr + i).is_upper()
+            return false
+    return true
+
+priv fn is_upper_snake(name: U8[]): Bool //< whether name has no lowercase letters
+    for ch in name
+        if ch.is_lower()
+            return false
+    return true
+
+priv fn written_span(node: Ast_node$@): Span_info //<
+    //< The source text a diagnostic on this node underlines
+    //< **A node that ends at an implicit name spans only its written part**, the type of a type
+    //< call. The implicit `new` stands at the type's start, with no text of its own, so the span
+    //< would otherwise end three bytes after that start, whatever the type's length.
+    if node != null && node.children.len > 1 && node.last_child().is_implicit_name()
+        return node.get_child(0).get_span_offset()
+    return node.get_span_offset()

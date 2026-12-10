@@ -1,0 +1,326 @@
+//< Drives the language server over the whole repository, as an editor open on it does
+//< It sends the workspace queries such an editor sends, at the same size.
+//< **Only what the whole tree can show is here.** These are a common word across every package, a
+//< driver's callers in other packages, files built not to compile, a rename reaching closed files.
+//< The rest is in ksplc's own `lsp` suite. This one drives the same client
+//< (`ksplc/tests/support/lsp_client.kspl`) with the repository's root as the workspace.
+//< Its failure case: `tests/suite/lsp_tree_test.kspl#BROKEN_WS_DECL`, a declaration broken.
+import "ksplc/tests/support/harness" as ksplc_harness
+import "ksplc/tests/support/jsonrpc_client"
+import "ksplc/tests/support/lsp_client"
+import "ksplc/tests/support/lsp_outline" { Prepared, incoming, prepare_fn }
+import "ksplc/tests/support/lsp_read" { end_text, from_names, is_missing }
+import "std/chars"
+import "std/json" + { Json_builder }
+import "std/jsonrpc"
+import "std/list" { List }
+import "std/mem" { Arena }
+import "std/str" { Str }
+import "std/strfmt" as _strfmt
+import "std/subproc"
+import "std/sys"
+import "std/verdict"
+import "tests/support/harness"
+import "tests/support/lsp_tree_uses"
+
+priv fn prepare_in_tree(client: jsonrpc_client.Client$@, rel: U8[], decl: U8[], arena: Arena$@):
+    Prepared //<
+        //< prepareCallHierarchy at `decl`'s name in the repository's file `rel`, opened as on disk
+    return prepare_fn(client, rel, harness.read_under_root(rel), decl, arena)
+
+priv const BROKEN_WS_FILE: U8[] = "std/log.kspl" //<
+    //< The starting point of a workspace walk that **reaches the files built not to compile**
+    //< The common last segment `at` pulls in nearly all of `ksplc/tests/negative`, including the
+    //< one nested too deep to check.
+    //< Caution: **Do not swap in a rarer name** (`init` below reaches few); this check would go
+    //< green after walking straight past what it exists to test.
+priv const BROKEN_WS_DECL: U8[] = "    pub fn at"
+
+priv fn check_workspace_survives_unbuildable(client: jsonrpc_client.Client$@, arena: Arena$@) //<
+    //< A workspace query over a tree that holds files built not to compile
+    //< Caution: **The point is that it answers at all.** A worker killed by a too-deep tree answers
+    //< "no callers", which reads exactly like a true empty answer.
+    prep: = prepare_in_tree(client, BROKEN_WS_FILE, BROKEN_WS_DECL, arena)
+    verdict.check("prepareCallHierarchy lands on the name the unbuildable files also carry",
+        prep.found, lsp_client.why(client, prep.raw, arena))
+    if !prep.found
+        return
+    got: = incoming(client, prep.item, arena)
+    names: = from_names(got.calls@, arena)
+    // **Say which way it failed**: a timeout and an empty answer are fixed in different places.
+    named: = arena.text().s("an answer naming \{got.calls.len\}: ")
+        .s(lsp_client.join(names@, arena)).take()
+    how: = "no answer before the deadline" if got.timed_out else named
+    verdict.check("a workspace holding a file that cannot be built still answers",
+        !got.timed_out && got.calls.len > 0, lsp_client.why(client, how, arena))
+    // Caution: **Name a caller.** A non-empty answer alone goes green on a half-analysed
+    // workspace's wrong callers.
+    // `table_drop` in kssrv/conn.kspl writes its line through `log.at`, in another package than
+    // the declaration, so naming it also shows the walk left std.
+    verdict.check("and the callers named are the real ones", names.contains("table_drop"),
+        lsp_client.why(client, how, arena))
+
+priv fn check_ht16k33_callers(client: jsonrpc_client.Client$@, item: json.Value, arena: Arena$@) //<
+    //< A caller is always inside a file that refers to ht16k33
+    got: = incoming(client, item, arena)
+    calls: = got.calls
+    $strays: = List<|U8[]|>(arena)
+    $marked: = List<|U8[]|>(arena)
+    for i in Range(calls.len)
+        from: = calls.get(i).get("from")
+        rel: = from.get("uri").as_str().unwrap_or("")
+        if harness.read_under_root(rel).find_str("ht16k33").is_none()
+            strays.push(rel)
+        // An ordinary call must not carry the "passed as a function pointer" mark, or the reader
+        // cannot tell how certain the call is.
+        if from.get("detail").as_str().unwrap_or("").find_str("fn pointer").is_some()
+            marked.push(from.get("name").as_str().unwrap_or(""))
+    // Caution: **Do not merge "did it come back" and "is nothing mixed in" into one check**, or an
+    // empty answer fails as "an unrelated file mixed in" with an empty explanation.
+    // **Always add the count and the supervisor's message**: empty may mean "not found" or "the
+    // wait ran out". This query is an order of magnitude heavier than the others.
+    reason: = "the wait ran out" if got.timed_out else "it came back empty"
+    d6a: = lsp_client.why(client,
+        arena.text().s("count=\{calls.len\} (").s(reason).s(")").take(), arena)
+    verdict.check("ht16k33.init's callers come back", calls.len > 0, d6a)
+    d6: = lsp_client.why(client, lsp_client.join(strays@, arena), arena)
+    verdict.check("no unrelated file mixes into ht16k33.init's callers", strays.len == 0, d6)
+    d7: = lsp_client.join(marked@, arena)
+    verdict.check("a caller that really calls carries no fn pointer mark", marked.len == 0, d7)
+    check_caller_order(calls@, arena)
+
+priv fn check_caller_order(calls: List<|json.Value|>@, arena: Arena$@) //<
+    //< The callers are sorted by file and position
+    //< Caution: **Do not return them in `Map`'s order.** Otherwise **the same question is answered
+    //< in a different order every run**, and a reader loses track of how far they read. With over a
+    //< hundred callers here, a broken order always shows.
+    $out_of_order: = List<|U8[]|>(arena)
+    $prev_uri: U8[] = ""
+    $prev_line: I64 = -1I64
+    for i in Range(calls.len)
+        from: = calls.get(i).get("from")
+        uri: = from.get("uri").as_str().unwrap_or("")
+        line: = from.get("range").get("start").get("line").as_int64().unwrap_or(-1I64)
+        order: = uri.compare(prev_uri)
+        if order < 0 || (order == 0 && line < prev_line)
+            out_of_order
+                .push(arena.text().s(prev_uri).s(":\{prev_line\} was followed by ").s(uri)
+                .s(":\{line\}").take())
+        prev_uri = uri
+        prev_line = line
+    verdict.check("the callers line up in order of file and position", out_of_order.len == 0,
+        lsp_client.join(out_of_order@, arena))
+
+priv fn check_fn_pointer(client: jsonrpc_client.Client$@, arena: Arena$@) //<
+    //< callers via a function pointer
+    //< ksos's task entry points and `Link`'s implementations are **passed as function pointers with
+    //< no call**.
+    p: =
+        prepare_in_tree(client, "lib/ksos/demo/rp2040/rp2040_board_probe.kspl", "fn probe_task(",
+        arena)
+    d8: = lsp_client.why(client, p.raw, arena)
+    verdict.check("a function only handed as a function pointer can be a starting point too",
+        p.found, d8)
+    if !p.found
+        return
+    calls: = incoming(client, p.item, arena).calls
+    $names: = from_names(calls@, arena)
+    d9: = lsp_client.join(names@, arena)
+    ok9: = names.contains("ksos_main")
+    verdict.check("ksos_main comes out among probe_task's callers", ok9, d9)
+    // **`fromRanges` is on the call item** (not inside `from`); one level deeper it is always 0,
+    // and "it does not double-count" is always green.
+    $call: = json.Value.null_val
+    $found: = false
+    for i in Range(calls.len)
+        from: = calls.get(i).get("from")
+        if from.get("name").as_str().unwrap_or("").equals("ksos_main")
+            call = calls.get(i)
+            found = true
+    entry: = call.get("from")
+    d10: = lsp_client.dump(entry, arena)
+    ok8: =
+        found &&
+        entry.get("detail").as_str().unwrap_or("").find_str("fn pointer").is_some()
+    verdict.check("that place carries the fn pointer mark", ok8, d10)
+    // One range per place the pointer is passed (counting both identifier and path gives two).
+    ranges: = call.get("fromRanges").arr_list(arena)
+    d11: = arena.text().s("fromRanges=\{ranges.len\} ").s(lsp_client.dump(call, arena)).take()
+    ok7: = found && ranges.len == 1
+    verdict.check("the same hand-over is not double-counted", ok7, d11)
+    // Unless the declaration's own name is left out, every function is listed as its own caller.
+    ok6: = !names.contains("matrix_task")
+    verdict.check("it does not line up as its own caller", ok6, d9)
+
+// ==========================================
+// A query looking at the whole workspace does not stay silent longer than the supervisor's window
+// **This is a different path from didOpen.** That one reads by walking imports from one entry
+// point, while this walks under the root and reads what the pre-filter picks up
+// (`build_workspace_state` in `ksplc/lsp/worker.kspl`).
+// ==========================================
+
+priv const WORST_GAP_MAX_MS: Sz = 5000 //<
+    //< The longest a workspace query may leave the worker silent
+    //< Caution: **Do not make the supervisor's window (`worker_timeout_ms` in
+    //< `ksplc/lsp/server.kspl`) itself the threshold.** The worker is killed the moment the window
+    //< is reached, so that would call "just before failing" green; half leaves room. **Do not raise
+    //< it to get back to green**; make the query lighter.
+
+priv const QUERY_ID: I32 = 2 //< the id the workspace query is sent with
+
+priv fn answers(out: U8[], id: I32, arena: Arena$@): Bool //<
+    //< Whether the worker's output holds the response to request `id`, its markers taken out
+    //< A marker is its tag between two NULs (`ksplc/lsp/msg.kspl`), which no JSON text holds.
+    defer $acc: = Str()
+    $inside: = false
+    for c in out
+        if c == 0U8
+            inside = !inside
+        else if !inside
+            acc.c(c)
+    for
+        got: = jsonrpc.take_frame(acc@, jsonrpc.MAX_BODY_BYTES, arena) catch
+            return false
+        body: = got.unwrap_or("")
+        if body.len == 0
+            return false
+        msg: = json.parse(body, arena) catch
+            continue
+        if msg.val.get("id").as_int().unwrap_or(-1) == id &&
+            msg.val.find("result").is_some()
+            return true
+
+priv struct Silence //< what one workspace query to a fresh worker showed
+    started: Bool //< whether the worker started and took the request
+    worst_us: I64 //< the longest stretch with no output from the worker [microseconds]
+    marks: Sz //< how many liveness marks came
+    answered: Bool //< whether the answer to the query came
+
+priv fn query_once(exe: U8[], root: U8[], arena: Arena$@): Silence //<
+    //< Sends the workspace query to a fresh worker, and reads its output to the end
+    $w: = subproc.spawn_piped(U8[][]::{ exe, "lsp-worker" }, "") catch
+        return Silence::{ .started = false, .worst_us = 0I64, .marks = 0, .answered = false }
+    $b: = Json_builder(arena)
+    init: = b.obj().set("rootUri", b.str_val(root)).build()
+    // **Only the name's last segment decides the weight**; a common one (`init`) hits an order of
+    // magnitude more files than other queries.
+    // Caution: **Do not swap in a light name**, or it goes green having measured nothing.
+    item: = b.obj().set("uri", b.str_val("lib/ksos/drivers/ht16k33.kspl"))
+        .set("data", b.str_val("ksos.drivers.ht16k33.init")).build()
+    params: = b.obj().set("item", item).build()
+    defer $frames: = Str()
+    jsonrpc.frame_into(frames@, jsonrpc.encode("initialize", init, 1, arena))
+    jsonrpc.frame_into(frames@,
+        jsonrpc.encode("callHierarchy/incomingCalls", params, QUERY_ID, arena))
+    w.write(frames.slice(), 300000) catch
+        w.kill()
+        return Silence::{ .started = false, .worst_us = 0I64, .marks = 0, .answered = false }
+    w.close_stdin()
+    buf: = U8$[]::{ .ptr = U8$@::arena.alloc(64 * 1024), .len = 64 * 1024 }
+    $last: = sys.mono_us()
+    $worst_us: I64 = 0I64
+    $seen: Sz = 0
+    defer $out: = Str()
+    for _k in Range(20000)
+        got: = w.read(buf, 300000) catch
+            break
+        now: = sys.mono_us()
+        gap: = now - last
+        last = now
+        if gap > worst_us
+            worst_us = gap
+        seen += buf.sub(0, got).count_str("__KSPL_WORKER_ALIVE__")
+        out.s(buf.sub(0, got))
+    w.kill()
+    return Silence::{ .started = true, .worst_us = worst_us, .marks = seen,
+        .answered = answers(out.slice(), QUERY_ID, arena) }
+
+priv fn worked(silence: Silence@): Bool //<
+    //< whether the worker sent marks while working, and answered
+    //< **A worker that dies at once is never silent for long.** So a silence counts only beside
+    //< the marks it sent while working and the answer it ended with.
+    return silence.started && silence.marks > 0 && silence.answered
+
+priv fn check_worker_alive_workspace(exe: U8[], root: U8[], arena: Arena$@)
+    name: = "a workspace query does not stay silent longer than the supervisor's window"
+    if !sys.timing_available()
+        verdict.skip_check(name, "this target's clock cannot measure a silence (`timing_available`)")
+        return
+    first: = query_once(exe, root, arena)
+    if !first.started
+        verdict.check(name, false, "the worker cannot be started, or it took no request")
+        return
+    verdict.check("the workspace query is worked on and answered", worked(first@),
+        arena.text().s("\{first.marks\} marks, ")
+        .s("an answer" if first.answered else "no answer").s(" to id \{QUERY_ID\}").take())
+    // **A silence over the cap is measured again on a fresh worker, and the shorter one is
+    // judged.** A stretch that the progress reports do not reach comes back on every run. A stall
+    // of a busy machine (another build reading the disk) seldom does. `std/fuzz.kspl` runs a
+    // trial past its timeout again for the same reason.
+    $kept: = first.worst_us
+    shown: = arena.text().s(name).s(" (worst silence \{first.worst_us / 1000I64\} ms")
+    if Sz::(first.worst_us / 1000I64) >= WORST_GAP_MAX_MS
+        again: = query_once(exe, root, arena)
+        if worked(again@)
+            shown.s(", then \{again.worst_us / 1000I64\} ms on a fresh worker")
+            if again.worst_us < kept
+                kept = again.worst_us
+        else
+            shown.s(", and a fresh worker did not answer")
+    // **Print the measured value on a passing run too**, or nobody knows the margin on each machine
+    // (as `ksplc/tests/suite/thin_use_test.kspl` does beside each bound).
+    // Caution: **Do not copy the number into the check's name**; the canonical source is this line.
+    shown.s(" / cap \{WORST_GAP_MAX_MS\} ms)")
+    verdict.check(shown.take(), Sz::(kept / 1000I64) < WORST_GAP_MAX_MS,
+        arena.text().s("\{first.marks\} marks").take())
+
+fn main(): I32
+    arena: = harness.begin(512 * 1024 * 1024)
+    exe: = ksplc_harness.ksplc_exe()
+    root: = harness.root()
+    // Start it with the server left standing (the reason is `lsp_client.kspl`'s opening header).
+    sys.set_env("KSPLC_STD_DIR", ksplc_harness.std_dir())
+        catch panic("KSPLC_STD_DIR could not be set")
+    // **Call it before the other queries.** The silence is measured with nothing read yet; placed
+    // after them, the files are already read and a lighter path is measured.
+    check_worker_alive_workspace(exe, root, arena)
+    defer $c: =
+        lsp_client.start(exe, U8[][]::{ .ptr = null, .len = 0 }, root, arena) catch
+            return ksplc_harness.fatal("the language server cannot be started")
+    init: =
+        c.request("initialize", lsp_client.empty_obj(arena), lsp_client.READ_MS, arena) catch e
+            return ksplc_harness
+                .fatal(arena.text().s("initialize does not return \{end_text(e)\}").take())
+    if !verdict.check("the language server comes up over the whole tree",
+        !is_missing(init.val.get("result").get("capabilities")),
+        lsp_client.dump(init.val, arena))
+        return ksplc_harness.finish()
+
+    check_workspace_survives_unbuildable(c@, arena)
+
+    // A process-lifetime table allocated from the per-request arena is freed under the worker after
+    // a workspace query. The worker then crashes. The supervisor's null reads as "everything stops
+    // working". Check that **content** comes back: a response arrives even after a crash.
+    a: = prepare_in_tree(c@, "lib/ksos/drivers/ht16k33.kspl", "fn init(", arena)
+    d18: = lsp_client.why(c@, a.raw, arena)
+    verdict.check("another document can be analysed after a workspace query too", a.found, d18)
+
+    // A definition is identified by its data field alone (VS Code sends it back); a bare name would
+    // list every file's `init` callers.
+    b2: = prepare_in_tree(c@, "lib/ksos/drivers/rp2040/clocks.kspl", "fn init(", arena)
+    same_data: =
+        a.found && b2.found &&
+        a.item.get("data").as_str().unwrap_or("")
+        .equals(b2.item.get("data").as_str().unwrap_or(""))
+    pair: = arena.text().s("a=").s(a.item.get("data").as_str().unwrap_or("")).s(" b=")
+        .s(b2.item.get("data").as_str().unwrap_or("")).take()
+    detail5: = lsp_client.why(c@, pair, arena)
+    verdict.check("an init of the same name in a different file holds different data",
+        a.found && b2.found && !same_data, detail5)
+
+    if a.found
+        check_ht16k33_callers(c@, a.item, arena)
+    check_fn_pointer(c@, arena)
+    lsp_tree_uses.check_rename(c@, arena)
+    lsp_tree_uses.check_references(c@, arena)
+    return ksplc_harness.finish()

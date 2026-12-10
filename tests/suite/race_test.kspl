@@ -1,0 +1,632 @@
+#!/usr/bin/env -S ksplc run
+//< The programs that start threads, built with ThreadSanitizer, run with no data race reported
+//< **This stands where a type-system check does not** ("Why data races are not prevented by
+//< the type system" in `docs/DESIGN-programming-language.md`). Each test runs once, so it finds a
+//< race only where that run's accesses meet with no order, never one the tests miss. It shuffles
+//< no schedule and checks no liveness ("The notes" in `docs/SPEC-gates.md`). A report fails the
+//< gate, the runtime's and libc's included. Nothing is suppressed.
+//< **Mandatory where `KANSO_REQUIRE_TSAN=1`** (`mk/test.mk` sets it on Linux, whose image holds
+//< the sanitizer). Elsewhere a C compiler without it gives a `SKIP` line, never a silent pass.
+//< Caution: **A file that starts a thread is compiled into a program here or named in `LEFT_OUT`.**
+//< So a new one cannot stay outside the gate unseen.
+//< Its failure case: `tests/suite/race_test.kspl#RACY_SOURCE`, a race written on purpose.
+import "ksplc/tests/support/harness" as ksplc_harness
+import "std/chars"
+import "std/filepath"
+import "std/fs"
+import "std/io"
+import "std/list" { List }
+import "std/mem" { Arena }
+import "std/str" { Str }
+import "std/subproc"
+import "std/sys"
+import "std/verdict"
+import "tests/support/harness"
+import "tests/support/harness_sanitizer" + { Built, Order, Sample }
+
+// `-g` and the frame pointer keep a report's stack readable down to the `.kspl` line. The
+// optimisation level is each build's (`build`).
+priv const TSAN_CFLAGS: U8[][_] = ::{ "-g", "-fno-omit-frame-pointer", "-fsanitize=thread" }
+priv const OPT_FOR_RUN: U8[] = "-O1" //< for a program whose run takes longer than its build
+    //< ThreadSanitizer's advice, for its speed.
+priv const OPT_FOR_BUILD: U8[] = "-O0" //< for one whose build takes longer than its run
+    //< **ksplc is one**: its C takes 75 s to build at `-O1` and 9 s at `-O0`, for a session of a
+    //< few seconds (measured). The sanitizer watches every access at `-O0` too.
+    //< **So are the tests of std, ksplc and kscrypt, and ksai's chat server.** Their C took 2 to 23
+    //< s of one CPU at `-O1` and under 3 s at `-O0`, and their runs mostly wait (measured).
+    //< Caution: **Not ksagent's tests**: at `-O0` their run took twice as long, longer than the
+    //< build saved.
+priv const OPT_FOR_SPIN: U8[] = "-O0" //< for a program that races a loop spinning on a flag
+    //< **At `-O1` the C compiler drops a loop that only reads a plain variable**, and the read
+    //< with it. So a flag left plain by mistake has no read left to race.
+
+priv const SELF_PATH: U8[] = "tests/suite/race_test.kspl"
+priv const RACE_STACK_KIB: U8[] = "4096" //< the stack limit every raced run starts under, in KiB
+    //< **The sanitizer, not the program, sets it.** Past about 8 MiB of the main thread's stack,
+    //< ThreadSanitizer crashes inside itself in a third to half of runs (measured; 7 MiB never).
+    //< std's stack test walks to the end of whatever limit it is given. The shell that starts the
+    //< gate settles that limit (CI's container gives more than 8 MiB).
+priv const MARK_AFTER_OPEN: U8[] = "-DKSPL_TEST_MARK_AFTER_OPEN" //<
+    //< The C runtime's define that takes macOS's way to open a pipe or a socket on Linux too
+    //< **macOS marks a pipe close-on-exec only after opening it**, so there a child's start takes a
+    //< lock, from the first pipe to the fork. Linux opens it marked and takes none. Without this,
+    //< no gate races that lock: the race gate runs on Linux alone.
+priv const REPORT_HEAD: U8[] = "WARNING: ThreadSanitizer:" //< the line that opens one report
+priv const RACE_CPU_S: U8[] = "300" //< the CPU time one raced program may use, in seconds
+    //< **A hang is the failure a race often gives**, so it must end, naming the program. **CPU
+    //< time, not the clock, judges a spinning one**: a busy runner stretches the clock threefold,
+    //< and the CPU time hardly at all. The longest run takes 40 s of CPU (measured on two CPUs).
+priv const RACE_LIMIT_MS: I32 = 600000 //< the clock time one raced program may take
+    //< **Only for a program blocked on nothing**, which spends no CPU time. The slowest run takes
+    //< about 150 s on CI's runner. The gate's own cap (`CI_GATE_CAP` in `mk/ci.mk`) leaves room
+    //< for it beside the build, so a hang is named here.
+    //< The language server's session has it too (`race_lsp`).
+
+struct Left_out //< a file that starts threads and that no program here runs, with why
+    path: U8[]
+    why: U8[]
+
+priv const LEFT_OUT: Left_out[_] = ::{
+    Left_out::{ .path = "lib/ksai/examples/code_complete/build_corpus.kspl",
+        .why = "a program of the coding example no gate runs" },
+    Left_out::{ .path = "ksplc/tests/negative/closure.kspl",
+        .why = "compiled to be refused or accepted, never run" },
+    Left_out::{ .path = "ksplc/tests/negative/thread.kspl",
+        .why = "compiled to be refused or accepted, never run" },
+    Left_out::{ .path = "ksplc/tests/lint/resources.kspl", .why = "linted, never run" },
+    Left_out::{ .path = "ksplc/tests/suite/emit_runtime_test.kspl",
+        .why = "it only reads the runtime's text for the name" },
+    Left_out::{ .path = "tests/support/holes_mem.kspl",
+        .why = "a thread kept past its starter's frame on purpose, which `make test-holes` runs" },
+    Left_out::{ .path = "tests/support/holes_sync.kspl",
+        .why = "races written on purpose, which `make test-holes` runs" },
+    Left_out::{ .path = "lib/kscrypt/tests/read_prog.kspl",
+        .why = "the fuzz target's loopback peer is tls_test's, which kscrypt's tests race" },
+    Left_out::{ .path = "ksplc/tests/runtime/stops.kspl",
+        .why = "its one thread runs its stack out, so the program crashes by design" },
+}
+
+// The race written on purpose: two threads add to one global with no lock.
+priv const RACY_SOURCE: U8[] =
+    """
+import "std/thread"
+
+priv $shared: I32 = 0
+
+extern fn bump(arg: I32$@): Void$@
+  shared += arg$
+  return null
+
+fn main(): I32
+  $one: I32 = 1
+  $t: = thread.Thread.spawn(bump, one@) catch
+    return 2
+  shared += 1
+  t.free()
+  return 0
+"""
+
+priv const RACY_ALLOC_SOURCE: U8[] =
+    """
+import "std/mem"
+import "std/thread"
+
+priv $flag: Bool = false
+
+extern fn work(arg: I32$@): Void$@
+  flag = true
+  $i: = 0
+  for i < 1000
+    mem.dealloc(mem.alloc(16))
+    i += arg$
+  return null
+
+fn main(): I32
+  $one: I32 = 1
+  $t: = thread.Thread.spawn(work, one@) catch
+    return 2
+  $i: = 0
+  for i < 20000
+    mem.dealloc(mem.alloc(16))
+    i += 1
+  $seen: = flag
+  t.free()
+  return 0 if seen else 1
+""" //<
+        //< **Both threads allocate**, so the heap's counters lie between the write and the read. The
+        //< sanitizer must still report it. A sequentially consistent atomic orders the two threads
+        //< that touch it, so std's counters are relaxed (`thread.Counter_sz` in `std/thread.kspl`).
+        //< **The main loop is long enough to need `TSAN_HISTORY`**:
+        //< with the default history it was reported in one run of three, and with 7 in every run up
+        //< to 40000 (measured). Past about 70000 even 7 loses it, a limit of the sanitizer itself.
+
+priv const TSAN_HISTORY: U8[] = ":history_size=7" //< how much of each thread's past is kept
+    //< **The sanitizer drops a race once the older access has left its history**, with no word.
+    //< 7 is the largest size: a thread that allocates between two accesses fills the default one.
+
+priv const SUMMARY_HEAD: U8[] = "SUMMARY: ThreadSanitizer: " //< the line that closes one
+priv const GLOBAL_HEAD: U8[] = "  Location is global '" //< where the report names the variable
+
+priv fn races_in(text: U8[], arena: Arena$@): List<|U8[]|> //<
+    //< One line per report in a sanitizer's log: its summary, and the global it names
+    //< **The global goes with it**: an error's trace records at a `!`, so a summary alone points
+    //< at the `!` and not at what raced. **A pure function of one text** (`REPORT_SAMPLES`).
+    $out: = List<|U8[]|>(arena)
+    $open: = false
+    $on: U8[] = ""
+    for line in text.lines(arena)
+        if line.starts_with(REPORT_HEAD)
+            if open
+                out.push(REPORT_HEAD)
+            open = true
+            on = ""
+        else if open && line.starts_with(GLOBAL_HEAD)
+            rest: = line.sub_from(GLOBAL_HEAD.len)
+            if end: = rest.find_char('\'')
+                on = rest.sub(0, end)
+            else
+                on = ""
+        else if open && line.starts_with(SUMMARY_HEAD)
+            what: = line.sub_from(SUMMARY_HEAD.len)
+            out
+                .push(what if on.len == 0
+                else arena.text().s(what).s(" (on `").s(on).s("`)").take())
+            open = false
+    if open
+        out.push(REPORT_HEAD)
+    return out
+
+priv fn tallied(races: List<|U8[]|>@, arena: Arena$@): U8[] //<
+    //< Each distinct report once, with how many times it came
+    $seen: = List<|U8[]|>(arena)
+    $counts: = List<|Sz|>(arena)
+    for k in Range(races.len)
+        short: = races.get(k)
+        $at: Sz = -1
+        for i in Range(seen.len)
+            if seen.get(i).equals(short)
+                at = i
+        if at < 0
+            seen.push(short)
+            counts.push(1)
+        else
+            counts.set(at, counts.get(at) + 1)
+    out: = arena.text()
+    for i in Range(seen.len)
+        out.s("\{counts.get(i)\}x ").s(seen.get(i)).c('\n')
+    return out.take()
+
+priv const REPORT_SAMPLES: Sample[_] = ::{
+    Sample::{ .text =
+        "==1==\nWARNING: ThreadSanitizer: data race (pid=1)\n  Write of size 4\n\n  Location is \
+            global 'n' of size 4\nSUMMARY: ThreadSanitizer: data race a.kspl:3 in f\n",
+        .reports = 1 },
+    Sample::{ .text =
+        "WARNING: ThreadSanitizer: data race\nWARNING: ThreadSanitizer: lock-order-inversion\n",
+        .reports = 2 },
+    // A forked child's leftover count, with no report of its own.
+    Sample::{ .text = "ThreadSanitizer: reported 17 warnings\n", .reports = 0 },
+    Sample::{ .text = "", .reports = 0 },
+}
+
+priv fn order(dir: U8[], entry: U8[], exe: U8[], opt: U8[], define: U8[], watched: Bool,
+    arena: Arena$@): Order //<
+        //< The build of entry (from the folder dir) to C, linked with the sanitizer into exe
+        //< `opt` is `opt_for_run`, `opt_for_build` or `opt_for_spin`; `define` is a `-D`, or empty.
+        //< Where `watched` is false, the sanitizer is left out (`Program.watched`).
+    $flags: = List<|U8[]|>(arena)
+    if watched
+        flags.push_all(U8[][]::TSAN_CFLAGS)
+    flags.push(opt)
+    if define.len > 0
+        flags.push(define)
+    return Order::{ .dir = dir, .entry = entry, .exe = exe, .cflags = flags.slice(), .llvm = false,
+        .marks = "" }
+
+priv fn aborts_in(text: U8[], arena: Arena$@): List<|U8[]|> //<
+    //< A stopped run's stack, which the sanitizer logs on an abort (`handle_abort=1`), such as a
+    //< panic's: without it a panic names one line, and not the thread or the calls that led there
+    $out: = List<|U8[]|>(arena)
+    at: = text.find_str("ERROR: ThreadSanitizer:") catch
+        return out
+    out.push(text.sub_from(at))
+    return out
+
+priv fn reports_in(log_dir: U8[], arena: Arena$@): List<|U8[]|> //<
+    //< Every race the sanitizer logged under log_dir, one process's log per `tsan.<pid>`
+    return harness_sanitizer.reports_in(log_dir, "tsan.", races_in, arena)
+
+struct Raced //< one sanitized run: the check it reports to, where it runs, and what
+    name: U8[] //< the check; several runs may share one, and it fails if any of them does
+    dir: U8[] //< the working directory
+    argv: U8[][] //< the program and its arguments
+    log_dir: U8[] //< the folder its processes' sanitizer logs go to, one per check
+    env: U8[][] //< `NAME=value` pairs for this run alone
+
+priv fn tsan_options(log_dir: U8[], abort_stacks: Bool, arena: Arena$@): U8[] //<
+    //< The `TSAN_OPTIONS=` pair a raced run starts with: its log folder, and whether an abort logs
+    //< its stack (`handle_abort`)
+    //< **A run's own `env` comes after this pair**, so a pair there replaces it for that run alone.
+    return arena.text().s("TSAN_OPTIONS=log_path=").s(filepath.join(log_dir, "tsan", arena))
+        .s(":handle_abort=").s("1" if abort_stacks else "0").s(TSAN_HISTORY).take()
+
+priv fn sanitized(log_dir: U8[], env: U8[][], argv: U8[][], arena: Arena$@): U8[][] //<
+    //< argv as a raced run starts it: under `RACE_STACK_KIB` and `RACE_CPU_S`, its logs in log_dir,
+    //< env set
+    $out: = List<|U8[]|>(arena)
+    out
+        .push_all(U8[][]::{ "sh", "-c",
+        "ulimit -s \"$0\" && ulimit -t \"$1\" && shift && exec \"$@\"", RACE_STACK_KIB, RACE_CPU_S,
+        "env" })
+    out.push(tsan_options(log_dir, true, arena))
+    out.push_all(env)
+    out.push_all(argv)
+    return out.slice()
+
+priv fn run_all_raced(runs: List<|Raced|>@, work: U8[], arena: Arena$@) //<
+    //< Runs every run side by side, then reports one check per name, in the order first named
+    //< **The parts run at once**: under the sanitizer a part takes many times its usual time.
+    //< **Each process writes its own log** (`tsan.<pid>`), so a child the program starts is heard
+    //< too. **Each check has its own log folder**, set
+    //< per run through `env`, so a report lands on the check whose run made it. A run also fails on
+    //< its exit code: the sanitizer exits 66 on a report.
+    //< Caution: **Give each run that writes files a folder of its own**: they run at once.
+    $jobs: = List<|subproc.Job|>(arena)
+    for i in Range(runs.len)
+        r: = runs.get(i)
+        fs.mkdir_all(r.log_dir) catch {}
+        jobs
+            .push(subproc.Job::{ .argv = sanitized(r.log_dir, r.env, r.argv, arena),
+            .cwd = r.dir })
+    outs: = verdict.run_children(jobs.slice(), filepath.join(work, "jobs", arena), RACE_LIMIT_MS,
+        arena)
+    for i in Range(runs.len)
+        name: = runs.get(i).name
+        $first: = true
+        for j in Range(i)
+            first = first && !runs.get(j).name.equals(name)
+        if !first
+            continue
+        races: = reports_in(runs.get(i).log_dir, arena)
+        why: = arena.text().s(tallied(races@, arena))
+        $ended: = true
+        for j in Range(runs.len)
+            if runs.get(j).name.equals(name) && !outs.get(j).exited_with(0)
+                ended = false
+                exe: = filepath.get_file_name(runs.get(j).argv[0])
+                why.s("`").s(exe).s("` did not end with 0 (a run is killed past ").s(RACE_CPU_S)
+                    .s(" s of CPU time, or \{RACE_LIMIT_MS / 1000\} s in all)")
+                if races.len == 0
+                    why.s(", and left no report:\n").s(outs.get(j).out)
+                why.c('\n')
+        // **The stacks are read once per check**: the runs of one check share its log folder, so
+        // a read per failed run would print each stack again.
+        if !ended && races.len == 0
+            for stack in harness_sanitizer.reports_in(runs.get(i).log_dir, "tsan.", aborts_in,
+                arena)
+                why.s("where it stopped, as the sanitizer logged it:\n").s(stack)
+        if races.len > 0
+            why.s("the whole reports are in ").s(runs.get(i).log_dir)
+        verdict.check(name, races.len == 0 && ended, why.take())
+
+priv fn check_fires(work: U8[], arena: Arena$@) //<
+    //< Each race written on purpose is reported, through the same build and run as the tests
+    check_one_fires("a race written on purpose is reported", "racy", RACY_SOURCE, work, arena)
+    check_one_fires("a race between two threads that allocate is reported", "racy_alloc",
+        RACY_ALLOC_SOURCE, work, arena)
+
+priv fn check_one_fires(name: U8[], stem: U8[], source: U8[], work: U8[], arena: Arena$@) //<
+    //< The race in source, built and run as stem under work, gives at least one report
+    src: = filepath.join(work, arena.text().s(stem).s(".kspl").take(), arena)
+    io.write_file(src, source) catch
+        verdict.check(name, false, "cannot write it")
+        return
+    o: =
+        order(work, src,
+        filepath.join(work, arena.text().s(stem).s(".exe").take(), arena), OPT_FOR_RUN, "", true,
+        arena)
+    b: = harness_sanitizer.build(o.dir, o.entry, o.exe, o.cflags, false, "", arena)
+    if b.exe.len == 0
+        verdict.check(name, false, b.why)
+        return
+    log_dir: = filepath.join(work, arena.text().s(stem).s("_log").take(), arena)
+    fs.mkdir_all(log_dir) catch {}
+    sys.set_env("TSAN_OPTIONS",
+        arena.text().s("log_path=").s(filepath.join(log_dir, "tsan", arena)).s(TSAN_HISTORY).take())
+        catch
+            panic("TSAN_OPTIONS could not be set")
+    ksplc_harness.run_in(U8[][]::{ b.exe }, work)
+    sys.unset_env("TSAN_OPTIONS") catch panic("TSAN_OPTIONS could not be unset")
+    verdict.check(name, reports_in(log_dir, arena).len > 0,
+        "the program built with the sanitizer ran and nothing was reported")
+
+// ==========================================
+// The programs raced, built side by side before any runs
+// **The builds take longer than the runs**, so they go at once (`harness_sanitizer.build_many`).
+// Each check then takes its programs by name.
+// ==========================================
+
+struct Program //< one program the gate builds, with the sanitizer where it is watched
+    stem: U8[] //< its executable's name in the work folder, without `.exe`
+    pkg: U8[] //< the folder ksplc runs in, from the root; empty for the root itself
+    entry: U8[] //< its source, from the root
+    opt: U8[] //< `opt_for_run`, `opt_for_build` or `opt_for_spin`
+    define: U8[] //< a `-D` for this build, or empty
+    watched: Bool //<
+        //< whether the sanitizer is linked in; false only for a program that starts no thread
+        //< **car_pilot is one**: a test of ksai runs it, so it is built, but it trains on one
+        //< thread. Watched, it took 60 s of that test's 103 s here, and on a CI runner the test
+        //< passed its limit.
+
+// **The longest builds stand first**, so none of them starts last: ksplc's translation, then
+// the C builds at `opt_for_run`.
+priv const PROGRAMS: Program[_] = ::{
+    Program::{ .stem = "ksplc", .pkg = "", .entry = "ksplc/main.kspl", .opt = OPT_FOR_BUILD,
+        .define = "", .watched = true },
+    Program::{ .stem = "ksagent", .pkg = "ksagent", .entry = "ksagent/tests/main.kspl",
+        .opt = OPT_FOR_RUN, .define = "", .watched = true },
+    // The program ksagent's tests start for the rows of its specification (`claims_test.kspl`).
+    Program::{ .stem = "ksagent_main", .pkg = "ksagent", .entry = "ksagent/main.kspl",
+        .opt = OPT_FOR_BUILD, .define = "", .watched = true },
+    Program::{ .stem = "ksai_6", .pkg = "lib/ksai", .entry = "lib/ksai/tests/main.kspl",
+        .opt = OPT_FOR_RUN, .define = "", .watched = true },
+    Program::{ .stem = "ksai_5", .pkg = "lib/ksai", .entry = "lib/ksai/tests/examples_main.kspl",
+        .opt = OPT_FOR_RUN, .define = "", .watched = true },
+    Program::{ .stem = "ksai_2", .pkg = "lib/ksai",
+        .entry = "lib/ksai/examples/code_complete/main.kspl", .opt = OPT_FOR_RUN, .define = "",
+        .watched = true },
+    Program::{ .stem = "ksai_0", .pkg = "lib/ksai",
+        .entry = "lib/ksai/examples/llama_engine/main.kspl", .opt = OPT_FOR_RUN, .define = "",
+        .watched = true },
+    Program::{ .stem = "std_0", .pkg = "std", .entry = "std/tests/main.kspl", .opt = OPT_FOR_BUILD,
+        .define = MARK_AFTER_OPEN, .watched = true },
+    Program::{ .stem = "ksplc_0", .pkg = "ksplc", .entry = "ksplc/tests/main.kspl",
+        .opt = OPT_FOR_BUILD, .define = "", .watched = true },
+    Program::{ .stem = "ksai_4", .pkg = "lib/ksai",
+        .entry = "lib/ksai/examples/chat_server/main.kspl", .opt = OPT_FOR_BUILD, .define = "",
+        .watched = true },
+    Program::{ .stem = "kscrypt", .pkg = "lib/kscrypt", .entry = "lib/kscrypt/tests/main.kspl",
+        .opt = OPT_FOR_BUILD, .define = "", .watched = true },
+    // A window's thread, its server's threads and the threads that post to it.
+    Program::{ .stem = "ksgui", .pkg = "lib/ksgui", .entry = "lib/ksgui/tests/main.kspl",
+        .opt = OPT_FOR_BUILD, .define = "", .watched = true },
+    Program::{ .stem = "ksai_3", .pkg = "lib/ksai",
+        .entry = "lib/ksai/examples/car_pilot/main.kspl", .opt = OPT_FOR_RUN, .define = "",
+        .watched = false },
+    Program::{ .stem = "ksai_pool", .pkg = "lib/ksai",
+        .entry = "lib/ksai/tests/pool_stress_main.kspl", .opt = OPT_FOR_SPIN, .define = "",
+        .watched = true },
+    Program::{ .stem = "lsp_session", .pkg = "", .entry = "tests/support/race_lsp_session.kspl",
+        .opt = OPT_FOR_BUILD, .define = "", .watched = true },
+}
+
+struct Builds //< every program of `PROGRAMS` built, in its order
+    all: List<|Built|>
+
+impl Builds
+    priv fn of(r: Self@, stem: U8[]): Built //< the build of the program named stem
+        for i in Range(PROGRAMS.len)
+            if PROGRAMS[i].stem.equals(stem)
+                return r.all.get(i)
+        panic("race_test: a check names a program that `PROGRAMS` does not hold")
+
+    priv fn exes(r: Self@, name: U8[], stems: U8[][], arena: Arena$@): List<|U8[]|> //<
+        //< The executables of the programs named stems; empty, with check name failed, where one
+        //< did not build
+        $exes: = List<|U8[]|>(arena)
+        for stem in stems
+            b: = r.of(stem)
+            if b.exe.len == 0
+                verdict.check(name, false, b.why)
+                return List<|U8[]|>(arena)
+            exes.push(b.exe)
+        return exes
+
+priv fn build_programs(work: U8[], deps: Str$@, arena: Arena$@): Builds //<
+    //< Builds every program of `PROGRAMS` at once; the sources of each that built go to deps
+    root: = harness.root()
+    $orders: = List<|Order|>(arena)
+    for p in PROGRAMS
+        exe: = filepath.join(work, arena.text().s(p.stem).s(".exe").take(), arena)
+        dir: = filepath.join(root, p.pkg, arena) if p.pkg.len > 0 else root
+        entry: = filepath.join(root, p.entry, arena)
+        orders.push(order(dir, entry, exe, p.opt, p.define, p.watched, arena))
+    all: = harness_sanitizer.build_many(orders.slice(), arena)
+    // An unwatched program's sources count as covered by no program (`check_covered`).
+    for i in Range(all.len)
+        if PROGRAMS[i].watched
+            deps.s(all.get(i).deps)
+    return Builds::{ .all = all }
+
+priv fn race_tests(work: U8[], builds: Builds@, runs: List<|Raced|>$@, arena: Arena$@) //<
+    //< The packages whose own tests start threads: std's, and ksplc's
+    //< **Only these**: the other packages' tests start none (`check_covered` holds it), so the
+    //< sanitizer's time on them would watch one thread. Each runs from its folder, as its own
+    //< `make test` runs it.
+    //< **std's are built the way macOS opens a pipe** (`MARK_AFTER_OPEN`): its spawn lock is
+    //< raced by them, and Linux's own way takes no lock.
+    std_name: = "std's own tests run with no data race"
+    std_exes: = builds.exes(std_name, U8[][]::{ "std_0" }, arena)
+    if std_exes.len > 0
+        under: = ksplc_harness.ksplc_exe()
+        argv: = harness_sanitizer.kept(U8[][]::{ std_exes.get(0), under }, arena)
+        runs
+            .push(Raced::{ .name = std_name, .dir = ksplc_harness.std_dir(), .argv = argv,
+            .log_dir = filepath.join(work, "std_log", arena),
+            .env = harness_sanitizer.pkg_env(arena) })
+    ksplc_name: = "ksplc's own tests run with no data race"
+    ksplc_exes: = builds.exes(ksplc_name, U8[][]::{ "ksplc_0" }, arena)
+    if ksplc_exes.len > 0
+        runs
+            .push(Raced::{ .name = ksplc_name,
+            .dir = filepath.join(harness.root(), "ksplc", arena),
+            .argv = harness_sanitizer.kept(U8[][]::{ ksplc_exes.get(0) }, arena),
+            .log_dir = filepath.join(work, "ksplc_log", arena),
+            .env = harness_sanitizer.pkg_env(arena) })
+
+priv fn race_ksai(work: U8[], builds: Builds@, runs: List<|Raced|>$@, arena: Arena$@) //<
+    //< ksai's examples, the tests that run them, and its unit tests (`lib/ksai/Makefile`'s `test`)
+    //< code_complete trains on two threads there. The unit tests split products over threads.
+    name: = "ksai's examples and their tests run with no data race"
+    exes: = builds.exes(name,
+        U8[][]::{ "ksai_0", "ksai_2", "ksai_3", "ksai_4", "ksai_5", "ksai_6" }, arena)
+    if exes.len == 0
+        return
+    tmp: = filepath.join(work, "ksai_work", arena)
+    // The arguments are as `lib/ksai/Makefile`'s `test` passes them, in its order.
+    argv: = harness_sanitizer.kept(U8[][]::{ exes.get(4), exes.get(0), exes.get(1), exes.get(2),
+        exes.get(3), ksplc_harness.ksplc_exe(), tmp }, arena)
+    dir: = filepath.join(harness.root(), "lib/ksai", arena)
+    log_dir: = filepath.join(work, "ksai_log", arena)
+    runs
+        .push(Raced::{ .name = name, .dir = dir, .argv = argv, .log_dir = log_dir,
+        .env = harness_sanitizer.pkg_env(arena) })
+    runs
+        .push(Raced::{ .name = name, .dir = dir,
+        .argv = harness_sanitizer.kept(U8[][]::{ exes.get(5) }, arena), .log_dir = log_dir,
+        .env = harness_sanitizer.pkg_env(arena) })
+
+priv fn race_ksai_pool(work: U8[], builds: Builds@, runs: List<|Raced|>$@, arena: Arena$@) //<
+    //< ksai's thread pool, given rounds back to back (`lib/ksai/tests/pool_stress_main.kspl`)
+    //< **The programs above post a round now and then**, so the workers sleep between rounds, and
+    //< the hand-over while they spin is not raced. A lost wakeup fails there with a message.
+    name: = "ksai's thread pool hands over thousands of rounds with no data race"
+    exes: = builds.exes(name, U8[][]::{ "ksai_pool" }, arena)
+    if exes.len == 0
+        return
+    runs
+        .push(Raced::{ .name = name,
+        .dir = filepath.join(harness.root(), "lib/ksai", arena),
+        .argv = harness_sanitizer.kept(U8[][]::{ exes.get(0) }, arena),
+        .log_dir = filepath.join(work, "ksai_pool_log", arena),
+        .env = harness_sanitizer.pkg_env(arena) })
+
+priv fn race_kscrypt(work: U8[], builds: Builds@, runs: List<|Raced|>$@, arena: Arena$@) //<
+    //< kscrypt's tests (`lib/kscrypt/Makefile`'s `test`), where the libraries it binds link
+    //< The TLS test serves its handshake from a second thread.
+    //< **Only a link that fails can skip, and only where `KSCRYPT_REQUIRE_LIBS` is not `1`**, as in
+    //< kscrypt's own `make test`. Linux's image holds OpenSSL, so there it fails.
+    name: = "kscrypt's tests run with no data race"
+    b: = builds.of("kscrypt")
+    if b.exe.len == 0
+        if b.why.starts_with("it does not link")
+            ksplc_harness.require_or_skip(name, "KSCRYPT_REQUIRE_LIBS",
+                arena.text().s("the libraries kscrypt binds do not link here: ").s(b.why).take())
+        else
+            verdict.check(name, false, b.why)
+        return
+    runs
+        .push(Raced::{ .name = name,
+        .dir = filepath.join(harness.root(), "lib/kscrypt", arena),
+        .argv = harness_sanitizer.kept(U8[][]::{ b.exe }, arena),
+        .log_dir = filepath.join(work, "kscrypt_log", arena),
+        .env = harness_sanitizer.pkg_env(arena) })
+
+priv fn race_ksgui(work: U8[], builds: Builds@, runs: List<|Raced|>$@, arena: Arena$@) //<
+    //< ksgui's tests (`lib/ksgui/Makefile`'s `test`)
+    //< Four threads post to one window at once, and a window's server answers a page's stand-in
+    //< from its own threads while the window's thread runs the loop.
+    name: = "ksgui's tests run with no data race"
+    exes: = builds.exes(name, U8[][]::{ "ksgui" }, arena)
+    if exes.len == 0
+        return
+    runs
+        .push(Raced::{ .name = name,
+        .dir = filepath.join(harness.root(), "lib/ksgui", arena),
+        .argv = harness_sanitizer.kept(U8[][]::{ exes.get(0) }, arena),
+        .log_dir = filepath.join(work, "ksgui_log", arena),
+        .env = harness_sanitizer.pkg_env(arena) })
+
+priv fn race_ksagent(work: U8[], builds: Builds@, runs: List<|Raced|>$@, arena: Arena$@) //<
+    //< ksagent's tests (`ksagent/Makefile`'s `test`)
+    //< Their stand-in model server answers from a second thread while the loop asks it.
+    name: = "ksagent's tests run with no data race"
+    exes: = builds.exes(name, U8[][]::{ "ksagent", "ksagent_main" }, arena)
+    if exes.len == 0
+        return
+    // As `make test` in ksagent/ starts them: the program its rows run, then the work folder.
+    argv: = harness_sanitizer.kept(U8[][]::{ exes.get(0), exes.get(1),
+        filepath.join(work, "ksagent_work", arena) }, arena)
+    runs
+        .push(Raced::{ .name = name,
+        .dir = filepath.join(harness.root(), "ksagent", arena), .argv = argv,
+        .log_dir = filepath.join(work, "ksagent_log", arena),
+        .env = harness_sanitizer.pkg_env(arena) })
+
+priv fn race_lsp(work: U8[], builds: Builds@, runs: List<|Raced|>$@, arena: Arena$@) //<
+    //< The language server through one editor's session, its supervisor's reading thread included
+    //< **ksplc itself is built with the sanitizer**, and `tests/support/race_lsp_session.kspl`
+    //< plays the session to it. The session runs beside the other programs, under the same limit.
+    //< Its worker is the same build (the supervisor starts its own executable), so both sides are
+    //< watched.
+    name: = "the language server runs an editor's session with no data race"
+    exes: = builds.exes(name, U8[][]::{ "ksplc", "lsp_session" }, arena)
+    if exes.len == 0
+        return
+    top: = filepath.join(work, "lsp_ws", arena)
+    fs.mkdir_all(top) catch {}
+    argv: = harness_sanitizer.kept(U8[][]::{ exes.get(1), exes.get(0), top,
+        arena.text().s("\{RACE_LIMIT_MS\}").take() }, arena)
+    std_at: = arena.text().s("KSPLC_STD_DIR=").s(ksplc_harness.std_dir()).take()
+    log_dir: = filepath.join(work, "lsp_log", arena)
+    // Caution: **No stack for an abort in this run.** The session crashes the worker on purpose,
+    // and each logged abort starts `llvm-symbolizer` over ksplc's debug build. On a loaded 2-core
+    // runner that took past the server's wait for its worker, so the crash read as a hang. A panic
+    // still names its file and line, and a race is still logged with its stacks.
+    no_abort_stack: = tsan_options(log_dir, false, arena)
+    runs
+        .push(Raced::{ .name = name, .dir = top, .argv = argv, .log_dir = log_dir,
+        .env = harness_sanitizer.kept(U8[][]::{ std_at, no_abort_stack }, arena) })
+
+priv fn check_covered(deps: U8[], arena: Arena$@) //<
+    //< Every tracked source that starts a thread is compiled into a program above, or left out
+    read: = deps.lines(arena)
+    $seen: Sz = 0
+    $bad: = List<|U8[]|>(arena)
+    for rel in harness.tracked_matching(U8[][]::{ "*.kspl" })
+        text: = harness.read_under_root(rel)
+        // This file's own spawn is the race written on purpose, raced by `check_fires`.
+        if rel.equals(SELF_PATH) ||
+            (text.find_str("Thread.spawn").is_none() &&
+            text.find_str("kspl_thread_spawn").is_none())
+            continue
+        seen += 1
+        full: = filepath.join(harness.root(), rel, arena)
+        $held: = false
+        for p in read
+            held = held || p.equals(full)
+        for l in LEFT_OUT
+            held = held || l.path.equals(rel)
+        if !held
+            bad.push(rel)
+    verdict.check_list("every source that starts a thread is raced or named as left out", seen,
+        "files", bad@, "compile it into a program in this suite, or add it to `left_out` with why")
+
+fn main(): I32
+    arena: = harness.begin(64 * 1024 * 1024)
+    harness_sanitizer.check_reading_fires("a sanitizer's report is read as one race each",
+        Sample[]::REPORT_SAMPLES, races_in, arena)
+    work: = harness.sandbox("race")
+    said: = harness_sanitizer.runs_with(work, U8[][]::{ "-fsanitize=thread" }, U8[][]::{}, arena)
+    if said.len > 0
+        lacks: = arena.text().s("the C compiler cannot build with ThreadSanitizer: ").s(said).take()
+        ksplc_harness.require_or_skip("the programs that start threads, raced", "KANSO_REQUIRE_TSAN",
+            lacks)
+        return ksplc_harness.finish()
+    check_fires(work, arena)
+    defer $deps: = Str()
+    $runs: = List<|Raced|>(arena)
+    builds: = build_programs(work, deps@, arena)
+    // **The runs that take longest stand first**, so none of them starts last and runs alone. Two
+    // CPUs run them two at a time (`verdict.jobs`). ksagent's tests take longest, mostly waiting
+    // on their stand-in server; then ksai's examples, std's tests and ksai's pool (measured).
+    race_ksagent(work, builds@, runs@, arena)
+    race_ksai(work, builds@, runs@, arena)
+    race_tests(work, builds@, runs@, arena)
+    race_ksai_pool(work, builds@, runs@, arena)
+    race_lsp(work, builds@, runs@, arena)
+    race_kscrypt(work, builds@, runs@, arena)
+    race_ksgui(work, builds@, runs@, arena)
+    run_all_raced(runs@, work, arena)
+    check_covered(deps.slice(), arena)
+    return ksplc_harness.finish()

@@ -1,0 +1,848 @@
+//< The loading: reading each source, parsing it with the grammar, and following its `import`s
+//< **`load_and_parse_file` is the one function that runs it.** It takes the editor's text or
+//< reads the disk, and turns the indentation notation into braces. It parses and normalizes (or
+//< takes the file's declarations from the disk cache), adds them to the root, then loads each
+//< import.
+//< **Every synthesized declaration is parsed through `parse_synth_decls`**, never built by hand.
+//< The indentation notes are only collected here, for Sema to report.
+import "kspeg/engine" as kspeg
+import "kspeg/rule" { Kspeg_signal }
+import "ksplc/base/as_written" as base_as_written
+import "ksplc/base/ast" as base_ast + { Ast_node }
+import "ksplc/base/ast_ext" as base_ast_ext
+import "ksplc/base/ast_kinds" as base_ast_kinds
+import "ksplc/base/ast_place" as _base_ast_place // `has_keyword`, `is_const_gen_param`
+import "ksplc/base/ast_spell" as base_ast_spell
+import "ksplc/base/cache" as base_cache
+import "ksplc/base/core" as base_core
+import "ksplc/base/diag" as base_diag
+import "ksplc/base/lines" as _base_lines // `line_starts`
+import "ksplc/base/literal" as base_literal
+import "ksplc/base/locate" as base_locate
+import "ksplc/base/package" as base_package
+import "ksplc/parse/ast_cache"
+import "ksplc/parse/layout" as parse_layout
+import "ksplc/parse/normalize" as parse_normalize
+import "ksplc/parse/source_fix" as parse_source_fix
+import "ksplc/parse/syntax_msg" as parse_syntax_msg
+import "std/chars" // the one-character checks and cuts
+import "std/filepath"
+import "std/io"
+import "std/list" { List }
+import "std/map" { Map }
+import "std/math"
+import "std/mem" { Arena, Arena_state, dealloc }
+import "std/str" { Str }
+import "std/strfmt"
+import "std/sys"
+
+priv struct Kspeg_prof_entry
+    name: U8[]
+    calls: I64
+    memo_hits: I64
+    parsed_ok: I64
+    memo_off: Bool //< whether the memo was turned off for this rule, in any file
+
+struct Profiler
+    priv kspeg_map: Map<|U8[], Kspeg_prof_entry$@|>
+    priv kspeg_list: List<|Kspeg_prof_entry$@|>
+    io_us: I64
+    kspeg_us: I64
+    ast_conv_us: I64
+    norm_us: I64
+    cache_us: I64 //<
+        //< Reading and writing a cached normalized AST (ksplc/parse/ast_cache.kspl)
+        //< **Without it, Parse Total's breakdown does not add up.** On a hit, KSPEG, Conv and Norm
+        //< are all 0. Growth would go unnoticed in a large total whose breakdown is zero.
+
+$prof: Profiler = ::{}
+
+// The indentation problems found while converting to braces: a file's name -> its notes.
+// Caution: **It only collects; nothing is printed here.** Sema counts the diagnostics (the lint
+// gate reads that summary), so a diagnostic printed before the analysis would slip past the gate.
+// One pool serves both entry points: this one, which reads the disk, and `../lsp/worker.kspl`,
+// which receives text from the editor.
+$layout_notes: Map<|U8[], List<|parse_layout.Note|>$@|>$@ = null
+
+fn record_layout_notes(file: U8[], notes: List<|parse_layout.Note|>$@) //<
+    //< It records one file's notes
+    //< Caution: **Do not call it twice under the same name.** The conversion runs once per entry
+    //< point (the caution in `load_and_parse_file`), so a second call means it ran twice.
+    if notes.len == 0
+        return
+    if layout_notes == null
+        fresh: = Map<|U8[], List<|parse_layout.Note|>$@|>.new_with_cap(16, base_core.arena)
+        layout_notes = base_core.arena.create(fresh)
+    layout_notes.set(base_core.arena.dup_str(file), notes)
+
+fn mend_as_read(raw: U8[], file: U8[], notes: List<|parse_layout.Note|>$@): parse_layout.Mended //<
+    //< The bytes an entry point read from disk, mended, and the text as written kept for `file`
+    //< **Every entry point that prints a syntax error reads through here** (a compile, `ksplc
+    //< fmt`, `ksplc doc`). A diagnostic prints its line from what is kept
+    //< (`remember_as_written` in base/as_written.kspl). Mended without it, the line shows a `;` and
+    //< a `}` nobody typed. `file` is the name the parse is handed.
+    mended: = parse_layout.mend(raw, notes, base_core.arena)
+    base_as_written.remember_as_written(file, base_core.arena.dup_str(mended.written))
+    return mended
+
+fn layout_noted_files(arena: Arena$@): List<|U8[]|> //<
+    //< it returns the recorded file names in name order
+    $out: = List<|U8[]|>(arena)
+    if layout_notes == null
+        return out
+    for e in layout_notes.items()
+        out.push(e.key)
+    return out
+
+fn layout_notes_for(file: U8[]): List<|parse_layout.Note|>$@? //<
+    //< The notes the indentation conversion left for `file`, if any were recorded
+    //< Caution: **Return an `Option`.** A file with no notes is ordinary (the brace notation), and
+    //< an `Option`, unlike a `null`, forces the caller to handle both cases ([H0701]).
+    if layout_notes == null
+        return .none
+    return layout_notes.get(file)
+
+fn forget_layout_notes() //< it clears the collected notes
+    //< Caution: **Pair it with rewinding the arena**: the global points into base_core.arena, and
+    //< rewinding alone leaves it dangling. `wind_back` in ksplc/lsp/state.kspl is the one place
+    //< that pairs them.
+    layout_notes = null
+    // Both are facts about the round that has just ended.
+    took_recovery = false
+
+// Whether a file in this round was parsed a second time with the recovery branches on. **Its tree
+// is not sound.** So what later stages find in it is not reported (the grounds are "Only the
+// editor's parse recovers from a syntax error" in `../docs/DESIGN-tools.md`).
+$took_recovery: Bool = false
+
+fn recovered(): Bool
+    return took_recovery
+
+$kspeg_arena: Arena$@ = null
+
+impl Profiler
+    fn init(r: Self$@)
+        r.kspeg_map.free()
+        r.kspeg_list.clear()
+        r$ = Profiler::{ .kspeg_map = Map<|U8[], Kspeg_prof_entry$@|>(base_core.arena),
+            .kspeg_list = r.kspeg_list }
+
+    fn print_kspeg(r: Self@)
+        if !base_core.config.enable_stats || r.kspeg_list.cap == 0
+            return
+        len: = r.kspeg_list.len
+        // A copy sorted by call count, descending: sorting kspeg_list itself would make where the
+        // next measurement lands depend on whether it was printed.
+        ranked: = r.kspeg_list.order_by(fn(left, right; ) {
+            return base_core.by_descending(left.calls, right.calls);
+        }, base_core.arena)
+
+        // Counts, unlike wall-clock time, are the same on every backend. The total comes first,
+        // because "did the amount of parsing change" is easier to follow than per-rule changes. The
+        // memo hits beside it show in one number whether packrat memoization works.
+        $total: I64 = 0
+        $total_memo: I64 = 0
+        $memo_off: Sz = 0
+        for p in r.kspeg_list
+            total += p.calls
+            total_memo += p.memo_hits
+            if p.memo_off
+                memo_off += 1
+        defer $head: = Str()
+        head.s("\n[KSPEG Rule] \{Sz::total:,\} rule invocations, ")
+            .s("\{Sz::total_memo:,\} from memo, \{memo_off:,\} rules left it (Top 20 by calls)\n")
+        io.err().s(head.slice())
+        // Caution: **Derive failed by subtraction** (the reason is at Rule_prof in
+        // lib/kspeg/engine.kspl).
+        io.err().s("        calls   memo hit     parsed     failed  rule\n")
+        limit: = math.min(len, 20)
+        for i in Range(limit)
+            p: = ranked.get(i)
+            failed: = p.calls - p.memo_hits - p.parsed_ok
+            defer $sb: = Str()
+            sb.s("      \{Sz::p.calls:7,\}\{Sz::p.memo_hits:11,\}\{Sz::p.parsed_ok:11,\}")
+                .s("\{Sz::failed:11,\}  \{p.name\}\n")
+            io.err().s(sb.slice())
+fn init() //< the parse layer's initialization and release
+    //< main calls this pair; `fin` releases kspeg_arena, which parse_raw_ast allocates lazily.
+    prof.init()
+
+fn fin()
+    prof.free()
+    if kspeg_arena != null
+        kspeg_arena.free()
+        kspeg_arena = null
+
+priv const LAYOUT_ROLES: U8[][3] = ::{ "Block_open", "Block_close", "Stmt_end" } //<
+    //< The three roles that become levels and newlines in the indentation notation (`.kspl`)
+    //< They must match the grammar's rule names (the heading of [`../kspl.kspeg`](../kspl.kspeg)).
+
+priv fn rule_kind(rule: U8[]): base_ast_kinds.Ast_kind //< it looks up the kind for a rule's name
+    //< **The roles' names stay out of the tree**: the grammar names the three above to show where
+    //< the notation changes, and the tree keeps them `Literal`.
+    for one in LAYOUT_ROLES
+        if rule.equals(one)
+            return .k_literal
+    return Ast_node.peek_kind_id(rule)
+
+fn to_ast_node(knode: kspeg.Node$@, file_name: U8[], depth: Sz): Ast_node$@?
+    if knode == null
+        return .none
+    if depth >= parse_normalize.MAX_PARSE_TREE_DEPTH
+        io.err()
+            .s("\nfatal: source nesting too deep to convert to AST. A recursive construct may be \
+                unbounded.\n")
+        sys.exit(1)
+    // **The one place a name turns into a kind** (KSPEG's rules come by name).
+    // Caution: **Do not look it up twice for one node.** Each lookup hashes the name, per node.
+    kind_id: = rule_kind(knode.kind)
+    if knode.children.len == 1 && parse_normalize.is_expr_wrapper_kind(kind_id)
+        return to_ast_node(knode.children.get(0), file_name, depth + 1)
+    anode: =
+        Ast_node(kind_id, knode.text, base_ast.Loc.at(file_name, knode.offset))
+    for raw_child in knode.children
+        if child: = to_ast_node(raw_child, file_name, depth + 1)
+            anode.add_child(child)
+    return .some(anode)
+
+fn kanso_space_skipper(ctx: kspeg.Target$@) //<
+    //< It moves `ctx.pos` past whitespace and `//` line comments
+    for ctx.pos < ctx.source.len
+        c: = (ctx.source.ptr + ctx.pos)$
+        if c.is_space()
+            ctx.pos += 1
+            continue
+        if ctx.source.starts_with("//", ctx.pos)
+            for ctx.pos < ctx.source.len
+                c2: = (ctx.source.ptr + ctx.pos)$
+                ctx.pos += 1
+                if c2 == '\n'
+                    break
+            continue
+        // A block comment `/* */` is not skipped (matching _Space in ksplc/kspl.kspeg). Skipped, a
+        // form the grammar does not accept would pass silently.
+        break
+
+enum Parse_error
+    syntax_error
+    circular_import(path: U8[])
+    io(err: io.Io_error)
+    kspeg(err: Kspeg_signal)
+
+impl Parse_error
+    priv fn is_reported(r: Self): Bool //< whether it is the signal "already reported, stop"
+        switch r
+        case .syntax_error
+            return true
+        default
+            return false
+
+    priv fn report_bad_import(r: Self, decl: Ast_node$@, wanted: U8[], importer: U8[],
+        importer_src: U8[]): Bool //<
+            //< It reports an import that could not be read, at the position where it is written
+            //< Caution: **Do not print the name alone**: finding which file asked for it would take
+            //< a full-text search. On true the caller throws `syntax_error`, the signal for
+            //< "already reported" (as parse_raw_ast does) that outer stages pass along, so it is
+            //< reported once.
+        defer $why: = Str()
+        switch r
+        case .io(io_err)
+            // Caution: **Print the absolute name.** Some import names are looked up from the
+            // **working directory** rather than beside the entry file. A relative name hides
+            // which folder was searched (`to_absolute` in `base/locate.kspl`).
+            switch io_err
+            case .file_not_found(p)
+                why.s("import not found: '\{wanted\}' (looked for \{base_locate.to_absolute(p)\})")
+                if hidden: = base_locate.hidden_file(wanted)
+                    unit: = base_locate.package_of(wanted)
+                    why
+                        .s("\n  Note: the folder '\{unit\}' here hides \
+                            \{base_locate.to_absolute(hidden)\}; ").s("remove or rename the folder")
+            case .read_failed(p)
+                why.s("import could not be read: '\{wanted\}' (\{base_locate.to_absolute(p)\})")
+            default {}
+        case .circular_import(p)
+            why.s("circular import across directory boundaries: '\{p\}'")
+        default {}
+        if why.slice().len == 0
+            return false
+        print_at_import(why.slice(), decl, importer, importer_src)
+        return true
+
+fn parse_raw_ast(src: U8[], file_path: U8[], parser: kspeg.Target$@, laid_out: Bool):
+    Ast_node$@!Parse_error //<
+        //< The tree of `src` as the grammar reads it, before it is normalized
+        //< `laid_out` says `src` was converted from the indentation notation. That words a syntax
+        //< error by the lines the author wrote. Text built in braces passes false.
+    // **A source is UTF-8 throughout, comments included**, and every parse starts here. The
+    // grammar reads bytes, so a stray byte in a string or a comment would pass on to C.
+    bad: = parse_source_fix.first_bad_utf8(src)
+    if bad >= 0
+        defer $msg: = Str()
+        msg
+            .s("this byte (0x\{src[bad]:02X\}) does not begin a valid UTF-8 sequence. KSPL source \
+                is UTF-8 throughout, including comments and strings. Save the file as UTF-8. Write \
+                a byte that is not text as a number ('0xFFU8')")
+        base_diag.print_diagnostic(file_path, src, bad, 1, msg.slice(), .error,
+            src.line_starts(base_core.arena))
+        throw .syntax_error
+    // **A carriage return stands only before a line feed.** Each `\r\n` is `\n` by here (`to_lf`
+    // in `source_fix.kspl`), so a `\r` left is a lone one. An editor ends a line there and the
+    // compiler does not, so the two would number every line below it apart: a comment would hide
+    // code the editor shows, and a language server's positions would land on other lines.
+    switch src.find_str("\r")
+    case .some(cr)
+        base_diag.print_diagnostic(file_path, src, cr, 1,
+            "a carriage return ('\\r') with no line feed after it. An editor ends a line here and \
+                the compiler does not, so the two would count the lines below differently. End the \
+                line with '\\n' or '\\r\\n'. In a string, write the escape '\\r'", .error,
+            src.line_starts(base_core.arena))
+        throw .syntax_error
+    case .none {}
+    arena_state: = save_kspeg_arena()
+    defer kspeg_arena.restore(arena_state)
+
+    $target_parser: = sharing_target(src, parser)
+    defer target_parser.free_memo()
+    target_parser.enable_profiling = base_core.config.enable_stats
+    target_parser.space_skipper = kanso_space_skipper
+
+    t_kspeg_start: = sys.mono_us()
+    raw_kspeg_ast: = target_parser.parse_rule("program") catch e
+        switch e
+        case .fatal(fatal_msg)
+            // Caution: When cut off by depth, report the recorded position (the engine's
+            // depth_exceeded_pos). Backtracking has moved `pos` back to the start, so it is at line
+            // 1.
+            fatal_pos: =
+                (target_parser.depth_exceeded_pos if target_parser.depth_exceeded
+                else target_parser.pos)
+            starts: = src.line_starts(base_core.arena)
+            base_diag.print_syntax_error(file_path, src, fatal_pos, fatal_msg, starts)
+        case .mismatch
+            max_pos: = target_parser.fail.max_fail_pos
+            defer $msg: = parse_syntax_msg.build_parse_error_msg(target_parser@, src, max_pos,
+                laid_out)
+            starts: = src.line_starts(base_core.arena)
+            at: = parse_syntax_msg.parse_error_at(target_parser@, src, max_pos)
+            base_diag.print_syntax_error(file_path, src, at, msg.slice(), starts)
+        // **The diagnostic is printed; the lenient run below adds none.** A second one, taken from
+        // a recovered tree, would list a dozen unrelated errors behind one missing bracket. **Only
+        // the editor takes this path** (`recover_syntax` in `../base/core.kspl`).
+        if base_core.config.recover_syntax
+            switch e
+            case .mismatch
+                switch parse_leniently(src, file_path, parser)
+                case .some(tree)
+                    return tree
+                default {}
+            default {}
+        throw .syntax_error
+
+    if base_core.config.enable_stats
+        for p in target_parser.prof_list
+            $entry: Kspeg_prof_entry$@ = null
+            if found: = prof.kspeg_map.get(p.name)
+                entry = found
+            else
+                entry = base_core.arena
+                    .create(Kspeg_prof_entry::{ .name = p.name, .calls = 0, .memo_hits = 0,
+                    .parsed_ok = 0, .memo_off = false })
+                prof.kspeg_map.set(p.name, entry)
+                prof.kspeg_list.push(entry)
+            entry.calls += p.calls
+            entry.memo_hits += p.memo_hits
+            entry.parsed_ok += p.parsed_ok
+            if p.memo_off
+                entry.memo_off = true
+
+    t_kspeg_end: = sys.mono_us()
+    prof.kspeg_us += t_kspeg_end - t_kspeg_start
+
+    t_ast_start: = sys.mono_us()
+    $raw_ast: = Option<|Ast_node$@|>.none
+    if top: = raw_kspeg_ast
+        raw_ast = to_ast_node(top, file_path, 0)
+    t_ast_end: = sys.mono_us()
+    prof.ast_conv_us += t_ast_end - t_ast_start
+
+    return raw_ast.unwrap_or(null)
+
+priv fn save_kspeg_arena(): Arena_state //< the KSPEG arena's mark to rewind to, made on first use
+    //< **The KSPEG arena is reused and rewound**: one request to the OS, and each parse's garbage
+    //< is gone.
+    if kspeg_arena == null
+        kspeg_arena = Arena(1024 * 1024 * 16)
+    return kspeg_arena.save()
+
+priv fn sharing_target(text: U8[], parser: kspeg.Target$@): kspeg.Target //<
+    //< A parse of `text` in the KSPEG arena, with the grammar `parser` built
+    //< The caller frees its memo (`free_memo`).
+    $target: = kspeg.Target(text, kspeg_arena)
+    target.share_grammar_from(parser)
+    return target
+
+fn reads_whole(text: U8[], rule: U8[], parser: kspeg.Target$@): Bool //<
+    //< Whether the grammar's `rule` reads all of `text` and nothing more
+    //< **A word is checked against the grammar itself** (`Identifier`, `_Keyword`). So a check on
+    //< a name the language server is handed cannot drift from what the parser accepts.
+    arena_state: = save_kspeg_arena()
+    defer kspeg_arena.restore(arena_state)
+    $target: = sharing_target(text, parser)
+    defer target.free_memo()
+    _tree: = target.parse_rule(rule) catch
+        return false
+    return target.pos == text.len
+
+priv fn parse_leniently(src: U8[], file_path: U8[], parser: kspeg.Target$@): Ast_node$@? //<
+    //< The second parse, with the recovery branches on
+    //< None where even that fails. **It uses its own `Target`**, leaving the first run's
+    //< position and failure record alone. The memo shared with the grammar starts empty
+    //< (`begin` in `lib/kspeg/memo.kspl`), so nothing found with the branches off is reused. **It
+    //< prints no diagnostic.**
+    $lenient: = sharing_target(src, parser)
+    defer lenient.free_memo()
+    lenient.space_skipper = kanso_space_skipper
+    lenient.is_lenient = true
+    tree: = lenient.parse_rule("program") catch
+        return .none
+    took_recovery = true
+    if top: = tree
+        return to_ast_node(top, file_path, 0)
+    return .none
+
+priv fn imports_of_broken(src: U8$[], path: U8[], parser: kspeg.Target$@,
+    out: List<|Ast_node$@|>$@) //<
+        //< Appends the imports a file with a syntax error still writes, read from the lenient run
+        //< **Only its imports are taken**, so the files behind it are read and their own syntax
+        //< errors reported. Nothing else in the recovered tree is used, and nothing is reported
+        //< from it ("Two runs: strict for everybody, lenient for the editor alone" in
+        //< `../docs/DESIGN-tools.md`).
+    raw: = parse_leniently(src, path, parser).unwrap_or(null)
+    if raw == null
+        return
+    if file_node: = raw.normalize_ast(src, 0)
+        for child in file_node.children
+            decl: = child.unwrap_top_level()
+            if decl != null && decl.kind_id == .k_decl_import
+                out.push(decl)
+
+priv fn print_at_import(why: U8[], decl: Ast_node$@, importer: U8[], importer_src: U8[]) //<
+    //< It prints one rejection at the position of the import that caused it
+    info: = decl.get_span_offset()
+    starts: = importer_src.line_starts(base_core.arena)
+    base_diag.print_diagnostic(importer, importer_src, info.offset, info.span, why, .error, starts)
+
+priv fn refuse_at_import(why: U8[], decl: Ast_node$@, importer: U8[], importer_src: U8[]):
+    Void!Parse_error //<
+        //< It reports `why` at the import and stops; nothing where `why` is empty
+    if why.len > 0
+        print_at_import(why, decl, importer, importer_src)
+        throw .syntax_error
+
+priv fn read_source(file_path: U8[]): U8[]!Parse_error //< it reads one file
+    //< **The name already identifies the file** (`append_file_path` in `../base/locate.kspl`).
+    return io.read_file(file_path, null) catch e
+        // The diagnostic carries the path opened, not the logical name: where a `std/...` resolves
+        // changes with --std-dir / KSPLC_STD_DIR.
+        throw read_error(e, base_core.arena.dup_str(file_path))
+
+priv fn read_error(error: io.Io_error, failed_path: U8[]): Parse_error
+    switch error
+    case .read_failed
+        return .io(.read_failed(failed_path))
+    default {}
+    return .io(.file_not_found(failed_path))
+
+priv fn refused_file_name(name: U8[]): U8[] //<
+    //< Why a source file's name cannot be written into the generated code; empty where it can
+    //< **Both backends write the name into a quoted string**: genc's `#line`, genllvm's
+    //< `source_filename`, and `caller_file`, a trace or a bounds check's report on both. A `"` or
+    //< a control byte would end or break that string. Refused here, where every file is loaded,
+    //< the name needs no escape in any writer. Windows allows neither in a file name.
+    for ch in name
+        if ch == '"' || ch < 0x20U8 || ch == 0x7FU8
+            return base_core.arena.text()
+                .s("the file name '\{name\}' holds a '\"' or a control character, which the \
+                    generated code cannot record. Rename the file").take()
+    return ""
+
+fn load_and_parse_file(import_path: U8[], loaded_files: List<|U8$[]|>$@, root_file: Ast_node$@,
+    parser: kspeg.Target$@, source_map: Map<|U8[], U8$[]|>$@, import_stack: List<|U8$[]|>$@,
+    src_is_disk: Bool): Void!Parse_error //<
+        //< It reads and parses the file `import_path` names, adding its declarations to `root_file`
+        //< **`src_is_disk` says the given source is the file's own bytes**, not a buffer being
+        //< typed into. Only the caller can tell: the language server's workspace walk reads the
+        //< disk, its open document does not.
+    for seen_path in import_stack
+        if seen_path.equals(import_path)
+            dir1: = filepath.get_dir_name(import_path)
+            dir2: = filepath.get_dir_name(import_stack.get(import_stack.len - 1))
+            if !dir1.equals(dir2)
+                throw .circular_import(import_path)
+            return
+
+    for loaded_path in loaded_files
+        if loaded_path.equals(import_path)
+            return
+
+    // An import is refused where it is written (below); the entry file has no such place.
+    if import_stack.len == 0
+        why: = refused_file_name(import_path)
+        if why.len > 0
+            base_diag.print_unplaced("", 0, why)
+            throw .syntax_error
+    perm_path: = base_core.arena.dup_str(import_path)
+    loaded_files.push(perm_path)
+    // Report progress per file read: one entry file pulls in hundreds of imports, and a long
+    // silence makes the LSP's supervisor kill the worker.
+    base_core.report_progress()
+    import_stack.push(perm_path)
+    defer import_stack.pop()
+
+    path_key: = perm_path // the same content as import_path, so the copy is shared
+    // Already in source_map means the caller supplied it (the LSP's editor buffer, or a test), and
+    // it can differ from the disk. An empty buffer is still supplied source.
+    supplied: = source_map.get(path_key)
+    from_override: = supplied.is_some()
+    $perm_src: = supplied.unwrap_or("")
+
+    t_io_start: = sys.mono_us()
+    // Caution: **Do not convert a supplied source.** Whoever read those bytes mends them (the
+    // reason is at `parse_layout.mend`). This branch mends what it opens. `lsp/worker.kspl` mends
+    // what the editor sends and what the language server reads from disk itself.
+    if !from_override
+        perm_src = read_mended(import_path, path_key)!
+        // Caution: **Put the converted text into `source_map`.** The later stages (a diagnostic's
+        // column, hover, jump-to-definition) read the text there, using the tree's positions.
+        source_map.set(path_key, perm_src)
+    // It turns the shebang line into a line comment.
+    // Caution: **A supplied source goes through this too.** Skipped, the LSP's editor buffer reads
+    // the `#` as an attribute mark. `expected 'import', ...` then lands on the first character, in
+    // the editor only (lint / run / fmt read the saved file), far from the cause.
+    if parse_source_fix.has_shebang(perm_src)
+        base_as_written.remember_shebang(path_key)
+    parse_source_fix.mask_shebang(perm_src)
+    t_io_end: = sys.mono_us()
+    prof.io_us += t_io_end - t_io_start
+
+    // The top-level declarations this file adds to root_file. **This is the cache's unit**, and its
+    // content depends only on this file's source and ksplc itself (ksplc/parse/ast_cache.kspl).
+    decls: = base_ast.new_ast_node_list()
+    // **Only storing has an exception** (below). The key covers the whole source, so a hit is an
+    // AST for exactly these bytes, whoever supplied them. Refusing to read too would make the LSP's
+    // workspace walk parse every file from scratch on every query.
+    t_cache_start: = sys.mono_us()
+    place: = ast_cache.place_of(import_path, perm_src)
+    $hit: = false
+    if p: = place
+        hit = ast_cache.load(p, import_path, perm_src, decls)
+    t_cache_end: = sys.mono_us()
+    prof.cache_us += t_cache_end - t_cache_start
+    // **A syntax error stops its own file, never the others**: the files it imports and its
+    // siblings are still read, so each file's first syntax error is reported in one run. Nothing
+    // past the loading runs (the rule is "One syntax error per file" in
+    // `../docs/DESIGN-tools.md`).
+    $failed: = false
+    if !hit
+        parse_into_decls(perm_src, import_path, parser, decls) catch e
+            if !e.is_reported() || base_core.config.recover_syntax
+                throw e
+            failed = true
+            imports_of_broken(perm_src, import_path, parser, decls)
+    if !hit && !failed
+        append_enum_members(decls, import_path, parser)!
+        // **A source is stored unless it is a buffer being typed into.** Its entry per keystroke
+        // would fill the cache up. Bytes from disk are worth an entry however they arrive ("The
+        // workspace walk reads through the AST cache" in `../docs/DESIGN-tools.md`).
+        if p: = place
+            if !from_override || src_is_disk
+                t_store_start: = sys.mono_us()
+                ast_cache.store(p, import_path, decls)
+                t_store_end: = sys.mono_us()
+                prof.cache_us += t_store_end - t_store_start
+
+    // Caution: Read the import targets first. root_file's children must come in the order
+    // "dependency -> self": sema registers every file first, but the generated C follows this
+    // order.
+    for decl in decls
+        if decl.kind_id != .k_decl_import
+            continue
+        // A path that is not a plain string is not read (sema's collect_import_decl reports it).
+        // Stripping its quotes by count would open another file for a raw string such as `""a""`.
+        path_opt: = decl.get_import_path_text()
+        if path_opt.is_none()
+            continue
+        next_path: = path_opt.unwrap_or("")
+        refuse_at_import(base_package.refused_written(next_path), decl, import_path, perm_src)!
+        defer $resolved_str: = import_path.resolve_import_path(next_path)
+        perm_slice: = base_core.arena.dup_str(resolved_str.slice())
+        // **A package that declares its name declares what it uses**; an import outside that list
+        // is rejected where written, before its file is read (`refused_use` in
+        // `../base/package.kspl`).
+        refuse_at_import(base_package.refused_use(import_path, perm_slice), decl, import_path,
+            perm_src)!
+        refuse_at_import(base_package.refused_link(perm_slice, true), decl, import_path, perm_src)!
+        refuse_at_import(refused_file_name(perm_slice), decl, import_path, perm_src)!
+        // Each file is checked once, when it is first read: the listing is read per step.
+        if !is_loaded(loaded_files, perm_slice)
+            refuse_at_import(base_package.refused_spelling(perm_slice, next_path, true), decl,
+                import_path, perm_src)!
+        load_and_parse_file(perm_slice, loaded_files, root_file, parser, source_map, import_stack,
+            false) catch e
+                if e.report_bad_import(decl, next_path, import_path, perm_src)
+                    throw .syntax_error
+                // Reported below: **the next import is still read**, and so is its syntax error.
+                if !e.is_reported() || base_core.config.recover_syntax
+                    throw e
+                failed = true
+    if failed
+        throw .syntax_error
+
+    check_embeds(decls, import_path, perm_src)!
+    for decl in decls
+        root_file.add_child(decl)
+
+priv fn is_loaded(loaded_files: List<|U8$[]|>@, path: U8[]): Bool //< whether path was read already
+    for loaded_path in loaded_files
+        if loaded_path.equals(path)
+            return true
+    return false
+
+priv fn read_mended(import_path: U8[], path_key: U8[]): U8$[]!Parse_error //<
+    //< The file import_path names, read from disk and mended, in the arena
+    //< The logical name (import_path) and the path read from are different things. A `std/...`
+    //< resolves pinned to base_locate.std_dir() (see base/locate.kspl).
+    defer $file_path: = Str()
+    base_locate.append_file_path(import_path, file_path@)
+    raw: = read_source(file_path.slice())!
+    base_cache.note_read(file_path.slice(), raw)
+    // The notes are only collected (the reason is at `layout_notes` above).
+    laid_notes: = List<|parse_layout.Note|>.create(base_core.arena)
+    mended: = mend_as_read(raw, path_key, laid_notes)
+    record_layout_notes(path_key, laid_notes)
+    perm_src: = base_core.arena.dup_str(mended.code)
+    dealloc(Void$@::raw.ptr)
+    return perm_src
+
+priv fn check_embeds(decls: List<|Ast_node$@|>@, import_path: U8[], src: U8[]): Void!Parse_error //<
+    //< It rejects an `embed` of a file the package may not use
+    //< **An embedded file follows the rule for an imported one.** A package that declares its
+    //< name embeds only its own files, `std`'s and those of what it uses, and none through a link
+    //< inside a package. The rest is rejected here, as such an import is (the file is read when
+    //< emitted).
+    for decl in decls
+        if decl.kind_id != .k_decl_embed
+            continue
+        path_node: = decl.get_embed_path()
+        if path_node == null || path_node.text.len < 2
+            continue
+        written: = path_node.text.literal_value(base_core.arena)
+        refuse_at_import(base_package.refused_written(written), decl, import_path, src)!
+        embedded: = import_path.resolve_embed_path(written)
+        refuse_at_import(base_package.refused_use(import_path, embedded), decl, import_path, src)!
+        refuse_at_import(base_package.refused_link(embedded, false), decl, import_path, src)!
+        refuse_at_import(base_package.refused_spelling(embedded, written, false), decl, import_path,
+            src)!
+
+fn parse_synth_decls(src: U8[], file_path: U8[], parser: kspeg.Target$@,
+    out: List<|Ast_node$@|>$@): Void!Parse_error //<
+        //< It turns an assembled KSPL source string into top-level declarations appended to `out`
+        //< Caution: **Synthesize declarations through here.** A hand-built AST shows its mistakes
+        //< only in the generated C. It must also track every change to a declaration's shape (the
+        //< grammar `ksplc/kspl.kspeg` would stop being the canonical source).
+    parse_into_decls(base_core.arena.dup_str(src), file_path, parser, out)!
+
+priv fn parse_into_decls(src: U8$[], path: U8[], parser: kspeg.Target$@,
+    out: List<|Ast_node$@|>$@): Void!Parse_error //<
+        //< It parses and normalizes a whole source, appending its top-level declarations to `out`
+        //< **One path for a file's text and for a synthesized declaration's**, so the two cannot
+        //< disagree on the tree's shape. `src` must outlive the tree (the nodes point into it).
+    raw: = parse_raw_ast(src, path, parser, true)!
+    t_norm_start: = sys.mono_us()
+    file_node: = raw.normalize_ast(src, 0).unwrap_or(null)
+    prof.norm_us += sys.mono_us() - t_norm_start
+    base_diag.ice_assert(file_node != null, "normalize_ast returned null")
+    file_node.set_kind(.k_file)
+    file_node.text = "file"
+    // A tree too deep to check is rejected as this file's failure, **not the whole run's**. The
+    // diagnostic naming the place is already printed (`validate_layout` in `../base/ast.kspl`).
+    if !file_node.validate_layout(src, path)
+        throw .syntax_error
+    for child in file_node.children
+        out.push(child.unwrap_top_level())
+
+priv fn append_enum_members(decls: List<|Ast_node$@|>$@, file_path: U8[],
+    parser: kspeg.Target$@): Void!Parse_error //<
+        //< For each enum this file declares, it adds the members only the compiler can write
+        //< Every enum gets `variant_name(): U8[]`. One with no type parameters and no payload
+        //< also gets `variants()`, `from_variant_name(name: U8[])` and `from_tag(tag: I64)`.
+        //< `ksplc doc` lists them by the same rules (`add_made` in `../tools/surface.kspl`).
+        //< Caution: **Keep the return value at U8[] and do not use a Writer.** Making every enum
+        //< depend on std/io would pull all of the trait's thunks into a freestanding build.
+    defer $src: = Str()
+    // Where each generated declaration goes (`place_as_made` in `../base/ast_ext.kspl`): the enum's
+    // name, in the order the declarations are written into `src`.
+    defer $origins: = List<|base_ast.Loc|>(null)
+    // **Push after finishing the walk** (the synthesis results are added to the same decls).
+    for decl in decls
+        if decl.kind_id != .k_decl_enum
+            continue
+        name_node: = decl.find_child(.k_identifier)
+        if name_node == null || name_node.text.len == 0
+            continue
+        name: = name_node.text
+        defer $params: = Str()
+        if !append_gen_params(decl, params@)
+            continue // a const generic is out of scope for the synthesis
+        // **Each enum's declarations are built separately** and added only once a member was
+        // written. Built and cleared in `src`, one enum with nothing to add would discard the
+        // declarations of the enums before it.
+        defer $fns: = Str()
+        write_variant_name(decls, decl, name, params.slice(), fns@)
+        defer $list: = Str()
+        if params.len == 0 && write_variant_list(decls, decl, name, list@, fns@)
+            src.s(list.slice())
+            origins.push(name_node.loc)
+        if fns.len == 0
+            continue
+        src.s("impl").s(params.slice()).s(" ").s(name).s(params.slice()).s(" {\n")
+            .s(fns.slice()).s("}\n")
+        origins.push(name_node.loc)
+    if src.len == 0
+        return
+
+    from: = decls.len
+    parse_synth_decls(src.slice(), file_path, parser, decls)!
+    // **One declaration per entry in `origins`, in the order written** (a top-level `impl` or
+    // `const` stays one declaration).
+    base_diag.ice_assert(decls.len - from == origins.len,
+        "enum member synthesis: the declarations parsed do not match the enums")
+    for i in Range(origins.len)
+        decls.get(from + i).place_as_made(origins.get(i))
+
+priv fn write_variant_name(decls: List<|Ast_node$@|>$@, decl: Ast_node$@, name: U8[], path: U8[],
+    out: Str$@) //<
+        //< It writes `variant_name(r: E): U8[]` into out, unless the file writes its own
+        //< Nothing is written when no variant could be read.
+    if has_user_method(decls, name, "variant_name")
+        return
+    defer $one: = Str()
+    one.s("  ").s(enum_vis(decl)).s("fn variant_name(r: ").s(name).s(path)
+        .s("): U8[] {\n    switch r")
+    $any: = false
+    for v in decl.children
+        if v.kind_id != .k_enum_variant || v.children.len == 0
+            continue
+        v_name: = v.get_child(0).text
+        one.s(" case .").s(v_name).s(" { return \"").s(v_name).s("\"; }")
+        any = true
+    if any
+        out.s(one.slice()).s("\n  }\n")
+
+priv fn write_variant_list(decls: List<|Ast_node$@|>$@, decl: Ast_node$@, name: U8[], list: Str$@,
+    out: Str$@): Bool //<
+        //< It writes `variants()` and the two lookups into out, and their array into list
+        //< False, with nothing written, for an enum with a payload variant, or when no member is to
+        //< be made. **A name the file already uses is left to it**: its own method of that
+        //< name, or a variant of that name. The array is a constant, so `variants()` allocates
+        //< nothing; its name opens with `_`, which the unused-name and naming checks pass over.
+    defer $items: = Str()
+    $count: Sz = 0
+    for v in decl.children
+        if v.kind_id != .k_enum_variant || v.children.len == 0
+            continue
+        if v.find_child(.k_enum_payload) != null
+            return false
+        items.s(", " if count > 0 else "").s(".").s(v.get_child(0).text)
+        count += 1
+    want_list: = !has_member_name(decls, decl, name, "variants")
+    want_lookup: = !has_member_name(decls, decl, name, "from_variant_name")
+    want_tag: = !has_member_name(decls, decl, name, "from_tag")
+    if count == 0 || (!want_list && !want_lookup && !want_tag)
+        return false
+    list.s("priv const _variants_of_\{name\}: \{name\}[\{count\}] = ::{ \{items.slice()\} };\n")
+    vis: = enum_vis(decl)
+    if want_list
+        out.s("  \{vis\}fn variants(): \{name\}[] {\n")
+            .s("    return \{name\}[]::_variants_of_\{name\};\n  }\n")
+    if want_lookup
+        // Each local opens with `_`, so none can hide a name the file imports.
+        out.s("  \{vis\}fn from_variant_name(name: U8[]): \{name\}? {\n")
+            .s("    for _v in _variants_of_\{name\} {\n").s("      _n: = _v.variant_name();\n")
+            .s("      if _n.len == name.len {\n").s("        $_i: Sz = 0;\n")
+            .s("        for _i < _n.len && _n[_i] == name[_i] { _i += 1; }\n")
+            .s("        if _i == _n.len { return .some(_v); }\n")
+            .s("      }\n    }\n    return .none;\n  }\n")
+    if want_tag
+        // **Compared as an I64, before any narrowing**, as the cast `E::n` compares: 300 is not
+        // the tag 44 of an `enum E: U8`. Every tag fits I64, an `enum E: U64`'s included.
+        out.s("  \{vis\}fn from_tag(tag: I64): \{name\}? {\n")
+            .s("    for _v in _variants_of_\{name\} {\n")
+            .s("      if I64::_v == tag { return .some(_v); }\n    }\n    return .none;\n  }\n")
+    return true
+
+priv fn enum_vis(decl: Ast_node@): U8[] //<
+    //< The visibility word a member made for the enum takes: the enum's own
+    //< Caution: **Match the visibility to the enum's.** A `pub fn` on an enum that is not `pub`
+    //< widens nothing, and the visibility-width check (sema/decl/access.kspl) fires pointing at
+    //< generated code.
+    return "pub " if decl.has_keyword("pub") else ""
+
+priv fn has_member_name(decls: List<|Ast_node$@|>$@, decl: Ast_node@, enum_name: U8[],
+    member: U8[]): Bool //<
+        //< Whether the enum has a variant named member, or the file writes a method of that name
+    for v in decl.children
+        if v.kind_id == .k_enum_variant && v.children.len > 0 &&
+            v.get_child(0).text.equals(member)
+            return true
+    return has_user_method(decls, enum_name, member)
+
+priv fn has_user_method(decls: List<|Ast_node$@|>@, enum_name: U8[], member: U8[]): Bool //<
+    //< Whether that file has an impl writing member under `impl <name>`
+    for decl in decls
+        if decl.kind_id != .k_decl_impl
+            continue
+        target: = decl.get_decl_type_node()
+        if target == null
+            continue
+        defer $t_name: = target.extract_type_name()
+        if !t_name.slice().get_generic_base_name().equals(enum_name)
+            continue
+        for m in decl.children
+            if m.kind_id == .k_decl_fn && m.find_text(.k_identifier).equals(member)
+                return true
+    return false
+
+priv fn append_gen_params(decl: Ast_node$@, out: Str$@): Bool //<
+    //< It writes an enum's type arguments into out in the `<|T, U|>` shape
+    //< Nothing where there are none; false for a const generic, whose names are not restored (the
+    //< synthesis is skipped).
+    gp: = decl.find_child(.k_type_gen_params)
+    if gp == null
+        return true
+    defer $names: = List<|U8[]|>(null)
+    for p in gp.children
+        if p.is_const_gen_param()
+            return false
+        id: = p.find_text(.k_identifier)
+        if id.len > 0
+            names.push(id)
+        else if p.kind_id == .k_identifier && p.text.len > 0
+            names.push(p.text)
+    if names.len == 0
+        return true
+    out.s("<|")
+    for i in Range(names.len)
+        if i > 0
+            out.s(", ")
+        out.s(names.get(i))
+    out.s("|>")
+    return true
+
+// It owns memory and releases it with `free()` (why it must conform: `Manual_free` in
+// std/lang.kspl).
+impl Profiler: Manual_free
+    fn free(r: Self$@)
+        r.kspeg_map.free()
+        r.kspeg_list.free()

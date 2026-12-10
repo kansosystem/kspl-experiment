@@ -1,0 +1,710 @@
+//< Generates LLVM IR for top-level declarations
+//< Extern declarations, global variables, embed data and function definitions (the signature,
+//< with the body delegated to stmt.kspl / expr.kspl).
+import "ksplc/base/ast" { Ast_node }
+import "ksplc/base/ast_ext" as base_ast_ext
+import "ksplc/base/ast_place" as base_ast_place
+import "ksplc/base/ast_spell" as base_ast_spell
+import "ksplc/base/core" as base_core
+import "ksplc/base/literal" as base_literal
+import "ksplc/gen/embed" as gen_embed
+import "ksplc/gen/llvm/ctx" as gen_llvm_ctx + { Genllvm_ctx }
+import "ksplc/gen/llvm/expr" as gen_llvm_expr
+import "ksplc/gen/llvm/stmt" as gen_llvm_stmt
+import "ksplc/gen/llvm/types" as gen_llvm_types
+import "ksplc/sema/body/static_init" as sema_body_static_init
+import "ksplc/sema/decl/eval" as sema_decl_eval
+import "ksplc/sema/decl/layout" as sema_decl_layout
+import "ksplc/sema/type/def" as sema_type_def
+import "ksplc/sema/type/env" as sema_type_env
+import "ksplc/sema/type/query" as sema_type_query
+import "ksplc/sema/type/scope" { Sema_symbol }
+import "std/list" { List }
+import "std/mem" { dealloc }
+import "std/str" { Str }
+import "std/strfmt"
+
+priv const MAX_LAID_DEPTH: Sz = 1000 //< how deep holds_laid_value looks into fields
+    //< A type holding itself by value is refused before codegen; this only stops a broken input.
+
+impl Ast_node
+    fn emit_llvm_extern_decl(r: Ast_node@, cg: Genllvm_ctx$@)
+        if r == null
+            return
+        for child in r.children
+            if child.kind_id == .k_decl_fn_proto
+                name: = child.find_text(.k_identifier)
+                // What hosted's preamble emits itself is skipped (`is_preamble_fn`); every other
+                // `kspl_*` gets a `declare` and its body from the C runtime (`ksplc emit-runtime`).
+                if !base_core.config.is_freestanding && gen_llvm_ctx.is_preamble_fn(name)
+                    continue
+                // One `declare` per name even across files (the reason is ctx's extern_declared).
+                if cg.extern_declared.get(name).is_some()
+                    continue
+                cg.extern_declared.set(name, 1)
+                cg.s("declare ")
+                type_node: = child.get_decl_type_node()
+                if type_node != null
+                    cg.t_ret(type_node.type_id)
+                else
+                    cg.s("void")
+                cg.s(" @").s(name).s("(")
+                // An `#ext` is a C function, so it keeps the C ABI (kspl_abi=false); sema's
+                // check_ffi_safety rejects aggregates by value there.
+                child.get_fn_params()
+                    .emit_llvm_param_list(cg,
+                    gen_llvm_ctx.Param_list_opts::{ .with_names = false, .emit_variadic = true,
+                    .kspl_abi = false, .emitted_before = false, .is_fn_type = false })
+                cg.s(")\n")
+            else if child.kind_id == .k_decl_var
+                name: = child.get_decl_id_text()
+                // One per name, as for a function above.
+                if cg.extern_declared.get(name).is_some()
+                    continue
+                cg.extern_declared.set(name, 1)
+                type_node: = child.get_decl_type_node()
+                cg.s("@").s(name).s(" = external global ")
+                if type_node != null
+                    cg.t(type_node.type_id)
+                else
+                    cg.s("i32")
+                cg.s("\n")
+
+    fn emit_llvm_global_var(r: Ast_node$@, cg: Genllvm_ctx$@)
+        name: = r.get_decl_id_text()
+        type_node: = r.get_decl_type_node()
+        init_expr: = r.get_var_decl_expr()
+        is_const: = r.kind_id == .k_decl_const
+        c_type: = " = constant " if is_const else " = global "
+
+        cg.s("@").s(name).s(c_type)
+        // A const and a `$var` both get the initializer (a mutable `global` takes one too; without
+        // it, `$n: I32 = 42;` would start at 0).
+        has_init: = init_expr != null && init_expr.kind_id != .k_empty
+        if type_node != null && has_init
+            if init_expr.emit_llvm_typed_const(cg, type_node.type_id)
+                cg.s(", align \{cg.sema.type_layout(type_node.type_id).align\}\n")
+                return
+        else if type_node != null
+            cg.t(type_node.type_id).s(" zeroinitializer")
+        else
+            cg.s("i32 ")
+            if has_init
+                init_expr.emit_llvm_const_init(cg, init_expr.type_id)
+            else
+                cg.s("zeroinitializer")
+        // The LangRef's order is initializer -> section -> align; otherwise llvm-as rejects it.
+        if section_attr: = r.get_attribute("section")
+            cg.s(", section \"").s(section_attr.section_name()).s("\"")
+        cg.s("\n")
+
+    priv fn emit_llvm_typed_const(r: Ast_node$@, cg: Genllvm_ctx$@, type_id: I32): Bool //<
+        //< Writes the initializer r as `<type> <value>`, and returns whether it went as packed bytes
+        //< A tagged union's LLVM type is a tag and raw words, which no constant can fill field by
+        //< field. A value holding one is written as packed bytes at ksplc's own layout instead.
+        //< Packed bytes have alignment 1, so the caller then adds the type's own alignment.
+        if cg.holds_laid_value(type_id, 0)
+            r.emit_llvm_laid_const(cg, type_id, true)
+            cg.s(" ")
+            r.emit_llvm_laid_const(cg, type_id, false)
+            return true
+        cg.t(type_id).s(" ")
+        r.emit_llvm_const_init(cg, type_id)
+        return false
+
+    priv fn emit_llvm_fn_attributes(r: Ast_node$@, cg: Genllvm_ctx$@) //<
+        //< It lowers a function's attributes to LLVM function attributes
+        //< Caution: Keep it one to one with genc's emit_attributes (gen/c/decl.kspl). An attribute
+        //< that only one backend interprets is written but has no effect on the other.
+        //< The output order follows the LangRef's define syntax (fn attrs -> section); reversed,
+        //< llvm-as reports a syntax error.
+        if r == null
+            return
+        // inlinehint, like C's `inline`; alwaysinline would force it even at -O0, unlike genc.
+        if r.has_attribute("inline")
+            cg.s("inlinehint ")
+        if r.has_attribute("noreturn")
+            cg.s("noreturn ")
+        // `noinline` with it, as clang adds: inlined, the body's own `ret` would leave the caller.
+        if r.has_attribute("naked")
+            cg.s("naked noinline ")
+        if r.has_attribute("noinline")
+            cg.s("noinline ")
+        // Only a name sema let through (`section_name`), so it needs no escaping.
+        if section_attr: = r.get_attribute("section")
+            cg.s("section \"").s(section_attr.section_name()).s("\" ")
+
+    priv fn emit_llvm_const_init(r: Ast_node$@, cg: Genllvm_ctx$@, type_id: I32) //<
+        //< It writes a global's initializer as an LLVM constant, as sema classified it
+        //< Sema decided each top-level initializer once (`../../sema/body/static_init.kspl`). A
+        //< value it folded is written as that value, and any other form is a shape written here
+        //< as it stands. Sema has refused the rest, so a form this cannot write is an ICE.
+        if r == null || r.kind_id == .k_empty || r.is_typed_null()
+            cg.s("zeroinitializer")
+            return
+        switch r.kind_id
+        case .k_integer
+            // Folding works in I64 and cannot hold a `U64` above I64's maximum. So a single
+            // literal's text is converted directly (as emit_llvm_integer_literal in expr.kspl
+            // does).
+            cg.s(r.emit_llvm_integer_literal(cg))
+            return
+        case .k_float
+            r.emit_llvm_const_float(cg, type_id)
+            return
+        default {}
+        if v: = cg.sema.static_value(r)
+            switch v
+            case .whole(n)
+                cg.s("\{n\}")
+            case .real(f)
+                cg.s(gen_llvm_ctx.format_f64_hex(f))
+            return
+        if init: = r.named_const_init(cg)
+            init.emit_llvm_const_init(cg, type_id)
+            return
+        if r.is_path_or_ident() && r.def_node != null && r.def_node.kind_id == .k_decl_embed
+            r.def_node.emit_llvm_embed_value(cg)
+            return
+        switch r.kind_id
+        case .k_null
+            cg.s("zeroinitializer")
+        case .k_string
+            r.emit_llvm_const_string(cg, type_id)
+        case .k_struct_literal
+            r.emit_llvm_const_aggregate(cg, type_id)
+        case .k_expr_primary
+            r.get_primary_inner_expr().emit_llvm_const_init(cg, type_id)
+        case .k_expr_postfix
+            r.emit_llvm_const_postfix(cg, type_id)
+        case .k_expr_upcast
+            r.emit_llvm_const_upcast(cg)
+        case .k_identifier, .k_expr_path, .k_type_path, .k_generic_path
+            // A function's name is its address. Caution: **Ask emit_llvm_lvalue, do not add the
+            // `@` yourself**: it tells a global from a local.
+            cg.s(r.emit_llvm_lvalue(cg))
+        default
+            r.ice_panic("genllvm: a global initializer of a form sema did not classify")
+
+    priv fn named_const_init(r: Ast_node$@, cg: Genllvm_ctx$@): Ast_node$@? //<
+        //< The initializer of the `const` a global initializer names, written in its place
+        //< A name is no constant to LLVM; the value it names is. A function's name names no
+        //< `const`, so it stays a name; a `const` of function type gives its initializer, as any
+        //< other `const` does.
+        if !r.is_path_or_ident()
+            return .none
+        return r.const_init_expr(cg.sema)
+
+    priv fn is_typed_null(r: Ast_node$@): Bool //<
+        //< Whether it is `null` itself, or an expression only casting a null (`Panic_hook::null`)
+        //< Both are all zero bits, which eval_constexpr does not detect.
+        if r == null
+            return false
+        if r.kind_id == .k_null
+            return true
+        if r.kind_id == .k_expr_postfix && r.text.equals("::") && r.children.len > 0
+            return r.get_child(0).is_typed_null()
+        return false
+
+    priv fn emit_llvm_const_float(r: Ast_node@, cg: Genllvm_ctx$@, type_id: I32)
+        val_type_id: = type_id if type_id != 0 else r.type_id
+        // Strip the immutability qualifier. `const S: F32[_]`'s element is `const_of(F32)`, which
+        // stays decimal if unstripped. LLVM rejects 0.85 as "floating point constant invalid for
+        // type" (emit_llvm_const_aggregate strips it for the same reason).
+        real_id: = cg.env.get_clean_real_type(val_type_id)
+        if real_id == (I32::sema_type_env.Builtin_type_id.f32_type)
+            // An F32 is always written in hexadecimal (the reason is at
+            // gen_llvm_ctx.format_f32_hex_literal).
+            cg.s(gen_llvm_ctx.format_f32_hex_literal(r.text))
+            return
+        defer $clean_str: = Str()
+        r.text.append_clean_number(clean_str@, "Ff")
+        cg.s(clean_str.slice())
+
+    priv fn emit_llvm_const_string(r: Ast_node@, cg: Genllvm_ctx$@, type_id: I32) //<
+        //< It adds a string literal to the string pool and emits a constant pointing at its bytes
+        //< For a pointer type it is the address itself. For a slice type it becomes the two-element
+        //< struct {ptr, len} (the same shape as an embed's).
+        str_id: = cg.get_or_add_str_literal(r.text)
+        // The length is computed as at run time (emit_llvm_string in expr.kspl); if the two
+        // disagree, NULs get mixed in.
+        byte_len: = r.text.literal_span().byte_len
+        if cg.env.is_pointer(cg.env.get_real_type(type_id))
+            cg.s("@.str.\{str_id\}")
+            return
+        cg.s("{ ptr @.str.\{str_id\}, i64 \{I32::byte_len\} }")
+
+    priv fn emit_llvm_const_postfix(r: Ast_node$@, cg: Genllvm_ctx$@, type_id: I32) //<
+        //< A postfix expression in a global's initializer: an address, a slice or a pointer cast
+        //< These are the postfix shapes sema lets stand (classify_static_postfix in
+        //< `../../sema/body/static_init.kspl`); a scalar one is a folded value.
+        //< Caution: **Build a slice's descriptor.** Take the length **from the type**.
+        op: = r.postfix_op_text()
+        target: = r.get_postfix_receiver()
+        // A global's address is a link-time constant (C's address constant), written by its name.
+        // A field's or an element's is a constant `getelementptr` from it (emit_const_place_addr).
+        if op.equals("@")
+            target.emit_const_place_addr(cg)
+            return
+        r.ice_assert(op.equals("::"), "genllvm: a postfix global initializer sema did not classify")
+        real_id: = cg.env.get_clean_real_type(type_id)
+        // Caution: **Recognize a slice by its spelling.** A `T[]` is a `Slice<|T|>` instance. So
+        // dispatching on the constructor sends it down the same path as a plain struct (a
+        // constant table of structs with a `U8[]` field).
+        if !cg.env.is_slice(real_id)
+            // A pointer cast. An integer becomes an address (a device register's); a pointer is
+            // already one, since LLVM's pointers carry no type.
+            if cg.env.is_pointer(target.type_id) || cg.env.is_fn_ptr(target.type_id)
+                target.emit_llvm_const_init(cg, target.type_id)
+                return
+            cg.s("inttoptr (i64 ")
+            target.emit_llvm_const_init(cg, target.type_id)
+            cg.s(" to ptr)")
+            return
+        src_id: = cg.env.get_clean_real_type(target.type_id)
+        switch cg.env.get_info(src_id)
+        case .array(_base_id, size)
+            if target.kind_id == .k_struct_literal
+                // `T[]::{ … }`: the literal becomes a constant of its own. A run of elements
+                // makes only read-only slices, so the array can sit in ROM, as a string's bytes.
+                cg.s("{ ptr @.arr.\{cg.add_const_array(target)\}, i64 \{size\} }")
+                return
+            cg.s("{ ptr ")
+            target.emit_const_place_addr(cg)
+            cg.s(", i64 \{size\} }")
+        default
+            r.ice_panic("genllvm: a slice in a global initializer over no array")
+
+    priv fn emit_llvm_const_upcast(r: Ast_node$@, cg: Genllvm_ctx$@) //<
+        //< A trait value in a global's initializer: the object's address and the vtable's
+        //< The object is a pointer, or a place whose address is fixed (emit_llvm_upcast in
+        //< expr_agg.kspl builds the same pair at run time).
+        inner: = r.get_upcast_inner()
+        cg.s("{ ptr ")
+        if cg.env.is_pointer(inner.type_id)
+            inner.emit_llvm_const_init(cg, inner.type_id)
+        else
+            inner.emit_const_place_addr(cg)
+        cg.s(", ptr @kspl_vtable_impl_").s_mangled(cg.env.receiver_base_id(inner.type_id)).s("_")
+            .s_mangled(r.type_id).s(" }")
+
+    priv fn emit_const_place_addr(r: Ast_node$@, cg: Genllvm_ctx$@) //<
+        //< It writes a place whose address is fixed as a constant `getelementptr` from its global
+        //< Sema has checked that the place is one (is_static_place in
+        //< `../../sema/body/static_init.kspl`) and folded each index.
+        if r.is_path_or_ident()
+            cg.s(r.emit_llvm_lvalue(cg))
+            return
+        recv: = r.get_postfix_receiver()
+        base_id: = cg.env.get_clean_real_type(recv.type_id)
+        cg.s("getelementptr inbounds (").t_gep(base_id).s(", ptr ")
+        recv.emit_const_place_addr(cg)
+        if r.postfix_op_text().equals(".")
+            cg.s(", i32 0, i32 \{r.get_postfix_member().ival\})")
+            return
+        $at: I64 = 0
+        v: = cg.sema.static_value(r.get_postfix_member()) catch
+            r.ice_panic("emit_const_place_addr: an index sema did not fold")
+        switch v
+        case .whole(n)
+            at = n
+        default
+            r.ice_panic("emit_const_place_addr: an index sema folded is no integer")
+        cg.s(", i32 0, i64 \{at\})")
+
+    priv fn emit_llvm_const_aggregate(r: Ast_node$@, cg: Genllvm_ctx$@, type_id: I32) //<
+        //< A compound literal `::{ ... }`
+        //< LLVM needs every element in declaration order, so they are reordered here and the
+        //< positions not written get a zeroinitializer (genc leaves it to C).
+        $has_init: = false
+        for child in r.children
+            if child.kind_id == .k_expr_field_init
+                has_init = true
+                break
+        if !has_init
+            // A `::{}` is all zero bits whatever the type.
+            cg.s("zeroinitializer")
+            return
+        // Strip the immutability qualifier: `const Row[_]`'s element is `const_of(Row)`, which
+        // unstripped is neither struct nor array and ends in an ICE. The layout is the base type's.
+        real_id: = cg.env.get_clean_real_type(type_id)
+        switch cg.env.get_info(real_id)
+        case .array(elem_id, size)
+            r.emit_llvm_const_array(cg, elem_id, size)
+        case .struct_type(s_def)
+            r.emit_llvm_const_struct(cg, s_def)
+        case .named
+            // A name with no field table is a vtable that lower built (ksplc/lower/root.kspl),
+            // already in method order. Its values are thunk names, emitted as addresses (@name).
+            r.emit_llvm_const_vtable(cg)
+        default
+            r.ice_panic("genllvm: unsupported aggregate type for a global initializer")
+
+    priv fn emit_llvm_const_vtable(r: Ast_node$@, cg: Genllvm_ctx$@)
+        cg.s("{ ")
+        $is_first: = true
+        for f in r.children
+            if f.kind_id != .k_expr_field_init
+                continue
+            if !is_first
+                cg.s(", ")
+            is_first = false
+            val: = f.get_field_init_expr()
+            if val == null
+                cg.s("ptr null")
+                continue
+            r.ice_assert(val.kind_id == .k_identifier || val.kind_id == .k_expr_path,
+                "genllvm: vtable field initializer must be a function name")
+            cg.s("ptr @").s(val.text)
+        cg.s(" }")
+
+    priv fn const_array_slots(r: Ast_node$@, cg: Genllvm_ctx$@, size: I32): List<|Ast_node$@|> //<
+        //< An array literal's element initializers by index, null where none is written
+        //< The caller frees the list.
+        $slots: = List<|Ast_node$@|>(null)
+        for _i in Range(size)
+            slots.push(null)
+        if r == null || r.kind_id != .k_struct_literal
+            return slots
+        $next_idx: = 0
+        for child in r.children
+            if child.kind_id != .k_expr_field_init
+                continue
+            $idx: = next_idx
+            if idx_node: = child.get_field_init_index()
+                idx = idx_node.eval_constexpr(cg.sema) catch
+                    r.ice_panic("genllvm: array global initializer index is not a constant")
+            r.ice_assert(idx >= 0 && idx < size,
+                "genllvm: array global initializer index is out of range")
+            slots.set(idx, child.get_field_init_expr())
+            next_idx = idx + 1
+        return slots
+
+    priv fn emit_llvm_const_array(r: Ast_node$@, cg: Genllvm_ctx$@, elem_id: I32, size: I32)
+        $slots: = r.const_array_slots(cg, size)
+        defer slots.free()
+        cg.s("[")
+        for i in Range(size)
+            if i > 0
+                cg.s(",")
+            cg.s(" ").t(elem_id).s(" ")
+            slots.get(i).emit_llvm_const_init(cg, elem_id)
+        cg.s(" ]")
+
+    priv fn const_struct_slots(r: Ast_node$@, s_def: sema_type_def.Struct_def@):
+        List<|Ast_node$@|> //<
+            //< A struct literal's field initializers in declaration order, null where none is given
+            //< The caller frees the list.
+        n: = s_def.fields_list.len
+        $slots: = List<|Ast_node$@|>(null)
+        for _i in Range(n)
+            slots.push(null)
+        if r == null || r.kind_id != .k_struct_literal
+            return slots
+        for child in r.children
+            if child.kind_id != .k_expr_field_init
+                continue
+            // Sema recorded the field each initializer writes (mark_field_written in
+            // sema/body/struct_literal.kspl).
+            idx: = Sz::child.ival
+            r.ice_assert(idx < n,
+                "genllvm: an unknown field name, or too many fields, in a global struct initializer")
+            slots.set(idx, child.get_field_init_expr())
+        return slots
+
+    priv fn emit_llvm_const_struct(r: Ast_node$@, cg: Genllvm_ctx$@,
+        s_def: sema_type_def.Struct_def$@)
+        n: = s_def.fields_list.len
+        $slots: = r.const_struct_slots(s_def)
+        defer slots.free()
+        cg.s("{")
+        for i in Range(n)
+            if i > 0
+                cg.s(",")
+            field: = s_def.fields_list.get(i)
+            cg.s(" ").t(field.type_id).s(" ")
+            slots.get(i).emit_llvm_const_init(cg, field.type_id)
+        cg.s(" }")
+
+    priv fn emit_llvm_laid_const(r: Ast_node$@, cg: Genllvm_ctx$@, type_id: I32, as_type: Bool) //<
+        //< A global initializer holding a tagged union, as a packed struct at ksplc's layout
+        //< `as_type` writes the type, otherwise the value; the two walk the same shape, since a
+        //< variant decides its own bytes. Each piece sits at sema's offset with explicit `i8`
+        //< padding, so what the code reads through the named types finds its bytes.
+        if r != null
+            if init: = r.named_const_init(cg)
+                init.emit_llvm_laid_const(cg, type_id, as_type)
+                return
+        if !cg.holds_laid_value(type_id, 0) || r == null || r.kind_id == .k_empty
+            if as_type
+                cg.t(type_id)
+            else if r == null || r.kind_id == .k_empty
+                cg.s("zeroinitializer")
+            else
+                r.emit_llvm_const_init(cg, type_id)
+            return
+        real_id: = cg.env.get_clean_real_type(type_id)
+        lay: = cg.sema.type_layout(real_id)
+        $parts: = Laid_parts(cg, as_type)
+        switch cg.env.get_info(real_id)
+        case .array(elem_id, size)
+            $slots: = r.const_array_slots(cg, size)
+            defer slots.free()
+            elem_size: = cg.sema.type_layout(elem_id).size
+            for i in Range(size)
+                parts.at(i * elem_size)
+                parts.piece(slots.get(i), elem_id, elem_size)
+        case .struct_type(s_def)
+            $slots: = r.const_struct_slots(s_def)
+            defer slots.free()
+            for i in Range(s_def.fields_list.len)
+                f: = s_def.fields_list.get(i)
+                off: = cg.sema.field_offset_of(real_id, f.name, r) catch
+                    r.ice_panic("genllvm: a field of a global initializer has no offset")
+                parts.at(off)
+                parts.piece(slots.get(i), f.type_id, cg.sema.type_layout(f.type_id).size)
+        case .enum_type(e_def)
+            r.emit_llvm_laid_variant(cg, e_def, real_id, parts@)
+        default
+            r.ice_panic("genllvm: a laid global initializer of a type that holds no tagged union")
+        parts.at(lay.size)
+        parts.finish()
+
+    priv fn emit_llvm_laid_variant(r: Ast_node$@, cg: Genllvm_ctx$@,
+        e_def: sema_type_def.Enum_def$@, enum_id: I32, parts: Laid_parts$@) //<
+            //< A tagged union's constant: the tag, then the payload at ksplc's offsets
+            //< The code reads each field there too (`payload_field_ptr` in `types.kspl`).
+        $inner: = r
+        if r.kind_id == .k_enum_init_call
+            inner = r.get_child(0)
+        r.ice_assert(inner.kind_id == .k_enum_init,
+            "genllvm: a tagged union in a global initializer is not a variant")
+        v_def: = e_def.get_variant(inner.last_child().text) catch
+            r.ice_panic("genllvm: a global initializer names a variant its enum lacks")
+        parts.tag(cg.enum_tag_type(enum_id), v_def.tag_value)
+        args: = r.find_child(.k_expr_args) if r.kind_id == .k_enum_init_call else null
+        payload_at: = cg.sema.enum_payload_offset(enum_id)
+        $k: Sz = 0
+        if args != null
+            for arg in args.children
+                if arg.is_literal(",")
+                    continue
+                f: = v_def.payload_fields.get(k)
+                parts.at(payload_at + cg.sema.payload_field_offset(v_def, f.name))
+                parts.piece(arg, f.type_id, cg.sema.type_layout(f.type_id).size)
+                k += 1
+
+    fn emit_llvm_embed_decl(r: Ast_node$@, cg: Genllvm_ctx$@)
+        id_node: = r.get_embed_id()
+        r.ice_assert(id_node != null, "emit_llvm_embed_decl: embed_decl missing Identifier")
+        id: = id_node.text
+        $file_data: U8[] = ""
+        switch gen_embed.read(r, cg.source_map)
+        case .some(d)
+            file_data = d
+        default
+            cg.had_error = true
+            return
+        if file_data.ptr != null
+            $f_len: = file_data.len
+            if f_len == 0
+                f_len = 1
+
+            cg.s("@.embed_data_").s(id).s(" = private unnamed_addr constant [\{f_len\} x i8] ")
+            if file_data.len > 0
+                cg.s("c\"")
+                for bi in Range(file_data.len)
+                    b: = (file_data.ptr + bi)$
+                    cg.s("\\\{b:02X\}")
+                cg.s("\"\n")
+            else
+                cg.s("zeroinitializer\n")
+
+            cg.embed_lens.set(Sz::r, file_data.len)
+            cg.s("@").s(id).s(" = global %Const_U8_Slice ")
+            r.emit_llvm_embed_value(cg)
+            cg.s("\n\n")
+            dealloc(Void$@::file_data.ptr)
+
+    priv fn emit_llvm_embed_value(r: Ast_node$@, cg: Genllvm_ctx$@) //<
+        //< The slice an `embed` declaration stands for, as a constant: its bytes' address and count
+        //< The embed's own global holds it, and so does a global's initializer that names the
+        //< embed. To LLVM the name is that global's address, so the value is written in its place.
+        //< The count is absent only where the file was not read, which has failed the build.
+        len: = cg.embed_lens.get(Sz::r).unwrap_or(0)
+        cg.s("{ ptr @.embed_data_").s(r.get_embed_id().text).s(", i64 \{len\} }")
+
+    fn emit_llvm_fn_def(r: Ast_node$@, cg: Genllvm_ctx$@)
+        cg.reset_fn_state()
+        fn_name: = r.get_decl_id_text()
+        type_node: = r.get_decl_type_node()
+        block: = r.find_child(.k_stmt_block)
+        cg.current_ret_id = type_node.type_id if type_node != null else 0
+
+        $use_kspl_abi: = true
+        if r.sym_ptr != null
+            sym: = Sema_symbol$@::r.sym_ptr
+            // A function called from C (an `extern` definition) keeps the C ABI. Everything
+            // else uses the internal ABI, where an aggregate return value goes through a hidden
+            // sret pointer (ret_needs_sret in gen/llvm/types.kspl).
+            use_kspl_abi = !sym.uses_c_abi()
+        cg.current_ret_is_sret = use_kspl_abi && cg.ret_needs_sret(cg.current_ret_id)
+
+        // Sema refuses a function without a body (collect_fn_def in sema/decl/collect.kspl).
+        r.ice_assert(block != null,
+            "emit_llvm_fn_def: a function without a body reached the backend")
+        cg.s("define ")
+        if cg.current_ret_is_sret
+            cg.s("void")
+        else if type_node != null
+            cg.t_ret(type_node.type_id)
+        else
+            cg.s("void")
+
+        // The name is the C one `lower/abi.kspl` gave, written as it stands.
+        cg.current_fn_name = fn_name
+        cg.s(" @").s(cg.current_fn_name).s("(")
+
+        params: = r.get_fn_params()
+        if cg.current_ret_is_sret
+            cg.emit_agg_param_type().s(" ").s(gen_llvm_ctx.SRET_PARAM_NAME)
+        params.emit_llvm_param_list(cg,
+            gen_llvm_ctx.Param_list_opts::{ .with_names = true, .emit_variadic = false,
+            .kspl_abi = use_kspl_abi, .emitted_before = cg.current_ret_is_sret,
+            .is_fn_type = false })
+        cg.s(") ")
+        cg.emit_sanitize_attrs()
+        r.emit_llvm_fn_attributes(cg)
+        cg.s("{\n")
+        cg.s("entry_block:\n")
+        cg.emit.target = .body
+        cg.emit.body_out.clear()
+        cg.emit.alloca_out.clear()
+        cg.is_terminated = false
+        // A naked function's arguments stay in their registers for the assembly to read; a spill
+        // would be the very prologue it has none of.
+        if !r.has_attribute("naked")
+            for param in base_ast_ext.Param_cursor(params, false)
+                param.spill_llvm_param(cg, use_kspl_abi)
+        block.emit_llvm_stmt(cg)
+        if !cg.is_terminated
+            if cg.env.is_result(cg.current_ret_id)
+                cg
+                    .emit_ret_value(cg.result_of(Void$@::r, cg.current_ret_id, "ok", 0, ""))
+            else if (type_node == null || sema_type_env.is_void(type_node.type_id)) &&
+                !r.has_attribute("naked")
+                cg.s("    ret void\n")
+            else
+                cg.s("    unreachable\n")
+            cg.terminate()
+        cg.emit.target = .direct
+        emit_in_chunks(cg, cg.emit.alloca_out.slice())
+        emit_in_chunks(cg, cg.emit.body_out.slice())
+        cg.s("}\n\n")
+
+    priv fn spill_llvm_param(r: Ast_node$@, cg: Genllvm_ctx$@, use_kspl_abi: Bool) //<
+        //< It copies one parameter into a local slot of its own, where the body reads it
+        //< An internal-ABI aggregate argument arrives as a pointer, so the memory it points at is
+        //< copied into the local slot. That memory is a copy the caller made for this call only.
+        //< So a write after the copy does not reach the caller (by-value semantics hold). An
+        //< identifier always resolves to `%v_<name>_<id>` (gen/llvm/expr.kspl), so the slot keeps
+        //< that name.
+        id_node: = r.find_child(.k_identifier)
+        p_name: = id_node.text if id_node != null else "unknown"
+        decl: = (id_node.def_node if id_node != null && id_node.def_node != null else r)
+        slot: = cg.local_slot_name(p_name, decl)
+        p_type_id: = r.type_id
+        cg.emit_alloca(slot, p_type_id)
+        $src_reg: = cg.param_reg(p_name)
+        if use_kspl_abi && cg.is_llvm_aggregate(p_type_id)
+            load_reg: = cg.next_reg()
+            cg.op_load(load_reg, p_type_id, src_reg)
+            src_reg = cg.reg_str(load_reg)
+        cg.op_store(p_type_id, src_reg, slot)
+
+fn emit_llvm_const_arrays(cg: Genllvm_ctx$@) //<
+    //< Writes each array literal a global slice points at (`const_arrays` in gen/llvm/ctx.kspl)
+    //< An array can hold a slice literal of its own and add an entry, so the list may grow here.
+    $n: Sz = 0
+    for n < cg.const_arrays.len
+        init: = cg.const_arrays.get(n)
+        type_id: = cg.env.get_clean_real_type(init.type_id)
+        cg.s("@.arr.\{n\} = private unnamed_addr constant ")
+        if init.emit_llvm_typed_const(cg, type_id)
+            cg.s(", align \{cg.sema.type_layout(type_id).align\}")
+        cg.s("\n")
+        n += 1
+
+priv fn emit_in_chunks(cg: Genllvm_ctx$@, data: U8[]) //<
+    //< It copies alloca_out / body_out to the output in 4096-byte pieces, not one huge cg.s()
+
+    $offset: Sz = 0
+    for offset < data.len
+        $chunk_size: Sz = 4096
+        if offset + chunk_size > data.len
+            chunk_size = data.len - offset
+        cg.s(U8[]::{ .ptr = data.ptr + offset, .len = chunk_size })
+        offset += chunk_size
+
+priv struct Laid_parts //< the pieces of one packed constant, written in offset order
+    cg: Genllvm_ctx$@
+    as_type: Bool //< whether the types are written, else the values
+    pos: Sz //< the byte the next piece starts at
+    count: Sz //< how many pieces are written
+
+impl Laid_parts
+    fn new(cg: Genllvm_ctx$@, as_type: Bool): Laid_parts
+        cg.s("<{ ")
+        return Laid_parts::{ .cg = cg, .as_type = as_type, .pos = 0, .count = 0 }
+
+    fn sep(r: Self$@)
+        if r.count > 0
+            r.cg.s(", ")
+        r.count += 1
+
+    fn at(r: Self$@, off: Sz) //< it pads with zero bytes up to off
+        if off <= r.pos
+            return
+        r.sep()
+        r.cg.s("[\{off - r.pos\} x i8]")
+        if !r.as_type
+            r.cg.s(" zeroinitializer")
+        r.pos = off
+
+    fn tag(r: Self$@, tag_id: I32, value: I64) //<
+        //< a tagged union's tag, its base type
+        r.sep()
+        r.cg.t(tag_id)
+        if !r.as_type
+            r.cg.s(" \{value\}")
+        r.pos += r.cg.sema.type_layout(tag_id).size
+
+    fn piece(r: Self$@, node: Ast_node$@, type_id: I32, size: Sz) //< one initializer at its type
+        r.sep()
+        node.emit_llvm_laid_const(r.cg, type_id, true)
+        if !r.as_type
+            r.cg.s(" ")
+            node.emit_llvm_laid_const(r.cg, type_id, false)
+        r.pos += size
+
+    fn finish(r: Self$@)
+        r.cg.s(" }>")
+
+impl Genllvm_ctx
+    priv fn holds_laid_value(r: Self$@, type_id: I32, depth: Sz): Bool //<
+        //< Whether a value of the type holds a tagged union, in a field or element
+        if depth >= MAX_LAID_DEPTH
+            return false
+        real_id: = r.env.get_clean_real_type(type_id)
+        switch r.env.get_info(real_id)
+        case .enum_type(def)
+            return !def.is_scalar()
+        case .struct_type(def)
+            for f in def.fields_list
+                if r.holds_laid_value(f.type_id, depth + 1)
+                    return true
+            return false
+        case .array(elem_id, _size)
+            return r.holds_laid_value(elem_id, depth + 1)
+        default
+            return false

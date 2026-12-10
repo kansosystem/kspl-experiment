@@ -1,0 +1,186 @@
+//< A procedure of timed steps, written as a table and driven from one event loop
+//< The loop calls `Sequence.step(part, now)`, and the call returns at once with the time to call
+//< it next. So a part's setup (send a command, wait for the reply, send again on a timeout) reads
+//< as a table from top to bottom, with no task, no lock and no stage `switch` of its own.
+//< It needs no task, no tick and no heap, so it serves a loop on a PC and on a board alike. Times
+//< are numbers in the caller's unit (ms or µs from a timer, or ksos's `task.current_tick()`); the
+//< table and `now` share it. Why it is a library and not `async`: "A procedure as a table of
+//< timed steps" in std/docs/DESIGN-core.md.
+import "std/list" // a name compared with `equals`
+
+pub struct Step<|S, A|> //<
+    //< One row of the table: an action, the check that it worked, and what a failure does
+    //< **Write only the fields a row uses**: a field left out is 0, `null` or empty, and each such
+    //< value means the plain case. Each action runs at most `tries` times. `S` is the part's type,
+    //< `A` the type of the row's own value: `Sz` for a number, or a struct of the row's data.
+    pub name: U8[] //< names the step in `on_fail`, and to a person reading a failure
+    pub act: fn(part: S$@, arg: A@) //< runs once per try (send the command); `null` runs nothing
+    pub check: fn(part: S$@, arg: A@): Check //< what the try has come to so far
+        //< `null`: the step succeeds once `wait` has passed, so a row with only `wait` is a delay.
+    pub arg: A //< handed to `act` and `check` by reference: the command, the reply it expects
+    pub wait: U64 //< after each `act`, how long `check` may take; with no `check`, the pause itself
+    pub tries: Sz //<
+        //< how many times `act` runs before the step fails; 0, a field left out, is one try
+    pub gap: U64 //< the pause after a failed try, before `act` runs again
+    pub settle: U64 //< the pause after the step passes, before the next step (or the end)
+    pub on_fail: U8[] //< the step to go on at once the tries run out; empty stops the procedure
+        //< A name that no row has stops `Sequence.start` with a panic: it is a mistake in the
+        //< table.
+
+pub enum Check //< what a step's `check` says of the current try
+    pending //< no answer yet: wait on until the deadline, where the try fails
+    passed //< the try worked: go on to the next step at once
+    failed //< the try failed (the device answered "error"): end it now, not at the deadline
+    abort //< the step cannot pass (no SIM card): drop its tries left, and fail the step now
+
+pub enum Next //< what `Sequence.step` tells the loop
+    at(time: U64) //< call `step` again at this time; an earlier call does no harm
+    done //< every step succeeded
+    failed(step: Sz) //< the step at this place in the table ran out of tries, with no `on_fail`
+    idle //< not started, or cancelled by `reset`
+
+priv enum Phase //< where the current step stands
+    idle
+    enter //< its `act` runs at the next call
+    waiting //< its `check` may pass until the deadline
+    pause //< a try failed; the next try starts at the deadline
+    settle //< it passed; the next step starts at the deadline
+    done
+    failed
+
+pub struct Sequence<|S, A|> //<
+    //< Where a table of `Step<|S, A|>` stands: which step, its tries left, and its deadline
+    //< **It is fixed in size and allocates nothing**, so a part keeps it as a field. It holds the
+    //< table, not the part: each `step` call names the part, so a copy points at nothing stale.
+    priv steps: Step<|S, A|>[]
+    priv poll: U64
+    priv at: Sz //< the place of the current step in `steps`
+    priv tries_left: Sz //< tries of the current step not yet started
+    priv deadline: U64 //< the end of the current wait or pause
+    priv phase: Phase
+
+impl<|S, A|> Sequence<|S, A|>
+    pub fn of( //< a sequence over `steps`, idle until `start`
+        steps: Step<|S, A|>[], //< the table; it must outlive the sequence (a `const` does)
+        poll: U64, //< while a `check` waits, the longest time between two calls of it
+            //< 0 calls it only at the deadline. Then the loop calls `step` early when something
+            //< the check reads may have changed, such as a byte arriving.
+    ): Self
+        return Self::{ .steps = steps, .poll = poll, .phase = .idle }
+
+    pub fn start(r: Self$@) //< starts again from the first step; the next `step` runs its `act`
+        for st in r.steps
+            if st.on_fail.len > 0 && r.place_of(st.on_fail) == r.steps.len
+                panic("Sequence.start: an on_fail names no step in the table")
+        r.enter(0)
+
+    pub fn reset(r: Self$@) //< cancels the procedure: `step` returns `idle` until the next `start`
+        //< **This is how to cancel**, for example when the screen the part drew for has gone. An
+        //< `act` already run is not undone. A reply to it can still arrive later, so the first
+        //< `act` of the next run clears what the part kept of earlier replies.
+        r.phase = .idle
+
+    pub fn current(r: Self@): Sz //<
+        //< the place of the step it is at (equal to the table's length once done)
+        //< During a step's `settle` it is still that step: the next one has not started.
+        return r.at
+
+    pub fn step(r: Self$@, part: S$@, now: U64): Next //<
+        //< does what is due at `now`, and returns at once
+        //< It never waits. One call goes through as many steps as are due, at most the table's
+        //< length plus one; past that it returns `.at(now)`, so a loop of failures with no wait
+        //< cannot hold the loop.
+        $budget: = r.steps.len + 1
+        for budget > 0
+            switch r.phase
+            case .idle
+                return .idle
+            case .done
+                return .done
+            case .failed
+                return .failed(r.at)
+            case .enter
+                budget -= 1
+                row: = r.steps[r.at]@
+                r.tries_left -= 1
+                if row.act != null
+                    row.act(part, row.arg@)
+                r.deadline = later(now, row.wait)
+                r.phase = .waiting
+            case .waiting
+                row: = r.steps[r.at]@
+                $said: = Check.pending
+                if row.check != null
+                    said = row.check(part, row.arg@) // before the timeout counts
+                else if now >= r.deadline
+                    said = .passed // a delay that has passed
+                if said == .passed
+                    r.passed(now)
+                else if said == .abort
+                    r.tries_left = 0
+                    r.try_failed(now)
+                else if said == .failed || now >= r.deadline
+                    r.try_failed(now)
+                else
+                    return .at(r.wake_time(row.check != null, now))
+            case .pause
+                if now < r.deadline
+                    return .at(r.deadline)
+                r.phase = .enter
+            case .settle
+                if now < r.deadline
+                    return .at(r.deadline)
+                r.enter(r.at + 1)
+        return .at(now)
+
+    priv fn enter(r: Self$@, place: Sz) //<
+        //< makes `place` the current step, or ends at the table's end
+        r.at = place
+        if place >= r.steps.len
+            r.phase = .done
+            return
+        tries: = r.steps[place].tries
+        r.tries_left = tries if tries > 0 else 1
+        r.phase = .enter
+
+    priv fn passed(r: Self$@, now: U64) //<
+        //< the current step passed: go on to the next step at once, or after its `settle`
+        settle: = r.steps[r.at].settle
+        if settle == 0
+            r.enter(r.at + 1)
+            return
+        r.deadline = later(now, settle)
+        r.phase = .settle
+
+    priv fn wake_time(r: Self@, polled: Bool, now: U64): U64 //<
+        //< the deadline, or the next poll if sooner
+        if !polled || r.poll == 0
+            return r.deadline
+        return earlier(r.deadline, later(now, r.poll))
+
+    priv fn try_failed(r: Self$@, now: U64) //<
+        //< a try failed or ran out of time: try again after the gap, or end the step
+        st: = r.steps[r.at]@
+        if r.tries_left > 0
+            r.deadline = later(now, st.gap)
+            r.phase = .pause
+        else if st.on_fail.len > 0
+            r.enter(r.place_of(st.on_fail))
+        else
+            r.phase = .failed
+
+    priv fn place_of(r: Self@, name: U8[]): Sz //< the place of the step named `name`, or the length
+        for i in Range(r.steps.len)
+            if r.steps[i].name.equals(name)
+                return i
+        return r.steps.len
+
+priv fn later(now: U64, span: U64): U64 //<
+    //< `now + span`, held at the largest time instead of wrapping
+    //< A wrap would put the deadline in the past and end every wait at once.
+    if span > ~0U64 - now
+        return ~0U64
+    return now + span
+
+priv fn earlier(time: U64, other: U64): U64
+    return time if time < other else other

@@ -1,0 +1,209 @@
+//< What a window's thread and its page's connections share: the work queued and the frames to send
+//< **This is the one place where two threads meet.** A connection or a worker thread only queues
+//< a message (`Msg`); the window's thread takes it and is the only one to touch a part. The
+//< window's thread leaves frames in the `Outbox`, and the stream's connection sends them.
+//< No socket is here, so a test drives a window through the same queue with no server.
+import "ksgui/wire"
+import "std/channel" { Channel }
+import "std/mem" + { Arena }
+import "std/str" { Str }
+import "std/thread" { Atomic_sz, Cond_var, Mutex, Thread_error }
+
+enum Msg //< one piece of work for the window's thread
+    event(page: Sz, id: Sz, change: wire.Change) //< the person did something on a page
+        //< A text's bytes are the message's own (`own`), and whoever takes it frees them
+        //< (`disown`).
+    call(via: fn(call: Void$@, state: Void$@), call: Void$@, state: Void$@) //<
+        //< `post` asked for this call: `via` calls `call` with `state`, each under its own type
+    page_open(page: Sz) //< a page opened its stream and waits for the whole screen
+    page_gone(page: Sz) //< a page's stream ended
+
+const INBOX_ROOM: Sz = 1024 //< how many messages wait before a sender waits
+    //< **A full queue slows the senders down** (`Channel.send`), so a worker that posts faster
+    //< than the window's thread works cannot grow memory.
+
+const OUT_CAP: Sz = 4 * 1024 * 1024 //<
+    //< the most frames, in bytes, kept for a page that does not read
+    //< Past it the page is let go (`Stream_state.stalled`); it opens a stream again and gets the
+    //< whole screen. Without the cap, a page whose tab the browser froze grows the program.
+
+struct Outbox //< the frames waiting for the page that holds the window
+    page: Sz //< that page; 0 before the first
+    frames: Str //< whole frames, in order
+    stalled: Bool //< `page` did not read, and gets nothing more
+    closed: Bool //< the window ended; every stream says so and ends
+
+enum Stream_state //< what a stream's connection does next
+    frames //< it sends the frames handed to it
+    quiet //< nothing came within the wait; it looks whether its page is still there
+    moved //< a newer page holds the window; it says so and ends
+    stalled //< its page did not read; it ends with nothing said
+    closed //< the window ended; it says so and ends
+
+enum Taken //< what became of a page's event
+    queued //< the window's thread will see it
+    refused(why: wire.Event_error) //< its text is not an event
+    closed //< the window has ended
+
+struct Hub //< the queue into the window's thread, and the frames out of it
+    inbox: Channel<|Msg|>
+    out: Mutex<|Outbox|>
+    out_changed: Cond_var //< waited on with `out`: frames came, the page changed, or it closed
+    pages: Atomic_sz //< how many pages opened a stream so far; the last one's number
+    stopping: Atomic_sz //< 1 once the server's threads must end
+
+fn own(text: U8[]): U8[] //< a copy of the bytes on the heap, for a message to carry
+    if text.len == 0
+        return ""
+    at: = U8$@::mem.alloc(text.len)
+    mem.copy(Void$@::at, Void$@::text.ptr, text.len)
+    return U8[]::{ .ptr = at, .len = text.len }
+
+fn disown(text: U8[]) //< frees what `own` returned
+    if text.len > 0
+        mem.dealloc(Void$@::text.ptr)
+
+impl Msg
+    fn drop(r: Self) //< frees what the message owns, where nobody acts on it
+        switch r
+        case .event(_page, _id, change)
+            switch change
+            case .text(value)
+                disown(value)
+            case .name(_serial, text)
+                disown(text)
+            default
+                return
+        default
+            return
+
+impl Hub
+    fn new(): Hub!Thread_error //< an open queue and an empty outbox
+        $inbox: = Channel<|Msg|>(INBOX_ROOM, null)!
+        $out: =
+            Mutex<|Outbox|>(Outbox::{ .page = 0, .frames = Str(), .stalled = false,
+            .closed = false }) catch e
+                inbox.free()
+                throw e
+        out_changed: = Cond_var() catch e
+            out.free()
+            inbox.free()
+            throw e
+        return Hub::{ .inbox = inbox, .out = out, .out_changed = out_changed,
+            .pages = Atomic_sz(0), .stopping = Atomic_sz(0) }
+
+    fn take_event(r: Self@, body: U8[], arena: Arena$@): Taken //<
+        //< Reads a page's event and queues it for the window's thread
+        //< **Only the text's form is judged here.** Whether the part exists, and takes that change,
+        //< is the window's thread's to say: it alone reads the parts.
+        event: = wire.decode_event(body, arena) catch why
+            return .refused(why)
+        $change: = event.change
+        switch event.change
+        case .text(value)
+            change = .text(own(value))
+        case .name(serial, text)
+            change = .name(serial, own(text))
+        default
+            change = event.change
+        r.inbox.send(.event(event.page, event.id, change)) catch refused
+            switch refused
+            case .closed(msg)
+                msg.drop()
+            case .timed_out(msg)
+                msg.drop()
+            return .closed
+        return .queued
+
+    fn post(r: Self@, via: fn(call: Void$@, state: Void$@), call: Void$@, state: Void$@, wait: Bool):
+        Bool //<
+            //< Queues a call for the window's thread; false once the window has ended
+            //< `wait` false is for the window's own thread, which cannot wait for itself: a full
+            //< queue then stops the program, with the reason.
+        if wait
+            r.inbox.send(.call(via, call, state)) catch _refused
+                return false
+            return true
+        r.inbox.send_for(.call(via, call, state), 0) catch refused
+            switch refused
+            case .closed
+                return false
+            case .timed_out
+                panic("ksgui: post from the window's own thread found the queue full. The window's \
+                    thread is the one that empties it, so do the work here instead.")
+        return true
+
+    fn open_page(r: Self@): Sz //< gives a page's stream its number and tells the window's thread
+        //< **0 once the window has ended.** A number is never given twice, and a later page's is
+        //< larger, so the newest page is the one with the largest number.
+        page: = r.pages.fetch_add(1) + 1
+        r.inbox.send(.page_open(page)) catch _refused
+            return 0
+        return page
+
+    fn page_gone(r: Self@, page: Sz) //< tells the window's thread that a page's stream ended
+        r.inbox.send(.page_gone(page)) catch _refused
+            return
+
+    fn show(r: Self@, page: Sz, frames: U8[]) //< leaves frames for `page`, in order
+        //< **A page not seen before takes the outbox over**: what waited for the page before it is
+        //< dropped, since the newer page starts from the whole screen.
+        out: = r.out.lock()
+        defer r.out.unlock()
+        if out.page != page
+            out.page = page
+            out.frames.clear()
+            out.stalled = false
+        if out.stalled
+            return
+        out.frames.s(frames)
+        if out.frames.len > OUT_CAP
+            out.frames.clear()
+            out.stalled = true
+        r.out_changed.broadcast(r.out@)
+
+    fn next_frames(r: Self@, page: Sz, into: Str$@, wait_ms: I32): Stream_state //<
+        //< What the stream of `page` does next; with `.frames`, they are appended to `into`
+        //< **It waits once, up to `wait_ms`**, so its caller can look at its socket between waits.
+        out: = r.out.lock()
+        defer r.out.unlock()
+        if !r.ready(out, page)
+            r.out_changed.wait_for(r.out@, wait_ms)
+        if out.page == page && out.frames.len > 0
+            into.s(out.frames.slice())
+            out.frames.clear()
+            return .frames
+        if out.page > page
+            return .moved
+        if out.page == page && out.stalled
+            return .stalled
+        if out.closed
+            return .closed
+        return .quiet
+
+    priv fn ready(r: Self@, out: Outbox@, page: Sz): Bool //< whether `next_frames` need not wait
+        return (out.page == page && (out.frames.len > 0 || out.stalled)) || out.page > page ||
+            out.closed || r.stopping.load() != 0
+
+    fn close(r: Self@) //< ends the window for both sides
+        //< A send then fails as closed, and every stream sends what waits, says so and ends.
+        r.inbox.close()
+        out: = r.out.lock()
+        out.closed = true
+        r.out_changed.broadcast(r.out@)
+        r.out.unlock()
+
+impl Hub: Manual_free //< it owns a queue, a lock and a condition variable
+    fn free(r: Self$@) //< frees them, and the messages nobody took
+        //< No other thread may still use it: stop the server and join the workers first.
+        r.inbox.close()
+        for
+            msg: = r.inbox.receive() catch _end
+                break
+            msg.drop()
+        r.inbox.free()
+        out: = r.out.lock()
+        out.frames.free()
+        r.out.unlock()
+        r.out_changed.free()
+        r.out.free()

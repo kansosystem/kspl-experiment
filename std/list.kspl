@@ -1,0 +1,659 @@
+//< The growable `List<|T|>`, its lazy chain of queries, and what a `Map` key needs
+//< A `List` allocates from an `Arena` or from the heap, so a list built inside an arena is freed
+//< all at once when that arena is reset. `Hashable` and the built-in types' conformances sit here,
+//< since their `equals` is what `contains`, `equals` and a text comparison call. The `Map` itself
+//< is `std/map`, which imports this file.
+//< **`where` and `select` are lazy.** They touch no element until `for x in` (it declares `Iter`),
+//< `to_list` or `count` drives the chain. **A chain can be driven any number of times**, and must
+//< be built and consumed in the same frame. `std/docs/DESIGN-core.md` explains four choices: why
+//< the adapters cannot be merged, why only those two go on the chain, and why a predicate is a
+//< `Callable1`. It also explains why a test or a comparison is handed a `T@` but `select` a `T`.
+//< **Neither this file nor `std/map` imports `std/io`** (the reason is at `grow_cap`).
+import "std/libc" // `memcmp`, for comparing two strings
+import "std/mem" + { Arena }
+
+pub fn grow_cap(cap: Sz, initial: Sz): Sz //<
+    //< The next capacity: initial for an empty container, otherwise twice cap
+    //< `std/map` grows its table with it too, so the two containers share one rule.
+    //< Caution: **Do not use `io`, here or in `std/map`.** That makes the cycle `list → io → str →
+    //< list`, and code that only uses `List` / `Map` pays for the whole string and IO library.
+    //< Build a message with a number with `Panic_msg` (std/lang), which allocates nothing and works
+    //< on freestanding.
+    return initial if cap == 0 else checked_cap_bytes(cap, 2)
+
+pub fn checked_cap_bytes(cap: Sz, elem_size: Sz): Sz //<
+    //< The bytes `cap` elements of `elem_size` take; a negative count or an overflow stops it
+    //< `std/map` sizes its table with it too.
+    if cap < 0
+        panic("capacity must be non-negative")
+    if cap == 0 || elem_size == 0
+        return 0
+    ucap: = U64::cap
+    uelem: = U64::elem_size
+    ubytes: U64 = ucap * uelem
+    bytes: = Sz::ubytes
+    if bytes < 0 || bytes / cap != elem_size
+        panic("capacity too large (overflow)")
+    return bytes
+
+pub fn alloc_zeroed(bytes: Sz, arena: Arena$@): Void$@ //<
+    //< Zeroes newly allocated memory and returns it
+    //< All of `List`'s and `Map`'s memory comes from here: `std/map` allocates its table with it.
+    //< Empty slots start with zero bytes. Map metadata needs that state; element lifetimes start
+    //< separately through `mem.init_at` when a slot becomes active.
+    p: = arena.alloc(bytes)
+    mem.zero(p, bytes)
+    return p
+
+priv fn grow_slot( //<
+    //< Allocates and copies when a List grows to hold `need` elements, and returns the old block
+    //< Caution: **Give the returned block back (`Arena.retire`) only after reading what you need
+    //< from it.** A slice being appended can be a view of it (`List.push_all`). The result is
+    //< none where there was no old block. **Leave the `need > cap` check to the caller**, so a
+    //< push with room to spare makes no call. Only the unused tail is zeroed (the reason is at
+    //< `alloc_zeroed`); the copy fills the front.
+    slot: Void$@$@, //< the list's `ptr`
+    cap: Sz$@, //< the list's `cap`
+    len: Sz, //< how many elements are live, and are copied over
+    need: Sz, //< how many elements must fit afterwards
+    arena: Arena$@, //< where the block goes; null means the global heap
+    elem_size: Sz, //< the size of one element
+): U8$[]?
+    // An initial capacity of 2: most lists hold zero to two items (an AST node's children). A
+    // large list doubles, so the small start costs little.
+    $new_cap: Sz = grow_cap(cap$, 2)
+    for new_cap < need
+        new_cap = grow_cap(new_cap, 2)
+    new_ptr: = arena.alloc(checked_cap_bytes(new_cap, elem_size))
+    used_bytes: = len * elem_size if cap$ > 0 else 0
+    $old: U8$[]? = .none
+    if cap$ > 0
+        mem.copy(new_ptr, slot$, used_bytes)
+        old = .some(U8$[]::{ .ptr = U8$@::slot$, .len = cap$ * elem_size })
+    mem.zero(Void$@::((U8$@::new_ptr) + used_bytes), new_cap * elem_size - used_bytes)
+    slot$ = new_ptr
+    cap$ = new_cap
+    return old
+// ==========================================
+// List<|T|> (the generic version)
+// ==========================================
+pub struct List<|T|> //< a sequence of elements that grows as elements are pushed
+    pub ptr: T$@ //< the memory holding the elements
+    pub len: Sz //< how many elements it holds
+    pub cap: Sz //< how many fit before it has to grow
+    pub arena: Arena$@ //< where the elements go; null means the global heap
+
+impl<|T|> List<|T|>
+    pub fn new( //< an empty list, which has allocated no memory yet
+        //< **`arena` is "where the elements go"**; the `List` itself is the caller's variable. With
+        //< `null`, free it with `defer xs.free()`.
+        arena: Arena$@, //< where the elements go; null means the global heap and a `free()`
+    ): List<|T|>
+        return List<|T|>::{ .ptr = null, .len = 0, .cap = 0, .arena = arena }
+
+    pub fn create( //< an empty list stored in the arena itself, to be passed around as a pointer
+        //< With `null`, `xs.free()` frees the elements and `mem.dealloc(Void$@::xs)` then the
+        //< list's own block.
+        arena: Arena$@, //< where both go; null means the global heap, a `free()` and a `dealloc`
+    ): List<|T|>$@
+        return arena.create(List<|T|>(arena))
+
+    pub fn new_with_cap( //< an empty list with room already allocated, so it need not grow
+        initial_cap: Sz, //< how many elements must fit before it grows
+        arena: Arena$@, //< where the elements go; null means the global heap and a `free()`
+    ): List<|T|>
+        bytes: = checked_cap_bytes(initial_cap, sizeof(T))
+        // Caution: **Allocate nothing for no room.** `free` gives back a block only where `cap` is
+        // above 0, and growing from 0 takes no old block, so one allocated here would leak.
+        if initial_cap == 0
+            return List<|T|>(arena)
+        ptr: = T$@::alloc_zeroed(bytes, arena)
+        return List<|T|>::{ .ptr = ptr, .len = 0, .cap = initial_cap, .arena = arena }
+
+    priv fn moved(r: Self$@) //< after a change in place: the views into the block are stale
+        //< **Under the address sanitizer, a list on the heap moves to a new block**, and the old
+        //< one is freed, so such a view faults where it is read. A list in an arena stays: its
+        //< old block could not be freed, and a loop of `remove_at` would fill the arena.
+        if r.arena == null && r.cap > 0
+            r.ptr = T$@::mem.moved(Void$@::r.ptr, r.cap * sizeof(T))
+
+    priv fn ensure_cap(r: Self$@)
+        if r.len >= r.cap
+            old: =
+                grow_slot(Void$@$@::r.ptr@, r.cap@, r.len, r.len + 1, r.arena, sizeof(T))
+            if block: = old
+                r.arena.retire(Void$@::block.ptr, block.len)
+
+    #ends_views
+    #inline
+    pub fn push(r: Self$@, item: T) //< adds one element at the end, growing if it must
+        r.ensure_cap()
+        mem.init_at(r.ptr + r.len, item)
+        r.len += 1
+
+    #ends_views
+    pub fn push_all(r: Self$@, items: T[]) //<
+        //< adds every element of a slice at the end, growing once
+        //< Each element is copied as `push` copies it, so a counted value gains one count. `items`
+        //< can be a view of this list itself (`xs.push_all(xs.slice())`): the old block is freed
+        //< only after the copy. It takes no closure and allocates no more than a `for` of `push`
+        //< would, so the rule keeping hand-written loops in `std` and `ksplc` does not reach it.
+        if items.len <= 0
+            return
+        $old: U8$[]? = .none
+        if r.len + items.len > r.cap
+            old =
+                grow_slot(Void$@$@::r.ptr@, r.cap@, r.len, r.len + items.len, r.arena, sizeof(T))
+        for x in items
+            mem.init_at(r.ptr + r.len, x)
+            r.len += 1
+        if block: = old
+            r.arena.retire(Void$@::block.ptr, block.len)
+
+    #ends_views
+    pub fn pop(r: Self$@): T? //< removes and returns the last element, or none if empty
+        if r.len == 0
+            return .none
+        last: = r.len - 1
+        item: = mem.take_at(r.ptr + last)
+        r.len = last
+        return .some(item)
+
+    #ends_views
+    pub fn insert( //< inserts one element, shifting the following elements along
+        r: Self$@,
+        index: Sz, //< where it goes; an index out of range stops the program
+        item: T, //< the element to insert
+        file: U8[] = caller_file, //< keep the default unless this is called from a wrapper
+        line: Sz = caller_line, //< keep the default unless this is called from a wrapper
+    )
+        if U64::index > U64::r.len
+            bounds_panic("List.insert", index, r.len, file, line)
+        r.ensure_cap()
+        mem.move(Void$@::(r.ptr + index + 1), Void$@::(r.ptr + index),
+            (r.len - index) * sizeof(T))
+        mem.init_at(r.ptr + index, item)
+        r.len += 1
+        r.moved()
+
+    #ends_views
+    pub fn remove_at( //< removes one element, shifting the following elements back
+        //< The removed value is released before the following values move over its slot.
+        r: Self$@,
+        index: Sz, //< which element to remove; an index out of range stops the program
+        file: U8[] = caller_file, //< keep the default unless this is called from a wrapper
+        line: Sz = caller_line, //< keep the default unless this is called from a wrapper
+    )
+        if U64::index >= U64::r.len
+            bounds_panic("List.remove_at", index, r.len, file, line)
+        mem.drop_at(r.ptr + index)
+        mem.move(Void$@::(r.ptr + index), Void$@::(r.ptr + index + 1),
+            (r.len - index - 1) * sizeof(T))
+        mem.zero(Void$@::(r.ptr + r.len - 1), sizeof(T))
+        r.len -= 1
+        r.moved()
+
+    #ends_views
+    pub fn clear(r: Self$@) //< releases every element, keeping the capacity for reuse; O(n)
+        //< ARC values release their counts. Manual resources need their explicit free first.
+        for $i: = r.len; i > 0; i -= 1
+            mem.drop_at(r.ptr + i - 1)
+        r.len = 0
+        r.moved()
+
+    #ends_views
+    pub fn truncate( //<
+        //< releases the elements from `count` on, keeping the first `count` and the capacity
+        //< A `count` at or past the length leaves the list as it is. O(elements released).
+        //< Caution: **Do not write `len` instead.** The slots past it keep their ARC counts, and
+        //< `free` no longer visits them, so they leak.
+        r: Self$@,
+        count: Sz, //< how many elements stay; a negative count stops the program
+        file: U8[] = caller_file, //< keep the default unless this is called from a wrapper
+        line: Sz = caller_line, //< keep the default unless this is called from a wrapper
+    )
+        if count < 0
+            bounds_panic("List.truncate", count, r.len, file, line)
+        // It does not move the elements left, as `pop` does not: a view of them stays good, and
+        // a heap's pop by `truncate(len - 1)` on every step would copy the whole list each time.
+        for r.len > count
+            r.len -= 1
+            mem.drop_at(r.ptr + r.len)
+
+    #gives_view
+    pub fn slice(r: Self$@): T$[] //< a view of every element, for a function that takes a slice
+        //< Caution: It is borrowed. What ends it is "What invalidates a view" in
+        //< `../docs/SPEC-programming-language.md`.
+        return T$[]::{ .ptr = r.ptr, .len = r.len }
+
+    #gives_view
+    pub fn view(r: Self@): T[] //< a read-only view of every element, as `slice` gives
+        //< For a holder that can only read the list: a method whose receiver is `Self@` cannot
+        //< call `slice`, `sub` or `sub_from`, which need one they can write through. A part of it
+        //< is `xs.view().sub(start, len)`.
+        return T[]::{ .ptr = r.ptr, .len = r.len }
+
+    #gives_view
+    pub fn sub( //< a view of part of it; out of range gives an empty view instead of stopping
+        //< **Out of range it returns empty; it does not panic** (unlike `xs[i]`, see `Index`
+        //< below).
+        //< Caution: **Do not build the descriptor by hand.** `T$[]::{ .ptr = xs.ptr + s, .len =
+        //< xs.len - s }` has length −1 when `xs` is empty, and code that trusts `len` reads on
+        //< forever.
+        r: Self$@,
+        start: Sz, //< where the part begins
+        len: Sz, //< the most elements it holds; anything past the end is cut off
+    ): T$[]
+        n: = sub_count(r.len, start, len)
+        return (T$[]::{ .ptr = null, .len = 0 } if n == 0
+            else T$[]::{ .ptr = r.ptr + start, .len = n })
+
+    #gives_view
+    pub fn sub_from( //< a view from a position to the end
+        r: Self$@,
+        start: Sz, //< where the part begins
+    ): T$[]
+        return r.sub(start, r.len - start if U64::start < U64::r.len else 0)
+
+    // Reading and writing one element by value
+    // An index out of range panics: the caller can check it against len, so a failure is a bug.
+    // Map.get answers none for an absent key (V?), since a key's presence is run-time data.
+    // `xs[i]` uses `Index_place` or `Index_ref` below, never these: they would copy.
+    #inline
+    pub fn get( //< a copy of the element; out of range stops the program, naming the caller
+        r: Self@,
+        index: Sz, //< which element
+        file: U8[] = caller_file, //< keep the default unless this is called from a wrapper
+        line: Sz = caller_line, //< keep the default unless this is called from a wrapper
+    ): T
+        if U64::index >= U64::r.len
+            bounds_panic("List.get", index, r.len, file, line)
+        return (r.ptr + index)$
+
+    #inline
+    pub fn set( //< writes one element; out of range stops the program, naming the caller
+        r: Self$@,
+        index: Sz, //< which element
+        item: T, //< what is written there
+        file: U8[] = caller_file, //< keep the default unless this is called from a wrapper
+        line: Sz = caller_line, //< keep the default unless this is called from a wrapper
+    )
+        if U64::index >= U64::r.len
+            bounds_panic("List.set", index, r.len, file, line)
+        (r.ptr + index)$ = item
+
+    // Membership by the element's own `equals`, the method a `Map` key provides. A test of any
+    // other kind is `any` below, which takes a closure.
+    pub fn contains(r: Self@, want: T): Bool //< whether an element equals `want`; O(n)
+        return r.view().contains(want)
+
+    pub fn equals(r: Self@, other: T[]): Bool //<
+        //< whether both hold equal elements in the same order, by each element's `equals`; O(n)
+        //< Another list passes `ys.view()`, and a literal passes as it stands. It is the slice's
+        //< `equals`, so a list of bytes compares as a text does.
+        return r.view().equals(other)
+
+    // The chain's start, and the queries that read the whole list (the chain itself is at the end).
+    // Caution: Make the receiver `Self@` (read-only). Nothing here modifies it, and `Self$@` would
+    // force a `$` on the caller's binding, which would be a lie in the source.
+    pub fn where( //< a chain of the elements that meet the condition
+        //< **It touches no element here.**
+        r: Self@,
+        pred: Callable1<|T@, Bool|>, //< the condition an element must meet to pass
+    ): Keep<|List_chain<|T|>, T|>
+        return Keep<|List_chain<|T|>, T|>::{ .src = List_chain<|T|>::{ .xs = r, .i = 0 },
+            .pred = pred }
+
+    pub fn select<|U|>( //< a chain of each element passed through a function (`map` elsewhere)
+        //< Caution: **Do not turn it into a free function.** `U` is decided at the call site, not
+        //< by the receiver ("A name on the impl that the receiver leaves open" in
+        //< `../docs/DESIGN-programming-language.md`).
+        r: Self@,
+        convert: Callable1<|T, U|>, //< what each element becomes
+    ): Conversion<|List_chain<|T|>, T, U|>
+        return Conversion<|List_chain<|T|>, T, U|>::{ .src = List_chain<|T|>::{ .xs = r, .i = 0 },
+            .f = convert }
+
+    priv fn copy_range(r: Self@, from: Sz, to: Sz, arena: Arena$@): List<|T|> //<
+        //< A new list copying [from, to), with room for every element before copying
+        //< Caution: The caller clamps from/to to len before passing them.
+        $out: =
+            (List<|T|>.new_with_cap(to - from, arena) if to > from else List<|T|>(arena))
+        for $i: Sz = from; i < to; i += 1
+            out.push((r.ptr + i)$)
+        return out
+
+    pub fn any(r: Self@, pred: Callable1<|T@, Bool|>): Bool //<
+        //< whether at least one element meets it
+        return r.view().any(pred)
+
+    pub fn all(r: Self@, pred: Callable1<|T@, Bool|>): Bool //< whether every element meets it
+        //< An empty list gives true.
+        return r.view().all(pred)
+
+    pub fn distinct( //< a new list keeping the first of each group of equal elements, in order
+        //< O(n^2); for large data with a hashable type, use a `Map`.
+        r: Self@,
+        eq: Callable2<|T@, T@, Bool|>, //< what counts as the same element
+        arena: Arena$@, //< where the new list goes; null means the heap and a `free()`
+    ): List<|T|>
+        $out: = List<|T|>(arena)
+        for i in Range(r.len)
+            $seen: = false
+            for j in Range(out.len)
+                if eq.call(r.ptr + i, out.ptr + j)
+                    seen = true
+                    break
+            if !seen
+                out.push((r.ptr + i)$)
+        return out
+
+    pub fn order_by( //< a new list in ascending order; equal elements keep their order
+        //< A merge sort: stable, with O(n log n) comparisons. Short runs (16) are first sorted by
+        //< insertion, as Timsort does with its short runs.
+        r: Self@,
+        cmp: Callable2<|T@, T@, I32|>, //< < 0, 0 or > 0 as `a` is below, equal to or above `b`
+        arena: Arena$@, //< where the new list goes; null means the heap and a `free()`
+    ): List<|T|>
+        $out: = r.copy_range(0, r.len, arena)
+        n: = out.len
+        for $lo: Sz = 0; lo < n; lo += SORT_RUN
+            hi: = (lo + SORT_RUN) if lo + SORT_RUN < n else n
+            // Where the element goes is found before anything shifts, so each comparison points
+            // at it in the list.
+            for $i: Sz = lo + 1; i < hi; i += 1
+                $j: = i
+                for j > lo && cmp.call(out.ptr + j - 1, out.ptr + i) > 0
+                    j -= 1
+                if j == i
+                    continue
+                item: = out.get(i)
+                for $k: = i; k > j; k -= 1
+                    out.set(k, out.get(k - 1))
+                out.set(j, item)
+        if n <= SORT_RUN
+            return out
+        // Caution: **Take from the right run only when it is strictly smaller.** Taking it on a tie
+        // reverses equal elements, and the sort is no longer stable.
+        spare: = out.copy_range(0, n, arena)
+        $from: = out
+        $to: = spare
+        for $width: Sz = SORT_RUN; width < n; width *= 2
+            for $lo: Sz = 0; lo < n; lo += 2 * width
+                mid: = (lo + width) if lo + width < n else n
+                hi: = (lo + 2 * width) if lo + 2 * width < n else n
+                $a: = lo
+                $b: = mid
+                for $k: = lo; k < hi; k += 1
+                    if b < hi && (a >= mid || cmp.call(from.ptr + b, from.ptr + a) < 0)
+                        to.set(k, from.get(b))
+                        b += 1
+                    else
+                        to.set(k, from.get(a))
+                        a += 1
+            held: = from
+            from = to
+            to = held
+        // Caution: **Free the list not returned**, the arena's too: freeing releases the elements'
+        // ARC counts, and on the heap (`arena` null) its memory as well.
+        to.free()
+        return from
+
+impl<|T|> List<|T|>: Index_place<|Sz, T|> //< so `xs[i] += v` and `xs[i]@` can be written
+    //< It makes `l[i]` an lvalue, as with a built-in slice; with only get/set a compound assignment
+    //< cannot be built, and `@` would give a temporary's address.
+    #gives_view
+    #inline
+    pub fn at(r: Self$@, index: Sz, file: U8[], line: Sz): T$@ //<
+        //< the element's address, not a copy
+        if U64::index >= U64::r.len
+            bounds_panic("List.at", index, r.len, file, line)
+        return r.ptr + index // the pointer to the element itself (adding `@` gives a double pointer)
+
+impl<|T|> List<|T|>: Index_ref<|Sz, T|> //< so `xs[i]` through a read-only pointer copies nothing
+    //< **`at` cannot be used through a read-only pointer (`xs: List<|T|>@`).** Without this impl,
+    //< `xs[i]` there resolves to `get` and **copies the whole element**, even for `xs[i].f`, and
+    //< `xs[i]@` is rejected.
+    #gives_view
+    #inline
+    pub fn at_ref(r: Self@, index: Sz, file: U8[], line: Sz): T@ //< the element, read-only
+        if U64::index >= U64::r.len
+            bounds_panic("List.at_ref", index, r.len, file, line)
+        return r.ptr + index // the same address as `at` returns, but read-only
+
+impl<|T|> T[]
+    pub fn contains(r: T[], want: T): Bool //< whether an element equals `want`; O(n)
+        for i in Range(r.len)
+            if (r.ptr + i).equals(want)
+                return true
+        return false
+
+    pub fn equals(r: T[], other: T[]): Bool //<
+        //< whether both hold equal elements in the same order, by each element's `equals`; O(n)
+        //< **A text keeps its own**: `U8[]`'s `equals` below compares the bytes at once, and wins
+        //< over this one for `U8[]` ("A specific method beside a generic one" in
+        //< `../docs/DESIGN-programming-language.md`).
+        if r.len != other.len
+            return false
+        for i in Range(r.len)
+            if !(r.ptr + i).equals((other.ptr + i)$)
+                return false
+        return true
+
+    // The chain and `any` / `all` for a slice: a literal, a `const` table or a view. `List` hands
+    // its view to `any` and `all`, but keeps its own start for a chain (`List_chain`): a chain
+    // reads the list as it stands when each element is asked for, so a `push` that moves the
+    // elements leaves it valid ("A slice takes the chain, `any` and `all`" in
+    // `std/docs/DESIGN-core.md`).
+    pub fn where( //< a chain of the elements that meet the condition
+        //< **It touches no element here.**
+        r: T[],
+        pred: Callable1<|T@, Bool|>, //< the condition an element must meet to pass
+    ): Keep<|Slice_chain<|T|>, T|>
+        return Keep<|Slice_chain<|T|>, T|>::{ .src = Slice_chain<|T|>::{ .xs = r, .i = 0 },
+            .pred = pred }
+
+    pub fn select<|U|>( //< a chain of each element passed through a function (`map` elsewhere)
+        r: T[],
+        convert: Callable1<|T, U|>, //< what each element becomes
+    ): Conversion<|Slice_chain<|T|>, T, U|>
+        return Conversion<|Slice_chain<|T|>, T, U|>::{ .src = Slice_chain<|T|>::{ .xs = r, .i = 0 },
+            .f = convert }
+
+    pub fn any(r: T[], pred: Callable1<|T@, Bool|>): Bool //<
+        //< whether at least one element meets it
+        for i in Range(r.len)
+            if pred.call(r.ptr + i)
+                return true
+        return false
+
+    pub fn all(r: T[], pred: Callable1<|T@, Bool|>): Bool //< whether every element meets it
+        //< An empty slice gives true.
+        for i in Range(r.len)
+            if !pred.call(r.ptr + i)
+                return false
+        return true
+impl<|T|> List<|T|>: Manual_free //< explicit cleanup
+    pub fn free(r: Self$@) //< frees the elements and the memory
+        //< **The list itself stays**: a second `free()` frees nothing, and the block `create(null)`
+        //< put it in is the caller's to give back with `mem.dealloc`.
+        r.clear()
+        if r.cap > 0
+            r.arena.retire(Void$@::r.ptr, r.cap * sizeof(T))
+        r.cap = 0
+// ==========================================
+// Hashable: what is required of a type that can be a Map's key
+// ==========================================
+
+pub trait Hashable<|Key|> //< what a type must provide to be a `Map`'s key
+    //< A key type declares `impl X: list.Hashable<|X|>`. `Map`'s type argument carries the
+    //< constraint. So a type that does not meet it is diagnosed in the user's code, not inside std.
+    //< `Self` cannot be written on a non-receiver parameter, so the other key arrives as `Key`.
+    fn hash(r: Self): U32 //< a value spread over the buckets; equal keys must give equal values
+    fn equals(r: Self, other: Key): Bool //< whether the two are the same key
+
+pub fn fmix32( //< MurmurHash3's finalizer, for a hash whose differences are in the high bits
+    //< `Map` takes the bucket from the low bits with `hash & (cap-1)`. So **a key whose differences
+    //< are in the high bits** (a string through FNV, a sequential I32) runs its hash through this
+    //< last in `hash()`.
+    //< Caution: **Do not add it everywhere.** It costs extra work per lookup. In a `hash` that
+    //< runs in the innermost loop, that cost outweighs the better spread. For a parser's memo key,
+    //< it slows self-hosting's parse by 10-20%.
+    hash: U32, //< the value to spread
+): U32 //< the mixed value; two different inputs never give the same one
+    $v: = hash
+    v = (v ^ (v >> 16)) * 0x85ebca6b
+    v = (v ^ (v >> 13)) * 0xc2b2ae35
+    return v ^ (v >> 16)
+
+impl I32: Hashable<|I32|> //< so an `I32` can be a `Map`'s key
+    //< A primitive's method receives r as a pointer, so the value is r$
+    pub fn hash(r: Self@): U32 //< the value spread over the buckets
+        return fmix32(U32::r$)
+    pub fn equals(r: Self@, other: I32): Bool //< whether the two are the same number
+        return r$ == other
+
+priv fn spread_u64(key: U64): U32 //< an integer key's bits folded to 32 and spread over the buckets
+    //< **The product's high half**, as Fibonacci hashing takes it: each of its bits depends on the
+    //< key's low bits too. The low half kept a key's low zero bits, and `Map` takes its slot from
+    //< the low bits, so addresses 64 KiB apart all fell in one slot.
+    return U32::((key * 0x9E3779B97F4A7C15U64) >> 32U64)
+
+impl I64: Hashable<|I64|> //< so an `I64` can be a `Map`'s key
+    //< A primitive's method receives r as a pointer, so the value is r$
+    pub fn hash(r: Self@): U32 //< the value spread over the buckets
+        return spread_u64(U64::r$)
+    pub fn equals(r: Self@, other: I64): Bool //< whether the two are the same number
+        return r$ == other
+
+impl Sz: Hashable<|Sz|> //< so an `Sz` can be a `Map`'s key
+    //< `Sz` is here because keying on a pointer's address is common.
+    //< Caution: **Do not put an impl that makes a built-in type a key of std's containers in the
+    //< compiler.** That would invert the layers. It goes here, next to the trait that requires it.
+    pub fn hash(r: Self@): U32 //< the value spread over the buckets
+        return spread_u64(U64::r$)
+    pub fn equals(r: Self@, other: Sz): Bool //< whether the two are the same number
+        return r$ == other
+impl U8[]: Hashable<|U8[]|> //< so a string can be a `Map`'s key
+    //< `Eq` (what `==` desugars to) is deliberately not implemented. `equals` is an O(N) comparison
+    //< of contents. Written as `==`, it would look the same as a pointer comparison.
+    pub fn hash(r: U8[]): U32 //< a hash of the contents that spreads keys over the buckets
+        $h: = U32::2166136261
+        for i in Range(r.len)
+            h = h ^ (r.ptr + i)$
+            h = h * (U32::16777619)
+        // FNV-1a alone mixes the low bits poorly (keys with a shared prefix share a bucket).
+        return fmix32(h)
+
+    pub fn equals(r: U8[], other: U8[]): Bool //<
+        //< whether the bytes are the same; deliberately not `==`
+        if r.len != other.len
+            return false
+        if r.len == 0 || r.ptr == other.ptr
+            return true
+        return libc.memcmp(Void$@::r.ptr, Void$@::other.ptr, r.len) == 0
+// ==========================================
+// The chain: filtering and transforming a `List<|T|>` or a slice without building intermediate
+// lists Where a chain allocates:
+//   for x in xs.where(odd).select(tenx) { … }       // zero allocation
+//   got: = xs.where(odd).to_list(arena);            // one allocation, the only one, made here
+// ==========================================
+priv const SORT_RUN: Sz = 16 //< the run length `order_by` sorts by insertion before merging
+
+pub struct List_chain<|T|> //< the start of a chain; reads a `List` and advances a position
+    //< **A copy copies the position too**, and `for` and `to_list` take the receiver by value: that
+    //< is what makes a chain drivable any number of times.
+    priv xs: List<|T|>@
+    priv i: Sz
+
+impl<|T|> List_chain<|T|>: Iter<|T|> //< so a `for` can drive it
+    pub fn next(r: Self$@): T? //< the next element, or nothing at the end
+        if r.i >= r.xs.len
+            return .none
+        v: = r.xs.get(r.i)
+        r.i += 1
+        return .some(v)
+
+pub struct Keep<|S, T|> //< the adapter that lets through only elements meeting a condition
+    priv src: S
+    priv pred: Callable1<|T@, Bool|>
+
+pub struct Slice_chain<|T|> //< the start of a chain over a slice; reads it and advances a position
+    //< A copy copies the position too, as `List_chain`'s does.
+    priv xs: T[]
+    priv i: Sz
+
+impl<|T|> Slice_chain<|T|>: Iter<|T|> //< so a `for` can drive it
+    pub fn next(r: Self$@): T? //< the next element, or nothing at the end
+        if r.i >= r.xs.len
+            return .none
+        v: = r.xs[r.i]
+        r.i += 1
+        return .some(v)
+
+impl<|S: Iter<|T|>, T|> Keep<|S, T|>: Iter<|T|> //< so a `for` can drive it
+    pub fn next(r: Self$@): T? //< the next element that meets the condition, or nothing
+        for
+            if v: = r.src.next()
+                if r.pred.call(v@)
+                    return .some(v)
+            else
+                return .none
+
+pub struct Conversion<|S, T, U|> //< the adapter that passes each element through a function
+    priv src: S
+    priv f: Callable1<|T, U|>
+
+impl<|S: Iter<|T|>, T, U|> Conversion<|S, T, U|>: Iter<|U|> //< so a `for` can drive it
+    pub fn next(r: Self$@): U? //< the next element, already converted, or nothing
+        if v: = r.src.next()
+            return .some(r.f.call(v))
+        return .none
+
+// Caution: **Write the same three methods for each adapter**; only then can they be called from any
+// adapter (as free functions, calls read inside out). `count` is `Iter`'s default body
+// (`lang.kspl`). Each new kind of adapter multiplies the code. The receiver is a value, so a chain
+// driven twice runs from the start both times.
+impl<|S: Iter<|T|>, T|> Keep<|S, T|>
+    pub fn where( //< adds one more condition to the chain; reads nothing yet
+        r: Self,
+        pred: Callable1<|T@, Bool|>, //< the condition an element must meet to pass
+    ): Keep<|Keep<|S, T|>, T|>
+        return Keep<|Keep<|S, T|>, T|>::{ .src = r, .pred = pred }
+
+    pub fn select<|U|>( //< adds a conversion to the chain; reads nothing yet
+        r: Self,
+        convert: Callable1<|T, U|>, //< what each element becomes
+    ): Conversion<|Keep<|S, T|>, T, U|>
+        return Conversion<|Keep<|S, T|>, T, U|>::{ .src = r, .f = convert }
+
+    pub fn to_list( //< drives the chain and collects the results; the first allocation
+        r: Self,
+        arena: Arena$@, //< where the new list goes; null means the heap and a `free()`
+    ): List<|T|>
+        $out: = List<|T|>(arena)
+        for v in r
+            out.push(v)
+        return out
+
+impl<|S: Iter<|T|>, T, U|> Conversion<|S, T, U|>
+    pub fn where( //< adds a condition to the chain; reads nothing yet
+        r: Self,
+        pred: Callable1<|U@, Bool|>, //< the condition an element must meet to pass
+    ): Keep<|Conversion<|S, T, U|>, U|>
+        return Keep<|Conversion<|S, T, U|>, U|>::{ .src = r, .pred = pred }
+
+    pub fn select<|V|>( //< adds one more conversion to the chain; reads nothing yet
+        r: Self,
+        convert: Callable1<|U, V|>, //< what each element becomes
+    ): Conversion<|Conversion<|S, T, U|>, U, V|>
+        return Conversion<|Conversion<|S, T, U|>, U, V|>::{ .src = r, .f = convert }
+
+    pub fn to_list( //< drives the chain and collects the results; the first allocation
+        r: Self,
+        arena: Arena$@, //< where the new list goes; null means the heap and a `free()`
+    ): List<|U|>
+        $out: = List<|U|>(arena)
+        for v in r
+            out.push(v)
+        return out

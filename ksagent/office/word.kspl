@@ -1,0 +1,458 @@
+//< A Word file (.docx) as lines of text: one paragraph a line, one table row a line
+//< The body is read in order. **What the reader of the document sees is kept**: inserted text,
+//< text boxes, list numbers and footnotes. **What the reader does not see is left out**: deleted
+//< text, hidden text, comments, field codes, furigana, and the copy of a text box kept for older
+//< readers.
+//< Headers and footers are left out too: they repeat on every page, and hold page numbers.
+//< A symbol from a symbol font (`w:sym`) shows as the Unicode character it draws.
+//< A heading opens with one `#` per level. A footnote's mark is `[^1]` in the text, and the note
+//< is a line at the end, `[^1]: …`. A table row's cells are joined by ` | `, and a cell merged
+//< down from the row above repeats its text, so each row reads whole.
+import "ksagent/office/numbering" + { Numbering }
+import "ksagent/office/package" + { View }
+import "ksagent/office/styles" + { Styles }
+import "ksagent/office/xml"
+import "ksagent/office/zip" { Zip }
+import "ksagent/sorted_names" + { Index, Keyed }
+import "std/chars"
+import "std/list" { List }
+import "std/mem" { Arena }
+import "std/str"
+import "std/strfmt" as _strfmt
+import "std/strnum"
+
+priv const MAX_NOTES: Sz = 1000 //< the most notes given a mark; a later reference shows none
+    //< Each reference looks through the marks given, so this bounds the work a reference takes.
+priv const MAX_GRID: Sz = 4096 //< the widest table whose cells merge downwards; Word allows 63
+
+fn text_of(data: U8[], cap: Sz, arena: Arena$@): U8[]!U8[] //<
+    //< The text view of a Word file's bytes, at most `cap` bytes; or why it cannot be read
+    z: = package.open(data, arena)!
+    main: = package.main_part(z@, arena)!
+    rels: = package.rels_of(z@, main, arena)!
+    $doc: = Doc::{ .styles = styles.empty(arena), .lists = numbering.empty(arena),
+        .view = package.view(cap, arena), .notes = List<|Note_ref|>(arena), .arena = arena }
+    styles_part: = package.find(rels@, "styles")
+    if styles_part.len > 0
+        doc.styles = styles.read(z.part(styles_part, arena)!, arena)!
+    numbering_part: = package.find(rels@, "numbering")
+    if numbering_part.len > 0
+        doc.lists = numbering.read(z.part(numbering_part, arena)!, doc.view.work@, arena)!
+    _none: = walk(doc@, z.part(main, arena)!, .body)!
+    if doc.notes.len == 0
+        return doc.view.take()
+    foot: = notes_of(z@, package.find(rels@, "footnotes"), doc@)!
+    end: = notes_of(z@, package.find(rels@, "endnotes"), doc@)!
+    for i in Range(doc.notes.len)
+        n: = doc.notes.get(i)
+        text: = (end if n.endnote else foot).text(n.id)
+        doc.view.add(arena.text().s(n.mark).s(": ").s(text).take())!
+    return doc.view.take()
+
+priv struct Doc //< what reading one document needs
+    styles: Styles
+    lists: Numbering
+    view: View
+    notes: List<|Note_ref|> //< the notes the text refers to, in the order of their marks
+    arena: Arena$@
+
+priv struct Note_ref //< one footnote or endnote the text refers to
+    endnote: Bool
+    id: U8[]
+    mark: U8[] //< `[^1]` for a footnote, `[^e1]` for an endnote
+
+priv enum Part //< which part is read, which decides where a line outside every box goes
+    body //< the view
+    notes //< nowhere: in a notes part, only the text inside a note counts
+
+priv struct Notes //< the text of each note in a notes part, by id
+    ids: Index //< each note's id, to its place in `texts`
+    texts: List<|U8[]|>
+
+impl Notes
+    fn text(r: Self@, id: U8[]): U8[] //< the text of the note of that id; empty for none
+        pos: = r.ids.find(id) catch
+            return ""
+        return r.texts.get(pos)
+
+priv fn notes_of(zip: Zip@, part: U8[], doc: Doc$@): Notes!U8[] //<
+    //< The notes of a footnotes or endnotes part; none where there is no part
+    $w: =
+        (walk(doc, zip.part(part, doc.arena)!, .notes)! if part.len > 0
+        else Part.notes.new_walk(doc.arena))
+    return Notes::{ .ids = sorted_names.sorted(w.note_ids@, doc.arena), .texts = w.note_texts }
+
+// ==========================================
+// Boxes: what collects the text being read
+// ==========================================
+
+priv enum Kind
+    para //< a paragraph
+    cell //< a table cell
+    note //< a footnote or an endnote
+
+priv struct Box //< one open paragraph, table cell or note, and the text it has so far
+    kind: Kind
+    depth: Sz //< the reader's depth at its start tag; its end comes back one below it
+    text: str.Arena_str$@
+    len: Sz //< the bytes written into `text` so far
+    after: List<|U8[]|> //< a paragraph's text boxes' lines, which follow its own line
+    style: U8[] //< a paragraph's style id
+    num_id: U8[] //< its own list number; empty where its properties name none
+    level: I32 //< its own list level; -1 where they name none
+    outline: I32 //< its own outline level; -1 where they name none
+    span: Sz //< a cell's width in grid columns
+    merge: I32 //< a cell's vertical merge: 0 none, 1 the first cell, 2 a cell merged into it
+    id: U8[] //< a note's id
+
+priv struct Table //< one open table: the row being read, and the cells merged downwards
+    depth: Sz
+    row_depth: Sz //< the reader's depth at the current row's start tag
+        //< **A row can stand inside a content control** (`sdt`), as a form's repeating rows do,
+        //< so it is not always one level below its table.
+    cells: List<|U8[]|> //< the current row's cells so far
+    col: Sz //< the grid column the next cell starts at
+    above: List<|U8[]|> //< each grid column's text where its last cell started, to `MAX_GRID`
+
+priv struct Walk //< the boxes and tables open where the reader stands
+    part: Part
+    boxes: List<|Box$@|>
+    tables: List<|Table$@|>
+    in_t: Bool //< inside a `t`, whose text is the document's text
+    hidden: Bool //< the current text is hidden (`vanish`), set at each `t` and `sym`
+    vanish: I32 //< the current run's own `vanish`: 1 on, 0 off, -1 where it sets none
+    run_style: U8[] //< the current run's character style; empty for none
+    note_ids: List<|Keyed|> //< each note read so far, by id, to its place in `note_texts`
+    note_texts: List<|U8[]|>
+
+impl Kind
+    fn new_box(r: Self, depth: Sz, arena: Arena$@): Box$@ //< an empty box of this kind
+        return arena
+            .create(Box::{ .kind = r, .depth = depth, .text = arena.text(), .len = 0,
+            .after = List<|U8[]|>(arena), .style = "", .num_id = "", .level = -1, .outline = -1,
+            .span = 1, .merge = 0, .id = "" })
+
+impl Box
+    fn put(r: Self$@, text: U8[], view: View$@): Void!U8[] //<
+        //< appends text, a space between it and what is there
+        if text.len == 0
+            return
+        added: = text.len + (1 if r.len > 0 else 0)
+        view.charge_text(r.len + added, added)!
+        if r.len > 0
+            r.text.c(' ')
+        r.text.s(text)
+        r.len += added
+
+    fn put_raw(r: Self$@, text: U8[], view: View$@): Void!U8[] //< appends text as it stands
+        view.charge_text(r.len + text.len, text.len)!
+        r.text.s(text)
+        r.len += text.len
+
+// ==========================================
+// Reading a part
+// ==========================================
+
+impl Part
+    fn new_walk(r: Self, arena: Arena$@): Walk //<
+        //< a walk of a part of this kind, with nothing open yet
+        return Walk::{ .part = r, .boxes = List<|Box$@|>(arena),
+            .tables = List<|Table$@|>(arena), .in_t = false, .hidden = false, .vanish = -1,
+            .run_style = "", .note_ids = List<|Keyed|>(arena),
+            .note_texts = List<|U8[]|>(arena) }
+
+priv fn walk(doc: Doc$@, src: U8[], part: Part): Walk!U8[] //<
+    //< Reads one part to its end, sending each finished line where it belongs
+    //< Returns the walk, which holds the notes the part holds; a body holds none.
+    a: = doc.arena
+    $x: = xml.reader(src, a)
+    $w: = part.new_walk(a)
+    for
+        ev: = x.next()!
+        if ev == xml.Event.done
+            return w
+        if ev == xml.Event.text
+            if w.in_t && !w.hidden && w.boxes.len > 0
+                w.boxes.get(w.boxes.len - 1).put_raw(x.text(), doc.view@)!
+        else if ev == xml.Event.end
+            end_of(doc, x@, w@)!
+        else if skipped(x.name)
+            x.skip()!
+        else
+            start_of(doc, x@, w@)!
+
+priv fn skipped(name: U8[]): Bool //< whether an element and all it holds are left out
+    //< Deleted text (`del`, `moveFrom`), the copy of a text box for older readers (`Fallback`),
+    //< tab stops (`tabs`, whose `tab` is no tab character), the record of earlier formatting
+    //< (`…Change`), a section's properties, and furigana (`rt`, the reading over its base text).
+    return name.equals("del") || name.equals("moveFrom") || name.equals("Fallback") ||
+        name.equals("tabs") || name.ends_with("Change") || name.equals("sectPr") ||
+        name.equals("rt")
+
+priv fn start_of(doc: Doc$@, reader: xml.Reader$@, walk: Walk$@): Void!U8[] //< takes one start tag
+    //< Each paragraph, table, row and cell is charged to the file's work before it is made.
+    a: = doc.arena
+    name: = reader.name
+    if name.equals("p") || name.equals("tbl") || name.equals("tr") || name.equals("tc") ||
+        name.equals("footnote") || name.equals("endnote")
+        doc.view.work.charge(package.ITEM_WORK)!
+    if name.equals("p")
+        walk.boxes.push(Kind.para.new_box(reader.depth(), a))
+    else if name.equals("t")
+        walk.in_t = true
+        walk.hidden = hidden_now(doc, walk)
+    else if name.equals("r")
+        walk.vanish = -1
+        walk.run_style = ""
+    else if name.equals("tbl")
+        tb: = a
+            .create(Table::{ .depth = reader.depth(), .row_depth = 0,
+            .cells = List<|U8[]|>(a), .col = 0, .above = List<|U8[]|>(a) })
+        walk.tables.push(tb)
+    else if name.equals("tr") && walk.tables.len > 0
+        tb: = walk.tables.get(walk.tables.len - 1)
+        tb.row_depth = reader.depth()
+        tb.cells = List<|U8[]|>(a)
+        tb.col = 0
+    else if name.equals("tc") && walk.tables.len > 0
+        walk.boxes.push(Kind.cell.new_box(reader.depth(), a))
+    else if name.equals("gridBefore") && walk.tables.len > 0
+        // **The cells skipped stop at the widest grid read**: past it no cell merges downwards,
+        // and a few bytes could otherwise ask for millions of empty cells.
+        tb: = walk.tables.get(walk.tables.len - 1)
+        before: = count_of(reader.attr_or("val", "0"))
+        for _k in Range(before)
+            if tb.col >= MAX_GRID
+                break
+            doc.view.work.charge(package.ITEM_WORK)!
+            tb.cells.push("")
+            tb.col += 1
+    else if (name.equals("footnote") || name.equals("endnote")) && walk.part == Part.notes
+        kind: = reader.attr_or("type", "normal")
+        if kind.equals("separator") || kind.equals("continuationSeparator") ||
+            kind.equals("continuationNotice")
+            reader.skip()!
+            return
+        box: = Kind.note.new_box(reader.depth(), a)
+        box.id = reader.attr_or("id", "")
+        walk.boxes.push(box)
+    else if walk.boxes.len > 0
+        in_box(doc, reader, walk.boxes.get(walk.boxes.len - 1), walk)!
+
+priv fn in_box(doc: Doc$@, reader: xml.Reader@, top: Box$@, walk: Walk$@): Void!U8[] //<
+    //< Takes a start tag that changes the innermost open box
+    a: = doc.arena
+    name: = reader.name
+    if name.equals("vanish")
+        walk.vanish = 1 if styles.is_on(reader.attr_or("val", "true")) else 0
+    else if name.equals("rStyle")
+        walk.run_style = reader.attr_or("val", "")
+    else if name.equals("sym")
+        if !hidden_now(doc, walk)
+            shown: =
+                symbol(reader.attr_or("font", ""), reader.attr_or("char", ""), a)
+            top.put_raw(shown, doc.view@)!
+    else if name.equals("tab") || name.equals("br") || name.equals("cr")
+        top.put_raw(" ", doc.view@)!
+    else if name.equals("noBreakHyphen")
+        top.put_raw("-", doc.view@)!
+    else if name.equals("pStyle")
+        top.style = reader.attr_or("val", "")
+    else if name.equals("numId")
+        top.num_id = reader.attr_or("val", "")
+    else if name.equals("ilvl")
+        top.level = styles.small(reader.attr_or("val", ""))
+    else if name.equals("outlineLvl")
+        top.outline = styles.small(reader.attr_or("val", ""))
+    else if name.equals("gridSpan")
+        span: = count_of(reader.attr_or("val", "1"))
+        top.span = span if span > 1 else 1
+    else if name.equals("vMerge")
+        top.merge = 1 if reader.attr_or("val", "continue").equals("restart") else 2
+    else if name.equals("footnoteReference") || name.equals("endnoteReference")
+        mark: =
+            note_mark(doc, name.equals("endnoteReference"), reader.attr_or("id", ""))!
+        top.put_raw(mark, doc.view@)!
+
+priv fn hidden_now(doc: Doc@, walk: Walk@): Bool //<
+    //< Whether the current run's text is hidden: by the run itself, or else by its styles
+    //< **A run's own `vanish` decides alone.** Without one, the character style and the
+    //< paragraph style each turn it over, as Word turns an on-off property in a style over.
+    if walk.vanish >= 0
+        return walk.vanish == 1
+    $para: U8[] = ""
+    $k: = walk.boxes.len
+    for k > 0
+        k -= 1
+        if walk.boxes.get(k).kind == Kind.para
+            para = walk.boxes.get(k).style
+            break
+    by_run: = walk.run_style.len > 0 && doc.styles.hides(walk.run_style)
+    by_para: = para.len > 0 && doc.styles.hides(para)
+    return by_run != by_para
+
+priv const SYMBOLS: U8[][36] = ::{ "symbol a3 ≤", "symbol a5 ∞", "symbol ac ←", "symbol ad ↑",
+    "symbol ae →", "symbol af ↓", "symbol b0 °", "symbol b1 ±", "symbol b3 ≥", "symbol b4 ×",
+    "symbol b7 •", "symbol b8 ÷", "symbol b9 ≠", "symbol bb ≈", "symbol d6 √", "wingdings 6f ☐",
+    "wingdings 71 ☐", "wingdings 72 ☐", "wingdings 78 ☒", "wingdings 9f •", "wingdings a8 ☐",
+    "wingdings fb ✗", "wingdings fc ✓", "wingdings fd ☒", "wingdings fe ☑", "wingdings 2 4f ✗",
+    "wingdings 2 50 ✓", "wingdings 2 51 ☒", "wingdings 2 52 ☑", "wingdings 2 53 ☒",
+    "wingdings 2 54 ☒", "wingdings 2 a3 ☐", "wingdings 2 98 ●", "wingdings 2 99 ○",
+    "webdings 61 ✓", "webdings 63 ☐" } //< the symbols a symbol font draws that a view shows, as `font code character`
+        //< **The check boxes and marks a form uses, and the signs of the Symbol font.** Each box is
+        //< made the ballot box a reader knows (☐ ☑ ☒), whichever of the fonts' boxes it is. Any
+        //< other symbol of these fonts is left out: a code with no character is no text to search
+        //< or quote.
+
+priv fn symbol(font: U8[], code: U8[], arena: Arena$@): U8[] //<
+    //< The text a `w:sym` shows: its font's symbol of that code, or the character the code names
+    //< Word stores a symbol font's code as itself or with 0xF000 added. Another font's code is
+    //< the Unicode character, unless it is in the private use area, which no reader can show.
+    v: = hex_number(code.trim_spaces())
+    if v < 0
+        return ""
+    near: = v - 0xF000 if v >= 0xF000 && v <= 0xF0FF else v
+    name: = font.trim_spaces().to_lower_ascii(arena)
+    if near < 0x100 &&
+        (name.equals("symbol") || name.starts_with("wingdings") || name.equals("webdings"))
+        key: = arena.text().s(name).s(" \{near:02x\} ").take()
+        for entry in SYMBOLS
+            if entry.starts_with(key)
+                return entry.sub_from(key.len)
+        return ""
+    if v < 0x20 || (v >= 0x7F && v < 0xA0) || (v >= 0xD800 && v <= 0xDFFF) ||
+        (v >= 0xE000 && v <= 0xF8FF)
+        return ""
+    out: = arena.text()
+    for k in Range(chars.codepoint_len(v))
+        out.c(chars.codepoint_byte(v, k))
+    return out.take()
+
+priv fn hex_number(text: U8[]): I32 //< a number of 1 to 6 hex digits; -1 for none or more
+    if text.len == 0 || text.len > 6
+        return -1
+    $v: I32 = 0
+    for c in text
+        d: = c.hex_val() catch
+            return -1
+        v = v * 16 + d
+    return v if v <= 0x10FFFF else -1
+
+priv fn count_of(text: U8[]): Sz //< a count of grid columns, 0 to 1000; 0 where the text is none
+    v: = text.trim_spaces().to_i64() catch
+        return 0
+    return Sz::v if v >= 0I64 && v <= 1000I64 else 0
+
+priv fn note_mark(doc: Doc$@, endnote: Bool, id: U8[]): U8[]!U8[] //<
+    //< The mark of a note the text refers to: `[^1]` for the first footnote referred to
+    //< Each mark given is one step of the look, charged to the file's work.
+    a: = doc.arena
+    doc.view.work.charge(doc.notes.len)!
+    $n: Sz = 1
+    for i in Range(doc.notes.len)
+        given: = doc.notes.get(i)
+        if given.endnote == endnote && given.id.equals(id)
+            return given.mark
+        if given.endnote == endnote
+            n += 1
+    if doc.notes.len == MAX_NOTES
+        return ""
+    mark: = a.text().s("[^e" if endnote else "[^").s("\{n\}]").take()
+    doc.notes.push(Note_ref::{ .endnote = endnote, .id = id, .mark = mark })
+    return mark
+
+priv fn end_of(doc: Doc$@, reader: xml.Reader@, walk: Walk$@): Void!U8[] //< takes one end tag
+    if reader.name.equals("t")
+        walk.in_t = false
+        return
+    if walk.tables.len > 0
+        tb: = walk.tables.get(walk.tables.len - 1)
+        if reader.name.equals("tr") && reader.depth() + 1 == tb.row_depth
+            row_done(doc, tb, walk)!
+            return
+        if reader.name.equals("tbl") && reader.depth() + 1 == tb.depth
+            _done: = walk.tables.pop()
+            return
+    if walk.boxes.len == 0
+        return
+    top: = walk.boxes.get(walk.boxes.len - 1)
+    if reader.depth() + 1 != top.depth
+        return
+    _popped: = walk.boxes.pop()
+    switch top.kind
+    case .para
+        para_done(doc, top, walk)!
+    case .cell
+        if walk.tables.len == 0
+            return
+        tb: = walk.tables.get(walk.tables.len - 1)
+        $text: = top.text.take()
+        if tb.col < MAX_GRID
+            for tb.above.len <= tb.col
+                tb.above.push("")
+            if top.merge == 2
+                text = tb.above.get(tb.col)
+            else
+                tb.above.set(tb.col, text)
+        tb.cells.push(text)
+        tb.col += top.span
+    case .note
+        walk.note_ids.push(Keyed::{ .key = top.id, .pos = walk.note_texts.len })
+        walk.note_texts.push(package.one_line(top.text.take(), doc.arena))
+
+priv fn para_done(doc: Doc$@, box: Box$@, walk: Walk$@): Void!U8[] //<
+    //< Sends a finished paragraph's line, and its text boxes' lines, where they belong
+    a: = doc.arena
+    $num_id: = box.num_id
+    $level: = box.level
+    if num_id.len == 0
+        num_id = doc.styles.numbering(box.style)
+        if level < 0
+            level = doc.styles.numbering_level(box.style)
+    // **A paragraph with no text counts in its list, and builds no label**: it shows no line.
+    body: = package.one_line(box.text.take(), a)
+    $line: U8[] = ""
+    at: = level if level >= 0 else 0
+    if num_id.len > 0
+        if num: = doc.lists.count(num_id, at)
+            if body.len > 0
+                line = doc.lists.label(num, at, a)
+                doc.view.work.charge(line.len)!
+    if body.len > 0
+        line = a.text().s(line).s(body).take()
+    heading: =
+        (box.outline + 1 if box.outline >= 0 && box.outline < 9
+        else (0 if box.outline >= 9 else doc.styles.heading(box.style)))
+    send(doc, walk, line, heading)!
+    for i in Range(box.after.len)
+        send(doc, walk, box.after.get(i), 0)!
+
+priv fn row_done(doc: Doc$@, tb: Table$@, walk: Walk$@): Void!U8[] //<
+    //< Sends a finished table row as one line, its cells joined by ` | `; an empty row as none
+    $any: = false
+    for i in Range(tb.cells.len)
+        any = any || tb.cells.get(i).len > 0
+    if any
+        send(doc, walk, doc.view.row_of("", tb.cells.slice())!, 0)!
+
+priv fn send(doc: Doc$@, walk: Walk$@, line: U8[], heading: I32): Void!U8[] //<
+    //< Sends a finished line to the box it stands in, or to the view outside every box
+    //< A heading's `#` marks go on only at the top level; in a cell they would split no text.
+    if line.len == 0
+        return
+    if walk.boxes.len > 0
+        below: = walk.boxes.get(walk.boxes.len - 1)
+        if below.kind == Kind.para
+            below.after.push(line)
+        else
+            below.put(line, doc.view@)!
+        return
+    if walk.part == Part.notes
+        return
+    if heading <= 0
+        doc.view.add(line)!
+        return
+    marks: = doc.arena.text()
+    for _k in Range(heading)
+        marks.c('#')
+    doc.view.add(marks.c(' ').s(line).take())!

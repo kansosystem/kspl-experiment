@@ -1,0 +1,198 @@
+//< The backward passes of the `ksai/nn` layers, and the step that moves their weights
+//< `backward_grads` writes the weights' gradients into a `*_grads` and returns the input's;
+//< `apply_grads` passes each weight and its gradient to an `optim.Updater` (SGD or Adam).
+//< **The layers keep no state**: `backward_grads` recomputes the forward pass for an intermediate
+//< value, which keeps the answer deterministic. Only a binary that imports this carries training
+//< code.
+import "ksai/grad" as _grad // adds the backward operations (grad_*) to Tensor
+import "ksai/lora"
+import "ksai/nn"
+import "ksai/optim"
+import "ksai/tensor" { Tensor }
+import "std/math"
+
+pub struct Linear_grads<|T|> //< a `Linear`'s weight gradient (its bias is never moved)
+    pub dw: Tensor<|T|> //< the weights' gradient, in their shape
+
+pub struct Mlp_grads<|T|> //< an `Mlp`'s two layers' gradients
+    pub fc1: Linear_grads<|T|> //< the widening layer's gradient
+    pub fc2: Linear_grads<|T|> //< the narrowing layer's gradient
+
+pub struct Rms_norm_grads<|T|> //< an `Rms_norm`'s per-channel weight gradient
+    pub dw: Tensor<|T|> //< the gain's gradient, one per channel
+
+impl<|T|> Linear_grads<|T|>
+    pub fn accumulate(r: Self$@, other: Self$@) //< adds another sequence's gradient in, in place
+        r.dw.accumulate(other.dw)
+
+impl<|T|> Mlp_grads<|T|>
+    pub fn accumulate(r: Self$@, other: Self$@) //< adds another sequence's gradients in, in place
+        r.fc1.accumulate(other.fc1@)
+        r.fc2.accumulate(other.fc2@)
+
+impl<|T|> Rms_norm_grads<|T|>
+    pub fn accumulate(r: Self$@, other: Self$@) //< adds another sequence's gradient in, in place
+        r.dw.accumulate(other.dw)
+
+impl<|T|> nn.Linear<|T|>
+    pub fn backward_grads( //<
+        //< writes the weights' gradient into `grads`; returns the input's gradient
+        r: Self$@,
+        $input: Tensor<|T|>, //< the input the forward pass was given
+        $dy: Tensor<|T|>, //< the gradient of the output
+        grads: Linear_grads<|T|>$@, //< where the weights' gradient is written
+    ): Tensor<|T|>
+        grads.dw = input.grad_matmul_weight(dy)
+        return dy.grad_matmul_input(r.weights)
+    pub fn apply_grads( //< moves the weights by `grads`; the bias stays unchanged
+        //< **Only the weights are updated, never the bias.** The LLaMA family has no bias (`bias`
+        //< stays 0, and forward's `add_bias` does nothing), and updating it would break the round
+        //< trip through standard weights-only safetensors.
+        r: Self$@,
+        grads: Linear_grads<|T|>$@, //< the gradients `backward_grads` computed
+        updater: optim.Updater<|T|>$@, //< the optimizer that moves them
+    )
+        updater.update(r.weights, grads.dw)
+
+impl<|T|> nn.Mlp<|T|>
+    pub fn backward_grads( //<
+        //< writes both layers' gradients into `grads`; returns the input's gradient
+        r: Self$@,
+        input: Tensor<|T|>, //< the input the forward pass was given
+        dy: Tensor<|T|>, //< the gradient of the output
+        grads: Mlp_grads<|T|>$@, //< where the two layers' gradients are written
+    ): Tensor<|T|>
+        $h: = r.fc1.forward(input) // the hidden layer (before the activation)
+        a: = h.silu() // after the activation = fc2's input
+        da: = r.fc2.backward_grads(a, dy, grads.fc2@)
+        dh: = h.grad_silu(da)
+        return r.fc1.backward_grads(input, dh, grads.fc1@)
+    pub fn apply_grads( //< moves both layers by `grads`
+        r: Self$@,
+        grads: Mlp_grads<|T|>$@, //< the gradients `backward_grads` computed
+        updater: optim.Updater<|T|>$@, //< the optimizer that moves them
+    )
+        r.fc1.apply_grads(grads.fc1@, updater)
+        r.fc2.apply_grads(grads.fc2@, updater)
+    pub fn backward_lora_grads( //< only the adapters' gradients; both base layers stay frozen
+        //< **It does not update**, so the caller picks the optimizer (SGD / Adam). The returned
+        //< gradient is the sum of the base path and the adapter path.
+        r: Self$@,
+        input: Tensor<|T|>, //< the input the forward pass was given
+        $dy: Tensor<|T|>, //< the gradient of the output
+        fc1_lora: lora.Lora<|T|>$@, //< the adapter on the widening layer; null means none
+        fc1_g: lora.Grads<|T|>$@, //< where its gradients go; untouched if the adapter is null
+        fc2_lora: lora.Lora<|T|>$@, //< the adapter on the narrowing layer; null means none
+        fc2_g: lora.Grads<|T|>$@, //< where its gradients go; untouched if the adapter is null
+    ): Tensor<|T|>
+        $h: = r.fc1.forward(input)
+        if fc1_lora != null
+            h = h + fc1_lora.forward(input)
+        a: = h.silu()
+        // fc2 (frozen): da = dy · fc2.weights^T
+        $da: = dy.grad_matmul_input(r.fc2.weights)
+        if fc2_lora != null
+            da = da + fc2_lora.backward_grads(a, dy, fc2_g)
+        $dh: = h.grad_silu(da)
+        // fc1 (frozen): dx = dh · fc1.weights^T
+        $dx: = dh.grad_matmul_input(r.fc1.weights)
+        if fc1_lora != null
+            dx = dx + fc1_lora.backward_grads(input, dh, fc1_g)
+        return dx
+    pub fn backward_lora( //< the same, but applies the gradients by SGD at once
+        r: Self$@,
+        input: Tensor<|T|>, //< the input the forward pass was given
+        dy: Tensor<|T|>, //< the gradient of the output
+        lr: F64, //< the learning rate
+        fc1_lora: lora.Lora<|T|>$@, //< the adapter updated on the widening layer; null skips it
+        fc2_lora: lora.Lora<|T|>$@, //< the adapter updated on the narrowing layer; null skips it
+    ): Tensor<|T|>
+        $g1: lora.Grads<|T|> = ::{}
+        $g2: lora.Grads<|T|> = ::{}
+        dx: = r.backward_lora_grads(input, dy, fc1_lora, g1@, fc2_lora, g2@)
+        defer $u: = optim.Updater<|T|>.sgd(lr)
+        if fc2_lora != null
+            fc2_lora.apply_grads(g2@, u@)
+        if fc1_lora != null
+            fc1_lora.apply_grads(g1@, u@)
+        return dx
+
+impl<|T|> nn.Rms_norm<|T|>
+    // y_i = (x_i / rms) * w_i, rms = sqrt(mean(x^2)+eps). Computed row by row (the arithmetic is
+    // F64). With  n_i = x_i * inv  (inv = 1/rms),
+    //   dX_k = inv*(dy_k*w_k) - x_k * inv^3 * Σ_i(dy_i*w_i*x_i) / n
+    //   dW_i = Σ_rows dy_i * (x_i * inv)
+    pub fn backward_grads( //< writes the gain's gradient into `grads`; returns the input's gradient
+        r: Self$@,
+        input: Tensor<|T|>, //< the input the forward pass was given
+        dy: Tensor<|T|>, //< the gradient of the output
+        grads: Rms_norm_grads<|T|>$@, //< where the gain's gradient is written
+    ): Tensor<|T|>
+        assert(input.size == dy.size, "rms_norm backward size mismatch")
+        n: = input.shape[input.shape.len - 1]
+        rows: = input.size / n
+        eps: = r.eps
+
+        dx: = Tensor<|T|>(input.shape, input.arena)
+        dw: = Tensor<|T|>(r.weight.shape, input.arena)
+        dw.fill(0.0)
+
+        for row in Range(rows)
+            base: = row * n
+            $ss: = 0.0
+            for j in Range(n)
+                v: = (input.data + base + j)$
+                ss += F64::v * v
+            inv: = 1.0 / math.sqrt(ss / F64::n + eps)
+            // 2. S = Σ_i (dy_i * w_i) * x_i
+            $s_sum: = 0.0
+            for i in Range(n)
+                gi: = (dy.data + base + i)$ * (r.weight.data + i)$
+                s_sum += F64::gi * (input.data + base + i)$
+            inv3: = inv * inv * inv
+            // 3. dX and dW
+            for k in Range(n)
+                xk: = (input.data + base + k)$
+                gk: = (dy.data + base + k)$ * (r.weight.data + k)$
+                (dx.data + base + k)$ = T::(inv * gk - xk * inv3 * s_sum / F64::n)
+                (dw.data + k)$ =
+                    (dw.data + k)$ + T::((dy.data + base + k)$ * xk * inv)
+        grads.dw = dw
+        return dx
+    pub fn apply_grads( //< moves the gain by `grads`
+        r: Self$@,
+        grads: Rms_norm_grads<|T|>$@, //< the gradient `backward_grads` computed
+        updater: optim.Updater<|T|>$@, //< the optimizer that moves it
+    )
+        updater.update(r.weight, grads.dw)
+
+impl<|T|> nn.Embedding<|T|>
+    pub fn backward_seq_grads( //<
+        //< the whole table's gradient: each position's row is added into its token's row
+        //< **Dense, in the table's shape.** A token seen twice sums its rows. An optimizer with
+        //< memory (Adam) moves every row, as a dense embedding does elsewhere. Allocated on
+        //< `dx.arena`.
+        r: Self@,
+        tokens: I32$[], //< which row each position adds into; a token outside the vocabulary stops it
+        count: Sz, //< how many positions to use, from the start; at most the tokens and dx's rows
+        dx: Tensor<|T|>, //< the gradient of each position's output, one row each
+    ): Tensor<|T|>
+        dim: = r.weight.shape[1]
+        vocab_size: = r.weight.shape[0]
+        // Caution: **Check `count` against both lists before a row is read.** Past either, the
+        // loop reads memory outside it and adds that into the table with no error.
+        assert(count >= 0 && count <= tokens.len,
+            "Embedding.backward_seq_grads: count is past the tokens")
+        assert(dx.shape.len > 0 && dx.shape[dx.shape.len - 1] == dim && count * dim <= dx.size,
+            "Embedding.backward_seq_grads: dx does not hold `count` rows of the table's width")
+        dw: = Tensor<|T|>(r.weight.shape, dx.arena)
+        dw.fill(0.0)
+        for i in Range(count)
+            token_id: = (tokens.ptr + i)$
+            if token_id < 0 || Sz::token_id >= vocab_size
+                panic("Embedding.backward_seq_grads: token_id out of bounds")
+            woff: = Sz::token_id * dim
+            doff: = i * dim
+            for j in Range(dim)
+                (dw.data + woff + j)$ = (dw.data + woff + j)$ + (dx.data + doff + j)$
+        return dw

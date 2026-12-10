@@ -1,0 +1,659 @@
+//< The worker: analyses and answers the requests the supervisor forwards, one at a time
+//< The supervisor (`server.kspl`) owns the stdio with the editor; a worker that crashes or hangs
+//< is restarted and handed the open documents' texts, each analysed later. **Every method is
+//< routed in one place** (`dispatch`), each named once. Its own branch builds the state it is
+//< answered from: the document's (`document_state`) or the workspace's (`workspace_state`).
+import "kspeg/engine" as kspeg
+import "ksplc/base/as_written" as base_as_written
+import "ksplc/base/ast" { Ast_node }
+import "ksplc/base/ast_spell" as base_ast_spell
+import "ksplc/base/cfg_inactive" as base_cfg_inactive
+import "ksplc/base/core" as base_core
+import "ksplc/base/diag" as base_diag
+import "ksplc/base/lines" as _base_lines // `line_starts`, `get_line_char`
+import "ksplc/base/locate" as _base_locate // `strip_file_uri`
+import "ksplc/base/package" as base_package
+import "ksplc/compile/pipeline"
+import "ksplc/lsp/call_hier" as lsp_call_hier
+import "ksplc/lsp/complete" as lsp_complete
+import "ksplc/lsp/fold" as lsp_fold
+import "ksplc/lsp/hover" as lsp_hover
+import "ksplc/lsp/msg" as lsp_msg
+import "ksplc/lsp/nav" as lsp_nav
+import "ksplc/lsp/outline" as lsp_outline
+import "ksplc/lsp/rename" as lsp_rename
+import "ksplc/lsp/state" { Doc_state, Server }
+import "ksplc/lsp/uses" as lsp_uses
+import "ksplc/lsp/workspace" as lsp_workspace
+import "ksplc/parse/layout" as parse_layout
+import "ksplc/parse/load" as parse_load
+import "ksplc/parse/source_fix" as parse_source_fix
+import "ksplc/sema/session/ctx" { Bodies }
+import "std/chars"
+import "std/io"
+import "std/json" + { Json_builder }
+import "std/list" { List }
+import "std/map" { Map }
+import "std/mem" { Arena, dealloc }
+import "std/str" { Str }
+import "std/sys"
+
+priv const LAYOUT_SCRATCH_BYTES: Sz = 8 * 1024 * 1024 //<
+    //< The scratch area for converting the indentation notation
+    //< Caution: **Make it well larger than one document.** The converted text is copied into the
+    //< store and into Doc_state, so this is discarded each round.
+
+priv fn doc_name(uri: U8[]): U8[] //<
+    //< The logical name the compiler knows a document or a walked file by
+    //< Inside a package that declares its name it is `<name>/<path from the package root>`,
+    //< wherever the editor was opened (`name_entry` in `../base/package.kspl`).
+    //< Caution: **Every lookup names a file through here.** The source map, the document's own
+    //< nodes, the workspace walk and the layout notes find one file by this name. If one named it
+    //< differently, the compiler would read the disk instead of the buffer, or load one file twice.
+    return base_package.name_entry(uri.strip_file_uri())
+
+priv fn doc_path(uri: U8[]): U8[] //<
+    //< A document's path as the pipeline takes an entry file, without the default extension
+    //< Caution: **Give the pipeline this, never `doc_name`.** The pipeline names what it is given
+    //< itself, as with a path from the command line. A name read as a path again gets the
+    //< package's name twice (`mypkg/mypkg/lib`).
+    return uri.strip_file_uri().strip_kspl_ext()
+
+priv fn populate_source_map_from_store(server: Server$@,
+    source_map: Map<|U8[], U8$[]|>$@)
+    for entry in server.docs.map.items()
+        // Caution: Skip a closed document. The entry remains, so reading it would put an empty
+        // source over the file.
+        if !entry.value.is_open
+            continue
+        doc_uri: = entry.key
+        doc_local: = doc_name(doc_uri)
+        perm_doc_local: = base_core.arena.dup_str(doc_local)
+        doc_src: = entry.value.text.slice()
+        perm_doc_src: = base_core.arena.dup_str(doc_src)
+        source_map.set(perm_doc_local, perm_doc_src)
+        // **The text as written is kept beside it**, as the loader keeps it for what it opens
+        // (`mend_as_read` in `../parse/load.kspl`): a hover shows a line without the `;` the
+        // conversion added.
+        written: = parse_source_fix.settle(server.sent.open_text(doc_uri).unwrap_or(""),
+            base_core.arena)
+        base_as_written.remember_as_written(perm_doc_local, written)
+
+        if perm_doc_local.has_kspl_ext()
+            no_ext: = perm_doc_local.strip_kspl_ext()
+            perm_no_ext: = base_core.arena.dup_str(no_ext)
+            source_map.set(perm_no_ext, perm_doc_src)
+            base_as_written.remember_as_written(perm_no_ext, written)
+
+priv fn init_doc_compiler(server: Server$@, ptr: Doc_state$@, src: U8[]?): pipeline.Compiler$@
+    // Caution: **The URI becomes the one logical name here** (`doc_name` above). The AST records a
+    // file by its logical name. With only the scheme stripped, an absolute URI would not match it.
+    // Then `Pick_walk.visit` (`position.kspl`) rejects every node of the open document, and
+    // the editor shows nothing.
+    ptr.mod_name_perm = base_core.arena.dup_str(doc_name(ptr.uri_perm).strip_kspl_ext())
+
+    compiler: = pipeline.Compiler(server.base_parser)
+    populate_source_map_from_store(server, compiler.source_map)
+    compiler.parse_file(doc_path(ptr.uri_perm), src, false) catch {}
+    return compiler
+
+priv fn search_word(hint: U8[], src: U8[], params: json.Value): U8[] //<
+    //< The name used to pre-filter the files to read
+    //< `hint` is the target's word (`filter_word` in `uses.kspl`), or the full name the call
+    //< hierarchy sends. **The source holds only the bare identifier**, so a full name is cut to
+    //< its last part: searched whole, it matches no file. Where `hint` is empty the word is taken
+    //< from the source at `params`' position. Off a name the answer is empty, and only the entry
+    //< file's import tree is read.
+    if hint.len > 0
+        return hint.get_generic_base_name().fqn_last()
+    switch params.get("position")
+    case .null_val
+        return ""
+    default {}
+    // The workspace state, and this table with it, goes at `drop_workspace_state`'s rewind.
+    return word_at(src, lsp_msg.offset_at(src, params, base_core.arena))
+
+priv fn word_at(src: U8[], at: Sz): U8[] //< the identifier at that position
+    //< Caution: **Do not narrow what counts as a name.** Narrowed, a cursor on a name yields no
+    //< search word. Then it answers without reading the file that must have matched.
+    if at >= src.len
+        return ""
+    $from: Sz = at
+    for from > 0 && src[from - 1].is_alnum()
+        from -= 1
+    $to: Sz = at
+    for to < src.len && src[to].is_alnum()
+        to += 1
+    return src.sub(from, to - from)
+
+priv fn mended_from_disk(raw: U8[]): U8[] //<
+    //< A source read straight from disk, normalized and converted into braces
+    //< **Every path that reads the disk itself goes through here.** `pipeline.Compiler.parse_file`
+    //< takes what it is given as is (`../parse/load.kspl` normalizes and converts only what it
+    //< opened). So a path skipping this parses nothing, or reads a Windows checkout's files as
+    //< another program. The conversion's notes are dropped: a file's indentation problems are
+    //< reported through its own entry point (`record_layout_notes`).
+    $notes: = List<|parse_layout.Note|>(base_core.arena)
+    return parse_layout.mend(raw, notes@, base_core.arena).code
+
+priv fn workspace_source(server: Server$@, uri: U8[]): U8[]? //<
+    //< The open buffer or saved file, copied onto the analysis arena; none when unreadable
+    if text: = server.docs.open_text(uri)
+        return .some(base_core.arena.dup_str(text))
+    defer $file_path: = Str()
+    file_path.s(uri.strip_file_uri())
+    file_path.ensure_kspl_ext()
+    src: = io.read_file(file_path.slice(), null) catch
+        return .none
+    defer dealloc(Void$@::src.ptr)
+    return .some(base_core.arena.dup_str(mended_from_disk(src)))
+
+priv fn build_workspace_state(server: Server$@, target_uri: U8[], search_hint: U8[],
+    params: json.Value): Doc_state$@
+    target_src: = workspace_source(server, target_uri)
+    ptr: = base_core.arena
+        .create(Doc_state::{ .uri_perm = base_core.arena.dup_str(target_uri),
+        .src_perm = target_src.unwrap_or("") })
+    old_name: = search_word(search_hint, ptr.src_perm, params)
+    compiler: = init_doc_compiler(server, ptr, target_src)
+
+    // The "already loaded" check reads a local Map kept in sync with `compiler.loaded_files` (one
+    // load can add several entries through imports). The check is amortized O(1). Walking the
+    // list per file would be O(N*M).
+    loaded_set: = base_core.arena.create(Map<|U8[], I32|>(base_core.arena))
+    $synced_len: Sz = 0
+
+    // **Every source under the root is read once, matched or not**, since the filter looks at the
+    // text. On slow storage one read can take hundreds of milliseconds. So progress is reported per
+    // file (`report_progress` does the rate limiting).
+    // Caution: **Do not rate-limit by count.** One entry's cost varies by orders of magnitude
+    // between environments, so counting lets only the slow environments go past the watchdog's
+    // window.
+    ws_files: = lsp_workspace.workspace_kspl(base_core.arena)
+    for file_path in ws_files
+        base_core.report_progress()
+        logical: = doc_name(file_path).strip_kspl_ext()
+
+        for synced_len < compiler.loaded_files.len
+            loaded_set.set(compiler.loaded_files.get(synced_len), 1)
+            synced_len += 1
+        already_loaded: = loaded_set.get(logical).unwrap_or(0) != 0
+
+        if !already_loaded
+            // Caution: **Read an open document from its buffer, not from the disk.** The editor
+            // applies the edits to the buffer, so positions read from the saved file land on the
+            // wrong lines where it holds unsaved typing. A file not loaded yet has an entry in
+            // `source_map` only where it is open (`populate_source_map_from_store`), and the parse
+            // takes that entry when given no text.
+            if buffer: = compiler.source_map.get(logical)
+                if base_ast_spell.mentions_ident(buffer, old_name)
+                    compiler.parse_file(doc_path(file_path), .none, false) catch {}
+                continue
+            src_text: = io.read_file(file_path, null) catch U8$[]::{ .ptr = null, .len = 0 }
+            if src_text.ptr != null
+                // **Narrow by the whole identifier, not by a substring.** `at` occurs inside
+                // `that`, `data` and `validate`, and every file hit that way is parsed and analysed
+                // for nothing. It is the compiler's own rule (`mentions_ident` in
+                // `../base/ast_spell.kspl`).
+                if base_ast_spell.mentions_ident(src_text, old_name)
+                    // Caution: **Pass the text read here.** A second read can find the file changed
+                    // after the filter looked at it. Read here, so converted here
+                    // (`mended_from_disk`).
+                    perm_src: = base_core.arena.dup_str(mended_from_disk(src_text))
+                    compiler.parse_file(doc_path(file_path), .some(perm_src), true) catch {}
+                dealloc(Void$@::src_text.ptr)
+
+    // Caution: **Check every file's bodies here.** The references, the renaming and the call
+    // hierarchy rely on this state, and a call site lives inside a body. Limited to the one
+    // document, they come back empty.
+    // **Only the bodies that can hold a site naming the word** (`Bodies.mentioning`). With no word,
+    // every body, as the walk read only the entry file's import tree.
+    bodies: = Bodies.everywhere if old_name.len == 0 else Bodies.mentioning(old_name)
+    compiler.run_semantic_analysis(doc_path(ptr.uri_perm), false, true, bodies) catch {}
+    ptr.root_file = compiler.root_file
+    ptr.sema = compiler.sema
+    ptr.source_map = compiler.source_map
+    return ptr
+
+priv const TEST_POISON_SCHEME: U8[] = "kspl-test-poison:" //<
+    //< The URI scheme of a document whose analysis crashes the worker, a test hook for quarantine
+    //< An editor names a document by `file:` or `untitled:`, so no real one reaches it, as no
+    //< editor sends the `$/ksplTest*` messages. Its name travels with the document: every worker
+    //< the supervisor starts crashes on it again, as on a text that really crashes the analysis.
+
+priv fn build_document_state(server: Server$@, src: U8[], uri: U8[], send_diag: Bool): Doc_state$@
+    if uri.starts_with(TEST_POISON_SCHEME)
+        panic("injected test crash while analysing a document")
+    uri_perm: = base_core.arena.dup_str(uri)
+    src_perm: = base_core.arena.dup_str(src)
+    ptr: = base_core.arena.create(Doc_state::{ .uri_perm = uri_perm, .src_perm = src_perm })
+
+    // Caution: Discard the pair with the document. Left over, the previous document's dropped
+    // ranges would give the old reason at the same position in another file. `wind_back` clears
+    // them too, for its own reason (their memory is on the arena it rewinds); neither backs up the
+    // other.
+    base_diag.lsp_diags.clear()
+    base_cfg_inactive.clear()
+    // **A document in another folder named `std` is refused, and the reason is shown on it**
+    // (`refused_entry` in `../base/package.kspl`). The compile refuses it too, without a word.
+    refused: = base_package.refused_entry(doc_path(uri_perm))
+    if refused.len > 0
+        if send_diag
+            base_diag.lsp_diags.list
+                .push(base_diag.Lsp_diagnostic::{ .file = uri_perm, .severity = .error, .line = 0,
+                .col = 0, .len = 0, .msg = base_core.arena.dup_str(refused) })
+            lsp_msg.send_diagnostics_list(uri, base_diag.lsp_diags.list@)
+        return ptr
+    compiler: = init_doc_compiler(server, ptr, .some(ptr.src_perm))
+
+    if send_diag && compiler.has_load_error
+        lsp_msg.send_diagnostics_list(uri, base_diag.lsp_diags.list@)
+        compiler.free()
+        return ptr
+
+    // **A recovered tree reports nothing it finds.** The later stages would find only the chain of
+    // errors one missing bracket sets off. So the parse's report is the only one ("Do not put a
+    // diagnostic out from a recovered result" in `../docs/DESIGN-tools.md`).
+    // Caution: Not `has_load_error`. That means the file did not load at all. The branch above
+    // returns on it, and that takes away the tree and every answer.
+    quiet: = compiler.has_load_error || parse_load.recovered()
+
+    // **Only this document's bodies are checked.** The hover, the jump, the outline and this
+    // document's diagnostics rely on this state. None looks inside another file's body (the
+    // grounds are "A `didOpen` checks one document's bodies" in `../docs/DESIGN-tools.md`).
+    compiler.run_semantic_analysis(doc_path(ptr.uri_perm), true, quiet, .main_file) catch {}
+    if send_diag
+        // **A failure with no diagnostic still says what to do.** A bare "error" at the top of
+        // the file names neither the cause nor where to look. For example, an import that cannot
+        // be read is reported only on the compiler's own output.
+        if !compiler.is_valid && base_diag.lsp_diags.list.len == 0
+            base_diag.lsp_diags.list
+                .push(base_diag.Lsp_diagnostic::{ .file = ptr.uri_perm, .severity = .error,
+                .line = 0, .col = 0, .len = 0,
+                .msg =
+                "This file could not be analysed, and no diagnostic says why: run `ksplc lint` on \
+                    it to see the compiler's own report" })
+        lsp_msg.send_diagnostics_list(uri, base_diag.lsp_diags.list@)
+
+    ptr.root_file = compiler.root_file
+    ptr.sema = compiler.sema
+    ptr.source_map = compiler.source_map
+
+    return ptr
+
+impl Server
+    fn dispatch(r: Self$@, method: U8[], params: json.Value, id_val: json.Value, arena: Arena$@) //<
+        //< It routes one message to its handler
+        //< **Each method is named once, here**, with the state it is answered from built in its own
+        //< branch. `initialize`'s capabilities are just below, so what is declared and what is
+        //< routed can be read side by side.
+        //< Caution: **Do not route by a second list kept elsewhere.** Two lists naming the same
+        //< methods drift, and a method on only one gets "not found" with nothing saying why.
+        if method.equals("initialize")
+            answer_initialize(params, id_val, arena)
+        else if method.equals("textDocument/didOpen") ||
+            method.equals("textDocument/didChange")
+            r.handle_did_open_change(method, params)
+        else if method.equals("textDocument/didClose")
+            r.handle_did_close(params)
+        else if method.equals("workspace/didChangeWatchedFiles")
+            // A file changed on disk: the state built from the old bytes is dropped. The supervisor
+            // has the open documents analysed again (`observe` in `server.kspl`).
+            r.reset_current_state()
+        else if method.equals(lsp_msg.RESTORE_METHOD)
+            r.handle_restore(params)
+        else if method.equals("textDocument/completion")
+            r.handle_completion_req(params, id_val, arena)
+        else if method.equals("textDocument/hover")
+            if st: = r.document_state(params, id_val, arena)
+                lsp_hover.handle(st, params, id_val, arena)
+        else if method.equals("textDocument/definition")
+            if st: = r.document_state(params, id_val, arena)
+                lsp_nav.handle_definition(st, params, id_val, arena)
+        else if method.equals("textDocument/prepareCallHierarchy")
+            if st: = r.document_state(params, id_val, arena)
+                lsp_call_hier.prepare_call_hierarchy(st, params, id_val, arena)
+        else if method.equals("textDocument/formatting")
+            r.handle_formatting(params, id_val, arena)
+        else if method.equals("textDocument/documentSymbol")
+            if st: = r.document_state(params, id_val, arena)
+                lsp_outline.handle(st, id_val, arena)
+        else if method.equals("textDocument/foldingRange")
+            if st: = r.document_state(params, id_val, arena)
+                lsp_fold.handle(st, id_val, arena)
+        else if method.equals("textDocument/prepareRename")
+            if st: = r.document_state(params, id_val, arena)
+                lsp_rename.handle_prepare(st, params, id_val, arena)
+        else if method.equals("textDocument/rename")
+            ws: = r.workspace_state(params, arena)
+            defer r.drop_workspace_state(ws)
+            lsp_rename.handle_rename(ws, r.base_parser, params, id_val, arena)
+        else if method.equals("textDocument/references")
+            ws: = r.workspace_state(params, arena)
+            defer r.drop_workspace_state(ws)
+            lsp_uses.handle_references(ws, params, id_val, arena)
+        else if method.equals("callHierarchy/incomingCalls") ||
+            method.equals("callHierarchy/outgoingCalls")
+            ws: = r.workspace_state(params, arena)
+            defer r.drop_workspace_state(ws)
+            is_incoming: = method.equals("callHierarchy/incomingCalls")
+            lsp_call_hier.handle_calls(ws, params, id_val, is_incoming, arena)
+        else
+            answer_unknown(id_val, arena)
+
+    priv fn document_state(r: Self$@, params: json.Value, id_val: json.Value, arena: Arena$@):
+        Doc_state$@? //<
+            //< The analysed state of the document a request names
+            //< Where that document is not open, it answers null itself and returns none.
+        uri: = params.get("textDocument").get("uri").as_str().unwrap_or("")
+        r.ensure_latest_state(uri)
+        if r.latest_state != null && r.latest_state.uri_perm.equals(uri)
+            return .some(r.latest_state)
+        lsp_msg.send_null_response(id_val, arena)
+        return .none
+
+    priv fn workspace_state(r: Self$@, params: json.Value, arena: Arena$@): Doc_state$@ //<
+        //< The workspace analysed for one request; the caller frees it (`drop_workspace_state`)
+        //< Caution: **Do not ask the client for the filter's search word.** The server holds the
+        //< position and the source; asking would keep the same thing in two places. Only the call
+        //< hierarchy has no position, so its search word is the `item.data` the server returned.
+        uri_node: = params.get("textDocument")
+        $has_doc: = true
+        switch uri_node
+        case .null_val
+            has_doc = false
+        default {}
+        uri: =
+            (uri_node.get("uri").as_str().unwrap_or("") if has_doc
+            else params.get("item").get("uri").as_str().unwrap_or(""))
+        $word: = r.target_name(uri, params, arena)
+        if word.len == 0 && !has_doc
+            word = lsp_call_hier.item_fqn(params)
+        return build_workspace_state(r, uri, word, params)
+
+    priv fn target_name(r: Self$@, uri: U8[], params: json.Value, arena: Arena$@): U8[] //<
+        //< The word the files are filtered by: the target's, resolved in its document; else empty
+        //< **The files are filtered by the declaration's name, not the word under the cursor.**
+        //< Started on `Self`, the word names no other file, and the type's uses there were left
+        //< behind. The call hierarchy's target is the function its item names.
+        r.ensure_latest_state(uri)
+        st: = r.latest_state
+        if st == null || !st.uri_perm.equals(uri) || st.sema == null
+            return ""
+        $def: Ast_node$@ = null
+        switch params.get("textDocument")
+        case .null_val
+            sym: = st.sema.symtab.resolve_fqn(lsp_call_hier.item_fqn(params)).unwrap_or(null)
+            def = sym.node if sym != null else null
+        default
+            t: = lsp_uses.target_at(st, params, arena) catch
+                return ""
+            def = t.def
+        // The table and the tree go at the next rewind, so the word is copied out.
+        return arena.dup_str(lsp_uses.filter_word(st.sema, st.root_file, def))
+
+    priv fn drop_workspace_state(r: Self$@, ws: Doc_state$@) //<
+        //< It frees a workspace state, and the document state built before it
+        //< Caution: **Do not keep `latest_state` past it.** The rewind clears what the compiler
+        //< keeps in module-level variables (the ranges a `#cfg()` dropped, the text as written,
+        //< the diagnostics: `wind_back`). The document state's answers read them. Kept, its hover
+        //< would lose a dropped range's reason. The next request that needs it builds it again.
+        ws.free()
+        r.reset_current_state()
+
+    priv fn handle_completion_req(r: Self$@, params: json.Value, id_val: json.Value,
+        arena: Arena$@) //<
+            //< It answers a completion request
+            //< **Analyse again with the half-typed word replaced by a synthesized name.**
+            //< Half-typed text does not parse (the heading of `lsp/complete.kspl`). So
+            //< `latest_state`, built from that text, holds no tree and is not used.
+            //< Caution: **Always discard the built state and rewind**, or the arena grows with
+            //< every keystroke.
+        uri: = params.get("textDocument").get("uri").as_str().unwrap_or("")
+        $text: U8[] = ""
+        switch r.docs.open_text(uri)
+        case .some(t)
+            text = t
+        default
+            lsp_complete.send_none(id_val, arena)
+            return
+        swapped: = lsp_complete.swap_in_mark(text, lsp_msg.offset_at(text, params, arena), arena)
+        // Caution: **Swap the state only through `reset_current_state`.** A hand-written
+        // save/restore leaves the names added to the name pool (`base_core.pools`) during the build
+        // past the rewind, and **a later request reads freed memory**.
+        r.reset_current_state()
+        state: = build_document_state(r, swapped.text, uri, false)
+        lsp_complete.handle_completion(state, swapped, id_val, arena)
+        // Caution: **Do not keep the state of the text holding the synthesized name**, or the next
+        // hover or jump-to-definition answers about **the text holding `Ksplc_pick_here`**.
+        // Discarded, it is rebuilt by the next request (`ensure_latest_state`).
+        r.latest_state = state
+        r.reset_current_state()
+
+    priv fn ensure_latest_state(r: Self$@, uri: U8[])
+        if r.latest_state != null && r.latest_state.uri_perm.equals(uri)
+            return
+        switch r.docs.open_text(uri)
+        case .some(text)
+            r.reset_current_state()
+            r.latest_state = build_document_state(r, text, uri, false)
+        default {}
+
+    priv fn handle_formatting(r: Self$@, params: json.Value, id_val: json.Value, arena: Arena$@) //<
+        //< `textDocument/formatting`: the document as `ksplc fmt` writes it, as one edit
+        //< **The same code as `ksplc fmt` formats it** (`format_bytes`), with its default style:
+        //< like `gofmt`, the layout has no per-editor settings, so the request's options are not
+        //< read. **Text that does not parse gets no edit** (`null`); its diagnostic already says
+        //< why, and a format-on-save must not stop the save.
+        uri: = params.get("textDocument").get("uri").as_str().unwrap_or("")
+        $raw: U8[] = ""
+        switch r.sent.open_text(uri)
+        case .some(t)
+            raw = t
+        default
+            lsp_msg.send_null_response(id_val, arena)
+            return
+        r.reset_current_state()
+        defer r.reset_current_state()
+        // Caution: **Format without the editor's recovery from a syntax error.** A recovered tree
+        // is a guess at what was meant, and written back it would replace the text.
+        recovering: = base_core.config.recover_syntax
+        base_core.config.recover_syntax = false
+        defer base_core.config.recover_syntax = recovering
+        out: = pipeline.format_source(raw, doc_name(uri), r.base_parser) catch
+            lsp_msg.send_null_response(id_val, arena)
+            return
+        $b: = Json_builder(arena)
+        $edits: = b.arr()
+        if !out.equals(raw)
+            // **One edit replaces the whole text**, up to its very end. An editor narrows it to the
+            // lines that changed (VS Code does), so the caret and the folds stay.
+            end: = raw.get_line_char(raw.len, raw.line_starts(base_core.arena))
+            edits = edits
+                .push(b.obj().set("range", b.range(0, 0, end.line, end.character))
+                .set("newText", b.str_val(arena.dup_str(out))).build())
+        lsp_msg.send_response(id_val, edits.build(), arena)
+
+    priv fn handle_did_open_change(r: Self$@, method: U8[], params: json.Value)
+        text_doc: = params.get("textDocument")
+        uri: = text_doc.get("uri").as_str().unwrap_or("")
+        $src_val: = json.Value.null_val
+
+        if method.equals("textDocument/didOpen")
+            src_val = text_doc.get("text")
+        else
+            // textDocumentSync=Full (see answer_initialize below): one entry always carries the
+            // whole text, so index 0 is enough.
+            changes: = params.get("contentChanges")
+            src_val = changes.get_at(0).get("text")
+
+        sent: = src_val.as_str().unwrap_or("")
+        // The indentation problems found while converting are **collected, not reported here** (the
+        // reason is at `parse_load.layout_notes`); `../compile/pipeline.kspl` reports them once
+        // sema starts.
+        defer scratch: = Arena(LAYOUT_SCRATCH_BYTES)
+        $laid_notes: = List<|parse_layout.Note|>(scratch)
+        if src: = r.store_converted(uri, sent, laid_notes@, scratch)
+            // Caution: **Record the notes after the rewind, never before.** `store_converted`
+            // rewinds `base_core.arena` and clears the pool with it (`wind_back` in
+            // `lsp/state.kspl`), losing a list recorded earlier. **Copy them out of `scratch`**:
+            // it is freed at the end of this function while the pool still holds the pointer.
+            if laid_notes.len > 0
+                kept: = List<|parse_layout.Note|>.create(base_core.arena)
+                kept.push_all(laid_notes.slice())
+                parse_load.record_layout_notes(doc_name(uri).strip_kspl_ext(), kept)
+            r.latest_state = build_document_state(r, src, uri, true)
+
+    priv fn handle_restore(r: Self$@, params: json.Value) //<
+        //< It takes one open document's text from a supervisor that restarted it, without analysing
+        //< **A restart must not make the next answer wait for every open document.** The
+        //< supervisor sends each document's analysis later, as a didOpen. It sends it before the
+        //< first request naming it, or while the editor is idle ("The language server runs as
+        //< two processes: supervisor and worker" in `../docs/DESIGN-tools.md`). The
+        //< conversion's notes are dropped: that didOpen converts again and records them.
+        text_doc: = params.get("textDocument")
+        defer scratch: = Arena(LAYOUT_SCRATCH_BYTES)
+        $notes: = List<|parse_layout.Note|>(scratch)
+        _held: = r.store_converted(text_doc.get("uri").as_str().unwrap_or(""),
+            text_doc.get("text").as_str().unwrap_or(""), notes@, scratch)
+
+    priv fn store_converted(r: Self$@, uri: U8[], sent: U8[],
+        notes: List<|parse_layout.Note|>$@, scratch: Arena$@): U8[]? //<
+            //< It stores a document's text in the brace notation and returns it; none if not stored
+            //< The indentation notation is converted into braces here (`parse/layout.kspl`).
+            //< Caution: **Convert it just once, at the entry point** (the other one is
+            //< `parse/load.kspl`, which reads the disk). **The store holds the converted text
+            //< too**: the other open documents' sources come from it
+            //< (`populate_source_map_from_store`), and raw ones fail to analyse. The state built
+            //< from the old text is discarded with it.
+        src: = parse_layout.mend(sent, notes, scratch).code
+        if uri.len == 0
+            return .none
+        // A reopened document lands here too (the entry is kept; see `Doc_cache`).
+        r.docs.put(uri, src)
+        r.sent.put(uri, sent)
+        r.reset_current_state()
+        return .some(src)
+
+    priv fn handle_did_close(r: Self$@, params: json.Value) //<
+        //< It forgets a closed document's text, and clears its diagnostics on screen
+        //< **A closed document's diagnostics are cleared**, as the protocol asks of a server: no
+        //< later analysis publishes for it, so they would stay in the problems list for good.
+        uri: = params.get("textDocument").get("uri").as_str().unwrap_or("")
+        if uri.len > 0
+            r.docs.close(uri)
+            r.sent.close(uri)
+            // Every state built while it was open read its buffer, not the disk.
+            r.reset_current_state()
+            defer $none: = List<|base_diag.Lsp_diagnostic|>(null)
+            lsp_msg.send_diagnostics_list(uri, none@)
+
+priv fn answer_initialize(params: json.Value, id_val: json.Value, arena: Arena$@)
+    $b: = Json_builder(arena)
+    // For stability CodeAction and InlayHint are disabled.
+    // textDocumentSync=1 (Full): didChange's contentChanges[0].text is the whole document, so
+    // handle_did_open_change looks only at index 0.
+    cap: = b.obj().set("textDocumentSync", b.int_val(lsp_msg.SYNC_FULL))
+        .set("hoverProvider", b.bool_val(true)).set("definitionProvider", b.bool_val(true))
+        .set("renameProvider", rename_options(params, b@))
+        .set("referencesProvider", b.bool_val(true))
+        .set("codeActionProvider", b.bool_val(false))
+        .set("inlayHintProvider", b.bool_val(false))
+        .set("callHierarchyProvider", b.bool_val(true))
+        .set("documentSymbolProvider", b.bool_val(true))
+        .set("foldingRangeProvider", b.bool_val(true))
+        .set("documentFormattingProvider", b.bool_val(true))
+        .set("completionProvider", completion_options(b)).build()
+
+    result: = b.obj().set("capabilities", cap).build()
+    lsp_msg.send_response(id_val, result, arena)
+
+priv fn rename_options(params: json.Value, builder: Json_builder$@): json.Value //<
+    //< The rename capability: with `prepareProvider` where the client can ask it
+    //< **Only a client that says it sends `prepareRename` is told it is answered.** The protocol
+    //< allows the options only then. The method is handled whatever is declared.
+    said: = params.get("capabilities").get("textDocument").get("rename").get("prepareSupport")
+    switch said
+    case .bool_val(yes)
+        if yes
+            return builder.obj().set("prepareProvider", builder.bool_val(true)).build()
+    default {}
+    return builder.bool_val(true)
+
+priv fn completion_options($builder: Json_builder): json.Value //<
+    //< The completion capability's options
+    //< Caution: **Do not declare `triggerCharacters`.** Only the editor, which watches the typing,
+    //< can decide when to show it. Declare a `.` and **the list pops up unasked**. That is the most
+    //< common complaint about this feature. It answers only when asked.
+    return builder.obj().build()
+
+priv fn answer_unknown(id_val: json.Value, arena: Arena$@) //<
+    //< A method this server does not handle: an error to a request, nothing to a notification
+    switch id_val
+    case .null_val {}
+    default
+        lsp_msg.send_error_response(id_val, -32601, "Method not found", arena)
+
+priv const TEST_NOISE_BYTES: Sz = 256 * 1024 //<
+    //< How much `$/ksplTestNoise` writes to standard error at least, more than any OS's pipe holds
+    //< Linux's pipe holds 64 KiB, Windows's 4 KiB.
+
+priv fn write_test_noise() //< a test hook: much text on standard error, then a line ending it
+    //< **A worker that writes this much must go on answering**, whatever reads its standard error.
+    line: = "injected test noise on standard error\n"
+    for _k in Range(TEST_NOISE_BYTES / line.len + 1)
+        io.err().s(line)
+    io.err().s("end of the injected test noise\n").flush()
+
+fn run_lsp_worker(base_parser: kspeg.Target$@): Void
+    base_core.config.is_lsp = true
+    // **The one place that turns the recovery branches on.** Turned on anywhere the compiler runs,
+    // they would accept input that must be rejected ("Only the editor's parse
+    // recovers from a syntax error" in `../docs/DESIGN-tools.md`).
+    base_core.config.recover_syntax = true
+    // Caution: **Tie the lower layer's progress to the liveness marker.** The supervisor detects a
+    // hang by how long silence lasts. Otherwise a heavy didOpen (hundreds of files plus the
+    // analysis) is silent throughout. Then a live worker is killed and the document quarantined.
+    base_core.progress_hook = lsp_msg.send_worker_alive
+    defer server: = Server(base_parser)
+
+    defer msg_arena: = Arena(8 * 1024 * 1024)
+    init_state: = msg_arena.save()
+    defer $payload: = Str()
+
+    for
+        msg_arena.restore(init_state)
+        lsp_msg.read_message(payload@) catch e
+            // Run in-process, it reads the editor itself, so a header it cannot read ends it
+            // with 1, as the supervisor's reading does.
+            if e == .format_error
+                lsp_msg.report_broken_header()
+                sys.exit(1)
+            break
+
+        // Caution: **End every message with the marker, a rejected one too.** The supervisor relays
+        // nothing until it arrives, so without it the answer is held back and the worker seems
+        // hung.
+        doc: = json.parse(payload.slice(), msg_arena) catch
+            lsp_msg.send_error_response(.null_val, -32700, "Parse error", msg_arena)
+            lsp_msg.send_worker_done()
+            continue
+
+        method: = doc.val.get("method").as_str().unwrap_or("")
+        // Test hooks for the supervisor's crash / hang recovery and for a worker that writes much
+        // to standard error. A real client sends nothing in the $/ksplTest* namespace, so they are
+        // harmless in production.
+        if method.equals("$/ksplTestCrash")
+            panic("injected test crash")
+        if method.equals("$/ksplTestHang")
+            for
+                sys.mono_us()
+        if method.equals("$/ksplTestNoise")
+            write_test_noise()
+
+        if method.equals("shutdown")
+            lsp_msg.send_null_response(doc.val.get("id"), msg_arena)
+            lsp_msg.send_worker_done()
+            break
+        server.dispatch(method, doc.val.get("params"), doc.val.get("id"), msg_arena)
+        lsp_msg.send_worker_done()

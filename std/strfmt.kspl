@@ -1,0 +1,751 @@
+//< How values are written as text, and every format specifier an interpolation can use
+//< **All number writing is here.** It holds the `Formattable` implementations an interpolation
+//< desugars to, and `write_int` / `write_uint` / `write_float` / `write_ptr`. It also holds the
+//< wrapper types that a specifier such as a zero-padded width or hex desugars to. Parsing a
+//< number from a string is the other direction, in `std/strnum`.
+
+// ==========================================
+// Caution: The digits and the rounding are **a contract shared** with the other direction
+// (`std/strnum`). After you change one, run `test_strnum_roundtrip` in `make debug`.
+// **`std/str` imports this file**, not the other way round. The split is "how a value is written"
+// here and "how a string is cut and joined" there (Principle 3 in `../docs/DESIGN-principles.md`).
+// ==========================================
+import "std/bignat" + { Bignat, Binary_float, Wide }
+import "std/chars"
+#cfg(!freestanding)
+import "std/libc"
+
+// ==========================================
+// The format wrappers for string interpolation. `\{expr\}` only expands to put(w, expr) ("The
+// expansion specification for string interpolation" in `../docs/SPEC-programming-language.md`). So
+// these thin structs carry a width, a comma or a precision without any change to the grammar. They
+// format with write_int/write_float, on the stack.
+// ==========================================
+pub struct Int_fmt //< a signed integer with its width, fill, comma and `+` setting
+    priv val: I64
+    priv width: Sz
+    priv fill: U8
+    priv comma: Bool
+    priv plus: Bool //< writes `+` before a value that is not negative (`\{n:+\}`)
+
+impl Int_fmt: Formattable //< so it can be used inside an interpolation
+    pub fn fmt(r: Self, out: Writer): Writer //< writes the value to `out`
+        return write_int(out, r.val, r.width, r.fill, r.comma, r.plus)
+
+pub struct Uint_fmt //< a `U64` with its width, fill and comma setting, kept apart from `I64`
+    //< Caution: **Do not build it on Int_fmt.** A value of 2^63 or more becomes a negative I64 as
+    //< soon as it is copied and prints as `-1`. Every other unsigned integer widens to I64
+    //< correctly, so only U64 needs its own wrapper.
+    priv val: U64
+    priv width: Sz
+    priv fill: U8
+    priv comma: Bool
+
+impl Uint_fmt: Formattable //< so it can be used inside an interpolation
+    pub fn fmt(r: Self, out: Writer): Writer //< writes the value to `out`
+        return write_uint(out, r.val, r.width, r.fill, r.comma)
+
+pub struct Hex_fmt //< a value written in hex, with a minimum width
+    //< Not `impl Writer { fn hex(...) }`: an extension on a trait passes sema, but genc uses the
+    //< vtable, so a method missing from the declaration cannot be linked.
+    //< io.out().s("addr=\{strfmt.hex(addr, 8)\}\n"); // addr=0x10000144
+    //< io.out().s("addr=\{addr:08x\}\n"); // addr=10000144 (no `0x`)
+    priv val: U64
+    priv digits: Sz //< the **minimum** number of digits; a wider value prints wider
+    priv prefix: Bool
+    priv upper: Bool
+    priv pad_zero: Bool //< pads up to digits with '0' (with a space if false)
+
+impl Hex_fmt: Formattable //< so it can be used inside an interpolation
+    pub fn fmt(r: Self, out: Writer): Writer //< writes the value to `out`
+        //< **The digits are not truncated.** `digits` is a minimum width, as in C's `%x`. Cutting a
+        //< value to its low digits would **change the value silently** when someone mistakes the
+        //< digit count for the type's size. The lost high digits would appear nowhere.
+        $need: Sz = 1
+        $rest: U64 = r.val >> 4U64
+        for rest != 0U64
+            need += 1
+            rest = rest >> 4U64
+        if r.prefix
+            out.s("0x")
+        for $i: Sz = need; i < pad_room(r.digits); i += 1
+            out.c('0' if r.pad_zero else ' ')
+        for $i: Sz = need; i > 0; i -= 1
+            nib: = U8::((r.val >> U64::((i - 1) * 4)) & 0xf)
+            out.c(nib.to_hex_upper() if r.upper else nib.to_hex_lower())
+        return out
+
+pub fn hex( //< hex with a leading `0x`; a value wider than `digits` is not cut
+    val: U64, //< the value to write
+    digits: Sz, //< the minimum number of digits, padded with zeros
+): Hex_fmt //< lowercase hex, ready to use inside an interpolation
+    return Hex_fmt::{ .val = val, .digits = digits, .prefix = true, .upper = false,
+        .pad_zero = true }
+
+pub struct Float_fmt //< a floating-point number with its precision, width, fill and comma setting
+    priv val: F64
+    priv precision: I32 //< negative means the shortest round-trip representation
+    priv width: Sz
+    priv fill: U8
+    priv comma: Bool
+    priv is_f32: Bool //< the original type decides the shortest digits (F32's 0.1 is "0.1")
+    priv plus: Bool //< writes `+` before a value whose sign bit is clear, NaN aside
+
+impl Float_fmt: Formattable //< so it can be used inside an interpolation
+    pub fn fmt(r: Self, out: Writer): Writer //< writes the value to `out`
+        if r.is_f32
+            return write_float32(out, F32::r.val, r.precision, r.width, r.fill, r.comma, r.plus)
+        return write_float(out, r.val, r.precision, r.width, r.fill, r.comma, r.plus)
+
+// ==========================================
+// The per-type dispatch of string interpolation `\{value:SPEC\}`.
+// **There is one method per kind of specifier.** `fmt_spec` handles width, zero padding and
+// grouping; `fmt_plus` adds the `+`, and `fmt_prec` the digits after the decimal point and the `+`.
+// `fmt_hex` handles hex. An unsigned type has no `fmt_plus`: it never needs a sign.
+// ==========================================
+
+priv const SHORTEST_PRECISION: I32 = -1 //<
+    //< The precision that sets no digit count: negative means the shortest round-trip form
+
+pub struct Char_fmt //< one byte written as a character rather than a number
+    //< What `\{b:c\}` desugars to; a plain `\{b\}` is a decimal number.
+    //< **One byte has two readings: "as a number" and "as a character".** The format string chooses
+    //< which one prints. A choice by type would make the output change just because a value passed
+    //< through another type ("Notations not carried" in `docs/DESIGN-principles.md`).
+    //< It writes one byte; pass a multi-byte character as text (`U8[]`).
+    priv val: U8
+
+impl Char_fmt: Formattable //< so it can be used inside an interpolation
+    pub fn fmt(r: Self, out: Writer): Writer //< writes the value to `out`
+        return out.c(r.val)
+
+priv fn int_fmt_spec(val: I64, width: Sz, zero: Bool, comma: Bool, plus: Bool): Int_fmt
+    return Int_fmt::{ .val = val, .width = width, .fill = '0' if zero else ' ', .comma = comma,
+        .plus = plus }
+priv fn uint_fmt_spec(val: U64, width: Sz, zero: Bool, comma: Bool): Uint_fmt
+    return Uint_fmt::{ .val = val, .width = width, .fill = '0' if zero else ' ', .comma = comma }
+priv fn hex_fmt_spec(val: U64, width: Sz, zero: Bool, upper: Bool): Hex_fmt //<
+    //< The function behind the hex format specifier (`\{v:x\}` / `\{v:08X\}`)
+    //< Caution: **Pass a signed value through the unsigned type of the same width.** Widening
+    //< straight to `U64::` sign-extends, and `I32`'s -1 becomes 16 digits (C's `%x` gives 8).
+    return Hex_fmt::{ .val = val, .digits = width, .prefix = false, .upper = upper,
+        .pad_zero = zero }
+fn size_bits(value: Sz, size: Sz): U64 //< an `Sz`'s bits as unsigned, `size` bytes of them
+    //< **`Sz` is signed and as wide as a pointer**, 4 bytes on a 32-bit board. Widened to U64 as it
+    //< is, a negative one (an address from 0x80000000 up) gains 32 bits of sign. Callers pass
+    //< `sizeof(Sz)`; a test passes 4 to check a 32-bit target's answer on any host.
+    return U64::value & ((~0U64) >> U64::(64 - size * 8))
+priv fn float_fmt_spec(val: F64, width: Sz, zero: Bool, comma: Bool, precision: I32, is_f32: Bool,
+    plus: Bool): Float_fmt
+    return Float_fmt::{ .val = val, .precision = precision, .width = width,
+        .fill = '0' if zero else ' ', .comma = comma, .is_f32 = is_f32, .plus = plus }
+
+impl I8
+    pub fn fmt_spec(r: Self, width: Sz, zero: Bool, comma: Bool): Int_fmt //<
+        //< what a width, a zero pad or a comma in an interpolation desugars to
+        return int_fmt_spec(r, width, zero, comma, false)
+    pub fn fmt_plus(r: Self, width: Sz, zero: Bool, comma: Bool): Int_fmt //<
+        //< what a `+` in an interpolation desugars to; only signed types have it
+        return int_fmt_spec(r, width, zero, comma, true)
+    pub fn fmt_hex(r: Self, width: Sz, zero: Bool, upper: Bool): Hex_fmt //<
+        //< what `:x` and `:X` in an interpolation desugar to
+        return hex_fmt_spec(U8::r, width, zero, upper)
+impl I16
+    pub fn fmt_spec(r: Self, width: Sz, zero: Bool, comma: Bool): Int_fmt //<
+        //< what a width, a zero pad or a comma in an interpolation desugars to
+        return int_fmt_spec(r, width, zero, comma, false)
+    pub fn fmt_plus(r: Self, width: Sz, zero: Bool, comma: Bool): Int_fmt //<
+        //< what a `+` in an interpolation desugars to; only signed types have it
+        return int_fmt_spec(r, width, zero, comma, true)
+    pub fn fmt_hex(r: Self, width: Sz, zero: Bool, upper: Bool): Hex_fmt //<
+        //< what `:x` and `:X` in an interpolation desugar to
+        return hex_fmt_spec(U16::r, width, zero, upper)
+impl I32
+    pub fn fmt_spec(r: Self, width: Sz, zero: Bool, comma: Bool): Int_fmt //<
+        //< what a width, a zero pad or a comma in an interpolation desugars to
+        return int_fmt_spec(r, width, zero, comma, false)
+    pub fn fmt_plus(r: Self, width: Sz, zero: Bool, comma: Bool): Int_fmt //<
+        //< what a `+` in an interpolation desugars to; only signed types have it
+        return int_fmt_spec(r, width, zero, comma, true)
+    pub fn fmt_hex(r: Self, width: Sz, zero: Bool, upper: Bool): Hex_fmt //<
+        //< what `:x` and `:X` in an interpolation desugar to
+        return hex_fmt_spec(U32::r, width, zero, upper)
+impl I64
+    pub fn fmt_spec(r: Self, width: Sz, zero: Bool, comma: Bool): Int_fmt //<
+        //< what a width, a zero pad or a comma in an interpolation desugars to
+        return int_fmt_spec(r, width, zero, comma, false)
+    pub fn fmt_plus(r: Self, width: Sz, zero: Bool, comma: Bool): Int_fmt //<
+        //< what a `+` in an interpolation desugars to; only signed types have it
+        return int_fmt_spec(r, width, zero, comma, true)
+    pub fn fmt_hex(r: Self, width: Sz, zero: Bool, upper: Bool): Hex_fmt //<
+        //< what `:x` and `:X` in an interpolation desugar to
+        return hex_fmt_spec(U64::r, width, zero, upper)
+impl U8
+    pub fn fmt_spec(r: Self, width: Sz, zero: Bool, comma: Bool): Int_fmt //<
+        //< what a width, a zero pad or a comma in an interpolation desugars to
+        return int_fmt_spec(r, width, zero, comma, false)
+    pub fn fmt_hex(r: Self, width: Sz, zero: Bool, upper: Bool): Hex_fmt //<
+        //< what `:x` and `:X` in an interpolation desugar to
+        return hex_fmt_spec(r, width, zero, upper)
+    pub fn to_hex_lower(r: Self): U8 //< one nibble as a hex digit, using `a`-`f`
+        return chars.hex_digit(r, 'a')
+    pub fn to_hex_upper(r: Self): U8 //< one nibble as a hex digit, using `A`-`F`
+        return chars.hex_digit(r, 'A')
+    pub fn fmt_char(r: Self): Char_fmt //< what `:c` desugars to; only `U8` has it
+        //< **`U8` is the only type with `fmt_char`.** Nothing else is "a byte as a character", so
+        //< `:c` on another type fails at compile time with "no such method".
+        return Char_fmt::{ .val = r }
+impl U16
+    pub fn fmt_spec(r: Self, width: Sz, zero: Bool, comma: Bool): Int_fmt //<
+        //< what a width, a zero pad or a comma in an interpolation desugars to
+        return int_fmt_spec(r, width, zero, comma, false)
+    pub fn fmt_hex(r: Self, width: Sz, zero: Bool, upper: Bool): Hex_fmt //<
+        //< what `:x` and `:X` in an interpolation desugar to
+        return hex_fmt_spec(r, width, zero, upper)
+impl U32
+    pub fn fmt_spec(r: Self, width: Sz, zero: Bool, comma: Bool): Int_fmt //<
+        //< what a width, a zero pad or a comma in an interpolation desugars to
+        return int_fmt_spec(r, width, zero, comma, false)
+    pub fn fmt_hex(r: Self, width: Sz, zero: Bool, upper: Bool): Hex_fmt //<
+        //< what `:x` and `:X` in an interpolation desugar to
+        return hex_fmt_spec(r, width, zero, upper)
+impl U64
+    pub fn fmt_spec(r: Self, width: Sz, zero: Bool, comma: Bool): Uint_fmt //<
+        //< what a width, a zero pad or a comma in an interpolation desugars to
+        return uint_fmt_spec(r, width, zero, comma)
+    pub fn fmt_hex(r: Self, width: Sz, zero: Bool, upper: Bool): Hex_fmt //<
+        //< what `:x` and `:X` in an interpolation desugar to
+        return hex_fmt_spec(r, width, zero, upper)
+impl Sz
+    pub fn fmt_spec(r: Self, width: Sz, zero: Bool, comma: Bool): Int_fmt //<
+        //< what a width, a zero pad or a comma in an interpolation desugars to
+        return int_fmt_spec(r, width, zero, comma, false)
+    pub fn fmt_plus(r: Self, width: Sz, zero: Bool, comma: Bool): Int_fmt //<
+        //< what a `+` in an interpolation desugars to; only signed types have it
+        return int_fmt_spec(r, width, zero, comma, true)
+    pub fn fmt_hex(r: Self, width: Sz, zero: Bool, upper: Bool): Hex_fmt //<
+        //< what `:x` and `:X` in an interpolation desugar to
+        return hex_fmt_spec(size_bits(r, sizeof(Sz)), width, zero, upper)
+impl F32
+    pub fn fmt_spec(r: Self, width: Sz, zero: Bool, comma: Bool): Float_fmt //<
+        //< what a width, a zero pad or a comma in an interpolation desugars to
+        return float_fmt_spec(r, width, zero, comma, SHORTEST_PRECISION, true, false)
+    pub fn fmt_plus(r: Self, width: Sz, zero: Bool, comma: Bool): Float_fmt //<
+        //< what a `+` with no `.N` in an interpolation desugars to
+        return float_fmt_spec(r, width, zero, comma, SHORTEST_PRECISION, true, true)
+    pub fn fmt_prec(r: Self, width: Sz, zero: Bool, comma: Bool, precision: I32, plus: Bool):
+        Float_fmt //<
+            //< what `.N` in an interpolation desugars to; `plus` is whether a `+` was written
+        return float_fmt_spec(r, width, zero, comma, precision, true, plus)
+impl F64
+    pub fn fmt_spec(r: Self, width: Sz, zero: Bool, comma: Bool): Float_fmt //<
+        //< what a width, a zero pad or a comma in an interpolation desugars to
+        return float_fmt_spec(r, width, zero, comma, SHORTEST_PRECISION, false, false)
+    pub fn fmt_plus(r: Self, width: Sz, zero: Bool, comma: Bool): Float_fmt //<
+        //< what a `+` with no `.N` in an interpolation desugars to
+        return float_fmt_spec(r, width, zero, comma, SHORTEST_PRECISION, false, true)
+    pub fn fmt_prec(r: Self, width: Sz, zero: Bool, comma: Bool, precision: I32, plus: Bool):
+        Float_fmt //<
+            //< what `.N` in an interpolation desugars to; `plus` is whether a `+` was written
+        return float_fmt_spec(r, width, zero, comma, precision, false, plus)
+
+priv const MAX_PAD_LEN: Sz = 1000000 //<
+    //< The most padding any writer here writes, whatever width it is given (`pad_room`)
+    //< The width comes from the caller unchecked; the comment where write_digits uses it says why
+    //< it is capped.
+
+priv fn pad_room(width: Sz): Sz //< the width a writer pads to: the one given, capped
+    //< **Every writer that pads asks this**: hex and NaN once padded to the width given, so a
+    //< width from outside could keep the CPU busy without end.
+    return MAX_PAD_LEN if width > MAX_PAD_LEN else width
+
+pub const FLOAT_MAX_PRECISION: Sz = 19 //< the most digits `.N` writes after the point
+    //< An F64 holds about 17 significant decimal digits, so later digits carry no information about
+    //< the value, though they are still exact.
+priv const FLOAT_DIGITS_CAP: Sz = 340 //< the size of the buffer that holds the digits
+    //< The integer part is at most 309 digits (F64's maximum), the fractional part is at most the
+    //< limit above, and a carry adds one digit.
+priv const SHORTEST_EXP_LOW: I32 = -6 //<
+    //< The magnitudes where the shortest form switches to exponent form
+    //< Values below 10^-6 or at 10^21 and above are written `1.5e-7` / `1e+21`. **It is the same
+    //< boundary as JSON (ECMAScript's Number::toString)**, so `\{x\}` and `std/json` print the
+    //< same.
+priv const SHORTEST_EXP_HIGH: I32 = 21
+
+// The `fmt` of the primitive types.
+// **An integer always prints as a decimal number.** `U8` is an unsigned integer, not a
+// character ("Primitive types" in `../docs/SPEC-programming-language.md`); to print it as a
+// character, write `\{b:c\}` (`fmt_char` above). If a plain `\{b\}` went to `w.c`, it would
+// disagree with `\{b:3\}`.
+
+impl I8: Formattable //< so it can be used inside an interpolation
+    pub fn fmt(r: Self, out: Writer): Writer //< writes the value to `out`
+        return write_int(out, r)
+impl I16: Formattable //< so it can be used inside an interpolation
+    pub fn fmt(r: Self, out: Writer): Writer //< writes the value to `out`
+        return write_int(out, r)
+impl I32: Formattable //< so it can be used inside an interpolation
+    pub fn fmt(r: Self, out: Writer): Writer //< writes the value to `out`
+        return write_int(out, r)
+impl Sz: Formattable //< so it can be used inside an interpolation
+    pub fn fmt(r: Self, out: Writer): Writer //< writes the value to `out`
+        return write_int(out, r)
+impl U8: Formattable //< so it can be used inside an interpolation
+    //< Caution: **Do not copy an unsigned value into a narrower signed type**: `U32` to `I32`, or
+    //< `U64` to `Sz`, turns a set high bit into `-1`. Types up to U32 widen implicitly into an I64
+    //< for write_int; `U64` does not fit and goes through write_uint. Do not pass `I64` through
+    //< `Sz` either, which is 32-bit on some targets.
+    pub fn fmt(r: Self, out: Writer): Writer //< writes the value to `out`
+        return write_int(out, r)
+impl U16: Formattable //< so it can be used inside an interpolation
+    pub fn fmt(r: Self, out: Writer): Writer //< writes the value to `out`
+        return write_int(out, r)
+impl U32: Formattable //< so it can be used inside an interpolation
+    pub fn fmt(r: Self, out: Writer): Writer //< writes the value to `out`
+        return write_int(out, r)
+impl I64: Formattable //< so it can be used inside an interpolation
+    pub fn fmt(r: Self, out: Writer): Writer //< writes the value to `out`
+        return write_int(out, r)
+impl U64: Formattable //< so it can be used inside an interpolation
+    pub fn fmt(r: Self, out: Writer): Writer //< writes the value to `out`
+        return write_uint(out, r, 0, ' ', false)
+impl Bool: Formattable //< so it can be used inside an interpolation
+    pub fn fmt(r: Self, out: Writer): Writer //< writes the value to `out`
+        return out.s("true" if r else "false")
+impl F32: Formattable //< so it can be used inside an interpolation
+    pub fn fmt(r: Self, out: Writer): Writer //< writes the value to `out`
+        return write_float32(out, r, SHORTEST_PRECISION, 0, ' ', false)
+impl F64: Formattable //< so it can be used inside an interpolation
+    pub fn fmt(r: Self, out: Writer): Writer //< writes the value to `out`
+        return write_float(out, r, SHORTEST_PRECISION, 0, ' ', false)
+impl U8[]: Formattable //< so it can be used inside an interpolation
+    pub fn fmt(r: U8[], out: Writer): Writer //< writes the value to `out`
+        return out.s(r)
+
+fn write_int( //< writes a signed integer as decimal
+    out: Writer, //< where it goes
+    value: I64, //< the value to write
+    width: Sz = 0, //< the minimum width; 0 pads nothing
+    fill: U8 = ' ', //< the padding character
+    comma: Bool = false, //< whether to put a comma every three digits
+    plus: Bool = false, //< whether to write `+` before a value that is not negative (`+0` too)
+): Writer //< the same writer, for chaining
+    is_neg: = value < 0
+    // Caution: Take the absolute value in U64. I64::MIN has no positive counterpart, so `-v` wraps
+    // to the same negative value and the digit loop never runs, leaving only the `-`. `0 - value`
+    // in unsigned arithmetic gives 2^63 even for I64::MIN.
+    mag: U64 = U64::0 - U64::value if is_neg else U64::value
+    return write_magnitude(out, mag, sign_of(is_neg, plus), width, fill, comma)
+
+priv fn sign_of(is_neg: Bool, plus: Bool): U8 //< the sign to write: `-`, `+`, or 0 for none
+    if is_neg
+        return '-'
+    return '+' if plus else 0U8
+
+priv fn write_uint( //< writes an unsigned integer as decimal; its top bit is not a sign
+    //< Caution: **Do not pass an unsigned value to write_int.** A value with its high bit set
+    //< (`U32`'s 4294967295, `U64` at 2^63 or more) is a negative bit pattern in I64 and prints as
+    //< `-1`.
+    out: Writer, //< where it goes
+    value: U64, //< the value to write
+    width: Sz, //< the minimum width; 0 pads nothing
+    fill: U8, //< the padding character
+    comma: Bool, //< whether to put a comma every three digits
+): Writer //< the same writer, for chaining
+    return write_magnitude(out, value, 0U8, width, fill, comma)
+
+priv fn write_magnitude(out: Writer, mag: U64, sign: U8, width: Sz, fill: U8, comma: Bool): Writer //<
+    //< Builds the digits and aligns them, for both signed and unsigned values
+    //< The two differ only in how they get `mag` and `sign` (0 for none). The digits go into a
+    //< U8[32] on the stack, so nothing is allocated.
+    $buf: U8[32] = ::{}
+    $idx: = buf.len
+    $temp: = mag
+    for
+        idx -= 1
+        buf[idx] = U8::('0' + temp % 10)
+        temp /= 10
+        if temp == 0
+            break
+    return write_digits(out, U8[]::{ .ptr = buf@ + idx, .len = buf.len - idx }, sign, width, fill,
+        comma)
+
+priv fn write_digits(out: Writer, digits: U8[], sign: U8, width: Sz, fill: U8, comma: Bool): Writer //<
+    //< Writes a finished string of digits with the sign, the alignment and the grouping
+    //< `sign` is `-`, `+` or 0 for none. Only a fill of `'0'` pads between the sign and the
+    //< digits ("-0042"); any other fill pads before it (" -42"). A format specifier refuses `0`
+    //< with `,`; called with both, the zeros stand before the first group. It takes a string
+    //< because an F64's integer part can have 309 digits.
+    sign_len: Sz = 0 if sign == 0U8 else 1
+    // width comes straight from the caller (possibly from an application's format specifier),
+    // unchecked. A huge width as the loop count would keep the CPU busy for a very long time (a
+    // DoS). So it is capped at a limit that is large enough in practice.
+    room: = pad_room(width)
+    comma_count: Sz = (digits.len - 1) / 3 if comma else 0
+    content_len: = sign_len + digits.len + comma_count
+    pad_len: Sz = room - content_len if content_len < room else 0
+
+    if fill != '0'
+        for _k in Range(pad_len)
+            out.c(fill)
+    if sign != 0U8
+        out.c(sign)
+    if fill == '0'
+        for _k in Range(pad_len)
+            out.c('0')
+    // One write per run of digits between separators, not one per digit: a write to a file costs
+    // a call into C each.
+    head: = digits.len - 3 * comma_count
+    out.s(U8[]::{ .ptr = digits.ptr, .len = head })
+    for g in Range(comma_count)
+        out.c(',').s(U8[]::{ .ptr = digits.ptr + head + 3 * g, .len = 3 })
+    return out
+
+priv fn write_float_special(out: Writer, value: F64, width: Sz, plus: Bool): Bool //<
+    //< Writes NaN and infinity; returns true if it wrote, and false for a finite value
+    //< **The text does not come from libc**: glibc writes a NaN with its sign bit set as `-nan`,
+    //< MSVC's UCRT `-nan(ind)`. **A NaN takes no sign, `+` or not**: it is neither above nor below
+    //< zero, and its sign bit is dropped already.
+    if value - value == 0.0
+        return false
+    text: U8[] =
+        "nan" if value != value else ("-inf" if value < 0.0 else ("+inf" if plus else "inf"))
+    room: = pad_room(width)
+    for _k in Range(room - text.len if room > text.len else 0)
+        out.c(' ')
+    out.s(text)
+    return true
+
+// ==========================================
+// The text form of a floating-point number
+// ==========================================
+
+// Two forms are written from a `bignat.Binary_float`. One is the shortest round-trip form
+// (`\{x\}`, the fewest digits that read back to the same value). The other has a set number of
+// digits after the decimal point (`\{x:.N\}`). **libc's `%f` is not used.** Its text and rounding
+// differ between implementations ("The digits of a floating-point number are assembled here" in
+// std/docs/DESIGN-core.md).
+priv fn decompose_f32(mag: U32): Binary_float
+    exp_field: = mag >> 23U32
+    mant: = mag & 0x007FFFFFU32
+    if exp_field == 0U32
+        return Binary_float::{ .f = mant, .e = -149, .unequal = false }
+    return Binary_float::{ .f = mant | 0x00800000U32, .e = I32::exp_field - 150,
+        .unequal = mant == 0U32 && exp_field > 1U32 }
+
+priv fn bit_length(value: U64): I32
+    $n: I32 = 0
+    $x: = value
+    for x != 0U64
+        x >>= 1U64
+        n += 1
+    return n
+
+priv fn next_digit(remainder: Bignat$@, divisor: Bignat@): U8 //<
+    //< One digit, d = floor(remainder / divisor); `remainder` becomes remainder mod `divisor`
+    //< d is 0..9, so it is found by repeated subtraction (the big-number type has no division).
+    $d: U8 = 0
+    for remainder.cmp(divisor) >= 0
+        remainder.sub(divisor)
+        d += 1U8
+    return d
+
+priv struct Float_digits //< a run of decimal digits
+    //< value ~= 0.d1 d2 … dn x 10^k (d1 is the 10^(k-1) digit). The digits are stored as ASCII.
+    digits: U8[FLOAT_DIGITS_CAP]
+    n: Sz
+    k: I32
+
+priv fn increment_digits(decimal: Float_digits$@) //< adds 1 to the last digit
+    //< Trailing 9s carry, and if every digit is 9 the result is "1" followed by 0s, one digit
+    //< longer.
+    $i: Sz = decimal.n
+    for i > 0
+        i -= 1
+        if decimal.digits[i] < '9'
+            decimal.digits[i] += 1U8
+            return
+        decimal.digits[i] = '0'
+    decimal.digits[0] = '1'
+    decimal.digits[decimal.n] = '0'
+    decimal.n += 1
+    decimal.k += 1
+
+fn floor_log10_pow2(exponent: I32, three_quarters: Bool): I32 //<
+    //< floor(log10(2^exponent)), or of (3/4) x 2^exponent, exact for `exponent` within ±1100
+    return I32::((I64::exponent * 661971961083I64 - (274743187321I64 if three_quarters else 0I64))
+        >> 41)
+
+priv fn round_to_odd(pow10: Wide, cp: U64): U64 //<
+    //< floor(`pow10` x cp / 2^127), its lowest bit set unless the 63 bits below the point are all 0
+    //< It is Schubfach's r_o, with `pow10` split at bit 63 as the paper splits it.
+    //< Caution: **Do not let the bits further down set it.** `pow10` is 10^-k rounded up, and that
+    //< excess shows only there: counted, it turns a value exactly between two decimals into one
+    //< just above.
+    g1: = (pow10.hi << 1U64) | (pow10.lo >> 63U64)
+    g0: = pow10.lo & 0x7FFFFFFFFFFFFFFFU64
+    y: = bignat.mul_wide(g1, cp)
+    z: = (y.lo >> 1U64) + bignat.mul_wide(g0, cp).hi
+    return (y.hi + (z >> 63U64)) | (((z & 0x7FFFFFFFFFFFFFFFU64) + 0x7FFFFFFFFFFFFFFFU64) >> 63U64)
+
+priv fn digits_of(out: Float_digits$@, mantissa: U64, exponent: I32) //<
+    //< Puts the digits of mantissa x 10^exponent, trailing 0s dropped, in `out` (empty before)
+    $len: Sz = 0
+    $x: = mantissa
+    for x != 0U64
+        len += 1
+        x /= 10U64
+    $v: = mantissa
+    for i in Range(len).rev()
+        d: = U8::(v % 10U64)
+        v /= 10U64
+        if out.n == 0 && d == 0U8
+            continue // a trailing 0 is left out
+        if out.n == 0
+            out.n = i + 1
+        out.digits[i] = d + '0'
+    out.k = exponent + I32::len
+
+priv fn shortest_digits(out: Float_digits$@, bf: Binary_float) //<
+    //< Puts in out the fewest digits that read back as f x 2^e (f > 0), the nearest, ties to even
+    //< It is Raffaello Giulietti's Schubfach. Every decimal inside the rounding interval reads back
+    //< as the value. The interval is narrower than 10^(k+1) and at least 10^k wide. So at most one
+    //< multiple of 10^(k+1) is inside, and at least one multiple of 10^k: s and t, either side of
+    //< the value. A shorter one wins, else the nearer.
+    c: = bf.f
+    // An odd significand leaves the interval's ends out: the parser rounds a tie to even.
+    out_bit: = c & 1U64
+    cb: = c << 2U64
+    $cbl: = cb - 2U64
+    $k: = floor_log10_pow2(bf.e, false)
+    if bf.unequal // the gap below a power of 2 is half the gap above
+        cbl = cb - 1U64
+        k = floor_log10_pow2(bf.e, true)
+    h: = U64::(bf.e + bignat.floor_log2_pow10(-k) + 2)
+    // g is 10^-k at 126 bits, rounded up; times c x 4 x 2^h it is 4 x the value / 10^k.
+    p: = bignat.pow10_128(-k)
+    g_lo: = ((p.lo >> 2U64) | (p.hi << 62U64)) + 1U64
+    g: = Wide::{ .hi = (p.hi >> 2U64) + (1U64 if g_lo == 0U64 else 0U64), .lo = g_lo }
+    vb: = round_to_odd(g, cb << h)
+    vbl: = round_to_odd(g, cbl << h)
+    vbr: = round_to_odd(g, (cb + 2U64) << h)
+    s: = vb >> 2U64
+    if s >= 10U64
+        sp: = s / 10U64 * 10U64
+        tp: = sp + 10U64
+        sp_in: = vbl + out_bit <= sp << 2U64
+        tp_in: = (tp << 2U64) + out_bit <= vbr
+        if sp_in != tp_in
+            digits_of(out, sp if sp_in else tp, k)
+            return
+    t: = s + 1U64
+    s_in: = vbl + out_bit <= s << 2U64
+    t_in: = (t << 2U64) + out_bit <= vbr
+    if s_in != t_in
+        digits_of(out, s if s_in else t, k)
+        return
+    mid: = (s + t) << 1U64
+    digits_of(out, s if vb < mid || (vb == mid && (s & 1U64) == 0U64) else t, k)
+
+// `#noinline` keeps its multiple-precision values (some 2KB) out of the caller's frame, which
+// the shortest form shares.
+#noinline
+priv fn fixed_digits(out: Float_digits$@, bf: Binary_float, cutoff: I32) //<
+    //< Puts in out, which holds none yet, the digits of f x 2^e (f > 0) down to 10^cutoff
+    //< r / s is the value in multiple precision. Scaled by a power of 10 to 0.1 <= r / s < 1, it
+    //< is multiplied by 10 one digit at a time, and the remainder rounds the last digit.
+    $r: = Bignat.from_u64(bf.f)
+    $s: = Bignat.from_u64(1U64)
+    if bf.e >= 0
+        r.shl(bf.e)
+    else
+        s.shl(-bf.e)
+    // Estimating k: log10(v) ~= (e + bits - 1) x log10(2). 1233 / 4096 approximates log10(2) from
+    // below, and the adjustment below absorbs the +/-1 error.
+    est_bits: I64 = I64::bf.e + I64::bit_length(bf.f) - 1I64
+    scaled: I64 = est_bits * 1233I64
+    $k: = I32::(scaled / 4096I64 if scaled >= 0I64 else -((-scaled + 4095I64) / 4096I64))
+    if k >= 0
+        s.mul_pow10(k)
+    else
+        r.mul_pow10(-k)
+    for
+        if r.cmp(s@) >= 0
+            k += 1
+            s.mul_small(10U32)
+            continue
+        $t: = r
+        t.mul_small(10U32)
+        if t.cmp(s@) < 0
+            k -= 1
+            r.mul_small(10U32)
+            continue
+        break
+    out.k = k
+    // When there is no digit down to 10^cutoff, it only rounds to 0 or to 10^cutoff.
+    if k < cutoff
+        return
+    if k == cutoff
+        $twice: = r
+        twice.shl(1)
+        if twice.cmp(s@) > 0
+            out.digits[0] = '1'
+            out.n = 1
+            out.k = cutoff + 1
+        return
+    for _i in Range(k - cutoff)
+        r.mul_small(10U32)
+        out.digits[out.n] = next_digit(r@, s@) + '0'
+        out.n += 1
+    // Rounds by the remainder: above half it carries, and exactly half rounds to the even digit.
+    $twice: = r
+    twice.shl(1)
+    c: = twice.cmp(s@)
+    if c > 0 || (c == 0 && ((out.digits[out.n - 1] - '0') & 1U8) == 1U8)
+        increment_digits(out)
+
+priv fn exponent_len(exponent: I32): Sz //< the number of exponent digits (the `21` of `e+21`)
+    $n: Sz = 1
+    $x: = exponent if exponent >= 0 else -exponent
+    for x >= 10
+        x /= 10
+        n += 1
+    return n
+
+priv fn write_shortest(out: Writer, decimal: Float_digits$@, sign: U8, width: Sz, fill: U8,
+    comma: Bool): Writer //<
+        //< Writes the shortest form
+        //< Exponent form past the bounds at `SHORTEST_EXP_LOW`; otherwise decimal, with a `.0` even
+        //< on a whole number so it reads back as a floating-point number.
+        //< Caution: **Align only the integer part, after subtracting the length of the rest.** The
+        //< sign's position, the padding and the three-digit grouping are decided in one place,
+        //< write_digits, and a copy would disagree with it.
+    k: = decimal.k
+    n: = decimal.n
+    if k > SHORTEST_EXP_HIGH || k <= SHORTEST_EXP_LOW
+        e: = k - 1
+        rest_len: Sz = (n if n > 1 else 0) + 2 + exponent_len(e)
+        write_digits(out, U8[]::{ .ptr = decimal.digits@, .len = 1 }, sign,
+            width - rest_len if width > rest_len else 0, fill, comma)
+        if n > 1
+            out.c('.').s(U8[]::{ .ptr = decimal.digits@ + 1, .len = n - 1 })
+        out.c('e').c('+' if e >= 0 else '-')
+        return write_int(out, e if e >= 0 else -e)
+    if k <= 0
+        zeros: Sz = -k
+        rest_len: Sz = 1 + zeros + n
+        write_digits(out, "0", sign, width - rest_len if width > rest_len else 0, fill, comma)
+        out.c('.')
+        for _i in Range(zeros)
+            out.c('0')
+        return out.s(U8[]::{ .ptr = decimal.digits@, .len = n })
+    int_len: Sz = k
+    if n <= int_len
+        // A whole number. The missing digits are filled with 0 (the buffer holds up to the exponent
+        // form's boundary of 21 digits) and a `.0` follows.
+        for i in Range(int_len - n)
+            decimal.digits[n + i] = '0'
+        write_digits(out, U8[]::{ .ptr = decimal.digits@, .len = int_len }, sign,
+            width - 2 if width > 2 else 0, fill, comma)
+        return out.s(".0")
+    rest_len: Sz = 1 + n - int_len
+    write_digits(out, U8[]::{ .ptr = decimal.digits@, .len = int_len }, sign,
+        width - rest_len if width > rest_len else 0, fill, comma)
+    return out.c('.').s(U8[]::{ .ptr = decimal.digits@ + int_len, .len = n - int_len })
+
+priv fn write_fixed(out: Writer, decimal: Float_digits@, precision: Sz, sign: U8, width: Sz,
+    fill: U8, comma: Bool): Writer //<
+        //< Writes the form with `precision` digits after the decimal point, like `%.Nf`
+        //< The integer part runs from the 10^(k-1) digit down to the units, and the fractional part
+        //< fills positions that have no digit with 0.
+    rest_len: Sz = precision + 1 if precision > 0 else 0
+    int_width: Sz = width - rest_len if width > rest_len else 0
+    if decimal.k >= 1
+        write_digits(out, U8[]::{ .ptr = decimal.digits@, .len = decimal.k }, sign, int_width, fill,
+            comma)
+    else
+        write_digits(out, "0", sign, int_width, fill, comma)
+    if precision == 0
+        return out
+    out.c('.')
+    for pos in Range(precision)
+        idx: I64 = decimal.k + I64::pos
+        out.c(decimal.digits[Sz::idx] if idx >= 0I64 && idx < I64::decimal.n else '0')
+    return out
+
+priv fn write_decomposed(out: Writer, bf: Binary_float, is_zero: Bool, sign: U8, precision: I32,
+    width: Sz, fill: U8, comma: Bool): Writer //<
+        //< Writes a decomposed value
+        //< If precision is negative, the shortest round-trip form; if 0 or more, that many digits
+        //< after the decimal point (at most float_max_precision). If is_zero, it generates no
+        //< digits and writes 0.
+    $d: Float_digits = ::{}
+    if precision < 0
+        if is_zero
+            d.digits[0] = '0'
+            d.n = 1
+            d.k = 1
+        else
+            shortest_digits(d@, bf)
+        return write_shortest(out, d@, sign, width, fill, comma)
+    p: Sz = FLOAT_MAX_PRECISION if precision > FLOAT_MAX_PRECISION else precision
+    if !is_zero
+        fixed_digits(d@, bf, -I32::p)
+    return write_fixed(out, d@, p, sign, width, fill, comma)
+
+fn write_float( //< writes a floating-point number
+    out: Writer, //< where it goes
+    value: F64, //< the value to write
+    precision: I32, //< digits after the point; negative gives the shortest that reads back the same
+    width: Sz, //< the minimum width; 0 pads nothing
+    fill: U8, //< the padding character
+    comma: Bool, //< whether to put a comma every three digits in the integer part
+    plus: Bool = false, //< whether to write `+` where the sign bit is clear (`+0.0`, `+inf`)
+): Writer //< the same writer, for chaining
+    // **The sign follows the sign bit, not the digits**: -0.0, and -0.04 at `.1`, write `-0.0`.
+    if write_float_special(out, value, width, plus)
+        return out
+    bits: = bignat.f64_to_bits(value)
+    mag: = bits & ~bignat.F64_SIGN_BIT
+    return write_decomposed(out, bignat.decompose_f64(mag), mag == 0U64,
+        sign_of(bits != mag, plus), precision, width, fill, comma)
+
+priv fn write_float32( //< writes an `F32`, whose shortest digits differ from an `F64`'s
+    //< The width of `F32` decides the shortest digits, so `0.1F32` is `"0.1"`.
+    out: Writer, //< where it goes
+    value: F32, //< the value to write
+    precision: I32, //< digits after the point; negative gives the shortest that reads back the same
+    width: Sz, //< the minimum width; 0 pads nothing
+    fill: U8, //< the padding character
+    comma: Bool, //< whether to put a comma every three digits in the integer part
+    plus: Bool = false, //< whether to write `+` where the sign bit is clear
+): Writer //< the same writer, for chaining
+    if precision >= 0
+        return write_float(out, value, precision, width, fill, comma, plus)
+    if write_float_special(out, value, width, plus)
+        return out
+    bits: = bignat.f32_to_bits(value)
+    mag: = bits & 0x7FFFFFFFU32
+    return write_decomposed(out, decompose_f32(mag), mag == 0U32, sign_of(bits != mag, plus),
+        precision, width, fill, comma)
+
+#cfg(!freestanding)
+pub fn write_ptr( //< writes an address like `%p`, in the host libc's format
+    out: Writer, //< where it goes
+    val: Void$@, //< the address to write
+): Writer //< the same writer, for chaining
+    $buf: U8[32] = ::{}
+    len: = libc.snprintf(Void$@::buf@, 32, "%p", val)
+    return out.s(U8$[]::{ .ptr = buf@, .len = len })
+
+// cfg(freestanding): a `%p` with no dependencies. It cannot match every host's format anyway.
+// glibc writes lowercase with "0x", and MSVC's UCRT writes uppercase zero-padded without it. So
+// the contract is **fixed at "0x" plus lowercase hex**.
+#cfg(freestanding)
+pub fn write_ptr( //< writes an address as `0x` plus lowercase hex, whatever the host does
+    out: Writer, //< where it goes
+    val: Void$@, //< the address to write
+): Writer //< the same writer, for chaining
+    // **An address is unsigned, and `Sz` is signed.** On a 32-bit board an address from 0x80000000
+    // up (RP2040's SIO and PPB) is negative as an `Sz`. Widening it to U64 copies the sign.
+    return hex(size_bits(Sz::val, sizeof(Sz)), 1).fmt(out)

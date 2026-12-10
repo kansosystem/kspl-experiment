@@ -1,0 +1,350 @@
+//< The state the analysis accumulates, one struct per concern
+//< Each concern is kept in one struct, which `Sema_ctx` holds by value. The concerns are a
+//< generic's instantiation, monomorphization, aliases and imported names. They are also the
+//< diagnostics' bookkeeping, measuring a type, and the declarations being resolved.
+// ==========================================
+// **`Sema_ctx` is not here**: many files import it, and moving it would change all their import
+// blocks.
+// ==========================================
+import "ksplc/base/ast" { Ast_node, Loc }
+import "ksplc/base/lint_codes" as base_lint_codes
+import "std/list" { List }
+import "std/map" { Map }
+
+struct Generic_arg
+    param_name_id: I32
+    bound_type_id: I32
+    is_const: Bool //<
+        //< Whether it is an argument qualified with `const`, as `<|const N: Sz|>` is
+        //< Then replace_type_vars in `sema/decl/subst.kspl` substitutes an integer literal node
+        //< rather than a type name, so it evaluates as a value in an expression.
+
+struct Alias_info
+    target_path: U8[]
+    is_used: Bool
+    decl_node: Ast_node$@
+
+struct Import_symbol_info //<
+    //< One symbol brought in with no namespace by `import "path" { A, B };`
+    //< The FQN resolved is target_path.name.
+    target_path: U8[]
+    name: U8[]
+    is_used: Bool
+    decl_node: Ast_node$@
+
+struct Pending_inst //<
+    //< One instantiation whose body's type inference was deferred
+    //< The worklist in sema/body/infer.kspl runs it.
+    //<
+    //< Caution: Always keep a copy of the bindings. The body is analyzed under the template's file.
+    //< Without `T`'s binding, the visibility check treats a reference to the type argument's file
+    //< as an intrusion (check_visibility_and_mark_used's exemption loop).
+    node: Ast_node$@
+    impl_name: U8[]
+    bound_args: List<|Generic_arg|>$@ //< a copy of generics.args when it was queued
+    depth: Sz //< its depth in the instantiation chain (see Generic_state.inst_chain_depth)
+    shown: U8[] //< the instance as a diagnostic names it (`app.count_over<|app.Pt|>`)
+    site: Ast_node$@ //< the call or type that first asked for it; null where none did
+    from: Sz //< the index in `pending` of the body that asked for it, or -1
+
+struct Pending_constraint //<
+    //< A record for re-running, at a boundary, a type-argument constraint check that was deferred
+    //< Caution: **Drain it at the instantiation's boundary.** The check reads
+    //< `env.implements_trait`, which the instantiation fills (register_generic_trait_impls). Keep
+    //< the constraint node with a copy of the bindings. The literal text alone cannot resolve an
+    //< unbound `K`, and a correctly implementing type would be wrongly rejected.
+    constraint_node: Ast_node$@ //< .k_type_constraint (the trait's paths)
+    arg_type_id: I32 //< the type bound as the actual argument
+    site: Ast_node$@ //< where the diagnostic attaches (the instantiation the user wrote)
+    bound_args: List<|Generic_arg|>$@ //< a copy of generics.args when it was recorded
+    inst_name: U8[] //< the constrained instantiation's mangled name (to skip the body check)
+
+struct Pending_methods //<
+    //< An instantiation whose method table and conformance await drain_pending_instances
+    //< **They cannot be built at the moment of instantiation.** That happens while type annotations
+    //< are resolved (collect's Pass 1 to 3), before every generic impl is registered. So building
+    //< is queued here, and done once they all are.
+    //< Caution: **Clear the outer bindings before pushing again** (drain_pending_instances in
+    //< mono.kspl).
+    type_id: I32 //< the instance's, whose record (`Env.instance_of`) says what it instantiates
+    inst_name: U8[] //< the instantiation's mangled name (the key for a violation record)
+    site: Ast_node$@ //< what the user wrote that made the instance, or null (Pending_inst.site)
+    depth: Sz //<
+        //< This entry's depth in the instantiation chain
+        //< It is Generic_state.inst_chain_depth's value when this table is built. **Call depth
+        //< cannot measure it**: the queue turns recursion into iteration. One depth count shared by
+        //< table and body stops polymorphic recursion (`Chain<|S|>` making `Chain<|Box2<|S|>|>`
+        //< ...) at the limit.
+    awaits_pull: Bool //<
+        //< Whether to keep it deferred until the table is looked up
+        //< Caution: **Do not defer the conformance registration (add_implemented_trait)**; the
+        //< reason is at register_generic_trait_impls (and its with_table) in mono.kspl.
+
+struct Trait_inst //<
+    //< One conformance of an instantiated generic impl (`impl<|T|> Env<|T|>: Pred`'s `Env<|I32|>`)
+    //< **No `decl_impl` node is made for the instantiation**: its methods become separate
+    //< `decl_fn`s (`instantiate_generic_methods` in mono.kspl). Without this record **broken C is
+    //< emitted with zero diagnostics**, an upcast naming an undefined
+    //< `&kspl_vtable_impl_<type>_<trait>` (Principle 2).
+    target_id: I32 //< the conforming side's instantiated type (`Env_I32`)
+    trait_id: I32 //< the trait conformed to (it can be instantiated too)
+    loc_node: Ast_node$@ //< the generic impl's node, for the diagnostic and the unit assignment
+
+struct Pointee_param //< [I0602] one `T$@` parameter, and whether a body wrote through it
+    node: Ast_node$@ //< the parameter, as the first body analysed declares it
+    fn_node: Ast_node$@ //< the function that declares it
+    written: Bool //< whether a body (of any instance) wrote through it, or handed it on
+
+struct Diagnostic_counts
+    errors: I32
+    warnings: I32
+    infos: I32
+    hints: I32
+    codes: List<|U8[]|>$@ //< the codes of the emitted diagnostics, each once, in order
+
+struct Lint_setting_entry //<
+    //< A file-scope diagnostic level registered with `##lint(CODE = level)`
+    //< Registrations are few, so a linear search is used, not a Map (see lint_level_for_file).
+    file: U8[]
+    code: U8[]
+    level: base_lint_codes.Lint_level
+
+struct Diag_state //< diagnostics bookkeeping: the counts, what was reported, the levels set
+    //< The diagnostic methods in `ctx.kspl` maintain it. The counts decide the exit code, and a
+    //< quiet evaluation restores the error count (fold_quietly in `../decl/eval.kspl`).
+    counts: Diagnostic_counts
+    reported: Map<|U8[], I32|>$@ //< the diagnostics already reported, so each is reported once
+    errors_met: I32 //<
+        //< Every error reported, a repeat that `reported` kept from printing included
+        //< **"Did this step report anything" reads this, not `counts.errors`** (`error_mark` in
+        //< `ctx.kspl`). A repeat is printed once and counted once, yet it still means the step
+        //< failed. A follow-on message there only restates it.
+    undefined_at: Map<|U8[], Bool|>$@ //< where an undefined name was reported, as "file:offset"
+    default_origin: Map<|Sz, Loc|>$@ //<
+        //< Where each node of a trait's default body, copied into an impl, is written
+        //< That is in the trait, or in the impl's header for a type argument written into the copy.
+        //< The copy stands at its impl (`trait_default.kspl`). A warning is about the body's own
+        //< text, so `report_diagnostic` in `ctx.kspl` places it here, once for every copy. The
+        //< body's names are read in this place's file (`names_file` in `ctx.kspl`).
+    lint_settings: List<|Lint_setting_entry|>$@ //< the levels `##lint(CODE = level)` registered
+    line_starts: Map<|U8[], List<|Sz|>$@|>$@ //<
+        //< The line-start offset tables for diagnostic positions (file name -> table)
+        //< **Build one per file only.** Building one per diagnostic makes it O(count × file size).
+        //< That makes compilation several times slower in a file with many warnings. gen/c/ctx.kspl
+        //< keeps the same table for the same reason.
+struct Generic_state //< the generics' state
+    //< What exists, what is bound now, and where the binding was requested.
+    //< Caution: Do not add monomorphization's working state here (it belongs in Mono_state below).
+    templates: Map<|U8[], Ast_node$@|>$@ //< generic template definitions (FQN -> node)
+    impls: List<|Ast_node$@|>$@ // the generic impls
+    impls_by_target: Map<|U8[], List<|Ast_node$@|>$@|>$@ //<
+        //< The generic impls again, by the FQN of the type each is for, in the order of `impls`
+        //< `impls_indexed` of `impls` are in it (`generic_impls_for` in `../decl/mono.kspl`).
+    impls_indexed: Sz
+    specific_methods: Map<|U8[], Ast_node$@|>$@ //<
+        //< The specific methods that stand beside a generic one of the same key in `templates`
+        //< (key -> the specific one's node). It wins for the instance its impl names
+        //< (`place_beside_template` in `../decl/collect.kspl`).
+    method_impls: Map<|Sz, Ast_node$@|>$@ //<
+        //< The impl block each method template was written in (the template's node -> the impl)
+        //< A method's instance binds that impl's own type parameters, which the impl names and
+        //< orders as it likes (`impl<|X, Y|> Pair<|Y, X|>` on `struct Pair<|A, B|>`).
+    trait_insts: List<|Trait_inst|>$@ //<
+        //< Instantiated generic impls' trait conformances (see Trait_inst); lower builds vtables
+    args: List<|Generic_arg|>$@ //< the currently bound type arguments
+    pending: List<|Pending_inst|>$@ //< monomorphization's pending queue
+    analysing: Sz //<
+        //< The index in `pending` of the body being analysed, or -1
+        //< An error in that body names the instantiation it is in (`instance_notes` in ctx).
+    inst_chain_depth: Sz //<
+        //< The instantiation-chain depth of the body being analyzed or the table being built
+        //< It is not the call depth; both pass through the pending queue.
+        //< Caution: **Share one depth count between the body and the table** (Pending_inst.depth
+        //< and Pending_methods.depth).
+    inst_site: Ast_node$@ //<
+        //< The position the user wrote that caused a generic's instantiation
+        //< It is the caller, not the template's bound (the constraint node of `f<|T:
+        //< some.Trait|>`). Set when an instantiation starts; instantiations nest, so the setter
+        //< saves and restores it (check_type_constraint reads it).
+    resolving_template_types: Bool //<
+        //< Whether a not-yet-instantiated template's types are being resolved for the LSP
+        //< That is the last pass of sema/body/infer.kspl.
+        //< Caution: **Do not check a type argument's constraint during this.** The type arguments
+        //< are bound to nothing yet, so a declaration would fail the constraint it declares itself
+        //< (the `Seq<|K|>` written inside `impl<|K: Hashable<|K|>|> Box<|K|>`).
+
+struct Mono_state //<
+    //< Monomorphization's own working state
+    //< It holds the pending queues, the re-entry flags, the depth and the duplicate records.
+    //< **Only the instantiation (`../decl/mono.kspl`) and its queue (`../decl/mono_queue.kspl`)
+    //< touch it.** So the queues' order and the re-entry checks live in one place, and other code
+    //< goes through their methods. Visibility cannot enforce this within a package; keep it by
+    //< convention.
+    trait_inst_seen: Map<|U8[], Bool|>$@ //<
+        //< The (conforming type, trait) pairs pushed onto Generic_state.trait_insts
+        //< A pair added twice is a vtable redefinition.
+    pending_methods: List<|Pending_methods|>$@ //<
+        //< The queue of instantiations whose method table and trait conformance are not built yet
+        //< See Pending_methods.
+    chain_cut: Bool //<
+        //< Whether an instantiation chain was cut at its depth limit (and reported)
+        //< One runaway is reported once: the method-table check and the function check both stay
+        //< quiet after either has reported. The instances left unbuilt then have no methods. A "no
+        //< method" error on one would only repeat that report, with a type name too long to read.
+    draining_methods: Bool //<
+        //< drain_pending_instances' re-entry flag
+        //< One created mid-drain is picked up by the outer loop.
+    deferred_methods: Map<|I32, Pending_methods|>$@ //<
+        //< Instantiations whose tables were deferred (type id -> the set needed to rebuild it)
+        //< Built when looked up (ensure_instance_methods in mono_queue.kspl).
+    pending_constraints: List<|Pending_constraint|>$@ //<
+        //< The queue of deferred constraint checks (see Pending_constraint)
+    draining_constraints: Bool //<
+        //< Whether the queue above is being drained
+        //< Caution: **Do not queue again while draining**: the queue never shrinks and uses up
+        //< memory (drain_pending_constraints).
+    constraint_failed: Map<|U8[], Bool|>$@ //<
+        //< The mangled names of the instantiations that violated a type-argument constraint
+        //< Their body check is skipped; otherwise follow-on errors inside the template (the
+        //< standard library) bury the one diagnostic at the user's position.
+    conformance_reported: Map<|I64, Bool|>$@ //<
+        //< The (type, trait) pairs a constraint has already reported missing, keyed by
+        //< conformance_key in `../decl/resolve.kspl`
+        //< **One missing conformance is one error.** A type's instance and each of its methods'
+        //< instances bind the same constraint, and each would report it again.
+    current_inst_name: U8[] //<
+        //< Which instantiation bind_generic_args is binding for right now
+        //< A violation is recorded against it.
+    mono_depth: Sz //<
+        //< instantiate_struct's recursive call depth
+        //< It is a limit for a non-cycling chain of differently named generics (A<|T|> embeds
+        //< B<|T|> ...). The exact-match cache cannot catch such a chain (see max_mono_depth in
+        //< mono.kspl).
+struct Alias_state //< the state for resolving import aliases
+    files: Map<|U8[], Alias_info$@|>$@ //< "file::alias" -> the alias information
+    withheld: Map<|U8[], U8[]|>$@ //< "file::alias" -> the path of a selective import with no `+`
+    written_methods: Map<|U8[], Bool|>$@ //< "file::method" -> a call written in a generic body
+
+struct Import_symbol_state //<
+    //< The state for resolving the symbols brought in by `import "path" { A, B };`
+    files: Map<|U8[], Import_symbol_info$@|>$@ //< "file::local_name" -> selective-import info
+
+struct Import_hit //< the import line that lets one file reach another (is_file_imported)
+    alias: Alias_info$@ //< the import alias that does; null where only a selective import does
+    symbol: Import_symbol_info$@ //< the selective import that does, read where alias is null
+
+struct Type_layout
+    size: Sz
+    align: Sz
+
+enum Layout_measure //< what of a type's layout was folded
+    size
+    field_offset(field: U8[]) //< where the named field of a struct starts
+
+struct Folded_layout //< one layout number sema folded into the output (`record_folded`)
+    type_id: I32
+    measure: Layout_measure
+    value: Sz
+    at: Ast_node$@ //< what in the source asked for it; the C compiler's check points there
+
+struct Layout_state //< measuring a type's size (calc_type_layout in `../decl/layout.kspl`)
+    memo: Map<|I32, Type_layout|>$@ //<
+        //< calc_type_layout's memo from type_id to Type_layout
+        //< It is kept for one outer call only (detected by resolving.len == 0). Without it a
+        //< "diamond", one type referenced from several fields, costs the field fanout to the power
+        //< of the depth: an exponential DoS.
+    field: Ast_node$@ //<
+        //< The field whose size is being measured
+        //< The diagnostics for an infinite size, a chain too deep and `[_]` point here. It is not
+        //< an argument: the measuring path has many steps, and adding it to each signature spreads
+        //< far. The measuring code saves and restores it.
+    scanning_all: Bool //<
+        //< True only while check_infinite_size_types (sema/decl/layout) sweeps the declarations
+        //< It keeps the depth limit's diagnostic from being reported from that sweep.
+    folded: List<|Folded_layout|>$@ //<
+        //< Every layout number folded into the output, once per type and measure
+        //< genc has the C compiler check each (`emit_layout_checks` in `../../gen/c/root.kspl`).
+    folded_keys: Map<|U8[], Bool|>$@ //< what `folded` holds already, keyed by type and measure
+    folded_checked: Sz //< how many of `folded` the C written so far checks
+    large: Map<|I32, Bool|>$@ //< `is_large_value`'s answer by type, measured once each
+
+struct Resolving_state //<
+    //< The declarations being resolved right now, one list per kind
+    //< Each tracks its own path, so a circular definition is rejected where it closes rather than
+    //< at a depth limit.
+    aliases: List<|U8[]|>$@ //< the `typedef` declarations being resolved (resolve_alias_sym)
+    alias_steps: Map<|I32, Sz|>$@ //<
+        //< A resolved `typedef`'s type id -> the steps its type has once every typedef is expanded
+        //< A typedef naming another adds its own steps to that one's, read here once per name.
+    consts: Map<|Sz, Bool|>$@ //<
+        //< The constants whose initializers are being folded, keyed by the declaration's address
+        //< Caution: **Do not make it a List.** The path is checked at every level, so a linear walk
+        //< costs the square of the chain's length.
+    cut_waiting: Bool //<
+        //< Whether a fold was stopped at the depth limit and its head has not reported it yet
+        //< The head reports it (`report_cut_chain` in `../decl/eval.kspl`).
+    cut_path: List<|Sz|>$@ //< the constants the waiting cut went through
+    const_type: I32 //<
+        //< The declared type of the constant whose initializer is being folded, 0 where none
+        //< **Operands with no type of their own fold at it** (`fold_base` in `../decl/eval.kspl`),
+        //< as they do once the initializer is typed. An enum tag or an array length reaches a
+        //< constant before that.
+    cut_reported: Map<|Sz, Bool|>$@ //<
+        //< The constants on a chain already reported too deep
+        //< **One chain is one error.** Each constant down a long chain starts a fold of its own
+        //< that is cut the same way. A cut through any of these is that chain again.
+    missing_types: Map<|U8[], Bool|>$@ //<
+        //< The written types reported undefined, by the FQN their name resolves to
+        //< **Such a name is the unknown type** (`is_reported_missing` in `../decl/resolve.kspl`).
+        //< Only the report, which knows the type parameters in scope, can tell it from one.
+    registries: List<|I32|>$@ //<
+        //< The struct / enum types whose fields or variants are being filled in
+        //< **`pending_decl` alone is not enough.**
+        //< Caution: Do not pass it as an argument. Filling leaves midway through `resolve_type` →
+        //< `eval_sizeof` and re-enters where an argument cannot reach (the same reason as
+        //< `Layout_state.field`).
+    registry_cycle_at: Ast_node$@ //<
+        //< The `sizeof` node that asked for the size of a type being filled in (null if none)
+        //< Caution: **Record the report here and emit it later.** An array length is evaluated
+        //< under `eval_constexpr_quiet`, which discards diagnostics, so an `err` where it is found
+        //< leaves nothing. run in `sema/decl/collect.kspl` reports it once, at the end.
+
+enum Static_value //< a top-level initializer's value that sema folded (`../body/static_init.kspl`)
+    whole(v: I64) //< an integer, a `Bool`, a character or a scalar enum's tag, as I64's bits
+    real(f: F64) //< a floating-point value, already rounded to `F32` where the node is one
+
+struct Const_fold //< a constant's folded integer value, kept so that each constant folds once
+    value: I64
+    below: I32 //<
+        //< How many levels the constant's own fold went below its initializer
+        //< A reuse adds it to the depth it is reached at. So the depth limit cuts the same chains
+        //< as without the cache: **the cache changes the cost, never the answer.**
+    epoch: I32 //< the `Static_state.epoch` it was folded in; another epoch's value is stale
+
+struct Const_fold_float //< the same, for a floating-point constant (`../decl/fold_float.kspl`)
+    value: F64
+    below: I32
+    epoch: I32
+
+struct Static_state //<
+    //< What sema decided about top-level initializers, and the folded constants it keeps
+    //< **Both backends and Lower read these decisions** rather than deciding again. The rule is in
+    //< `../body/static_init.kspl`.
+    values: Map<|Sz, Static_value|>$@ //<
+        //< The value of each node that a top-level initializer holds as one folded value
+        //< Keyed by the node's address. Only the largest folded node is kept, not its operands.
+    picks: Map<|Sz, Ast_node$@|>$@ //<
+        //< A top-level conditional whose value is no scalar, keyed by its address: the branch its
+        //< folded condition picks. Lower puts that branch in its place.
+    ints: Map<|Sz, Const_fold|>$@ //< a constant's declaration address -> its folded value
+    floats: Map<|Sz, Const_fold_float|>$@ //< the same, for floating-point constants
+    epoch: I32 //<
+        //< Which typing state the folded constants belong to; 0 turns the cache off
+        //< A fold reads the operands' types, so a value folded before a constant's initializer is
+        //< typed can differ from the value after. The epoch moves on whenever an initializer is
+        //< typed (`infer_global` in `../body/infer.kspl`), which makes every kept value stale. The
+        //< declaration pass types nothing in a fixed order, so the cache stays off there.
+    deepest: I32 //< the deepest level the running integer fold has reached
+    deepest_float: I32 //< the same, for the running floating-point fold
+    float_cut: Bool //< whether the running floating-point fold stopped at its depth limit
+    float_cut_reported: Bool //< whether a floating-point fold's cut has been reported

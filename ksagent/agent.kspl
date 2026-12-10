@@ -1,0 +1,321 @@
+//< The loop that answers one question: the model asks for tools until it calls `answer`
+//< **The system prompt is the main control over a small model**, so it says each rule once, in
+//< short sentences. The tools are `list`, `search`, `read` and `answer` (`TOOLS_JSON`).
+//< **Every loop ends**: at the `answer` call, at plain text, or at a cap (`MAX_ROUNDS`,
+//< `MAX_REQUEST_BYTES`), which the answer then names.
+import "ksagent/answer" + { Answer, Lang, Source, Turn }
+import "ksagent/files"
+import "ksagent/model"
+import "ksagent/progress" { Progress }
+import "std/chars"
+import "std/json" + { Json_builder }
+import "std/list" { List }
+import "std/mem" { Arena }
+import "std/str" { Str }
+import "std/strfmt" as _strfmt
+import "std/strnum"
+
+const MAX_ROUNDS: Sz = 12 //< the most requests one question sends to the model
+    //< A small model that has not found the answer in a dozen tool calls rarely finds it later,
+    //< and each round can take a minute on a local machine.
+
+const MAX_REQUEST_BYTES: Sz = 64 * 1024 //< the cap on one request's bytes
+    //< **The whole conversation goes out on every round**, so this bounds what the model must read.
+    //< It fits the 32,768 tokens of `CONTEXT_TOKENS` in `ksagent/defaults.kspl`: Japanese takes
+    //< about 3 bytes a token, so 64 KiB is about 22k tokens, and the other 10k hold the reply.
+    //< Storing that memory at 8 bits changes its size in bytes, not its length in tokens.
+
+priv const TOOL_RESERVE: Sz = 4 * 1024 //< the bytes of a request no tool's result may take
+    //< **The model's next turn goes out in the next request too**: a few tool calls, or a short
+    //< text the loop answers with a reminder.
+priv const MIN_TOOL_ROOM: Sz = 1024 //< with less room left, a tool call is refused, not run
+    //< A few hundred bytes hold no more than a line or two, which helps the model less than the
+    //< sentence that tells it to answer (`NO_ROOM`).
+
+priv const NO_ROOM: U8[] = //< what a tool call gives back when the conversation has no room left
+    "refused: the conversation has no room left for what a tool gives back. Call answer now with \
+        what you have read."
+
+const SYSTEM_PROMPT: U8[] =
+    """
+You answer questions about the files in one folder. You see the folder only through the tools list, search and read.
+
+Rules:
+1. Answer only from what the tools show you. Do not use your own knowledge. Do not guess.
+2. Find the files first. Call search with one to three key words from the question, each in its shortest form, such as quote rather than quoted. A line matches when it holds every word.
+3. If a search finds nothing, search for one key word alone. Then call list, and read the README and the other documents it shows. Only then decide that the files do not hold the answer.
+4. Call read to read the lines around a hit before you answer.
+5. Answer in the language of the question.
+6. Finish by calling answer. Put the answer in text. In sources, give each place the answer comes from: the file's path, its first and last line (at most 50 lines in all, counting both), and a quote copied exactly from those lines.
+7. If the files do not hold the answer, call answer with the text NOT_FOUND and no sources. Decide that only after you have called search or list.
+8. Give every path relative to the folder, such as rules/leave.md.
+9. You can call the tools at most 12 times. Call answer before that.
+10. Word and Excel files are read as lines of text. A line of an Excel file starts with its sheet and row, such as Sheet1!12:. To see a column's heading, read the sheet's first lines.
+"""
+
+const REMIND_ANSWER: U8[] = //< what the model is told when it answers in plain text
+    "Call the answer tool now. Put the answer in text, and give each source as a path, a first and \
+        a last line, and a quote copied exactly from those lines. Do not reply with plain text."
+
+const REMIND_LOOK: U8[] = //< what the model is told when it ends with no source before looking
+    "You have not looked at the files yet. Call list or search now, and read what they show. Then \
+        call answer, with each source as a path, a first and a last line, and a quote."
+
+const TOOLS_JSON: U8[] =
+    """
+[
+{"type": "function", "function": {"name": "list", "description": "List the entries of one folder. A folder ends with /.", "parameters": {"type": "object", "properties": {"path": {"type": "string", "description": "The folder, relative to the root folder. Empty for the root folder."}}, "required": ["path"]}}},
+{"type": "function", "function": {"name": "search", "description": "Find the lines that hold every one of the words, in any order, in every text, Word (.docx) or Excel (.xlsx) file under a path. A word is found inside a longer one. ASCII case is ignored. If no line holds every word, the lines holding the most of them come first. Returns at most 50 lines as path:line: text.", "parameters": {"type": "object", "properties": {"text": {"type": "string", "description": "One to three key words, separated by spaces, each in its shortest form."}, "path": {"type": "string", "description": "A folder or a file to search in. Empty for the whole root folder."}}, "required": ["text"]}}},
+{"type": "function", "function": {"name": "read", "description": "Read the numbered lines of one file, at most 400 lines at a time. A Word file gives one paragraph or table row a line; an Excel file gives one row a line.", "parameters": {"type": "object", "properties": {"path": {"type": "string", "description": "The file, relative to the root folder."}, "from_line": {"type": "integer", "description": "The first line to read, counting from 1."}, "to_line": {"type": "integer", "description": "The last line to read."}}, "required": ["path", "from_line", "to_line"]}}},
+{"type": "function", "function": {"name": "answer", "description": "Give the final answer and the places it comes from.", "parameters": {"type": "object", "properties": {"text": {"type": "string", "description": "The answer, in the language of the question. NOT_FOUND when the files do not hold it."}, "sources": {"type": "array", "items": {"type": "object", "properties": {"path": {"type": "string"}, "from_line": {"type": "integer"}, "to_line": {"type": "integer"}, "quote": {"type": "string", "description": "Words copied exactly from those lines."}}, "required": ["path", "from_line", "to_line", "quote"]}}}, "required": ["text", "sources"]}}}
+]
+"""
+
+priv const CUT_REPLY: U8[] = //< why a question ends at a reply the length limit cut
+    "the model server cut the model's reply at its length limit, so no part of it is used. Ask a \
+        narrower question, or start the model server with a longer limit or context."
+
+priv const TICK_MS: I32 = 500 //< the longest wait for the reply before the work is looked at again
+    //< Each look shows what arrived and asks whether the answer must stop (`Progress.go_on`).
+
+struct Ask //< what one question needs besides its text
+    server: model.Server$@ //< where the model server is; it learns there whether it streams
+    folder: files.Folder //< the folder the tools reach
+    trace: Bool //< whether the work shows on the console as it goes (`Progress`)
+        //< A local model can take minutes; what it writes shows the person it is working.
+
+fn run(job: Ask, question: U8[], history: List<|Turn|>@, lang: Lang, shown: Progress$@,
+    arena: Arena$@): Answer //<
+        //< Answers one question from the folder's files, by the model's tool calls
+        //< `history` is the conversation so far, oldest first; `lang` is the question's language.
+        //< `shown` shows each reply as it arrives, and can stop the work.
+    $b: = Json_builder(arena)
+    tools: = json.parse(TOOLS_JSON, arena) catch panic("the tools' description is valid JSON")
+    $msgs: = List<|json.Value|>(arena)
+    msgs.push(message(b@, "system", SYSTEM_PROMPT))
+    for i in Range(history.len)
+        t: = history.get(i)
+        msgs.push(message(b@, "user", t.question))
+        msgs.push(message(b@, "assistant", t.answer))
+    msgs.push(message(b@, "user", question))
+    $reminded: = false
+    // **An end with no source, before any reading tool, is sent back once to look**
+    // (`REMIND_LOOK`). A small model copies an earlier turn's not-found answer, or greets back,
+    // without a search.
+    $looked: = false
+    $sent_to_look: = false
+    for round in Range(MAX_ROUNDS)
+        shown.round_starts()
+        reply: = one_reply(job, b@, msgs@, tools.val, shown, arena) catch why
+            return Answer.ended(why, lang, arena)
+        if reply.calls.len == 0
+            if reply.content.trim_spaces().len == 0
+                return Answer.ended(.failed("the model's reply holds neither text nor a tool call."),
+                    lang, arena)
+            // **Plain text is asked once to become an answer call.** A small model often writes
+            // the answer and even its sources as text, which no check can read.
+            if !reminded && round + 1 < MAX_ROUNDS
+                reminded = true
+                sent_to_look = sent_to_look || !looked
+                shown.note("(asked to call answer)" if looked else "(asked to look at the files)")
+                msgs.push(message(b@, "assistant", reply.content))
+                msgs.push(message(b@, "user", REMIND_ANSWER if looked else REMIND_LOOK))
+                continue
+            none: = List<|Source|>(arena)
+            return answer.finish(job.folder, reply.content, none@, lang, arena)
+        msgs.push(assistant_message(b@, reply@))
+        said: = arena.text()
+        for i in Range(reply.calls.len)
+            c: = reply.calls.get(i)
+            said.s(", " if i > 0 else "").s(c.name).s(" ").s(c.arguments.utf8_head(200))
+        shown.called(said.take())
+        for i in Range(reply.calls.len)
+            // **Stop is heard between the calls of one reply too**: each search can read the
+            // whole folder.
+            if !shown.go_on()
+                return Answer.ended(.stopped(shown.stop), lang, arena)
+            c: = reply.calls.get(i)
+            shown
+                .note(arena.text().s(c.name).s(" ").s(c.arguments.utf8_head(200)).take())
+            args: = json.parse(c.arguments, arena) catch
+                msgs
+                    .push(tool_message(b@, c.id, "refused: the arguments are not valid JSON"))
+                continue
+            if c.name.equals("answer")
+                if looked || sent_to_look || round + 1 == MAX_ROUNDS ||
+                    args.val.get("sources").arr_list(arena).len > 0
+                    return finish_answer(job.folder, args.val, lang, arena)
+                sent_to_look = true
+                shown.note("(asked to look at the files)")
+                refused: = arena.text().s("refused: ").s(REMIND_LOOK).take()
+                msgs.push(tool_message(b@, c.id, refused))
+                continue
+            looked = true
+            // **A tool gets only the room the request has left** (`tool_room`), so no result
+            // pushes the conversation past `MAX_REQUEST_BYTES`. A model told why can still answer.
+            room: = tool_room(b@, job.server, msgs@, tools.val, c.id)
+            if room < MIN_TOOL_ROOM
+                msgs.push(tool_message(b@, c.id, NO_ROOM))
+                continue
+            // **A tool works in memory of its own**: only what it gives back stays (`tool_message`
+            // copies it), so the files it read do not add up over the question's rounds.
+            defer scratch: = Arena(64 * 1024)
+            gave: = run_tool(job.folder, c.name, args.val, room, shown, scratch)
+            msgs.push(tool_message(b@, c.id, gave))
+        // A stop heard inside the last tool ends the question before another request goes out.
+        if !shown.go_on()
+            return Answer.ended(.stopped(shown.stop), lang, arena)
+    why: = arena.text()
+        .s("the model used all \{MAX_ROUNDS\} tool rounds without calling answer. Ask a narrower \
+            question, or try a stronger model.").take()
+    return Answer.ended(.stopped(why), lang, arena)
+
+priv fn one_reply(job: Ask, builder: Json_builder$@, msgs: List<|json.Value|>@, tools: json.Value,
+    shown: Progress$@, arena: Arena$@): model.Reply!answer.Outcome //<
+        //< One request and its reply, shown as it arrives; the outcome that ends the question where
+        //< it fails or must stop
+    s: = job.server
+    body: = request_body(builder, s.model, msgs, tools, s.stream)
+    if body.len > MAX_REQUEST_BYTES
+        throw .stopped(arena.text()
+            .s("the conversation reached its cap of \{MAX_REQUEST_BYTES / 1024\} KiB. Ask a \
+                narrower question.").take())
+    defer x: = opened(job, builder, msgs, tools, body, shown, arena)!
+    for
+        step: = x.next(TICK_MS) catch e
+            throw .failed(e.describe(s, arena))
+        if step != model.Step.idle
+            shown.saw(x.partial@)
+        if !shown.go_on()
+            throw .stopped(shown.stop)
+        if step == model.Step.whole
+            reply: = x.reply() catch e
+                throw .failed(e.describe(s, arena))
+            // **A reply the length limit cut is used in no part**: a call cut short can still be
+            // valid JSON, so it would run with the wrong arguments, or answer with half a text.
+            if reply.cut
+                throw .stopped(CUT_REPLY)
+            return reply
+
+priv fn opened(job: Ask, builder: Json_builder$@, msgs: List<|json.Value|>@, tools: json.Value,
+    body: U8[], shown: Progress$@, arena: Arena$@): model.Exchange$@!answer.Outcome //<
+        //< Sends the request; a server that refuses a stream is asked again for a whole reply
+        //< **A refused stream is asked for whole once, then never streamed again**, so a server
+        //< that streams nothing works unchanged. Another refusal is the question's failure.
+    s: = job.server
+    x: = model.open(s, body, arena) catch e
+        if !s.stream || !e.is_bad_request()
+            throw .failed(e.describe(s, arena))
+        whole: = request_body(builder, s.model, msgs, tools, false)
+        // **Refused again, the stream was not the cause**: a request longer than the server's
+        // context is refused with HTTP 400 too.
+        plain: = model.open(s, whole, arena) catch again
+            if !again.is_bad_request()
+                throw .failed(again.describe(s, arena))
+            throw .failed(arena.text().s(again.describe(s, arena))
+                .s(". If it names the context, ask a narrower question, or start the model server \
+                    with a larger context.").take())
+        s.stream = false
+        shown.note("(the model server refused a stream; whole replies from now on)")
+        fallback plain
+    return x
+
+priv fn tool_room(builder: Json_builder$@, server: model.Server@, msgs: List<|json.Value|>@,
+    tools: json.Value, id: U8[]): Sz //<
+        //< The bytes the result of call `id` may take in the next request (`files.sent_len`)
+        //< What the request already holds, the result's own message and `TOOL_RESERVE` are taken
+        //< from `MAX_REQUEST_BYTES`; 0 where nothing is left.
+    defer $out: = Str()
+    write_request(builder, server.model, msgs, tools, server.stream, out@)
+    // The empty message, and the comma that comes before it in the list of messages.
+    tool_message(builder, id, "").dump(out@)
+    used: = out.slice().len + 1 + TOOL_RESERVE
+    return MAX_REQUEST_BYTES - used if used < MAX_REQUEST_BYTES else 0
+
+priv fn run_tool(folder: files.Folder, name: U8[], args: json.Value, room: Sz, shown: Progress$@,
+    arena: Arena$@): U8[] //<
+        //< Runs one of the reading tools in `room` bytes of the request, and returns what the model
+        //< reads back
+        //< A search asks `shown` between files, so the live file stays fresh and a stop is heard.
+    path: = args.get("path").as_str().unwrap_or("")
+    if name.equals("list")
+        return files.tool_list(folder, path, room, arena)
+    if name.equals("search")
+        return files.tool_search(folder, args.get("text").as_str().unwrap_or(""), path, room, shown,
+            arena)
+    if name.equals("read")
+        from: = int_arg(args.get("from_line"))
+        to: = int_arg(args.get("to_line"))
+        return files.tool_read(folder, path, from, to, room, arena)
+    return arena.text().s("refused: there is no tool called ").s(name)
+        .s("; the tools are list, search, read and answer").take()
+
+priv fn int_arg(value: json.Value): I64 //< a line number the model gave, or 0 where there is none
+    //< **A number written as text is read too** (`"12"`): small models write either.
+    if n: = value.as_int64()
+        return n
+    if f: = value.as_f64()
+        return I64::f
+    if text: = value.as_str()
+        return text.trim_spaces().to_i64() catch 0I64
+    return 0I64
+
+priv fn finish_answer(folder: files.Folder, args: json.Value, lang: Lang, arena: Arena$@): Answer //<
+    //< The answer the `answer` call gives, its sources checked
+    //< A source with a field missing stays in the list, so the check removes and counts it.
+    $given: = List<|Source|>(arena)
+    sources: = args.get("sources").arr_list(arena)
+    for i in Range(sources.len)
+        s: = sources.get(i)
+        given
+            .push(Source::{ .path = s.get("path").as_str().unwrap_or(""),
+            .from_line = int_arg(s.get("from_line")), .to_line = int_arg(s.get("to_line")),
+            .rows = answer.NO_ROWS, .quote = s.get("quote").as_str().unwrap_or("") })
+    return answer.finish(folder, args.get("text").as_str().unwrap_or(""), given@, lang, arena)
+
+// ==========================================
+// The request's JSON
+// ==========================================
+
+priv fn message(builder: Json_builder$@, role: U8[], content: U8[]): json.Value //<
+    //< one plain message
+    return builder.obj().set("role", builder.str_val(role))
+        .set("content", builder.str_val(content)).build()
+
+priv fn tool_message(builder: Json_builder$@, id: U8[], content: U8[]): json.Value //<
+    //< What one tool call gave back, tied to the call by its id
+    return builder.obj().set("role", builder.str_val("tool"))
+        .set("tool_call_id", builder.str_val(id)).set("content", builder.str_val(content)).build()
+
+priv fn assistant_message(builder: Json_builder$@, reply: model.Reply@): json.Value //<
+    //< The model's turn as it is sent back: its text and the calls it asked for
+    //< **Rebuilt from what was read**, so a field one server adds (its reasoning) is not sent to it
+    //< again on every round.
+    $calls: = builder.arr()
+    for i in Range(reply.calls.len)
+        c: = reply.calls.get(i)
+        f: = builder.obj().set("name", builder.str_val(c.name))
+            .set("arguments", builder.str_val(c.arguments)).build()
+        calls = calls
+            .push(builder.obj().set("id", builder.str_val(c.id))
+            .set("type", builder.str_val("function")).set("function", f).build())
+    content: =
+        builder.null_val() if reply.content.len == 0 else builder.str_val(reply.content)
+    return builder.obj().set("role", builder.str_val("assistant")).set("content", content)
+        .set("tool_calls", calls.build()).build()
+
+priv fn request_body(builder: Json_builder$@, model_name: U8[], msgs: List<|json.Value|>@,
+    tools: json.Value, stream: Bool): U8[] //<
+        //< One request's JSON text: the model, the whole conversation, the tools and the stream
+    defer $out: = Str()
+    write_request(builder, model_name, msgs, tools, stream, out@)
+    return builder.arena.dup_str(out.slice())
+
+priv fn write_request(builder: Json_builder$@, model_name: U8[], msgs: List<|json.Value|>@,
+    tools: json.Value, stream: Bool, out: Str$@) //< writes one request's JSON text to `out`
+    $all: = builder.arr()
+    for i in Range(msgs.len)
+        all = all.push(msgs.get(i))
+    req: = builder.obj().set("model", builder.str_val(model_name)).set("messages", all.build())
+        .set("tools", tools).set("stream", builder.bool_val(stream)).build()
+    req.dump(out)

@@ -1,0 +1,151 @@
+//< The panel of an invented pump: a window, its state, and a worker thread that answers it
+//< **The shape is the one a ksgui program takes.** One struct, `Panel`, holds the window's parts
+//< and the program's state. Each handler is a function given a pointer to it. A worker thread
+//< stands in for the device: it takes a job from a channel, and hands its answer to the window's
+//< thread with `Window.post`. A program that talks to a real device puts its socket calls where
+//< `answer` stands. `ksgui/tests/panel_test.kspl` drives this panel with no browser.
+import "ksgui/gui" { Button, Checkbox, Dropdown, Label, Line_edit, Spin_box, Timer, Window }
+import "std/channel" { Channel }
+import "std/chars"
+import "std/str" { Str }
+import "std/strfmt" as _strfmt
+import "std/thread" { Thread }
+
+const TICK_MS: I64 = 50 //< how often the clock's label changes [ms]
+priv const MODES: U8[][] = U8[][]::{ "Off", "Slow", "Fast" } //< the pump's speeds
+priv const TEXT_ROOM: Sz = 96 //< the longest text a job or an answer carries
+
+priv struct Note //< a short text that crosses between the two threads, with no memory to free
+    text: U8[TEXT_ROOM]
+    len: Sz
+
+priv fn note(text: U8[]): Note //< the text as a `Note`, cut at `TEXT_ROOM`
+    $made: Note = ::{}
+    made.len = text.len if text.len < TEXT_ROOM else TEXT_ROOM
+    for i in Range(made.len)
+        made.text[i] = text[i]
+    return made
+
+struct Panel //< the window's parts and the program's state, in one place
+    //< **Make it with `build`, then call `start` on the variable that stays**: the handlers keep
+    //< its address, so it must not move or end while the window runs.
+    priv win: Window$@
+    priv host: Line_edit
+    priv port: Spin_box
+    priv mode: Dropdown
+    priv clock_on: Checkbox
+    priv connect: Button
+    priv send: Button
+    priv status: Label
+    priv reply: Label
+    priv uptime: Label
+    priv clock: Timer
+    priv connected: Bool
+    priv ticks: Sz
+    priv pings: Sz
+    priv jobs: Channel<|Note|> //< what the worker is asked; closed to end it
+    priv answers: Channel<|Note|> //< what the worker answered, taken on the window's thread
+    priv worker: Thread
+
+fn build(win: Window$@): Panel //< makes the panel's parts in the window's body
+    body: = win.body()
+    form: = body.grid(2).stretch_column(1)
+    host: = form.line_edit("Host")
+    port: = form.spin_box("Port", 1I64, 65535I64)
+    mode: = form.dropdown("Mode", MODES)
+    buttons: = body.row()
+    connect: = buttons.button("Connect").named("connect")
+    send: = buttons.button("Send ping").named("send")
+    clock_on: = buttons.checkbox("Run the clock")
+    status: = body.label("").named("status")
+    reply: = body.label("No reply yet").named("reply")
+    uptime: = body.label("0 ticks").named("uptime")
+    host.set_text("pump-1")
+    port.set_value(9000I64)
+    send.set_enabled(false)
+    clock_on.set_checked(true)
+    return Panel::{ .win = win, .host = host, .port = port, .mode = mode, .clock_on = clock_on,
+        .connect = connect, .send = send, .status = status, .reply = reply, .uptime = uptime,
+        .connected = false, .ticks = 0, .pings = 0,
+        .jobs = Channel<|Note|>(8, null) catch panic("the panel's channel"),
+        .answers = Channel<|Note|>(8, null) catch panic("the panel's channel") }
+
+impl Panel
+    fn start(r: Self$@) //< sets the handlers and starts the worker; `r` must stay where it is
+        r.connect.on_click(r, fn(pump) { pump.toggle_link() })
+        r.send.on_click(r, fn(pump) { pump.ask() })
+        r.clock_on.on_change(r, fn(pump, on) { pump.run_clock(on) })
+        r.mode.on_change(r, fn(pump, _index) { pump.show_link() })
+        r.host.on_change(r, fn(pump, text) { pump.tidy_host(text) })
+        r.port.on_change(r, fn(pump, _value) { pump.show_link() })
+        r.clock = r.win.timer(TICK_MS, r, fn(pump) { pump.tick() })
+        r.worker = Thread.spawn(answer, r) catch panic("the panel's worker")
+        r.show_link()
+
+    fn stop(r: Self$@) //< ends the worker and frees the channels; call it before the window goes
+        r.jobs.close()
+        r.worker.free()
+        r.jobs.free()
+        r.answers.free()
+
+    priv fn toggle_link(r: Self$@) //< connects, or disconnects, and shows which
+        r.connected = !r.connected
+        r.connect.set_text("Disconnect" if r.connected else "Connect")
+        r.send.set_enabled(r.connected)
+        r.host.set_enabled(!r.connected)
+        r.port.set_enabled(!r.connected)
+        r.show_link()
+
+    priv fn show_link(r: Self@) //< writes the status line from the fields
+        defer $text: = Str()
+        if r.connected
+            text.s("Connected to \{r.host.text()\}:\{r.port.value()\}, pump \{r.mode.item()\}")
+        else
+            text.s("Not connected. Ready for \{r.host.text()\}:\{r.port.value()\}")
+        r.status.set_text(text.slice())
+
+    priv fn tidy_host(r: Self@, text: U8[]) //< takes the spaces off the host's ends, and shows it
+        //< **The program sets a field the person may still be writing in.** The page keeps their
+        //< text while they write, and shows the tidied one when they leave the field.
+        tidy: = text.trim_spaces()
+        if tidy.len != text.len
+            r.host.set_text(tidy)
+        r.show_link()
+
+    priv fn ask(r: Self$@) //< hands the worker one ping; the answer comes back through `post`
+        r.pings += 1
+        defer $text: = Str()
+        text.s("ping \{r.pings\} to \{r.host.text()\}")
+        r.jobs.send(note(text.slice())) catch _refused
+            return
+
+    priv fn show_answer(r: Self@) //< shows the answer the worker left; runs on the window's thread
+        got: = r.answers.receive_for(0) catch _end
+            return
+        r.reply.set_text((U8[]::got.text).sub(0, got.len))
+
+    priv fn run_clock(r: Self@, on: Bool) //< starts or stops the clock
+        if on
+            r.clock.start()
+        else
+            r.clock.stop()
+
+    priv fn tick(r: Self$@) //< counts one tick of the clock and shows the count
+        r.ticks += 1
+        defer $text: = Str()
+        text.s("\{r.ticks\} ticks")
+        r.uptime.set_text(text.slice())
+
+priv fn answer(panel: Panel$@): Void$@ //< the worker: answers each job until the jobs end
+    //< **It touches no part**: it reads its job, writes its answer into a channel, and posts.
+    //< When `post` answers false the window has ended, and so does the worker.
+    for
+        job: = panel.jobs.receive() catch _end
+            break
+        defer $text: = Str()
+        text.s("pong for ").s((U8[]::job.text).sub(0, job.len))
+        panel.answers.send(note(text.slice())) catch _refused
+            break
+        if !panel.win.post(panel, fn(pump) { pump.show_answer() })
+            break
+    return Void$@::panel

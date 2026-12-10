@@ -1,0 +1,926 @@
+#!/usr/bin/env -S ksplc run
+//< The test that pins down `ksplc run`'s behaviour
+//< run "runs a script in one command" and caches the build (`ksplc/tools/run.kspl`). So **not
+//< running an old artefact** is what makes it correct. Each way a dependency can change is pinned
+//< one at a time. The cache directory is always the working directory.
+import "ksplc/tests/support/harness"
+import "ksplc/tests/support/harness_build"
+import "ksplc/tests/support/run_case"
+import "ksplc/tests/support/run_during"
+import "ksplc/tests/support/run_progs"
+import "std/chars" // `find_str`
+import "std/filepath"
+import "std/fs"
+import "std/io"
+import "std/list" { List }
+import "std/mem" { Arena }
+import "std/str" { Str }
+import "std/strfmt" as _strfmt
+import "std/subproc"
+import "std/sys"
+import "std/verdict"
+
+priv const STRIP_MUST_SHRINK_PERCENT: Sz = 95 //<
+    //< How much the executable should shrink (a lower bound) when unreferenced sections are dropped
+    //< Caution: **Do not write it as an absolute byte count.** An executable's size differs by
+    //< orders of magnitude per platform; **link the same C with and without the option and
+    //< compare**.
+
+priv const MAX_RUN_SLOTS: Sz = 64 //< the cap on the number of slots left in the directory
+    //< A copy of max_run_slots in `ksplc/tools/run.kspl`; a drift fails the check, never silently.
+
+priv const RUN_SLOT_SPARE_SECS: I64 = 3600 //< how long a used slot is spared the sweep
+    //< A copy of run_slot_spare_secs in `ksplc/tools/run.kspl`. The two sweep cases mark their
+    //< fakes spare_edge_secs either side of it, so a drift fails one of them, never silently.
+
+priv const SPARE_EDGE_SECS: I64 = 300 //< how far outside or inside that window the fakes stand
+
+// ==========================================
+// Running, and the cache
+// ==========================================
+
+priv fn first_round(work: U8[], arena: Arena$@): Void!run_case.Stop //<
+    //< Writes the usual script, `s.kspl`, and its import into work, and runs it once for `v=1`
+    run_case.write_script(work, "s.kspl", run_progs.SCRIPT_SRC, 1, arena)!
+    run_case.expect_out(run_case.run_script(filepath.join(work, "s.kspl", arena), arena), "v=1",
+        "the first round failed", arena)!
+
+priv fn case_runs_and_caches(work: U8[], arena: Arena$@): Void!run_case.Stop //<
+    //< It runs, the second run gives the same answer, and the cache is really made
+    s: = filepath.join(work, "s.kspl", arena)
+    first_round(work, arena)!
+    run_case.expect_out(run_case.run_script(s, arena), "v=1",
+        "the second round (from the cache) failed", arena)!
+    slot: = run_case.only_slot(work, arena)
+    if slot.len == 0
+        throw run_case.failed("the cache's slots are not one")
+    for name in U8[][]::{ "prog.exe", "deps", "obj" }
+        if !fs.exists(filepath.join(slot, name, arena))
+            throw run_case.failed(arena.text().s("no \{name\} in the cache").take())
+
+priv fn case_edit_entry_rebuilds(work: U8[], arena: Arena$@): Void!run_case.Stop //<
+    //< Edit the entry script and it is rebuilt
+    run_case.write_script(work, "s.kspl", run_progs.SCRIPT_SRC, 1, arena)!
+    s: = filepath.join(work, "s.kspl", arena)
+    run_case.run_script(s, arena)
+    io.write_file(s, run_progs.SCRIPT_SRC.replace("s(\"v=", "s(\"w=", arena)) catch
+        throw run_case.failed("the entry script cannot be rewritten")
+    run_case.expect_out(run_case.run_script(s, arena), "w=1",
+        "the entry script's change is not reflected", arena)!
+
+priv fn case_edit_import_rebuilds(work: U8[], arena: Arena$@): Void!run_case.Stop //<
+    //< It is rebuilt when only the imported file is edited (the entry file's hash misses it)
+    s: = filepath.join(work, "s.kspl", arena)
+    first_round(work, arena)!
+    io.write_file(filepath.join(work, "helper.kspl", arena), run_case.helper_src(42, arena)) catch
+        throw run_case.failed("the import's target cannot be rewritten")
+    run_case.expect_out(run_case.run_script(s, arena), "v=42",
+        "the import target's change is not reflected", arena)!
+
+priv fn case_new_settings_file_rebuilds(work: U8[], arena: Arena$@): Void!run_case.Stop //<
+    //< A `ksplc.toml` added where there was none is read on the next run
+    //< **Comparing the files read misses it**, as no file of that name was read. A file searched
+    //< for and not found is listed as such (`deps_text` in `ksplc/tools/run.kspl`), and its
+    //< appearance makes the result stale.
+    s: = filepath.join(work, "s.kspl", arena)
+    first_round(work, arena)!
+    // An unknown table is rejected whenever the file is read, so the error shows it was read.
+    io.write_file(filepath.join(work, "ksplc.toml", arena), "[typo]\n") catch
+        throw run_case.failed("the settings file cannot be placed")
+    r: = run_case.run_script(s, arena)
+    if r.exited_with(0) || r.out.find_str("unknown table").is_none()
+        throw run_case
+            .failed(arena.text().s("the new settings file was not read\n\{r.out\}").take())
+
+priv const EMBED_SRC: U8[] =
+    """import "std/io"
+embed "data.txt" as data
+
+fn main()
+    io.out().s(data).s("\n")
+
+"""
+
+priv fn case_edited_embed_rebuilds(work: U8[], arena: Arena$@): Void!run_case.Stop //<
+    //< An embedded file edited in place is read again on the next run
+    //< **Its bytes are in the output**, so an edit the cache missed would silently run the old
+    //< bytes. It is listed among the files read (`note_input` in `ksplc/base/locate.kspl`).
+    data: = filepath.join(work, "data.txt", arena)
+    s: = filepath.join(work, "s.kspl", arena)
+    io.write_file(data, "first") catch
+        throw run_case.failed("cannot place the embedded file")
+    run_case.place(s, EMBED_SRC)!
+    run_case.expect_out(run_case.run_script(s, arena), "first", "the first round failed", arena)!
+    io.write_file(data, "second") catch
+        throw run_case.failed("cannot edit the embedded file")
+    run_case.expect_out(run_case.run_script(s, arena), "second",
+        "the edited embedded file was not read again", arena)!
+
+priv const COMPILE_SRC: U8[] =
+    """##compile("twice.c")
+import "std/io"
+
+extern fn twice(x: I32): I32
+
+fn main()
+    io.out().s("got \{twice(21)\}\n")
+
+"""
+
+priv fn case_named_c_file(work: U8[], arena: Arena$@): Void!run_case.Stop //<
+    //< A C file `##compile` names is compiled and linked, and an edit to it is compiled again
+    //< **Its bytes reach the program**, so an edit the cache missed would run the old code. A
+    //< compile to an executable builds it in the same step as the generated C.
+    c: = filepath.join(work, "twice.c", arena)
+    s: = filepath.join(work, "s.kspl", arena)
+    run_case.place(c, "int twice(int x) { return 2 * x; }\n")!
+    run_case.place(s, COMPILE_SRC)!
+    run_case.expect_out(run_case.run_script(s, arena), "got 42", "the first round failed", arena)!
+    run_case.place(c, "int twice(int x) { return 3 * x; }\n")!
+    run_case.expect_out(run_case.run_script(s, arena), "got 63",
+        "the edited C file was not compiled again", arena)!
+    exe: = filepath.join(work, "s_named.exe", arena)
+    b: = harness.run(harness.ksplc_argv(U8[][]::{ s, exe }))
+    if !b.exited_with(0)
+        throw run_case
+            .failed(arena.text().s("the executable was not built\n").s(b.out).take())
+    run_case.expect_out(harness.run(U8[][]::{ exe }), "got 63",
+        "the executable does not hold the C file", arena)!
+
+priv fn case_named_asm_file(work: U8[], arena: Arena$@): Void!run_case.Stop //<
+    //< An assembly file `##compile` names is assembled and linked, run and in an executable alike
+    //< The C compiler assembles a `.S` file after its preprocessor, as it compiles a C file.
+    run_case.place(filepath.join(work, "seven.S", arena), run_progs.SEVEN_ASM)!
+    s: = filepath.join(work, "s.kspl", arena)
+    run_case.place(s, run_progs.ASM_SRC)!
+    run_case.expect_out(run_case.run_script(s, arena), "got 7", "the assembly was not built in",
+        arena)!
+    exe: = filepath.join(work, "s_asm.exe", arena)
+    b: = harness.run(harness.ksplc_argv(U8[][]::{ s, exe }))
+    if !b.exited_with(0)
+        throw run_case
+            .failed(arena.text().s("the executable was not built\n").s(b.out).take())
+    run_case.expect_out(harness.run(U8[][]::{ exe }), "got 7",
+        "the executable does not hold the assembly", arena)!
+
+priv fn case_own_assembler_refused(work: U8[], arena: Arena$@): Void!run_case.Stop //<
+    //< A `.src` file stops a run and an executable's build, naming it; `--emit-libs` lists it
+    //< **No C compiler assembles CC-RX's assembly**, so the build names the file at once, before
+    //< the C compiler fails on it. A build by hand takes the file from `--emit-libs`.
+    run_case.place(filepath.join(work, "port.src", arena), "; CC-RX's assembly\n")!
+    s: = filepath.join(work, "s.kspl", arena)
+    run_case.place(s, run_progs.OWN_ASM_SRC)!
+    want: = "port.src' needs its own assembler"
+    r: = run_case.run_script(s, arena)
+    if r.exited_with(0) || r.out.find_str(want).is_none()
+        throw run_case.broke("the run did not stop on the .src file", r.out, arena)
+    b: = harness
+        .run(harness.ksplc_argv(U8[][]::{ s, filepath.join(work, "s_src.exe", arena) }))
+    if b.exited_with(0) || b.out.find_str(want).is_none()
+        throw run_case.broke("the executable's build did not stop on the .src file", b.out, arena)
+    libs: = filepath.join(work, "s.libs", arena)
+    c: = harness
+        .run(harness
+        .ksplc_argv(U8[][]::{ arena.text().s("--emit-libs=").s(libs).take(), s,
+        filepath.join(work, "s.c", arena) }))
+    listed: = harness.read_generated(libs)
+    if !c.exited_with(0) || !listed.trim_spaces().ends_with("port.src")
+        throw run_case.broke("--emit-libs does not list the .src file", listed, arena)
+
+// ==========================================
+// Rebuilding the objects
+// ==========================================
+
+priv fn case_unchanged_objects_are_reused(work: U8[], arena: Arena$@): Void!run_case.Stop //<
+    //< When one line of a body is edited, **the objects of unrelated units are not rebuilt**
+    //< Neither the count (the sweep keeps it the same) nor "one or more left in place" (a leftover
+    //< of a broken sweep counts) will do. The check is **that no more than one is new**.
+    s: = filepath.join(work, "s.kspl", arena)
+    first_round(work, arena)!
+    before: = run_case.obj_state(work, 0I64, arena)
+    if before.count == 0
+        throw run_case.failed("not one object has been made")
+    if before.count == 1
+        throw run_case.skipped("it is not split (an environment with one core)")
+    tick: = run_case.wait_for_mtime_tick(filepath.join(work, "tick", arena), before.newest)
+    if tick == 0I64
+        throw run_case.failed("the file's time does not advance")
+    io.write_file(filepath.join(work, "helper.kspl", arena), run_case.helper_src(42, arena)) catch
+        throw run_case.failed("the import's target cannot be rewritten")
+    run_case.expect_out(run_case.run_script(s, arena), "v=42", "the change is not reflected", arena)!
+    after: = run_case.obj_state(work, tick, arena)
+    if after.fresh > 1
+        throw run_case
+            .failed(arena.text()
+            .s("\{after.fresh\} objects became new though only one file was mended")
+            .s(" (before=\{before.count\} after=\{after.count\})").take())
+
+priv fn case_objects_do_not_pile_up(work: U8[], arena: Arena$@): Void!run_case.Stop //<
+    //< However many times it is edited, the object count does not grow (the old ones are swept)
+    run_case.write_script(work, "s.kspl", run_progs.SCRIPT_SRC, 1, arena)!
+    s: = filepath.join(work, "s.kspl", arena)
+    run_case.run_script(s, arena)
+    first: = run_case.obj_state(work, 0I64, arena).count
+    for n in Range.from(2, 6)
+        io.write_file(filepath.join(work, "helper.kspl", arena), run_case.helper_src(n, arena))
+            catch
+                throw run_case.failed("the import's target cannot be rewritten")
+        run_case.expect_out(run_case.run_script(s, arena),
+            arena.text().s("v=\{n\}").take(),
+            arena.text().s("round \{n\} failed").take(), arena)!
+    last: = run_case.obj_state(work, 0I64, arena).count
+    if last != first
+        throw run_case
+            .failed(arena.text().s("the objects are growing: \{first\} -> \{last\}").take())
+
+priv fn sweep_over_fakes(work: U8[], used_ago: I64, before: Sz$@, arena: Arena$@):
+    Void!run_case.Stop //<
+        //< It triggers the slot sweep over more fake slots than the cap
+        //< It runs one script, creates the fake slots, each last used `used_ago` seconds before,
+        //< and runs a second script, whose new slot triggers the sweep. before receives the slot
+        //< count before that.
+        //< Caution: **Make more than the cap**, or the sweep does not run and it goes green without
+        //< one.
+    first_round(work, arena)!
+    // Caution: **Read the clock after the first round**, just before the fakes are placed. Read
+    // before it, a slow compile would move the fakes across the window's edge.
+    used_at: = sys.wall_seconds() - used_ago
+    root: = run_case.run_root(work, arena)
+    for i in Range(MAX_RUN_SLOTS + 5)
+        if !run_case.place_fake_slot(root, i, used_at, arena)
+            throw run_case.failed("a false slot cannot be made")
+    before$ = run_case.slots(work, arena).len
+    io.write_file(filepath.join(work, "other.kspl", arena), run_progs.SCRIPT_SRC) catch
+        throw run_case.failed("the second script cannot be placed")
+    second: = run_case.run_script(filepath.join(work, "other.kspl", arena), arena)
+    if !second.exited_with(0)
+        throw run_case.broke("the second script failed", second.out, arena)
+
+priv fn case_slots_do_not_pile_up(work: U8[], arena: Arena$@): Void!run_case.Stop //<
+    //< The slots do not grow past the cap
+    //< ksplc's own identity goes into the key, so each rebuild of ksplc wastes every slot. **If not
+    //< swept, they pile up in the OS's cache area** unnoticed. The fakes are last used before the
+    //< spare window. So only the first run's slot is spared, and the directory shrinks to the cap.
+    $before: Sz = 0
+    sweep_over_fakes(work, RUN_SLOT_SPARE_SECS + SPARE_EDGE_SECS, before@, arena)!
+    after: = run_case.slots(work, arena).len
+    if after != MAX_RUN_SLOTS
+        throw run_case
+            .failed(arena.text()
+            .s("before the sweep \{before\} -> after \{after\}, not the cap \{MAX_RUN_SLOTS\}")
+            .take())
+
+priv fn case_slot_in_use_is_spared(work: U8[], arena: Arena$@): Void!run_case.Stop //<
+    //< A slot used within the spare window is not swept, even past the cap
+    //< A slot another process is still building looks just like these; swept, that build fails with
+    //< `failed to write file`.
+    $before: Sz = 0
+    sweep_over_fakes(work, RUN_SLOT_SPARE_SECS - SPARE_EDGE_SECS, before@, arena)!
+    after: = run_case.slots(work, arena).len
+    if after != before + 1
+        throw run_case
+            .failed(arena.text()
+            .s("before the sweep \{before\} -> after \{after\}: a slot within the window was swept")
+            .take())
+
+// ==========================================
+// Managing the cache directory from outside
+// ==========================================
+
+priv fn case_cache_dir_is_visible(work: U8[], arena: Arena$@): Void!run_case.Stop //<
+    //< ksplc itself can report the cache directory
+    //< The default is the OS's cache area (`%LOCALAPPDATA%` on Windows); **without asking, nobody
+    //< can tell what grows where.**
+    cache: = run_case.cache_dir(work, arena)
+    fs.mkdir_all(cache) catch
+        throw run_case.failed("the place cannot be made")
+    r: = harness.run(U8[][]::{ harness.ksplc_exe(), "info", "cache-dir" })
+    if !r.exited_with(0)
+        throw run_case.broke("the exit code is not 0", r.out, arena)
+    // ksplc answers with the directory in one line: the last non-empty line.
+    $said: U8[] = ""
+    for line in r.out.lines(arena)
+        if line.trim_spaces().len > 0
+            said = line.trim_spaces()
+    if !run_case.same_place(said, cache, arena)
+        throw run_case
+            .failed(arena.text().s("it does not return the same place as \{cache\}\n\{r.out\}")
+            .take())
+
+priv fn case_cache_can_be_cleared(work: U8[], arena: Arena$@): Void!run_case.Stop //<
+    //< ksplc itself can erase the cache directory
+    //< Only hex names are touched: `KSPLC_CACHE_DIR` may point at a directory holding other things.
+    run_case.write_script(work, "s.kspl", run_progs.SCRIPT_SRC, 1, arena)!
+    run_case.expect_out(run_case.run_script(filepath.join(work, "s.kspl", arena), arena), "v=1",
+        "the first round failed", arena)!
+    cache: = run_case.cache_dir(work, arena)
+    mine: = filepath.join(cache, "mine.txt", arena)
+    io.write_file(mine, "keep") catch
+        throw run_case.failed("the mark cannot be placed")
+    r: = harness.ksplc_bare(U8[][]::{ "clean" })
+    // Compared as a location rather than a path string here too (run_case.same_place). A partial
+    // match passes a rewritten path that contains the original.
+    marker: = "cleared "
+    $said: U8[] = ""
+    for line in r.out.lines(arena)
+        if at: = line.find_str(marker)
+            said = line.sub_from(at + marker.len).trim_spaces()
+    if !r.exited_with(0) || !run_case.same_place(said, cache, arena)
+        throw run_case
+            .failed(arena.text().s("it does not report the place erased (\{said\})\n\{r.out\}")
+            .take())
+    if run_case.slots(work, arena).len > 0
+        throw run_case.failed("a slot is left")
+    if !fs.exists(mine)
+        throw run_case.failed("it erased something ksplc did not make")
+
+priv fn case_same_name_elsewhere_is_another_script(work: U8[], arena: Arena$@):
+    Void!run_case.Stop //<
+        //< The same relative name run from two directories is kept as two scripts
+        //< **The check is two slots, not one.** Each prints its own value even when they share one
+        //< (the second merely rebuilds over the first), so the output cannot tell. Sharing one, two
+        //< such runs at once sweep away each other's objects before the link.
+    one: = filepath.join(work, "one", arena)
+    two: = filepath.join(work, "two", arena)
+    run_case.write_script(one, "s.kspl", run_progs.SCRIPT_SRC, 1, arena)!
+    run_case.write_script(two, "s.kspl", run_progs.SCRIPT_SRC, 2, arena)!
+    argv: = harness.ksplc_argv(U8[][]::{ "run", "s.kspl" })
+    run_case.expect_out(harness.run_in(argv, one), "v=1", "the first place's run failed", arena)!
+    run_case.expect_out(harness.run_in(argv, two), "v=2", "the second place's run failed", arena)!
+    n: = run_case.slots(work, arena).len
+    if n != 2
+        throw run_case
+            .failed(arena.text().s("\{n\} slot(s) for one name run from two places").take())
+
+// ==========================================
+// The arguments and the exit code
+// ==========================================
+
+priv const SIDE_BY_SIDE: Sz = 4 //< how many runs of one script start at once
+priv const SIDE_BY_SIDE_CAP: Sz = 64 * 1024 //< how much of each one's output is kept
+
+priv fn case_runs_side_by_side(work: U8[], arena: Arena$@): Void!run_case.Stop //<
+    //< Runs of one script started together on an empty cache each run it, sharing one slot
+    //< **The slot lock guards the build** (`hold_slot` in `ksplc/tools/run.kspl`). Without it, the
+    //< runs remove each other's working files: "cannot update the cache", or a program gone at
+    //< start.
+    //< Caution: **Not through `harness.run_all`**, whose `KANSO_TEST_JOBS=1` would run them in
+    //< turn.
+    run_case.write_script(work, "s.kspl", run_progs.SCRIPT_SRC, 1, arena)!
+    s: = filepath.join(work, "s.kspl", arena)
+    $jobs: = List<|subproc.Job|>(arena)
+    for _i in Range(SIDE_BY_SIDE)
+        jobs
+            .push(subproc.Job::{ .argv = harness.ksplc_argv(U8[][]::{ "run", s }), .cwd = "" })
+    outs: = filepath.join(work, "outs", arena)
+    fs.mkdir_all(outs) catch
+        throw run_case.failed("cannot make the place for the outputs")
+    rs: = subproc.run_many(jobs.slice(), SIDE_BY_SIDE, verdict.DEFAULT_TIMEOUT_MS, SIDE_BY_SIDE_CAP,
+        outs, arena)
+    for i in Range(rs.len)
+        r: = rs.get(i) catch
+            throw run_case
+                .failed(arena.text().s("run \{i\} of \{SIDE_BY_SIDE\} could not start").take())
+        said: = r.text(arena)
+        if !r.exited_with(0) || said.find_str("v=1").is_none()
+            throw run_case
+                .failed(arena.text().s("run \{i\} of \{SIDE_BY_SIDE\} at once failed ")
+                .s("(code=\{r.exit_code.unwrap_or(-1)\})\n").s(said).take())
+    if run_case.only_slot(work, arena).len == 0
+        throw run_case.failed("runs of one script at once did not share one slot")
+
+priv fn case_args_pass_through(work: U8[], arena: Arena$@): Void!run_case.Stop //<
+    //< The arguments after the script's name go to the script as they are, even in option form
+    path: = filepath.join(work, "args.kspl", arena)
+    run_case.place(path, run_progs.ARGS_SRC)!
+    r: = run_case.ksplc_run(U8[][]::{ path, "x", "--stats", "--define=y" }, arena)
+    if !r.exited_with(0)
+        throw run_case.broke("the run failed", r.out, arena)
+    // `--stats` / `--define` are ksplc's options too, but here they pass through to the script
+    run_case.expect_out(r, "[x][--stats][--define=y]", "the arguments are not handed over intact",
+        arena)!
+
+priv fn case_exit_code_propagates(work: U8[], arena: Arena$@): Void!run_case.Stop //<
+    //< `sys.exit()`'s exit code becomes `ksplc run`'s exit code unchanged
+    path: = filepath.join(work, "e.kspl", arena)
+    run_case.place(path, run_progs.EXIT_SRC)!
+    r: = run_case.run_script(path, arena)
+    if !r.exited_with(7)
+        throw run_case
+            .failed(arena.text().s("the exit code was \{r.code.unwrap_or(-1)\} rather than 7\n")
+            .s(r.out).take())
+
+priv fn main_ret_ok(run: verdict.Run_out, arena: Arena$@): Void!run_case.Stop //<
+    //< Whether `main`'s return became the process's exit code unchanged
+    if run.out.find_str("ran").is_none()
+        throw run_case.broke("the program is not running", run.out, arena)
+    if !run.exited_with(7)
+        throw run_case
+            .failed(arena.text()
+            .s("main's return 7 has not become the exit code (code=\{run.code.unwrap_or(-1)\})\n")
+            .s(run.out).take())
+
+priv fn case_main_return_is_exit_code_c(work: U8[], arena: Arena$@): Void!run_case.Stop
+    path: = filepath.join(work, "r.kspl", arena)
+    run_case.place(path, run_progs.MAIN_RET_SRC)!
+    main_ret_ok(run_case.run_script(path, arena), arena)!
+
+priv fn case_main_return_is_exit_code_llvm(work: U8[], arena: Arena$@): Void!run_case.Stop //<
+    //< The exit code is the same on the LLVM backend too
+    //< `ksplc run` is C-only, so the IR is linked and run by hand.
+    src: = filepath.join(work, "r.kspl", arena)
+    ll: = filepath.join(work, "r.ll", arena)
+    exe: = filepath.join(work, "r.exe", arena)
+    run_case.place(src, run_progs.MAIN_RET_SRC)!
+    g: = harness.ksplc(U8[][]::{ "--to=llvm", src, ll })
+    if !g.exited_with(0)
+        throw run_case.broke("generating the LLVM IR failed", g.out, arena)
+    b: = harness_build.build_llvm_exe(U8[][]::{ ll }, exe, U8[][]::{ "-Wno-override-module" })
+    if !b.exited_with(0)
+        throw run_case.broke("linking the IR failed", b.out, arena)
+    main_ret_ok(harness.run(U8[][]::{ exe }), arena)!
+
+// ==========================================
+// The shebang line
+// ==========================================
+
+priv fn case_shebang_runs(work: U8[], arena: Arena$@): Void!run_case.Stop //<
+    //< A script with a shebang runs, and the line numbers do not drift either
+    path: = filepath.join(work, "sh.kspl", arena)
+    run_case.place(path, run_progs.SHEBANG_SRC)!
+    run_case.expect_out(run_case.run_script(path, arena), "shebang ok",
+        "the one with a shebang did not run", arena)!
+    // Removing the line would drift the diagnostics: an error on line 5 must say line 5.
+    bad: = filepath.join(work, "shbad.kspl", arena)
+    run_case.place(bad,
+        run_progs.SHEBANG_SRC.replace("io.out().s(\"shebang ok\\n\")", "nope()", arena))!
+    c: = harness.ksplc(U8[][]::{ bad, filepath.join(work, "shbad.c", arena) })
+    if c.exited_with(0) || c.out.find_str("shbad.kspl:5:").is_none()
+        throw run_case.broke("the diagnostic's line number drifts with a shebang", c.out, arena)
+
+priv fn case_shebang_survives_fmt(work: U8[], arena: Arena$@): Void!run_case.Stop //<
+    //< `ksplc fmt --in-place` does not break the shebang line
+    //< Written back with the first two bytes `//`, the `#!` is gone and **the script quietly cannot
+    //< be started**.
+    path: = filepath.join(work, "f.kspl", arena)
+    run_case.place(path, run_progs.SHEBANG_SRC)!
+    r: = harness.ksplc_bare(U8[][]::{ "fmt", path })
+    if !r.exited_with(0) || !r.out.starts_with(run_progs.SHEBANG_LINE)
+        throw run_case.broke("fmt's output does not start with the shebang line", r.out, arena)
+    w: = harness.ksplc_bare(U8[][]::{ "fmt", "--in-place", path })
+    if !w.exited_with(0)
+        throw run_case.broke("fmt --in-place failed", w.out, arena)
+    body: = io.read_file(path, null) catch
+        throw run_case.failed("the formatted result cannot be read")
+    lines: = body.lines(arena)
+    if lines.len == 0 || !lines.get(0).trim_end().equals(run_progs.SHEBANG_LINE)
+        throw run_case
+            .failed(arena.text().s("fmt --in-place broke the shebang line: ")
+            .s("" if lines.len == 0 else lines.get(0)).take())
+    run_case.expect_out(run_case.run_script(path, arena), "shebang ok",
+        "it stopped running after fmt --in-place", arena)!
+
+// ==========================================
+// Handling a failure
+// ==========================================
+
+priv fn case_compile_error_is_reported(work: U8[], arena: Arena$@): Void!run_case.Stop //<
+    //< A failed compilation shows its diagnostic, ends non-zero and leaves no cache
+    path: = filepath.join(work, "bad.kspl", arena)
+    run_case.place(path, run_progs.BAD_SRC)!
+    r: = run_case.run_script(path, arena)
+    if r.exited_with(0)
+        throw run_case.broke("it should fail but ended at 0", r.out, arena)
+    if r.out.find_str("error").is_none()
+        throw run_case.broke("no diagnostic comes out", r.out, arena)
+    for slot in run_case.slots(work, arena)
+        dir: = filepath.join(run_case.run_root(work, arena), slot, arena)
+        if fs.exists(filepath.join(dir, "prog.exe", arena))
+            throw run_case.failed("it failed yet the executable is left in the cache")
+
+priv fn version_src(count: Sz, arena: Arena$@): U8[] //<
+    //< A program that changes only one line, the version
+    return arena.text()
+        .s("import \"std/io\"\n\nfn main(): I32\n  io.out().s(\"VERSION-\{count\}\\n\")\n")
+        .s("  return 0\n\n").take()
+
+priv fn case_cc_failure_does_not_leave_stale_exe(work: U8[], arena: Arena$@): Void!run_case.Stop //<
+    //< On a run where the C compiler failed, only the cache's validity data must not advance
+    //< Caution: Do not substitute a fake cc: Windows's CreateProcess cannot start a shebang script,
+    //< and cc's path is in the cache's key. Put one file inside; if empty, the failure path's
+    //< remove_path succeeds as an rmdir.
+    src: = filepath.join(work, "v.kspl", arena)
+    run_case.place(src, version_src(1, arena))!
+    run_case.expect_out(run_case.run_script(src, arena), "VERSION-1", "the first build failed",
+        arena)!
+    slot: = run_case.only_slot(work, arena)
+    if slot.len == 0
+        throw run_case.failed("the cache's slots are not one")
+    blocker: = filepath.join(slot, "prog.new.exe", arena)
+    fs.write_tree(blocker, U8[][]::{ "keep" }, U8[][]::{ "x" }, arena) catch
+        throw run_case.failed("the obstruction cannot be placed")
+    io.write_file(src, version_src(2, arena)) catch
+        throw run_case.failed("the material cannot be rewritten")
+    second: = run_case.run_script(src, arena)
+    if second.exited_with(0)
+        throw run_case.broke("cc failed yet it exited with 0", second.out, arena)
+    third: = run_case.run_script(src, arena)
+    if third.exited_with(0)
+        throw run_case.broke("cc still fails yet it exited with 0 (it is running the old version)",
+            third.out, arena)
+    if third.out.find_str("VERSION-1").is_some()
+        throw run_case.broke("it ran the previous version's binary", third.out, arena)
+    // The obstruction is one file in a folder, removed the way it was added.
+    fs.remove_path(filepath.join(blocker, "keep", arena)) catch
+        throw run_case.failed("the obstruction cannot be taken away")
+    fs.remove_path(blocker) catch
+        throw run_case.failed("the obstruction cannot be taken away")
+    run_case.expect_out(run_case.run_script(src, arena), "VERSION-2",
+        "it did not recover by itself after cc was mended", arena)!
+
+priv fn case_damaged_exe_is_not_run(work: U8[], arena: Arena$@): Void!run_case.Stop //<
+    //< A cached program a crash left empty is built again, and one damaged at its size never runs
+    //< **An empty program would exit 0 having done nothing**, every run. The link records the
+    //< program's size (`exe_is_recorded` in `ksplc/tools/run.kspl`). A file of the recorded size
+    //< that is no program reaches the start, which refuses it: it must not run as a shell script.
+    s: = filepath.join(work, "s.kspl", arena)
+    first_round(work, arena)!
+    slot: = run_case.only_slot(work, arena)
+    if slot.len == 0
+        throw run_case.failed("the cache's slots are not one")
+    exe: = filepath.join(slot, "prog.exe", arena)
+    io.write_file(exe, "") catch
+        throw run_case.failed("the cached program cannot be emptied")
+    run_case.expect_out(run_case.run_script(s, arena), "v=1",
+        "an emptied cached program is not built again", arena)!
+    size: = fs.stat(exe) catch
+        throw run_case.failed("the rebuilt program cannot be read")
+    // A shell would run the first line and skip the rest as a comment.
+    mark: = filepath.join(work, "ran_as_script", arena)
+    defer $text: = Str()
+    text.s("touch '\{mark\}'\n")
+    for text.len < Sz::size.size
+        text.c('#')
+    io.write_file(exe, text.slice()) catch
+        throw run_case.failed("the cached program cannot be overwritten")
+    damaged: = run_case.run_script(s, arena)
+    if fs.exists(mark)
+        throw run_case.broke("a damaged cached program ran as a shell script", damaged.out, arena)
+    if damaged.exited_with(0)
+        throw run_case.broke("a damaged cached program ended with 0", damaged.out, arena)
+
+priv fn case_damaged_obj_is_rebuilt(work: U8[], arena: Arena$@): Void!run_case.Stop //<
+    //< A cached object a crash left empty is compiled again, not linked
+    //< **Objects are not put on the disk before the link**, so a power cut can leave one empty
+    //< while its name stays. The link records each object's size (`obj_is_recorded` in
+    //< `ksplc/tools/run.kspl`). Linked as it stands, it fails every run until the cache is
+    //< deleted by hand.
+    s: = filepath.join(work, "s.kspl", arena)
+    first_round(work, arena)!
+    slot: = run_case.only_slot(work, arena)
+    if slot.len == 0
+        throw run_case.failed("the cache's slots are not one")
+    obj_dir: = filepath.join(slot, "obj", arena)
+    names: = fs.read_dir(obj_dir, arena) catch
+        throw run_case.failed("the cached objects cannot be listed")
+    $emptied: Sz = 0
+    for n in names
+        if n.ends_with(".o")
+            io.write_file(filepath.join(obj_dir, n, arena), "") catch
+                throw run_case.failed("a cached object cannot be emptied")
+            emptied += 1
+    if emptied == 0
+        throw run_case.failed("the cache holds no object")
+    // Without the program, the next run builds again and comes to the objects.
+    fs.remove_path(filepath.join(slot, "prog.exe", arena)) catch
+        throw run_case.failed("the cached program cannot be removed")
+    run_case.expect_out(run_case.run_script(s, arena), "v=1",
+        "an emptied cached object is linked as it stands", arena)!
+
+priv fn run_with_cc_probe(work: U8[], body: U8[], arena: Arena$@, before: U8[] = ""): U8[] //<
+    //< It runs once with a stand-in cc and returns the record
+    //< A non-empty `before` runs first; the record holds only `body`'s run, opened by a `ROUND`
+    //< line (so a run starting nothing still returns one).
+    //< Caution: **Always restore CC** (or the cases after this are affected).
+    //< **The record is written to a file**: ksplc captures `-dumpmachine`'s answer, so on standard
+    //< output alone **that start is invisible** and looks like "not started".
+    probe: = run_case.build_probe(work, arena)
+    if probe.len == 0
+        return ""
+    saved: = sys.get_env("CC").unwrap_or("")
+    log: = filepath.join(work, "cc.log", arena)
+    sys.set_env("CC", probe) catch
+        return ""
+    sys.set_env("KSPL_CC_LOG", log) catch
+        return ""
+    s: = filepath.join(work, "s.kspl", arena)
+    $placed: = true
+    if before.len > 0
+        run_case.write_script(work, "s.kspl", before, 1, arena) catch
+            placed = false
+        if placed
+            _b: = run_case.run_script(s, arena)
+            io.write_file(log, "ROUND\n") catch
+                placed = false
+    if placed
+        run_case.write_script(work, "s.kspl", body, 1, arena) catch
+            placed = false
+    if placed
+        _r: = run_case.run_script(s, arena)
+    $restored: = true
+    if saved.len == 0
+        sys.unset_env("CC") catch
+            restored = false
+    else
+        sys.set_env("CC", saved) catch
+            restored = false
+    sys.unset_env("KSPL_CC_LOG") catch panic("KSPL_CC_LOG could not be unset")
+    return "" if !restored || !placed else io.read_file(log, null) catch ""
+
+priv fn case_cc_is_asked_once(work: U8[], arena: Arena$@): Void!run_case.Stop //<
+    //< cc is not started many times for the same question
+    //< **Remove the caching and no gate fails** (it is only slow). Three places ask for the target.
+    log: = run_with_cc_probe(work, run_progs.SCRIPT_SRC, arena)
+    if log.len == 0
+        throw run_case.failed("it cannot be run with the stand-in cc")
+    seen: = run_case.read_log(log, arena)
+    if seen.dumpmachine == 0
+        throw run_case.broke("the target's name was never asked (the stand-in is not taking effect)",
+            log, arena)
+    if seen.dumpmachine > 1
+        throw run_case.broke(arena.text().s("the target's name was asked ")
+            .s("\{seen.dumpmachine\}").s(" times").take(), log, arena)
+
+priv fn case_no_duplicate_objects(work: U8[], arena: Arena$@): Void!run_case.Stop //<
+    //< cc is not started twice for the same object
+    //< **The core count decides the split count** (`pick_unit_count` in `ksplc/tools/run.kspl`).
+    //< Split finer than the code, empty units name **the same object** by content, and cc runs
+    //< several times at once for one output.
+    //< Caution: So the test program must be **the smallest input**.
+    log: = run_with_cc_probe(work, run_progs.EMPTY_SRC, arena)
+    if log.len == 0
+        throw run_case.failed("it cannot be run with the stand-in cc")
+    seen: = run_case.read_log(log, arena)
+    if seen.objects == 0
+        throw run_case.broke("the objects handed to cc are not being read", log, arena)
+    if seen.dup_objects > 0
+        throw run_case.broke(arena.text().s("cc was started ").s("\{seen.dup_objects\}")
+            .s(" times over for the same object").take(), log, arena)
+
+priv fn case_cc_gets_relative_paths(work: U8[], arena: Arena$@): Void!run_case.Stop //<
+    //< It checks cc gets no absolute path, and does get the arguments checked
+    //< **Break it and nothing happens on Linux** (cc opens it absolute or relative).
+    //< Caution: **Do not check only "there is no absolute path"**; with no argument it passes
+    //< vacuously.
+    log: = run_with_cc_probe(work, run_progs.SCRIPT_SRC, arena)
+    if log.len == 0
+        throw run_case.failed("it cannot be run with the stand-in cc")
+    seen: = run_case.read_log(log, arena)
+    if seen.absolute.len > 0
+        throw run_case.broke(arena.text().s("an absolute path was handed to cc (")
+            .s(seen.absolute).s(")").take(), log, arena)
+    if seen.c_files == 0 || seen.objects == 0 || seen.exe == 0
+        throw run_case.broke("the arguments handed to cc are not being read (input, object or exe \
+            missing)", log, arena)
+
+// ==========================================
+// The libraries the program names (`##link`)
+// ==========================================
+
+priv fn case_named_library_is_linked(work: U8[], arena: Arena$@): Void!run_case.Stop //<
+    //< It checks a library a `##link` names goes onto the link line
+    //< It goes after the objects and before the libraries every program needs.
+    //< GNU ld resolves left to right, so a library before its callers leaves their names undefined.
+    log: = run_with_cc_probe(work, run_progs.LINK_SRC, arena)
+    if log.len == 0
+        throw run_case.failed("it cannot be run with the stand-in cc")
+    args: = run_case.link_call(log, arena)
+    if args.len == 0
+        throw run_case.broke("no link was started", log, arena)
+    $last_obj: Sz = 0
+    $first_lib: Sz = 0
+    for i in Range(args.len)
+        if args.get(i).ends_with(".o")
+            last_obj = i + 1
+        if first_lib == 0 && args.get(i).starts_with("-l")
+            first_lib = i + 1
+    if first_lib == 0 || !args.get(first_lib - 1).equals("-lksprobea")
+        throw run_case.broke("the named library is not the first on the link line", log, arena)
+    if last_obj == 0 || last_obj > first_lib
+        throw run_case.broke("the named library stands before an object", log, arena)
+
+priv fn case_library_change_relinks(work: U8[], arena: Arena$@): Void!run_case.Stop //<
+    //< Change only the library and it links again, though no object is rebuilt
+    //< A `##link` does not change the generated C, so every object is reused. **Leave the libraries
+    //< out of the link record and the link is skipped**, keeping an executable without the library.
+    //< Caution: **Check that no compile ran**, or it links anyway and passes having checked
+    //< nothing.
+    changed: = run_progs.LINK_SRC.replace("ksprobea", "ksprobeb", arena)
+    log: = run_with_cc_probe(work, changed, arena, run_progs.LINK_SRC)
+    if log.len == 0
+        throw run_case.failed("it cannot be run with the stand-in cc")
+    if run_case.read_log(log, arena).c_files > 0
+        throw run_case.broke("the second round compiled again, so it tells nothing", log, arena)
+    args: = run_case.link_call(log, arena)
+    if args.len == 0
+        throw run_case.broke("changing the library alone did not link again", log, arena)
+    for a in args
+        if a.equals("-lksprobeb")
+            return
+    throw run_case.broke("the link again does not name the new library", log, arena)
+
+priv fn case_std_dir_reaches_the_child(work: U8[], arena: Arena$@): Void!run_case.Stop //<
+    //< `--std-dir=` must be passed to the child ksplc too
+    //< ksplc compiles by restarting itself; if not passed, the child searches for "std" from cwd
+    //< and fails (or passes only through the environment variable). So cwd is the working directory
+    //< and `KSPLC_STD_DIR` is removed.
+    run_case.write_script(work, "s3.kspl", run_progs.SCRIPT_SRC, 5, arena)!
+    sys.unset_env("KSPLC_STD_DIR") catch panic("KSPLC_STD_DIR could not be unset")
+    argv: = U8[][]::{ harness.ksplc_exe(), "run",
+        arena.text().s("--std-dir=\{harness.std_dir()\}").take(), "s3.kspl" }
+    run_case.expect_out(harness.run_in(argv, work), "v=5",
+        "--std-dir= is not handed over to the child", arena)!
+
+priv fn case_define_reaches_the_child(work: U8[], arena: Arena$@): Void!run_case.Stop //<
+    //< `--define=` must be passed to the child ksplc too, in the one form argparse reads
+    path: = filepath.join(work, "d.kspl", arena)
+    run_case.place(path, run_progs.DEFINE_SRC)!
+    r: = run_case.ksplc_run(U8[][]::{ "--define=greet", path }, arena)
+    run_case.expect_out(r, "cfg=on", "--define= is not handed over to the child", arena)!
+
+priv fn case_missing_script(work: U8[], arena: Arena$@): Void!run_case.Stop
+    r: = run_case.run_script(filepath.join(work, "no_such_file.kspl", arena), arena)
+    if r.exited_with(0) || r.out.find_str("no such file").is_none()
+        throw run_case.broke("a script that does not exist is not turned away", r.out, arena)
+
+priv fn case_llvm_target_refused(work: U8[], arena: Arena$@): Void!run_case.Stop //<
+    //< run generates and links C, so it does not work on the LLVM backend
+    //< Not accepted with no effect (Principle 5 in `docs/DESIGN-principles.md`); the per-subcommand
+    //< table rejects it (tests/suite/cli_test.kspl).
+    run_case.write_script(work, "s2.kspl", run_progs.SCRIPT_SRC, 1, arena)!
+    r: = run_case.ksplc_run(U8[][]::{ "--to=llvm", filepath.join(work, "s2.kspl", arena) }, arena)
+    if r.exited_with(0) ||
+        r.out.find_str("does not take effect on this subcommand").is_none()
+        throw run_case.broke("--to=llvm is not turned away", r.out, arena)
+
+priv fn case_script_path(work: U8[], arena: Arena$@): Void!run_case.Stop //<
+    //< It checks `sys.script_path()` returns the started script's own path
+    //< The path does not leak to a grandchild process.
+    fs.write_tree(work, U8[][]::{ "p.kspl", "c.kspl" },
+        U8[][]::{ run_progs.PARENT_SRC, run_progs.CHILD_SRC }, arena) catch
+            throw run_case.failed("cannot place the material")
+    // The grandchild is **an ordinary build's** executable, not `ksplc run`'s: the right answer is
+    // none, and the parent's path means it leaks to the child.
+    child: = harness_build.build_program(filepath.join(work, "c.kspl", arena), work, "c",
+        U8[][]::{})
+    if child.exe.len == 0
+        throw run_case.broke("building the child script failed", child.why, arena)
+    exe: = child.exe
+    alone: = harness.run(U8[][]::{ exe })
+    if alone.out.find_str("child=none").is_none()
+        throw run_case.broke("an ordinary build's executable should return none", alone.out, arena)
+    r: = run_case.ksplc_run(U8[][]::{ filepath.join(work, "p.kspl", arena), exe }, arena)
+    if !r.exited_with(0)
+        throw run_case.broke("the run failed", r.out, arena)
+    // Caution: Do not match on the full path. **The same file's path differs by environment** (on
+    // MSYS2 `/tmp/<dir>/p.kspl` reaches ksplc as `D:/a/_temp/msys64/tmp/<dir>/p.kspl`), so the
+    // separators are normalised and only the end is matched.
+    $parent_line: U8[] = ""
+    for line in r.out.lines(arena)
+        if line.starts_with("parent=")
+            parent_line = line.trim_end()
+    if !parent_line.replace("\\", "/", arena).ends_with("/p.kspl")
+        throw run_case.broke("script_path is not the script's own path", r.out, arena)
+    if r.out.find_str("child=none").is_none()
+        throw run_case.broke("the grandchild process read the parent's script path", r.out, arena)
+
+priv fn strips_sections(flags: List<|U8[]|>@): Bool //<
+    //< Whether the build options include the one that drops unused sections
+    //< **Whether the options are empty does not tell.** Windows gets the stack size but not the
+    //< dropping option. Then a shrink would be demanded of a linker that does not drop.
+    //< Caution: Keep the options in step with run_section_flags in `ksplc/tools/run.kspl`.
+    for i in Range(flags.len)
+        if flags.get(i).starts_with("-ffunction-sections")
+            return true
+    return false
+
+priv fn case_unused_std_is_stripped(work: U8[], arena: Arena$@): Void!run_case.Stop //<
+    //< Unused std code is not left in the executable
+    //< A generic makes every method on each instantiation. `ksplc/lower/prune.kspl` drops what no
+    //< root reaches; what becomes unreachable later is dropped only at link time. **The build
+    //< succeeds even when it is not dropped** (the executable only grows), so this checks the
+    //< linker.
+    flags: = harness_build.exe_flags()
+    if !strips_sections(flags)
+        throw run_case
+            .skipped("the section-cutting option is not handed here (see ksplc/tools/run.kspl)")
+    src: = filepath.join(work, "small.kspl", arena)
+    gen: = filepath.join(work, "small.c", arena)
+    run_case.place(src, run_progs.SMALL_SRC)!
+    g: = harness.ksplc(U8[][]::{ src, gen })
+    if !g.exited_with(0)
+        throw run_case.broke("ksplc failed", g.out, arena)
+    plain_exe: = filepath.join(work, "plain.exe", arena)
+    strip_exe: = filepath.join(work, "stripped.exe", arena)
+    p: = harness_build.build_exe_unflagged(U8[][]::{ gen }, plain_exe,
+        U8[][]::harness_build.DEFAULT_CFLAGS)
+    if !p.exited_with(0)
+        throw run_case.broke("the link without the option failed", p.out, arena)
+    s: = harness_build.build_exe(U8[][]::{ gen }, strip_exe,
+        U8[][]::harness_build.DEFAULT_CFLAGS)
+    if !s.exited_with(0)
+        throw run_case.broke("the link with the option failed", s.out, arena)
+    plain: = fs.stat(plain_exe) catch
+        throw run_case.failed("the size without the option cannot be read")
+    stripped: = fs.stat(strip_exe) catch
+        throw run_case.failed("the size with the option cannot be read")
+    limit: = plain.size * I64::STRIP_MUST_SHRINK_PERCENT / 100I64
+    if stripped.size > limit
+        throw run_case
+            .failed(arena.text().s("with the option \{stripped.size\} bytes does not go below ")
+            .s("\{STRIP_MUST_SHRINK_PERCENT\}% (\{limit\}) of without \{plain.size\} bytes. ")
+            .s("the unreferenced sections are not dropped by this linker").take())
+
+fn main(): I32
+    arena: = harness.begin(512 * 1024 * 1024)
+    io.out().s("# ksplc run: 39\n")
+    run_case.run("it runs, and the second round runs from the cache", "run_cache",
+        case_runs_and_caches, arena)
+    run_case.run("editing the entry script rebuilds it", "run_edit_entry", case_edit_entry_rebuilds,
+        arena)
+    run_case.run("editing the imported file rebuilds it", "run_edit_import",
+        case_edit_import_rebuilds, arena)
+    run_case.run("a settings file placed where none stood makes it read again", "run_new_cfg",
+        case_new_settings_file_rebuilds, arena)
+    run_case.run("an embedded file edited in place makes it read again", "run_edit_embed",
+        case_edited_embed_rebuilds, arena)
+    run_case.run("a C file ##compile names is built in, and built again once edited", "run_named_c",
+        case_named_c_file, arena)
+    run_case.run("an assembly file ##compile names is built in", "run_named_asm",
+        case_named_asm_file, arena)
+    run_case.run("a .src file ##compile names stops the build, naming it", "run_own_asm",
+        case_own_assembler_refused, arena)
+    run_case.run("a file saved while its build runs is built again on the next run",
+        "run_edit_during", run_during.case_edit_during_build_rebuilds, arena)
+    run_case.run("the objects of unchanged units are not made again", "run_reuse_obj",
+        case_unchanged_objects_are_reused, arena)
+    run_case.run("however many times it is mended the objects do not pile up", "run_obj_sweep",
+        case_objects_do_not_pile_up, arena)
+    run_case.run("the slots do not pile up past the cap", "run_slot_sweep",
+        case_slots_do_not_pile_up, arena)
+    run_case.run("a slot used within the hour is not swept", "run_slot_spare",
+        case_slot_in_use_is_spared, arena)
+    run_case.run("the place can be asked of ksplc itself", "run_cache_dir",
+        case_cache_dir_is_visible, arena)
+    run_case.run("the place can be made to be erased by ksplc itself", "run_cache_clear",
+        case_cache_can_be_cleared, arena)
+    run_case.run("one name run from two places is two scripts", "run_same_name",
+        case_same_name_elsewhere_is_another_script, arena)
+    run_case.run("runs of one script started at once each run it", "run_side_by_side",
+        case_runs_side_by_side, arena)
+    run_case.run("the arguments after the script's name are handed over as they are", "run_args",
+        case_args_pass_through, arena)
+    run_case.run("the exit code propagates", "run_exit", case_exit_code_propagates, arena)
+    run_case.run("main's return becomes the exit code (C)", "run_main_ret_c",
+        case_main_return_is_exit_code_c, arena)
+    run_case.run("main's return becomes the exit code (LLVM)", "run_main_ret_llvm",
+        case_main_return_is_exit_code_llvm, arena)
+    run_case.run("a script with a shebang runs", "run_shebang", case_shebang_runs, arena)
+    run_case.run("fmt --in-place does not break the shebang line", "run_shebang_fmt",
+        case_shebang_survives_fmt, arena)
+    run_case.run("it reports a compile failure and leaves no executable", "run_bad",
+        case_compile_error_is_reported, arena)
+    run_case.run("it does not run the old executable when cc fails", "run_cc_fail",
+        case_cc_failure_does_not_leave_stale_exe, arena)
+    run_case.run("a damaged cached program is built again or refused, never run", "run_damaged_exe",
+        case_damaged_exe_is_not_run, arena)
+    run_case.run("an emptied cached object is compiled again", "run_damaged_obj",
+        case_damaged_obj_is_rebuilt, arena)
+    run_case.run("there is no absolute path among the arguments handed to cc", "run_cc_argv",
+        case_cc_gets_relative_paths, arena)
+    run_case.run("cc is not started many times for the same question", "run_cc_once",
+        case_cc_is_asked_once, arena)
+    run_case.run("cc is not started twice for the same object", "run_obj_dup",
+        case_no_duplicate_objects, arena)
+    run_case.run("a library the program names is linked behind the objects", "run_link_named",
+        case_named_library_is_linked, arena)
+    run_case.run("changing the library alone links again", "run_link_change",
+        case_library_change_relinks, arena)
+    run_case.run("--std-dir= is handed over to the child ksplc", "run_std_dir",
+        case_std_dir_reaches_the_child, arena)
+    run_case.run("--define= is handed over to the child ksplc", "run_define",
+        case_define_reaches_the_child, arena)
+    run_case.run("a script that does not exist is turned away", "run_missing", case_missing_script,
+        arena)
+    run_case.run("--to=llvm is refused explicitly", "run_llvm_refused", case_llvm_target_refused,
+        arena)
+    run_case.run("script_path() returns its own path and does not leak to a grandchild",
+        "run_script_path", case_script_path, arena)
+    run_case.run("an unused std is not left in the executable", "run_strip",
+        case_unused_std_is_stripped, arena)
+    // Caution: **The same must work in a directory containing non-ASCII and a space** (like
+    // `OneDrive - かんそシステム`). CI's is ASCII, so **unless the name includes them, nobody hits
+    // it.**
+    run_case.run("it runs in a place containing non-ASCII and a space too", "run cache かんそ",
+        case_runs_and_caches, arena)
+    return harness.finish()

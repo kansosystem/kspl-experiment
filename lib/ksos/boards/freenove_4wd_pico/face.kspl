@@ -1,0 +1,223 @@
+//< The car's face (the eyes' expression, shown on an 8×16 LED matrix)
+//< **The matrix is on the same pins as the ultrasonic (GPIO 4/5).**
+//< **A picture is one pair of left and right eyes.**
+//< **The display is mounted rotated 90 degrees.**
+//< **The frame timing does not depend on the caller's loop period.**
+
+// ==========================================
+//   if !face.init() { … }        // start I2C and the matrix
+//   face.set(face.Look.blink);
+//   face.show();                 // every loop
+// ==========================================
+import "ksos/boards/freenove_4wd_pico/board"
+import "ksos/drivers/ht16k33" as matrix
+import "ksos/drivers/mmio"
+import "ksos/drivers/rp2040/i2c"
+import "ksos/drivers/rp2040/timer"
+
+priv const BRIGHTNESS: U32 = 4 //< the brightness, 0 to 15
+    //< Caution: **Do not raise it too far.** There are 128 LEDs, so it drains the battery by itself
+    //< (and the driving decision watches the battery).
+
+enum Look //< the expressions it can show
+    //< **Refer to them by name, not by number.** Once more are added, numbers say nothing.
+    off
+    rotate
+    blink
+    smile
+    cry
+
+impl Look
+    fn set(r: Self) //< changes the expression
+        //< **Reset the frame to the first.** Otherwise it starts from a frame partway through the
+        //< previous expression.
+        look = r
+        frame = 0
+        shown = false
+
+    priv fn frames_of(r: Self): Sz //< the frame count per expression
+        switch r
+        case .rotate
+            return ROTATE_FRAMES
+        case .blink
+            return BLINK_FRAMES
+        case .smile
+            return SMILE_FRAMES
+        case .cry
+            return CRY_FRAMES
+        default {}
+        return 0
+
+    priv fn step_ms_of(r: Self): U32 //< one frame's length in ms, per expression
+        switch r
+        case .rotate
+            return 150
+        case .blink
+            return 100
+        case .smile
+            return 200
+        case .cry
+            return 200
+        default {}
+        return 1000
+
+    priv fn row_of(r: Self, frame: Sz, y: Sz): U16 //<
+        //< builds the left and right eyes of frame `frame` into one row
+        //< **The left eye is the low byte and the right the high byte.**
+        switch r
+        case .rotate
+            return turned_row(ROTATE_L[frame], y) | (turned_row(ROTATE_R[frame], y) << 8U16)
+        case .blink
+            return turned_row(BLINK_LR[frame], y) | (turned_row(BLINK_LR[frame], y) << 8U16)
+        case .smile
+            return turned_row(SMILE_LR[frame], y) | (turned_row(SMILE_LR[frame], y) << 8U16)
+        case .cry
+            return turned_row(CRY_LR[frame], y) | (turned_row(CRY_LR[frame], y) << 8U16)
+        default {}
+        return 0U16
+
+priv const ROTATE_FRAMES: Sz = 8 //< the number of frames, and one frame's length in ms
+    //< **They differ per expression.** Make them all the same and the blink is too fast, or the
+    //< eyes' rotation looks stopped.
+priv const BLINK_FRAMES: Sz = 5
+priv const SMILE_FRAMES: Sz = 2
+priv const CRY_FRAMES: Sz = 5
+
+// A picture is **one frame = one U64**.
+// **Do not make it a byte array.** The formatter puts one element per line, and the eight-row
+// shape of the picture becomes unreadable. The top byte is row 0 (the topmost).
+//
+// The eyes roll clockwise (the left eye). 1 is lit, and bit0 is column 0.
+priv const ROTATE_L: U64[8] = ::{
+    0x1824727242422418U64,
+    0x183C5A4242422418U64,
+    0x18244E4E42422418U64,
+    0x1824424E4E422418U64,
+    0x182442424E4E2418U64,
+    0x18244242425A3C18U64,
+    0x1824424272722418U64,
+    0x1824427272422418U64,
+}
+// The right eye of the same rotation.
+// Caution: **Do not use the same frames as the left.** The start is shifted; with identical frames
+// both eyes roll while staring the same way.
+priv const ROTATE_R: U64[8] = ::{
+    0x18244E4E42422418U64,
+    0x183C5A4242422418U64,
+    0x1824727242422418U64,
+    0x1824427272422418U64,
+    0x1824424272722418U64,
+    0x18244242425A3C18U64,
+    0x182442424E4E2418U64,
+    0x1824424E4E422418U64,
+}
+// The blink. The same frames serve both left and right.
+priv const BLINK_LR: U64[5] = ::{
+    0x1824425A5A422418U64,
+    0x0000007E5A422418U64,
+    0x00000000007E2418U64,
+    0x0000007E5A422418U64,
+    0x00000000007E2418U64,
+}
+priv const SMILE_LR: U64[2] = ::{ //< a smile (narrowed eyes swaying up and down)
+    0x0000003C42420000U64,
+    0x00003C4242000000U64,
+}
+priv const CRY_LR: U64[5] = ::{ //< a cry (a tear falling from downcast eyes)
+    0x7E423C0000000000U64,
+    0x7E423C1818000000U64,
+    0x7E423C0018180000U64,
+    0x7E423C0000181800U64,
+    0x7E423C0000001818U64,
+}
+
+priv const ADDR_FIRST: U32 = 0x70 //<
+    //< the HT16K33's address is one of 0x70 to 0x77, set by strapping
+    //< **Do not hard-code the default** (see `matrix.DEFAULT_ADDR`). The scan is only eight writes,
+    //< so once at start-up is enough.
+priv const ADDR_LAST: U32 = 0x77
+
+priv $addr: U32 = 0
+priv $ready: Bool = false
+priv $look: Look = .off
+priv $frame: Sz = 0
+priv $shown: Bool = false //< whether a frame of this expression was sent
+priv $last_us: U32 = 0 //< when the last frame was sent
+
+fn init(): Void!mmio.Driver_error //< starts I2C and the matrix
+    //< `not_found` where no matrix answers on the bus.
+    //< Caution: **The caller must keep working on a failure too** (only the face is missing).
+    i2c.init(board.I2C_SDA, board.I2C_SCL)!
+    addr = 0
+    for $a: U32 = ADDR_FIRST; a <= ADDR_LAST; a += 1
+        if addr == 0 && i2c.present(a)
+            addr = a
+    if addr == 0
+        throw .not_found
+    matrix.init(addr, BRIGHTNESS)!
+    matrix.clear(addr)!
+    ready = true
+
+fn available(): Bool
+    return ready
+
+fn address(): U32 //< the address that was found
+    //< Caution: **Put it in the report.** 0 means nothing answered (not plugged in, or the wrong
+    //< pins).
+    return addr
+
+fn next() //< switches to the next expression
+    //< Caution: **Step through the expressions by name** (stepping by number breaks when one is
+    //< added).
+    switch look
+    case .off
+        Look.rotate.set()
+    case .rotate
+        Look.blink.set()
+    case .blink
+        Look.smile.set()
+    case .smile
+        Look.cry.set()
+    case .cry
+        Look.off.set()
+
+priv fn raw_row(frame_bits: U64, y: Sz): U16 //< takes row y's raw bits out of one frame (a U64)
+    //< The top byte is row 0.
+    shift: = U64::(56 - y * 8)
+    return U16::((frame_bits >> shift) & 0xFFU64)
+
+priv fn turned_row(frame_bits: U64, y: Sz): U16 //<
+    //< Row y of the picture turned 90 degrees anticlockwise
+    //< **Do not store the picture rotated.** The rotation is the board's concern, so the picture is
+    //< stored upright and rotated here just before it is shown. Stored rotated, whoever adds a
+    //< frame hits the same trap every time. What lands at (row y, column x) after rotating is (row
+    //< x, column 7 - y) before it.
+    $v: U16 = 0
+    for x in Range(8)
+        if ((raw_row(frame_bits, x) >> U16::(7 - y)) & 1U16) == 1U16
+            v = v | (1U16 << U16::x)
+    return v
+
+fn show() //< keeps the face updated
+    //< **It may be called every loop** — before the interval has passed it sends nothing.
+    //< Caution: **Also send the blank state once.** Otherwise the previous expression stays in the
+    //< display RAM.
+    if !ready
+        return
+    // **Time since the last frame, not a deadline**: the microsecond count wraps every 71.6
+    // minutes, and a deadline past the wrap would send a frame on every call until it came.
+    if shown && timer.elapsed_us(last_us) < look.step_ms_of() * 1000
+        return
+    last_us = timer.now_us()
+    shown = true
+    n: = look.frames_of()
+    if n == 0
+        matrix.clear(addr) catch {}
+        return
+    $rows: U16[8] = ::{}
+    for y in Range(matrix.ROWS)
+        rows[y] = look.row_of(frame, y)
+    matrix.draw(addr, rows[0]@) catch {}
+    frame += 1
+    if frame >= n
+        frame = 0

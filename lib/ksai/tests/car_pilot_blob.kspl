@@ -1,0 +1,153 @@
+//< Reads the policy file `car_pilot` writes, by the same steps the car takes
+//< It is not a suite; `lib/ksai/tests/examples_car.kspl` uses it.
+//< Caution: **Do not copy the trainer's formulas; build only from what the file holds.** By design
+//< the file holds both how the features are made and what the manoeuvres mean ("The car's policy
+//< file" in lib/ksai/README.md). With a constant kept here, nothing would test that "the file alone
+//< reproduces it".
+//< **Write the rule (`car_rule`) again from the README's table of rules.** Copying the
+//< implementation's formula makes both wrong in the same way when the formula is wrong.
+import "ksai/safetensors" as st
+import "ksai/tensor" { Tensor }
+import "std/list" { List }
+import "std/math"
+import "std/mem" { Arena }
+import "std/strfmt" as _strfmt
+import "std/strnum"
+
+struct Blob //< the whole policy the file holds
+    // The format's version (`__metadata__.kspl_pilot`).
+    // Caution: Neither the feature order, the activation, nor the manoeuvre table's meaning shows
+    // in a tensor's shape. So an old reader whose version was not raised goes silently wrong.
+    version: U8[]
+    // The cap for scaling a distance into 0–1 (mm). This one value decides how the features are
+    // made.
+    far_mm: F64
+    w1: Tensor<|F32|>
+    b1: Tensor<|F32|>
+    w2: Tensor<|F32|>
+    b2: Tensor<|F32|>
+    // [manoeuvre count, 3]. One row is lon, lat, rot (integers stored as F32).
+    man: Tensor<|F32|>
+    params: Sz
+
+fn load(data: U8[], arena: Arena$@): Blob!st.Safetensors_error //<
+    //< Reads bytes back as a policy
+    file: = st.Safetensors.load_from_bytes(data, arena)!
+    meta: = file.metadata().get("__metadata__")
+    w1: = file.get_tensor<|F32|>("fc1.weight", arena)!
+    b1: = file.get_tensor<|F32|>("fc1.bias", arena)!
+    w2: = file.get_tensor<|F32|>("fc2.weight", arena)!
+    b2: = file.get_tensor<|F32|>("fc2.bias", arena)!
+    man: = file.get_tensor<|F32|>("maneuvers", arena)!
+    far: = meta.get("far_mm").as_str().unwrap_or("").to_f64() catch 0.0
+    return Blob::{ .version = meta.get("kspl_pilot").as_str().unwrap_or(""), .far_mm = far,
+        .w1 = w1, .b1 = b1, .w2 = w2, .b2 = b2, .man = man,
+        .params = w1.size + b1.size + w2.size + b2.size }
+
+struct Drive //< the answer to one observation
+    lon: I32
+    lat: I32
+    rot: I32
+    // The logit gap between first and second.
+    // Caution: **Drop a close-call point from the verdict.** The trainer computes in F32 and this
+    // file in double precision, so that difference alone can swap first and second.
+    margin: F64
+
+priv const SILU_FLOOR: F64 = -60.0 //< the input below which SiLU is taken as 0
+    //< For large negative z, exp(-z) overflows, so the result is set to 0 there.
+
+priv fn silu(value: F64): F64
+    if value < SILU_FLOOR
+        return 0.0
+    return value / (1.0 + math.exp(-value))
+
+priv fn features(blob: Blob, dist_mm: I64, line: I64, out: List<|F64|>$@) //<
+    //< Makes the features from an observation
+    //< The only constant is `far_mm`, and the blob holds that.
+    valid: = dist_mm > 0I64
+    raw: = F64::dist_mm
+    clamped: = math.min(raw, blob.far_mm)
+    out.push(1.0 if valid else 0.0)
+    out.push((clamped / blob.far_mm) if valid else 0.0)
+    out.push(1.0 if (line & 4I64) != 0I64 else 0.0)
+    out.push(1.0 if (line & 2I64) != 0I64 else 0.0)
+    out.push(1.0 if (line & 1I64) != 0I64 else 0.0)
+
+priv fn affine(inputs: List<|F64|>@, weights: Tensor<|F32|>, bias: Tensor<|F32|>,
+    out: List<|F64|>$@) //<
+        //< Multiplies `inputs` by a row-major [rows, cols] matrix from the left and adds the bias
+    rows: = weights.shape[0]
+    cols: = weights.shape[1]
+    for j in Range(cols)
+        $acc: F64 = bias[j]
+        for i in Range(rows)
+            acc += inputs.get(i) * F64::weights[i * cols + j]
+        out.push(acc)
+
+fn drive(blob: Blob, dist_mm: I64, line: I64, scratch: Arena$@): Drive //<
+    //< Gives the manoeuvre for an observation from the blob alone
+    //< `scratch` is a working arena that is rewound.
+    mark: = scratch.save()
+    $x: = List<|F64|>(scratch)
+    features(blob, dist_mm, line, x@)
+    $hidden: = List<|F64|>(scratch)
+    affine(x@, blob.w1, blob.b1, hidden@)
+    $act: = List<|F64|>(scratch)
+    for i in Range(hidden.len)
+        act.push(silu(hidden.get(i)))
+    $logits: = List<|F64|>(scratch)
+    affine(act@, blob.w2, blob.b2, logits@)
+    best: = argmax(logits@)
+    row: = best * 3
+    man: = blob.man
+    d: = Drive::{ .lon = I32::man[row], .lat = I32::man[row + 1], .rot = I32::man[row + 2],
+        .margin = top_margin(logits@, best) }
+    scratch.restore(mark)
+    return d
+
+priv fn argmax(logits: List<|F64|>@): Sz
+    $best: Sz = 0
+    for k in Range(logits.len)
+        if logits.get(k) > logits.get(best)
+            best = k
+    return best
+
+priv fn top_margin(logits: List<|F64|>@, best: Sz): F64 //< the gap between first and second
+    //< Where there is only one, the gap is the best logit itself.
+    $second: F64 = 0.0
+    $seen: = false
+    for k in Range(logits.len)
+        if k == best
+            continue
+        v: = logits.get(k)
+        if !seen || v > second
+            second = v
+            seen = true
+    if !seen
+        return logits.get(best)
+    return logits.get(best) - second
+
+// The manoeuvre for each of the 8 line patterns. The index is left<<2 | centre<<1 | right, and 1
+// is black. Only an edge black is a large drift; an edge and the centre black is a small one.
+priv const RULE_BY_LINE: U8[][8] = ::{ "creep", // 000 nothing: the line's position is unknown
+    "track_right_hard", // 001 only right = the line is far right
+    "forward", // 010 only centre = on the line
+    "track_right", // 011 centre and right = the line is slightly right
+    "track_left_hard", // 100 only left = the line is far left
+    "creep", // 101 only both edges = the centre is white; it straddles the line
+    "track_left", // 110 left and centre = the line is slightly left
+    "stop", // 111 all three black = a crossing or the end
+}
+
+priv const BACK_MM: I64 = 150I64 //< the distance below which it backs off (mm)
+priv const STRAFE_MM: I64 = 400I64 //< the distance below which it dodges sideways (mm)
+
+fn car_rule(dist_mm: I64, line: I64): U8[] //<
+    //< The trainer's rule (`rule_action`), written again from the README to check answers
+    if dist_mm <= 0I64
+        return "stop"
+    if dist_mm < BACK_MM
+        return "back"
+    if dist_mm < STRAFE_MM
+        return "strafe_left" if (line & 1I64) != 0I64 else "strafe_right"
+    return RULE_BY_LINE[Sz::line]

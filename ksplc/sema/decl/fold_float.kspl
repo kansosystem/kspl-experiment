@@ -1,0 +1,211 @@
+//< Folding a constant floating-point expression, and the casts to an integer it decides
+//< **Both backends and sema read the same fold.** Sema refuses a constant cast whose value an
+//< integer type does not hold. genc and genllvm write a constant cast as its value, and a float
+//< global's initializer under `--to=llvm`. Integers are folded in `eval.kspl`.
+import "ksplc/base/ast" { Ast_node }
+import "ksplc/base/ast_ext" as base_ast_ext
+import "ksplc/base/ast_place" as _base_ast_place // `is_explicit_cast`
+import "ksplc/base/literal" as base_literal
+import "ksplc/sema/decl/eval" as sema_decl_eval
+import "ksplc/sema/session/ctx" { Sema_ctx }
+import "ksplc/sema/type/env" as sema_type_env
+import "ksplc/sema/type/query" as sema_type_query
+import "std/list"
+import "std/math"
+import "std/str" { Str }
+import "std/strnum"
+
+priv const MAX_FLOAT_FOLD_DEPTH: Sz = 1024 //< how deep the fold follows nested expressions
+    //< A top-level float initializer must fold, or it is refused. So the fold reaches as far as
+    //< the integer fold does: the guaranteed chain of constants, each up to four levels deep.
+
+enum Float_cast //< what a cast from a floating-point value to an integer type gives
+    not_constant //< the operand is no constant: the cast saturates at run time
+    fits(v: I64) //< the value truncated toward zero, which the type holds (a `U64`'s as its bits)
+    out_of_range(f: F64) //< the operand's value, a NaN or one whose whole part the type cannot hold
+
+impl Ast_node
+    fn fold_float(r: Self$@, ctx: Sema_ctx$@): F64? //<
+        //< The value of a constant floating-point expression, or none where it is not one
+        //< A literal, a constant's name, `-`, `+ - * /`, parentheses and a cast from a number. An
+        //< `F32` node rounds to `F32` at each step, as its operation would.
+        return r.fold_float_at(ctx, 0)
+
+    fn float_cast_of(r: Self$@, ctx: Sema_ctx$@): Float_cast //<
+        //< What the cast r, from a floating-point value to an integer type, gives on this machine
+        //< It judges `Sz` at the machine's width, as the backends and the evaluator need.
+        return r.float_cast_to(ctx, r.type_id, false)
+
+    fn float_cast_to(r: Self$@, ctx: Sema_ctx$@, dst_id: I32, portable: Bool): Float_cast //<
+        //< float_cast_of with the destination named, for sema while the cast's type is being set
+        //< `portable` judges `Sz` at 32 bits, the width every target holds, as sema's integer
+        //< checks do.
+        if !r.is_explicit_cast()
+            return .not_constant
+        dst: = ctx.env.scalar_repr_id(dst_id)
+        src: = r.get_postfix_receiver()
+        if src == null || !ctx.env.is_integer(dst) || !ctx.env.is_float(src.type_id)
+            return .not_constant
+        f: F64 = src.fold_float(ctx) catch
+            return .not_constant
+        bits: =
+            (ctx.env.get_portable_bit_size(dst) if portable
+            else ctx.env.get_primitive_bit_size(dst))
+        is_uns: = ctx.env.is_unsigned(dst)
+        if !whole_part_fits(f, bits, is_uns)
+            return .out_of_range(f)
+        // In range, so neither cast below is out of its type's range.
+        if is_uns && f >= two_to(63)
+            return .fits(I64::(U64::f))
+        return .fits(I64::f)
+
+    fn fold_float_compare(r: Self$@, ctx: Sema_ctx$@): I64? //<
+        //< The value, 1 or 0, of a comparison between floating-point operands, or none
+        //< It compares as the generated code does: a NaN is unequal to everything.
+        a: F64 = r.get_binary_left().fold_float(ctx) catch
+            return .none
+        b: F64 = r.get_binary_right().fold_float(ctx) catch
+            return .none
+        op: = r.get_binary_op().text
+        $v: = false
+        if op.equals("==")
+            v = a == b
+        else if op.equals("!=")
+            v = a != b
+        else if op.equals("<")
+            v = a < b
+        else if op.equals(">")
+            v = a > b
+        else if op.equals("<=")
+            v = a <= b
+        else if op.equals(">=")
+            v = a >= b
+        else
+            return .none
+        return .some(1 if v else 0)
+
+    priv fn fold_float_at(r: Self$@, ctx: Sema_ctx$@, depth: Sz): F64?
+        if r == null
+            return .none
+        if depth >= MAX_FLOAT_FOLD_DEPTH
+            ctx.statics.float_cut = true
+            return .none
+        if I32::depth > ctx.statics.deepest_float
+            ctx.statics.deepest_float = I32::depth
+        $v: F64 = 0.0
+        switch r.kind_id
+        case .k_float
+            defer $clean: = Str()
+            _stop: = r.text.append_clean_number(clean@, "Ff")
+            v = clean.slice().to_f64() catch
+                return .none
+        case .k_expr_primary
+            return r.get_primary_inner_expr().fold_float_at(ctx, depth + 1)
+        case .k_identifier, .k_expr_path
+            decl: = r.referenced_const(ctx) catch
+                return .none
+            return rounded_as(ctx, decl.fold_float_const(ctx, depth + 1), r.type_id)
+        case .k_expr_unary
+            if !r.get_unary_op().text.equals("-")
+                return .none
+            a: = r.get_unary_target().fold_float_at(ctx, depth + 1) catch
+                return .none
+            v = -a
+        case .k_expr
+            return r.fold_float_binary(ctx, depth)
+        case .k_expr_postfix
+            if !r.is_explicit_cast()
+                return .none
+            src: = r.get_postfix_receiver()
+            if ctx.env.is_float(src.type_id)
+                return rounded_as(ctx, src.fold_float_at(ctx, depth + 1), r.type_id)
+            n: = ctx.try_eval_constexpr_wide(src) catch
+                return .none
+            // The fold carries a `U64` as its bits, so the upper half reads back as unsigned.
+            // A cast to `F32` rounds once, from the integer: through `F64` it would round twice.
+            is_uns: = ctx.env.is_unsigned(ctx.env.scalar_repr_id(src.type_id))
+            if is_f32(ctx, r.type_id)
+                v = F32::(U64::n) if is_uns else F32::n
+            else
+                v = F64::(U64::n) if is_uns else F64::n
+        default
+            return .none
+        return rounded_as(ctx, .some(v), r.type_id)
+
+    priv fn fold_float_const(r: Self$@, ctx: Sema_ctx$@, depth: Sz): F64? //<
+        //< The value of the constant declared at r, whose initializer stands `depth` levels down
+        //< It is folded once and kept, as eval_ident_or_path in eval.kspl keeps an integer.
+        key: = Sz::r
+        if kept: = ctx.kept_float_fold(key)
+            deepest: = I32::depth + kept.below
+            if deepest >= I32::MAX_FLOAT_FOLD_DEPTH
+                ctx.statics.float_cut = true
+                return .none
+            ctx.statics.deepest_float = math.max(ctx.statics.deepest_float, deepest)
+            return .some(kept.value)
+        // A cycle (`const A = B + 1.0; const B = A + 1.0;`) folds to nothing here, as
+        // eval_ident_or_path stops an integer one, so the initializer's check reports the cycle.
+        // Followed to the depth limit, it was reported as nesting too deep.
+        if ctx.resolving.consts.get(key).unwrap_or(false)
+            return .none
+        ctx.resolving.consts.set(key, true)
+        defer ctx.resolving.consts.remove(key)
+        outer_deepest: = ctx.statics.deepest_float
+        ctx.statics.deepest_float = I32::depth
+        folded: = r.get_var_decl_expr().fold_float_at(ctx, depth)
+        switch folded
+        case .some(v)
+            ctx.keep_float_fold(key, v, ctx.statics.deepest_float - I32::depth)
+        case .none {}
+        ctx.statics.deepest_float = math.max(outer_deepest, ctx.statics.deepest_float)
+        return folded
+
+    priv fn fold_float_binary(r: Self$@, ctx: Sema_ctx$@, depth: Sz): F64? //<
+        //< fold_float's `+ - * /`
+        a: F64 = r.get_binary_left().fold_float_at(ctx, depth + 1) catch
+            return .none
+        b: F64 = r.get_binary_right().fold_float_at(ctx, depth + 1) catch
+            return .none
+        op: = r.get_binary_op().text
+        $v: F64 = 0.0
+        if op.equals("+")
+            v = a + b
+        else if op.equals("-")
+            v = a - b
+        else if op.equals("*")
+            v = a * b
+        else if op.equals("/")
+            v = a / b
+        else
+            return .none
+        return rounded_as(ctx, .some(v), r.type_id)
+
+priv fn rounded_as(ctx: Sema_ctx$@, folded: F64?, type_id: I32): F64? //<
+    //< A folded value rounded to `F32` where the node's type is one
+    v: = folded catch
+        return .none
+    if is_f32(ctx, type_id)
+        narrowed: = F32::v
+        return .some(narrowed)
+    return .some(v)
+
+priv fn is_f32(ctx: Sema_ctx@, type_id: I32): Bool //< whether a node of the type computes in `F32`
+    return ctx.env.get_clean_real_type(type_id) == (I32::sema_type_env.Builtin_type_id.f32_type)
+
+priv fn two_to(exponent: I32): F64 //<
+    //< 2 to the `exponent`, exact in `F64` for every exponent used here
+    $v: F64 = 1.0
+    for _i in Range(exponent)
+        v *= 2.0
+    return v
+
+priv fn whole_part_fits(value: F64, bits: I32, is_uns: Bool): Bool //<
+    //< Whether an integer type of the width holds `value` truncated toward zero; false for a NaN
+    //< The bounds are open by one past the type's range, as the truncation reaches it: `-2.5`
+    //< fits `I8` and `-128.9` does too. `I64`'s lower bound, -2^63 - 1, is no `F64`, so it is
+    //< checked closed at -2^63.
+    if is_uns
+        return value > -1.0 && value < two_to(bits)
+    if bits >= 64
+        return value >= -two_to(63) && value < two_to(63)
+    return value > -two_to(bits - 1) - 1.0 && value < two_to(bits - 1)

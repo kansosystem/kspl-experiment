@@ -1,0 +1,879 @@
+//< `Ast_node`, the one node type of every layer's syntax tree, with its position `Loc`
+//< A node holds its kind (an `Ast_kind` of `ast_kinds.kspl`), its children and what Sema
+//< attaches. This file holds its builders (`build_*`), copying, walking and `validate_layout`
+//< (the check of a finished tree). It also holds the ICE reports that name a node, and the
+//< spelling of type arguments and import paths. **Build a new node through `build_*`, never by
+//< hand.** They leave `def_node` unset, so link a synthesized name to its declaration yourself.
+//< Caution: **Reach a child through the accessors of `ast_ext.kspl`**, not by an index: which
+//< child is which is the layout's knowledge, kept there.
+import "ksplc/base/ast_kinds" as base_ast_kinds
+import "ksplc/base/core" as base_core
+import "ksplc/base/diag" as base_diag
+import "ksplc/base/lines" as _base_lines // `line_starts`
+import "ksplc/base/locate" as base_locate
+import "std/chars"
+import "std/filepath"
+import "std/io"
+import "std/list" { List }
+import "std/str" { Str }
+import "std/sys"
+
+// find_child / clone_with are tree-walking primitives used everywhere, and they keep the promise
+// to return null, as the ones under std/ do.
+##lint(H0701 = off)
+
+priv const MAX_CLONE_DEPTH: Sz = 2000 //<
+    //< The deepest AST clone_with walks before it exits with a fatal error
+    //< Caution: A value's postfix chain is outside the parser's max_parse_depth, so a
+    //< pathologically long one (`p$$$$...$`) reaches every later pass as a deep AST. clone_with
+    //< / validate_layout recurse, and they can get there before the other depth guards. This limit
+    //< keeps the native stack from overflowing. A type's postfix steps have a limit of their own,
+    //< `MAX_TYPE_POSTFIX` below.
+priv const MAX_VALIDATE_DEPTH: Sz = 2000
+priv const MAX_FIND_DEEP_CHILD_DEPTH: Sz = 2000
+const MAX_TYPE_POSTFIX: Sz = 256 //<
+    //< The most postfix steps (`@`, `[]`, `[N]`, `?`, `!E`) one written type can carry
+    //< **A type's steps are a depth, though the tree holds them side by side.** Desugar nests each
+    //< step in the one before, and every later pass walks one level per step. Unchecked, 5000
+    //< steps overflow the stack and 2000 take a minute. It is well above the 64 the language
+    //< guarantees ("Implementation limits" in `docs/SPEC-programming-language.md`). A type built
+    //< through typedefs is held to it too, its steps counted once every typedef is expanded
+    //< (`expanded_steps` in `../sema/decl/resolve.kspl`).
+
+priv const ANON_FN_PREFIX: U8[] = "_anon_fn_" //<
+    //< The prefix on the name of the top-level function an anonymous function is lifted into
+    //< parse/desugar.kspl creates the name; sema/session/ctx.kspl checks for it to add "it cannot
+    //< be captured" to a diagnostic. It starts with `_` so an unused lifted function gets no
+    //< [W0206].
+    //< Caution: Use it through the two functions below; written directly, only one copy changes.
+
+const TYPE_ARG_SEP: U8[] = ", " //<
+    //< The separator between two type arguments in a resolved type-args string
+    //< **Every writer of such a string reads this** (type_args_to in `../sema/type/naming.kspl`).
+    //< So one list of type arguments has one spelling, and one instance has one name.
+
+fn build_anon_fn_name(serial: Sz): U8[] //<
+    //< it makes the lifted function's name from a serial number
+    //< It copies into the arena and returns it.
+    return base_core.arena.text().s(ANON_FN_PREFIX).s("\{serial\}").take()
+
+fn is_anon_fn_name(name: U8[]): Bool //< whether a name was made by build_anon_fn_name
+    //< A diagnostic asks it whether it is inside an anonymous function.
+    return name.starts_with(ANON_FN_PREFIX)
+
+priv const ANON_ENV_PREFIX: U8[] = "_anon_env_" //<
+    //< The prefix on the name of the environment struct that holds a closure's captures
+    //< It lives here once, as anon_fn_prefix above does.
+
+fn build_anon_env_name(serial: Sz): U8[] //<
+    //< It makes the environment struct's name from a serial number
+    //< Like `build_anon_fn_name`, it returns a copy on the arena.
+    return base_core.arena.text().s(ANON_ENV_PREFIX).s("\{serial\}").take()
+
+fn is_anon_env_type(name: U8[]): Bool //<
+    //< Whether a type's name names a synthesized environment struct
+    //< The name can be qualified (`a.b._anon_env_1`), so it matches at the start or just after a
+    //< `.`; a plain substring match would also hit `Foo_anon_env_1`.
+    if name.starts_with(ANON_ENV_PREFIX)
+        return true
+    defer $sb: = Str()
+    sb.c('.').s(ANON_ENV_PREFIX)
+    return name.find_str(sb.slice()).is_some()
+
+priv const ANON_ENV_CTOR_PREFIX: U8[] = "_anon_env_new_" //<
+    //< The prefix on the name of the function that builds a closure's environment
+    //< Its parameters are the closure's captures, so they carry the names of the outer locals.
+
+fn build_anon_env_ctor_name(serial: Sz): U8[] //< it makes that function's name from a serial number
+    //< Caution: Start it with `_`, or [W0206] fires where one goes unused.
+    return base_core.arena.text().s(ANON_ENV_CTOR_PREFIX).s("\{serial\}").take()
+
+fn is_anon_env_ctor_name(name: U8[]): Bool //< whether a name was made by build_anon_env_ctor_name
+    //< [H0501] asks it, since a capture's name is the outer local's and is not chosen here.
+    return name.starts_with(ANON_ENV_CTOR_PREFIX)
+
+fn is_lifted_fn_name(name: U8[]): Bool //<
+    //< Whether a name is a function the compiler lifted from a function literal
+    //< That is the literal's own function, or the one that builds a closure's captures. No file
+    //< spells either name; only the place where the literal stands refers to it.
+    return is_anon_fn_name(name) || is_anon_env_ctor_name(name)
+
+priv const ANON_SLOT_PREFIX: U8[] = "_anon_p" //<
+    //< The prefix on the type parameter that stands for a type a function literal leaves out
+    //< `fn(x) { … }` is lifted as a generic over `_anon_p1`, the type of its first parameter. The
+    //< place it is written in gives the type (`../sema/body/short_fn.kspl`).
+
+const ANON_RET_SLOT: U8[] = "_anon_ret" //<
+    //< The type parameter that stands for the result's type of such a function literal
+
+fn build_anon_slot_name(pos: Sz): U8[] //< that type parameter's name for parameter pos, from 1
+    return base_core.arena.text().s(ANON_SLOT_PREFIX).s("\{pos\}").take()
+
+priv const ANON_CAPTURE_PREFIX: U8[] = "_anon_c" //<
+    //< The prefix on the type parameter that stands for a capture's type left out
+
+fn build_anon_capture_name(pos: Sz): U8[] //< that type parameter's name for capture pos, from 1
+    return base_core.arena.text().s(ANON_CAPTURE_PREFIX).s("\{pos\}").take()
+
+fn anon_slot_pos(name: U8[]): Sz //<
+    //< The parameter a made type parameter stands for, from 1; 0 for any other name
+    //< `_anon_self` and a name the source wrote give 0. The result's slot is ANON_RET_SLOT.
+    return numbered_after(name, ANON_SLOT_PREFIX)
+
+fn anon_capture_pos(name: U8[]): Sz //<
+    //< The capture a made type parameter stands for, from 1; 0 for any other name
+    return numbered_after(name, ANON_CAPTURE_PREFIX)
+
+priv fn numbered_after(name: U8[], prefix: U8[]): Sz //<
+    //< The number that is all of name after prefix; 0 where name is not of that form
+    if !name.starts_with(prefix) || name.len == prefix.len
+        return 0
+    $pos: Sz = 0
+    for $i: = prefix.len; i < name.len; i += 1
+        if name[i] < '0' || name[i] > '9'
+            return 0
+        pos = pos * 10 + Sz::(name[i] - '0')
+    return pos
+
+priv const MAX_OFFSET: Sz = 2147483647 //<
+    //< The largest position an I32 can hold
+    //< **It is also the size limit of one source** (`Loc.at` rejects a larger one).
+
+priv fn fit_offset(offset: Sz): I32 //< a position as a `Loc` holds it; one that does not fit stops
+    //< Caution: **Do not wrap a position that does not fit.** A position past I32 wraps around and
+    //< **points at an unrelated line**, so it is rejected here.
+    if offset < 0 || offset > MAX_OFFSET
+        io.err()
+            .s("\nfatal: source offset does not fit in 32 bits. One source file must stay under 2 \
+                GiB.\n")
+        sys.exit(1)
+    return I32::offset
+
+struct Loc //< a position inside the source
+    //< **The logical name is stored as a number** (the reason is at `source_files` in `base_core`).
+    //< Caution: **Do not build it directly with `Loc::{ … }`.** Without `Loc.at` or `at_offset`, a
+    //< forgotten 0 passes silently and the diagnostic and the jump target lose their file.
+    file_id: I32
+    offset: I32
+
+impl Loc
+    fn at(file: U8[], offset: Sz): Loc //< the only builder from a name and a position
+        return Loc::{ .file_id = base_core.pools.intern_file(file),
+            .offset = fit_offset(offset) }
+
+    fn at_offset(r: Self, offset: Sz): Loc //< the same file at another position
+        //< It looks no name up, so a reader that makes many positions in one file calls `at` once.
+        return Loc::{ .file_id = r.file_id, .offset = fit_offset(offset) }
+
+    fn with_file(r: Self, file: U8[]): Loc //< it replaces only the name (the position stays)
+        //< **Only this and `at` turn a name into its number**; `at_offset` keeps the number it has.
+        return Loc::{ .file_id = base_core.pools.intern_file(file), .offset = r.offset }
+
+    fn file(r: Self): U8[] //< the only function that turns the number back into a logical name
+        //< An unknown number gives empty (treated the same as no name).
+        return base_core.pools.get_file_str(r.file_id)
+
+impl Loc: Formattable
+    fn fmt(r: Self$@, out: Writer): Writer
+        return out.s("\{base_core.pools.get_file_str(r.file_id)\}:offset_\{r.offset\}")
+
+struct Span_info
+    span: Sz
+    offset: Sz
+
+enum Generic_bounds
+    found(start_idx: Sz, inner_start: Sz, inner_end: Sz, end_idx: Sz)
+    not_found
+
+enum Case_variant_info
+    variant(name_node: Ast_node$@, payload_start_idx: Sz)
+    not_variant
+
+enum Result_part //< the part of a Result or an Option that Lower's `!` and `catch` read
+    is_err //< whether it holds the error (an Option: `none`), a `Bool`
+    err //< the error `err` holds
+    val //< the value `ok` (an Option: `some`) holds
+
+struct Ast_node
+    // The I32 fields (kind_id / type_id / ival) come first, together, to cut the padding.
+    // **When adding a field, check the size per node**: there can be millions of nodes, so 8 bytes
+    // change the tree by tens of MB. **A guard fixes the size** (`want_node_bytes` in
+    // `tests/checkers/perf_guard.kspl`); where growing it is the decision, update both.
+    kind_id: base_ast_kinds.Ast_kind
+    type_id: I32
+    ival: I32 //<
+        //< A number whose meaning depends on the node's kind (DESIGN-lower.md's annotation table)
+        //< A field's index on an `Identifier` (a field reference) and an `expr_field_init`; a
+        //< function name: 1 for an implicit member selected by a type call. A
+        //< variant's index on a lowered `case_pattern` and a `payload_access`. A `stmt_throw`: 1
+        //< for a `!`'s propagation. A declaration: `made_by_compiler`. A `for` / `if` / `switch` /
+        //< labelled block: whether a `break` leaves it. Make 0 the plain case, so a forgotten value
+        //< is the safe one; the `break` mark cannot be (`LEFT_BY_BREAK` in `ast_ext.kspl`).
+    text: U8[]
+    loc: Loc
+    children: List<|Ast_node$@|>$@
+    def_node: Ast_node$@
+    sym_ptr: Void$@ //< a Sema_symbol@, type-erased: base cannot import sema (a cycle)
+
+struct Ast_shared
+    empty_list: List<|Ast_node$@|>$@
+$shared: Ast_shared = ::{}
+
+impl Ast_shared
+    fn init(r: Self$@)
+        if r.empty_list == null
+            r.empty_list = List<|Ast_node$@|>.create(base_core.arena)
+
+fn new_ast_node_list(): List<|Ast_node$@|>$@
+    return List<|Ast_node$@|>.create(base_core.arena)
+
+fn empty_child_list(): List<|Ast_node$@|>$@ //<
+    //< The empty list shared by the nodes that have no children
+    //< For code that builds an Ast_node itself (the cache restore in ksplc/parse/ast_cache.kspl).
+    //< One list per childless node would waste one allocation each.
+    //< Caution: **Do not push onto the returned list.** Every childless node shares it, so a push
+    //< shows up as a child of an unrelated node.
+    if shared.empty_list == null
+        shared.init()
+    return shared.empty_list
+
+fn variance_names_mut(mask: I32, pos: Sz): Bool //<
+    //< Whether a generic's declaration marked the type argument at pos as mutable
+    //< It is true for position 0 of `struct Box<|$T|>`.
+    //< mask is the value gen_param_variance_mask in `ast_ext.kspl` returns; it holds 32 positions.
+    return pos < 32 && ((mask >> I32::pos) & 1) == 1
+
+impl U8[]
+    fn find_generic_bounds(r: U8[]): Generic_bounds
+        $start_idx: Sz = 0
+        $inner_start: Sz = 0
+        $has_start: = false
+        $depth: = 0
+
+        for $i: = 0; i < r.len; i += 1
+            if r.starts_with("<|", i)
+                if depth == 0
+                    start_idx = i
+                    inner_start = i + 2
+                    has_start = true
+                depth += 1
+                i += 1
+            else if r.starts_with("|>", i)
+                if depth > 0
+                    depth -= 1
+                    if depth == 0 && has_start
+                        return .found(start_idx, inner_start, i, i + 1)
+                i += 1
+        return .not_found
+
+    fn generic_args_str(r: U8[]): U8[] //<
+        //< The contents of the `<|…|>` of a realized name (`Box<|I32 immut|>`)
+        //< Empty where it is not a generic.
+        switch r.find_generic_bounds()
+        case .found(_s, inner_start, inner_end, _e)
+            return r.sub(inner_start, inner_end - inner_start)
+        default {}
+        return ""
+
+    fn nth_type_arg(r: U8[], pos: Sz): U8[] //<
+        //< The name of the pos-th actual argument of `args` (the `<|…|>`'s contents)
+        //< Empty where there is none. **It does not allocate** (it is a view into the original
+        //< string).
+        $start: Sz = 0
+        for _passed in Range(pos)
+            start = r.type_arg_end(start) + 1
+            if start > r.len
+                return ""
+        return r.sub(start, r.type_arg_end(start) - start).trim_start()
+
+    fn count_type_args(r: U8[]): Sz //< how many actual arguments `args` holds
+        if r.len == 0
+            return 0
+        $n: Sz = 1
+        $end: = r.type_arg_end(0)
+        for end < r.len
+            n += 1
+            end = r.type_arg_end(end + 1)
+        return n
+
+    priv fn type_arg_end(r: U8[], from: Sz): Sz //<
+        //< Where the argument starting at from ends: the next comma outside any bracket, or the end
+        //< Caution: **Skip the commas inside `(…)` as well as inside a nested `<|…|>`**, or a
+        //< function type's own commas (`fn(I32,I32):I32`) cut one argument in two.
+        $depth: I32 = 0
+        for $i: = from; i < r.len; i += 1
+            if r.starts_with("<|", i)
+                depth += 1
+                i += 1
+            else if r.starts_with("|>", i)
+                depth -= 1
+                i += 1
+            else if r[i] == '('
+                depth += 1
+            else if r[i] == ')'
+                depth -= 1
+            else if r[i] == ',' && depth == 0
+                return i
+        return r.len
+
+    fn get_generic_base_name(r: U8[]): U8[]
+        switch r.find_generic_bounds()
+        case .found(start_idx, _is, _ie, _end)
+            return r.sub(0, start_idx)
+        default
+            return r
+
+    fn default_import_alias(r: U8[]): U8[] //<
+        //< the import alias where `import "a/b/c";` wrote no `as`
+        //< It takes the part after the last separator.
+        //< Caution: Keep the rule in this one place. Otherwise the code that creates the alias
+        //< (collect.kspl) and imports.kspl's [I0310] drift apart unnoticed.
+        $base: = r
+        if last_slash: = r.rfind_char('/')
+            base = r.sub_from(last_slash + 1)
+        // **The extension is not part of a name that can be written.** If it were kept,
+        // `lib.helper()` would fail with "undefined path or identifier 'lib'". Only an `as` would
+        // get past it.
+        if !base.has_kspl_ext()
+            return base
+        return base.sub(0, base.rfind_char('.').unwrap_or(base.len))
+
+    fn resolve_import_path(r: U8[], import_str: U8[]): Str
+        // **The reader and the analyser both go through here**, so one file has one name.
+        return r.logical_path(import_str)
+
+    fn resolve_embed_path(r: U8[], written: U8[]): U8[] //<
+        //< The logical name of the file an `embed` in this file names
+        //< **It is found the way an import's file is** (`logical_path` below), so a package's data
+        //< is read from its folder. Nothing is added: an embedded file's name includes its
+        //< extension.
+        defer $res: = r.logical_path(written)
+        return base_core.arena.dup_str(res.slice())
+
+    priv fn logical_path(r: U8[], written: U8[]): Str //<
+        //< What a path written in this file names
+        //< It is that package's file where the first segment names a package, and otherwise the
+        //< file next to this one.
+        $res: = Str()
+        if written.starts_with("std/") ||
+            (written.find_char('/').is_some() && !written.starts_with("."))
+            res.s(written)
+        else
+            dir: = filepath.get_dir_name(r)
+            if dir.len > 0
+                res.s("\{dir\}/\{written\}")
+            else
+                res.s(written)
+        // Caution: **Normalize a logical name here and only here**; with `./hw` and `hw` one folder
+        // looks like two packages and an unmarked symbol becomes "invisible" (`one_name` in
+        // `locate.kspl`). The entry point's name goes the same way, through `to_project_relative`.
+        tidy: = base_locate.to_project_relative(res.slice())
+        if !tidy.equals(res.slice())
+            res.clear().s(tidy)
+        return res
+
+impl Ast_node
+    fn get_kind_str(r: Self$@): U8[]
+        if r != null
+            return base_core.pools.get_kind_str(I32::r.kind_id, "")
+        return ""
+
+    fn new(kind: base_ast_kinds.Ast_kind, text: U8[], loc: Loc): Ast_node$@ //<
+        //< It allocates a node on `base_core.arena`, the pipeline's shared arena
+        //< **It takes no arena**: every node lives on the shared one, so no call has a choice to
+        //< show.
+        return base_core.arena
+            .create(Ast_node::{
+            .kind_id = kind,
+            .text = text,
+            .loc = loc,
+            .children = empty_child_list() // the other fields are left zero
+        })
+    fn peek_kind_id(kind: U8[]): base_ast_kinds.Ast_kind //<
+        //< The **only function** that looks up a kind by name
+        //< Caution: **Do not call it when building nodes**; pass an `Ast_kind` there (`new` /
+        //< `set_kind` / `morph`). It serves KSPEG's rule names (`parse/load.kspl`), at the
+        //< boundary.
+        return base_ast_kinds.Ast_kind::base_core.pools.intern_kind(kind)
+
+    fn set_kind(r: Self$@, new_kind: base_ast_kinds.Ast_kind)
+        if r != null
+            r.kind_id = new_kind
+    // --- Fluent Builders ---
+
+    fn build_block(loc: Loc): Ast_node$@ //< an empty statement block, to be filled
+        return Ast_node(.k_stmt_block, "stmt_block", loc)
+
+    fn build_args(loc: Loc): Ast_node$@ //< an empty argument list, to be filled
+        return Ast_node(.k_expr_args, "args", loc)
+
+    fn build_empty(loc: Loc): Ast_node$@ //< a node standing for nothing, such as an absent part
+        return Ast_node(.k_empty, "", loc)
+
+    priv fn as_args(args: Ast_node$@, loc: Loc): Ast_node$@ //<
+        //< `args` as an argument list: itself if it is one, wrapped if it is one argument
+        if args == null
+            return Ast_node.build_args(loc)
+        if args.kind_id == .k_expr_args
+            return args
+        return Ast_node.build_args(loc).add_child(args)
+
+    fn build_ident(name: U8[], type_id: I32, loc: Loc): Ast_node$@
+        return Ast_node(.k_identifier, name, loc).with_type(type_id)
+
+    fn build_result_ok(result_id: I32, value: Ast_node$@, loc: Loc): Ast_node$@ //<
+        //< `.ok(value)` of the Result result_id, as a written `.ok(v)` is after sema
+        return Ast_node(.k_empty, "", loc).with_type(result_id).become_result_ok(value)
+
+    fn become_result_ok(r: Self$@, value: Ast_node$@): Ast_node$@ //<
+        //< r, typed as a Result, becomes that Result's `ok` holding value; null holds nothing
+        //< **A Void value is no payload** (`Void!E`'s `ok` carries nothing): the caller passes
+        //< null, having run the value already. The backends then build it as any enum variant.
+        loc: = r.loc
+        variant: = Ast_node(.k_identifier, "ok", loc)
+        if value == null
+            r.morph(.k_enum_init, "enum_init")
+            return r.add_child(variant)
+        inner: = Ast_node(.k_enum_init, "enum_init", loc).with_type(r.type_id).add_child(variant)
+        r.morph(.k_enum_init_call, "enum_init_call")
+        return r.add_child(inner).add_child(Ast_node.build_args(loc).add_child(value))
+
+    fn build_type_expr(type_name: U8[], type_id: I32, loc: Loc): Ast_node$@
+        return Ast_node(.k_type_expr, type_name, loc).with_type(type_id)
+            .add_child(Ast_node(.k_type_atom, "Primitive", loc).with_type(type_id))
+
+    fn build_var_decl(var_name: U8[], type_name: U8[], type_id: I32, loc: Loc): Ast_node$@
+        return Ast_node(.k_decl_var, "var", loc).with_type(type_id)
+            .add_child(Ast_node.build_empty(loc)).add_child(Ast_node(.k_keyword, "var", loc))
+            .add_child(Ast_node.build_ident(var_name, type_id, loc))
+            .add_child(Ast_node.build_type_expr(type_name, type_id, loc))
+
+    fn build_synth_param(name: U8[], type_name: U8[], type_id: I32, loc: Loc): Ast_node$@ //<
+        //< A synthesized function's parameter `name: <type>`
+        //< Its identifier's def_node is the parameter itself. A reference to it has to be linked
+        //< ("The limits on building an AST" in ksplc/docs/DESIGN-lower.md).
+        param: = Ast_node(.k_fn_param, "param", loc).with_type(type_id)
+        id_node: = Ast_node.build_ident(name, type_id, loc)
+        id_node.def_node = param
+        return param.add_child(id_node)
+            .add_child(Ast_node.build_type_expr(type_name, type_id, loc))
+
+    fn build_synth_fn(name: U8[], params: Ast_node$@, ret_name: U8[], ret_id: I32, loc: Loc):
+        Ast_node$@ //< a synthesized function `fn <name>(<params>): <ret>` still without its body
+        sig: = Ast_node(.k_type_fn_sig, "sig", loc).add_child(Ast_node(.k_literal, "(", loc))
+            .add_child(params).add_child(Ast_node(.k_literal, ")", loc))
+            .add_child(Ast_node.build_type_expr(ret_name, ret_id, loc))
+        return Ast_node(.k_decl_fn, "fn", loc).add_child(Ast_node(.k_keyword, "fn", loc))
+            .add_child(Ast_node(.k_identifier, name, loc)).add_child(sig)
+
+    fn build_member_access(recv: Ast_node$@, field_name: U8[], field_idx: I32, field_type_id: I32,
+        loc: Loc): Ast_node$@ //< `<recv>.<field>`, with the field's index in the member's ival
+            //< Sema never sees this node, so the index is set here. Left 0, genllvm reads every
+            //< field as the first (genc goes by the name and is unaffected).
+        member: = Ast_node(.k_identifier, field_name, loc)
+        member.ival = field_idx
+        return Ast_node(.k_expr_postfix, ".", loc).with_type(field_type_id).add_child(recv)
+            .add_child(Ast_node(.k_literal, ".", loc)).add_child(member)
+
+    fn build_switch_arm(is_default: Bool, loc: Loc): Ast_node$@ //<
+        //< One arm of a lowered `switch`: its labels, then its block (a `default` arm has no label)
+        //< A label is a `case_pattern` naming a variant, its index in `ival`, or else the value.
+        //< Lower groups them (`group_switch_arms` in lower/root.kspl); only the backends read them.
+        return Ast_node(.k_switch_arm, "default" if is_default else "case", loc)
+
+    fn build_payload_access(subject: Ast_node$@, variant_idx: I32, field_name: U8[], field_idx: I32,
+        field_type_id: I32, loc: Loc): Ast_node$@ //<
+            //< Lower's read of one payload field of the enum value `subject`
+            //< `ival` holds the variant's index in its enum, and the member's `ival` the field's
+            //< index in that variant's payload (`variant_at` in sema/type/query.kspl). **No surface
+            //< code names it**; a `switch` arm's binding is declared from it.
+        member: = Ast_node(.k_identifier, field_name, loc)
+        member.ival = field_idx
+        access: = Ast_node(.k_payload_access, "payload", loc).with_type(field_type_id)
+            .add_child(subject).add_child(member)
+        access.ival = variant_idx
+        return access
+
+    fn build_field_access(obj_name: U8[], obj_type_id: I32, field_name: U8[], field_type_id: I32,
+        loc: Loc): Ast_node$@
+        // The index follows the virtual field numbers in ksplc/sema/body/dot.kspl (slice.len=1).
+        // It is built without sema's resolution, so it breaks silently when those numbers change.
+        field_idx: I32 = 1 if field_name.equals("len") else 0
+        return Ast_node.build_member_access(Ast_node.build_ident(obj_name, obj_type_id, loc),
+            field_name, field_idx, field_type_id, loc)
+
+    fn build_result_access(obj_name: U8[], obj_type_id: I32, part: Result_part, part_type_id: I32,
+        loc: Loc): Ast_node$@ //< Lower's view of a part of a Result, `<obj>.is_err` / `.err` / `.val`
+            //< `!` and `catch` test the tag and read the payload in an `if`. A `switch` would
+            //< change what a `break` in the catch's block leaves. A `catch` on an Option reads it
+            //< the same way, its `none` in the place of `err` (`caught_variant` in sema/type).
+            //< **No surface code names these.** The enum has no fields, so sema refuses them.
+            //< Each backend reads them off the enum's tag and payload.
+        $name: U8[] = "is_err"
+        switch part
+        case .err
+            name = "err"
+        case .val
+            name = "val"
+        default {}
+        return Ast_node.build_member_access(Ast_node.build_ident(obj_name, obj_type_id, loc), name,
+            0, part_type_id, loc)
+
+    fn build_assign_stmt(left: Ast_node$@, right: Ast_node$@, loc: Loc): Ast_node$@
+        return Ast_node(.k_stmt_expr, "assign", loc).add_child(left)
+            .add_child(Ast_node(.k_assign_op, "=", loc)).add_child(right)
+
+    fn build_if_stmt(cond: Ast_node$@, then_block: Ast_node$@, else_block: Ast_node$@, loc: Loc):
+        Ast_node$@
+        if_node: = Ast_node(.k_stmt_if, "if", loc).add_child(Ast_node.build_empty(loc))
+            .add_child(cond).add_child(then_block)
+        if_node.add_child(else_block if else_block != null else Ast_node.build_empty(loc))
+        return if_node
+
+    fn build_method_call(recv: Ast_node$@, method_name: U8[], args: Ast_node$@, res_type_id: I32,
+        loc: Loc): Ast_node$@
+        m_acc: = Ast_node(.k_method_access, ".", loc).with_type(res_type_id)
+        if recv != null
+            m_acc.add_child(recv)
+        m_acc.add_child(Ast_node(.k_identifier, method_name, loc))
+
+        safe_args: = Ast_node.as_args(args, loc)
+        return Ast_node(.k_expr_postfix, "(", loc).with_type(res_type_id).add_child(m_acc)
+            .add_child(Ast_node(.k_literal, "(", loc)).add_child(safe_args)
+
+    fn build_fn_call(callee_name: U8[], args: Ast_node$@, loc: Loc): Ast_node$@ //<
+        //< It builds a free function call node of the shape `name(args…)`
+        //< It is build_method_call without a receiver (how desugaring calls a std/lang function).
+        safe_args: = Ast_node.as_args(args, loc)
+        return Ast_node(.k_expr_postfix, "(", loc)
+            .add_child(Ast_node(.k_identifier, callee_name, loc))
+            .add_child(Ast_node(.k_literal, "(", loc)).add_child(safe_args)
+
+    fn build_unary_expr(op: U8[], target: Ast_node$@, type_id: I32, loc: Loc): Ast_node$@
+        return Ast_node(.k_expr_unary, op, loc).with_type(type_id)
+            .add_child(Ast_node(.k_literal, op, loc)).add_child(target)
+
+    fn build_label_stmt(label_name: U8[], loc: Loc): Ast_node$@
+        return Ast_node(.k_stmt_label, "label", loc)
+            .add_child(Ast_node(.k_identifier, label_name, loc))
+
+    fn build_goto_stmt(label_name: U8[], loc: Loc): Ast_node$@
+        return Ast_node(.k_stmt_goto, "goto", loc)
+            .add_child(Ast_node(.k_identifier, label_name, loc))
+
+    fn build_int_literal(val: I64, loc: Loc): Ast_node$@ //<
+        //< It synthesizes an integer literal node, shaped like one written in the source
+        return Ast_node(.k_integer, base_core.arena.text().s("\{val\}").take(), loc)
+
+    fn build_bool_literal(val: Bool, loc: Loc): Ast_node$@
+        return Ast_node(.k_bool, "true" if val else "false", loc)
+
+    fn build_inferred_var_decl(name: Ast_node$@, init_expr: Ast_node$@, loc: Loc): Ast_node$@ //<
+        //< It synthesizes a decl_var with no type annotation (`name: = init_expr;`)
+        //< Unlike build_var_decl, it leaves the type to inference. The decl_var's text is
+        //< "var_synth", neither "var" nor "let".
+        //< **`name` is the identifier itself.** So a name the user wrote (a `for … in`'s item)
+        //< keeps the position it was written at. The editor and a diagnostic find it there.
+        return Ast_node.build_synth_decl(name, init_expr, "var", loc)
+
+    fn build_item_decl(name: Ast_node$@, init_expr: Ast_node$@, loc: Loc): Ast_node$@ //<
+        //< It synthesizes the read-only binding of a `for … in`'s item
+        //< As build_inferred_var_decl, but the keyword is "let". **The item only reads**: it is a
+        //< copy of the element, so a write would change only the copy.
+        return Ast_node.build_synth_decl(name, init_expr, "let", loc)
+
+    priv fn build_synth_decl(name: Ast_node$@, init_expr: Ast_node$@, kw: U8[], loc: Loc):
+        Ast_node$@
+        return Ast_node(.k_decl_var, "var_synth", loc).add_child(Ast_node.build_empty(loc))
+            .add_child(Ast_node(.k_keyword, kw, loc)).add_child(name)
+            .add_child(Ast_node.build_empty(loc)).add_child(init_expr)
+    // --- Core Operations ---
+
+    fn clone(r: Self$@): Ast_node$@
+        return r.clone_with(0)
+
+    priv fn clone_with(r: Self$@, depth: Sz): Ast_node$@
+        if r == null
+            return null
+        if depth >= MAX_CLONE_DEPTH
+            io.err()
+                .s("\nfatal: AST node nesting too deep to clone. A chain of pointers, arrays or \
+                    dereferences may be unbounded.\n")
+            sys.exit(1)
+        cloned: = base_core.arena.create(r$)
+        cloned.children = empty_child_list()
+        for c in r.children
+            cloned.add_child(c.clone_with(depth + 1))
+        return cloned
+
+    fn retarget_loc(r: Self$@, loc: Loc) //< it sets `loc` on every node of this subtree
+        //< For a synthesized declaration. Its diagnostics then point where the user wrote what it
+        //< stands for (a closure's lifted declarations, a trait's default method copied into an
+        //< impl).
+        //< Caution: **Do not replace only `file`**: the offset would point somewhere wrong in the
+        //< file.
+        if r == null
+            return
+        r.loc = loc
+        for c in r.children
+            c.retarget_loc(loc)
+
+    fn clear_children(r: Self$@)
+        if r.children != shared.empty_list
+            r.children.clear()
+
+    fn morph(r: Self$@, new_kind: base_ast_kinds.Ast_kind, new_text: U8[])
+        r.set_kind(new_kind)
+        r.text = base_core.arena.dup_str(new_text)
+        r.clear_children()
+
+    fn add_child(r: Self$@, child: Ast_node$@): Ast_node$@
+        if r.children == shared.empty_list
+            r.children = new_ast_node_list()
+        r.children.push(child)
+        return r
+
+    fn insert_child(r: Self$@, index: Sz, child: Ast_node$@)
+        if r.children == shared.empty_list
+            r.children = new_ast_node_list()
+        r.children.insert(index, child)
+
+    fn with_type(r: Self$@, type_id: I32): Ast_node$@
+        r.type_id = type_id
+        return r
+    fn set_child(r: Self$@, index: Sz, child: Ast_node$@)
+        if index >= r.children.len
+            r.ice_panic("AST set_child Index Out Of Bounds")
+        r.children.set(index, child)
+
+    fn get_child(r: Self$@, index: Sz): Ast_node$@
+        if index >= r.children.len
+            r.ice_panic("AST get_child Index Out Of Bounds")
+        return r.children.get(index)
+
+    fn safe_get_child(r: Self$@, index: Sz): Ast_node$@
+        return r.get_child(index) if r != null && index < r.children.len else null
+
+    fn get_non_empty_child(r: Self$@, index: Sz): Ast_node$@
+        c: = r.safe_get_child(index)
+        return c if c != null && c.kind_id != .k_empty else null
+
+    fn last_child(r: Self$@): Ast_node$@
+        if r.children.len == 0
+            return r
+        return r.get_child(r.children.len - 1)
+
+    fn is_literal(r: Self$@, text: U8[]): Bool
+        return r != null && r.kind_id == .k_literal && r.text.equals(text)
+
+    fn is_keyword(r: Self$@, text: U8[]): Bool
+        return r != null && r.kind_id == .k_keyword && r.text.equals(text)
+
+    fn find_child(r: Self$@, target_id: base_ast_kinds.Ast_kind): Ast_node$@
+        if r == null
+            return null
+        for c in r.children
+            if c.kind_id == target_id
+                return c
+        return null
+
+    fn linkage_of(r: Self$@): Ast_node$@? //<
+        //< The `extern` written before this one definition (a `linkage` node), if any
+        //< It sits where the modifiers go: first among a function's children, or in a variable's
+        //< or constant's `attribute_list` (`process_var_decl_group` in
+        //< `../parse/normalize_decl.kspl`). One before a declaration without a body or a value is
+        //< gone by then: that declaration is a `decl_extern` (`settle_top_level` there).
+        //< Caution: **Do not look into a child declaration** (as `get_attribute` does into a
+        //< `decl_fn_proto`): a trait holds its methods' prototypes, and would read as published.
+        if r == null || r.kind_id == .k_attribute_list
+            return .none
+        $l: = r.find_child(.k_linkage)
+        if l == null
+            attrs: = r.find_child(.k_attribute_list)
+            l = attrs.find_child(.k_linkage) if attrs != null else null
+        return .some(l) if l != null else .none
+
+    fn publishes_to_c(r: Self$@): Bool //<
+        //< Whether C calls this definition by its own name: `extern` written before it
+        //< **Every reader of "published to C" asks here**, never the tree: the C name,
+        //< `KSPL_EXPORT`, a library's interface and the checks at the C boundary follow from it.
+        return r.linkage_of().is_some()
+
+    fn find_deep_child(r: Self$@, target_id: base_ast_kinds.Ast_kind): Ast_node$@?
+        return r.find_deep_child_impl(target_id, 0)
+
+    priv fn find_deep_child_impl(r: Self$@, target_id: base_ast_kinds.Ast_kind, depth: Sz):
+        Ast_node$@? //<
+            //< Depth-guarded, since a postfix chain escapes max_parse_depth (see max_clone_depth)
+        if r == null
+            return .none
+        if depth >= MAX_FIND_DEEP_CHILD_DEPTH
+            io.err()
+                .s("\nfatal: AST node nesting too deep to search. A chain of pointers, arrays or \
+                    dereferences may be unbounded.\n")
+            sys.exit(1)
+        if r.kind_id == target_id
+            return .some(r)
+        for c in r.children
+            if res: = c.find_deep_child_impl(target_id, depth + 1)
+                return .some(res)
+        return .none
+
+    fn find_text(r: Self$@, target_id: base_ast_kinds.Ast_kind): U8[]
+        c: = r.find_child(target_id)
+        if c != null
+            return c.text
+        return ""
+
+    fn first_expr(r: Self$@): Ast_node$@?
+        if r == null
+            return .none
+        for c in r.children
+            if c.kind_id != .k_keyword && c.kind_id != .k_literal && c.kind_id != .k_attribute &&
+                c.kind_id != .k_visibility && c.kind_id != .k_attribute_list
+                return .some(c)
+        return .none
+
+    fn get_span_length(r: Self$@): Sz
+        if r.children.len == 0
+            return r.text.len
+        last_child: = r.last_child()
+        end_offset: = last_child.loc.offset + last_child.get_span_length()
+        return end_offset - r.loc.offset if end_offset > r.loc.offset else r.text.len
+
+    fn get_span_offset(r: Self$@): Span_info
+        if r == null
+            return Span_info::{ .span = 1, .offset = 0 }
+        s: = r.get_span_length()
+        return Span_info::{ .span = s if s > 0 else 1, .offset = r.loc.offset }
+
+    priv fn print_tree_to(r: Self$@, depth: Sz, out: Writer)
+        for _i in Range(depth)
+            out.s("  ")
+        out.s("[\{r.get_kind_str()\}] '\{r.text\}'")
+        if r.type_id != 0
+            out.s(" (TypeID: \{r.type_id\})")
+        out.s("\n")
+        for c in r.children
+            c.print_tree_to(depth + 1, out)
+
+    #noreturn
+    fn ice_panic(r: Self$@, msg: U8[])
+        if r != null
+            _l: = base_diag.log()
+            _l.s("\n=========================================\n[ICE] \{msg\}\nLocation: ")
+            r.loc.fmt(_l)
+            _l.s("\nNode text: '\{r.text\}'\n--- AST Dump ---\n")
+            r.print_tree_to(0, base_diag.log())
+            _l.s("=========================================\n")
+        base_diag.ice_panic(msg)
+
+    fn ice_assert(r: Self$@, cond: Bool, msg: U8[])
+        if !cond
+            r.ice_panic(msg)
+
+    // Caution: **Return the result; do not end the run here.** A language server must go on
+    // serving the other files ("The supervisor is the last resort" in `../docs/DESIGN-tools.md`);
+    // the caller fails that file. **Take the source text and the file name**, or the depth error
+    // has no position to report. `src` is what `loc.offset` points into, a synthesized source
+    // included.
+    fn validate_layout(r: Self$@, src: U8[], file: U8[]): Bool //< false where it is too deep
+        return r.validate_layout_impl(src, file, 0)
+
+    priv fn type_steps_fit(r: Self@, src: U8[], file: U8[]): Bool //<
+        //< Whether a written type carries no more postfix steps than `MAX_TYPE_POSTFIX`
+        //< Where it carries more, it reports that at the type and returns false.
+        $steps: Sz = 0
+        for c in r.children
+            if c.kind_id == .k_type_postfix
+                steps += 1
+        if steps <= MAX_TYPE_POSTFIX
+            return true
+        starts: = src.line_starts(base_core.arena)
+        msg: = base_core.arena.text()
+            .s("type nesting too deep. The type has \{steps\} postfix steps (`@`, `[]`, `[N]`, `?`, \
+                `!`), each one level deeper. The language guarantees 64 and ksplc accepts \
+                \{MAX_TYPE_POSTFIX\}. Name a part with a `typedef`").take()
+        base_diag.print_diagnostic(file, src, r.loc.offset, 1, msg, .error, starts)
+        return false
+
+    priv fn validate_layout_impl(r: Self$@, src: U8[], file: U8[], depth: Sz): Bool
+        if r == null
+            return true
+        if depth >= MAX_VALIDATE_DEPTH
+            starts: = src.line_starts(base_core.arena)
+            // **Name both shapes that get here.** A long run of one operator (`1 + 1 + … + 1`)
+            // nests one level per operator, as a `$` chain does. A message naming only chains
+            // sends its writer looking for a pointer that is not there.
+            base_diag.print_diagnostic(file, src, r.loc.offset, 1,
+                "AST node nesting too deep to validate. A chain of postfixes (`$`, `@`, `[]`) or a \
+                    long run of binary operators nests one level per step. Split it into named \
+                    parts", .error, starts)
+            return false
+        // **The trailing attribute list is not counted.** A statement's attribute goes at the end
+        // (apply_modifiers_to_targets in parse/normalize.kspl), and it moves no fixed slot. If it
+        // were counted, one statement would have two possible lengths.
+        $len: = r.children.len
+        if len > 0 && r.get_child(len - 1).kind_id == .k_attribute_list
+            len -= 1
+
+        switch r.kind_id
+        case .k_decl_var, .k_decl_const
+            r.ice_assert(len == 5,
+                "AST Validation Error: decl_var/decl_const must have exactly 5 children")
+            child1: = r.get_child(1)
+            // `var` / `let` are marks parse/normalize_decl.kspl sets from the `$`, not grammar.
+            r.ice_assert(child1.kind_id == .k_keyword,
+                "Child 1 must be Keyword (synthesized var/let, or const)")
+            r.ice_assert(r.get_child(2).kind_id == .k_identifier, "Child 2 must be Identifier")
+        case .k_stmt_if
+            r.ice_assert(len == 4, "AST Validation Error: stmt_if must have exactly 4 children")
+        case .k_stmt_for
+            r.ice_assert(len == 5, "AST Validation Error: stmt_for must have exactly 5 children")
+        case .k_stmt_labeled_block
+            r.ice_assert(len == 2,
+                "AST Validation Error: stmt_labeled_block must have exactly 2 children")
+            r.ice_assert(r.get_child(0).kind_id == .k_label, "Child 0 must be label")
+            r.ice_assert(r.get_child(1).kind_id == .k_stmt_block, "Child 1 must be stmt_block")
+        case .k_stmt_switch, .k_expr_postfix, .k_decl_import, .k_decl_struct, .k_decl_enum,
+            .k_decl_impl, .k_decl_trait, .k_enum_field
+            r.ice_assert(len >= 2, "AST Validation Error: node must have at least 2 children")
+        case .k_stmt_return, .k_stmt_break, .k_stmt_continue
+            r.ice_assert(len >= 1 && len <= 2,
+                "AST Validation Error: node must have 1 or 2 children")
+        case .k_stmt_throw, .k_stmt_fallback, .k_expr_unary
+            r.ice_assert(len == 2, "AST Validation Error: node must have exactly 2 children")
+        case .k_stmt_defer
+            // Caution: `defer` takes no capture list, so it has no third child. Without this check,
+            // nobody knows what get_defer_block's "first child that is not a keyword" picks up.
+            r.ice_assert(len == 2, "AST Validation Error: stmt_defer must have exactly 2 children")
+        case .k_expr_catch_chain, .k_expr_catch
+            r.ice_assert(len >= 2 && len <= 3,
+                "AST Validation Error: node must have 2 or 3 children")
+        case .k_stmt_expr
+            r.ice_assert(len >= 1 && len <= 3,
+                "AST Validation Error: stmt_expr must have 1 to 3 children")
+        case .k_expr, .k_expr_ternary
+            r.ice_assert(len == 3, "AST Validation Error: node must have exactly 3 children")
+        case .k_expr_field_init
+            r.ice_assert(len >= 1 && len <= 4,
+                "AST Validation Error: expr_field_init must have 1 to 4 children")
+        case .k_decl_embed, .k_decl_typedef
+            r.ice_assert(len >= 3, "AST Validation Error: node must have at least 3 children")
+        case .k_enum_payload
+            r.ice_assert(len >= 1, "AST Validation Error: enum_payload must have at least 1 child")
+        case .k_expr_implicit_dot
+            r.ice_assert(len >= 1 && len <= 2,
+                "AST Validation Error: implicit dot must have 1 or 2 children")
+        case .k_type_expr
+            if !r.type_steps_fit(src, file)
+                return false
+        default { // the other kinds have no fixed layout to check
+        }
+
+        // **It stops at the first node too deep**; going on would repeat the error for each node
+        // below.
+        for i in Range(r.children.len)
+            if !r.get_child(i).validate_layout_impl(src, file, depth + 1)
+                return false
+        return true

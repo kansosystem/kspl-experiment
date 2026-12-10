@@ -1,0 +1,531 @@
+//< Checks whether an `impl T: Trait` meets the trait's requirements
+//< Name resolution is elsewhere (`sema/decl/resolve.kspl`); this only matches one declaration
+//< against another, method by method, by argument count and types and the return type.
+//< Caution: **A mismatch must say where**: which argument, or the return value
+//< (`report_sig_mismatch` shows the position and the types).
+import "ksplc/base/ast" { Ast_node }
+import "ksplc/base/ast_ext" as base_ast_ext
+import "ksplc/base/ast_spell" as base_ast_spell
+import "ksplc/base/core" as _base_core // `fqn_head` / `fqn_last`
+import "ksplc/sema/decl/access" as sema_decl_access
+import "ksplc/sema/decl/resolve" as sema_decl_resolve
+import "ksplc/sema/decl/trait_default" as sema_decl_trait_default
+import "ksplc/sema/session/ctx" { Sema_ctx, Sema_error }
+import "ksplc/sema/type/arc" as sema_type_arc
+import "ksplc/sema/type/def" as sema_type_def
+import "ksplc/sema/type/display" as sema_type_display
+import "ksplc/sema/type/env" as sema_type_env
+import "ksplc/sema/type/query" as sema_type_query
+import "ksplc/sema/type/scope" as sema_type_scope + { Sema_symbol }
+import "std/list"
+import "std/str" { Str }
+
+enum Op_trait_status
+    not_applicable
+    user_defined
+    error
+
+enum Op_method //< an operator trait's resolution result
+    //< Caution: The caller must handle all three: without `builtin` the built-in operations vanish;
+    //< without `failed`, follow-on errors appear. Only `resolve_operator_call` below creates it.
+    user(sym: Sema_symbol$@) //< the user's implementation was found
+    builtin //< not implemented: the built-in operation applies
+    failed //< already diagnosed (an unimplemented error, or implemented but not found)
+
+impl Sema_ctx
+    fn mark_trait_methods_used(r: Self@, target_id: I32, trait_id: I32) //<
+        //< a trait view needs every slot
+        target: = r.env.id_to_type.get(r.env.receiver_base_id(target_id))
+        if target == null
+            return
+        switch r.env.get_info(r.env.get_clean_real_type(trait_id))
+        case .trait_type(def)
+            for method in def.methods_list
+                target.get_method(method.name)
+        default {}
+
+    fn refuse_read_only_upcast(r: Self$@, node: Ast_node$@, type_id: I32, trait_id: I32): Bool //<
+        //< Refuses a trait value made of a read-only place where a method would write through it
+        //< **A direct call, `@` and an upcast must agree** ("Places, and the rules for when they
+        //< may be written" in docs/SPEC-programming-language.md). Otherwise `grow(q)` writes an
+        //< immutable `q`, and a `const` in ROM, where `q.scale()` is refused.
+        writer: = r.env.trait_slot_writing_receiver(type_id, trait_id).unwrap_or("")
+        if writer.len == 0
+            return false
+        // The node has no type yet, so a pointer or a slice is told apart by type_id. **They follow
+        // the direct call**: a `T@` points at read-only memory, and a slice is refused where it is
+        // a copy (`"ab"`, receiver_is_copy) as well as where its binding is read-only.
+        $read_only: = false
+        if r.env.is_pointer(type_id)
+            read_only = r.env.is_const(r.env.strip_ptr(type_id))
+        else
+            read_only =
+                (r.env.is_slice(type_id) && r.env.receiver_is_copy(node, type_id)) ||
+                r.place_is_readonly(node)
+        if !read_only
+            return false
+        if r.refuse_made_binding_write(node)
+            return true
+        r.clear_scratch()
+            .s("cannot make a '\{r.env.display(trait_id)\}' value of a read-only location. \
+                '\{r.env.display(type_id)\}' implements '\{writer\}' with a 'Self$@' receiver, \
+                which would write through it. ")
+        r.read_only_place_fix(node)
+        r.err(node, r.scratch.slice())
+        return true
+
+    fn add_trait_method(r: Self$@, m_node: Ast_node$@, m_name: U8[],
+        trait_def: sema_type_def.Trait_def$@, trait_vis: sema_type_scope.Visibility):
+        Sema_symbol$@!Sema_error //<
+            //< Builds the symbol for a trait method's prototype and registers it in trait_def
+            //< It also resolves the prototype's types. registry and mono read the result.
+        m_kind: = sema_type_scope.Sym_kind.function(false)
+        m_sym: = Sema_symbol(m_kind, m_name, m_node)
+        // **A trait method takes no type parameters of its own**, with a body or without. A call
+        // through a trait value picks one implementation from the table, and a generic method has
+        // no single one to put there. Its symbol stays out of the trait, so the trait's users and
+        // each `impl` add no "undefined type" or "does not implement" to the one error.
+        // Caution: **Do not throw here.** This is the registries' pass over every file; a throw
+        // leaves the files after this one without theirs.
+        gen: = m_node.find_child(.k_type_gen_params)
+        if gen != null
+            r.clear_scratch()
+                .s("trait method '\{m_name\}' cannot take type parameters of its own. A call \
+                    through a trait value picks one implementation, and a generic method has none \
+                    to pick. Put the type parameter on the trait ('trait Name<|U|>'), or move \
+                    '\{m_name\}' to the type's plain 'impl' block.")
+            r.err(gen, r.scratch.slice())
+            return m_sym
+        // **A default body cannot return `Self`**: each copy returns a value, and an impl must
+        // return `Self$@` (check_trait_method_ret below). So it is refused once, here, and the
+        // symbol stays out of the trait, as above, so no impl adds its own errors.
+        ret_node: = m_node.get_decl_type_node()
+        if m_node.find_child(.k_stmt_block) != null && ret_node != null &&
+            ret_node.names_self_type()
+            r.clear_scratch()
+                .s("trait method '\{m_name\}' has a default body that returns 'Self'. No \
+                    implementation can use it: an implementation returns 'Self' as a pointer \
+                    ('Self$@'), and the copied body returns a value. Remove the body and write \
+                    '\{m_name\}' in each implementation, or give the trait a type parameter for the \
+                    result and return that")
+            r.err(ret_node, r.scratch.slice())
+            return m_sym
+        m_sym.flags.is_method = true
+        // A method inherits the trait's visibility unless it states its own
+        // (`priv fn release(...);`, the grammar rule decl_trait). Ignoring that would let it be
+        // written with no effect.
+        m_sym.vis =
+            m_node.get_visibility() if m_node.has_explicit_visibility() else trait_vis
+        // A trait's methods are requirements. The conformance check and Lower's synthesis
+        // (retain/release) call them, never the source. If not marked used, a priv one gets a false
+        // [W0206]. An unused trait is still reported on the trait symbol.
+        m_sym.flags.is_used = true
+
+        param_list: = m_node.get_fn_params()
+        if param_list != null
+            $param_ordinal: Sz = 0
+            for param in base_ast_ext.Param_cursor(param_list, false)
+                p_type: = param.get_decl_type_node()
+                // `Self` cannot be written on a formal parameter other than the receiver. A thunk
+                // passes the fat pointer into a concrete-type position, and C fails with KSPL
+                // saying nothing. Use a type parameter instead (`trait Eq<|Other|>`). A `Self`
+                // return is legitimate.
+                if param_ordinal >= 1 && p_type != null && p_type.mentions_self_type()
+                    r.err(p_type,
+                        "'Self' cannot be used for a parameter other than the receiver. The thunk \
+                            would pass the trait value where the implementation expects its own \
+                            concrete type. Take a type parameter instead (see 'trait Eq<|Other|>' \
+                            in std/lang)")
+                // Only a bare `Self` can be the receiver. `Self$@` would not bind the implementing
+                // type (a thunk bridges value and pointer), but would tighten the caller's lvalue
+                // check, unseen in the text. See "Why a trait's receiver is fixed to a bare `Self`"
+                // in docs/DESIGN-programming-language.md.
+                if param_ordinal == 0 && p_type != null && p_type.mentions_self_type()
+                    defer $extracted: = p_type.extract_type_name()
+                    if !extracted.slice().equals("Self")
+                        r.err(p_type,
+                            "trait method receivers must be written as plain 'Self'. The '@' / '$' \
+                                form does not constrain implementations. The thunk bridges value \
+                                and pointer. An impl can still take 'Self$@' and mutate the \
+                                receiver. The form only forbids callers from using a temporary as \
+                                the receiver. Write 'Self'")
+                param_ordinal += 1
+                if p_type != null
+                    param.type_id = p_type.resolve_and_apply_type(r)!
+                    // An omitted annotation (`fn draw(r);`) is an "Unknown" type_expr, not null:
+                    // the resolved type ID is checked, as infer_fn in infer.kspl does.
+                    r.check_param_type(param, param.type_id)
+
+        type_node: = m_node.get_decl_type_node()
+        if type_node != null
+            m_sym.type_id = type_node.resolve_and_apply_type(r)!
+            // infer_fn's check, for a prototype with no body. The impl does not cover it: a `priv`
+            // target makes it `priv`, and the type leaks through a `pub trait`.
+            r.check_type_vis_leak(type_node, m_sym.vis, "return type", "trait method")
+        else
+            m_sym.type_id = I32::sema_type_env.Builtin_type_id.void_type
+
+        trait_def.methods_list.push(m_sym)
+        return m_sym
+    priv fn report_sig_mismatch(r: Self$@, m_name: U8[], kind: U8[], trait_tid: I32, impl_tid: I32,
+        err_node: Ast_node$@) //<
+            //< Reports a type mismatch between a trait's and an impl's method
+            //< kind is "argument N" or "return".
+        trait_type_str: = r.env.display(r.env.get_real_type(trait_tid))
+        impl_type_str: = r.env.display(r.env.get_real_type(impl_tid))
+        defer $e: = Str()
+        e
+            .s("method '\{m_name\}': \{kind\} type mismatch. The trait expects \
+                '\{trait_type_str\}'. The impl has '\{impl_type_str\}'")
+        r.err(err_node, e.slice())
+    priv fn check_trait_method_sig(r: Self$@, req_m: Sema_symbol$@, impl_m: Sema_symbol$@,
+        real_trait: I32, real_target: I32, err_node: Ast_node$@): Bool //<
+            //< Compares a trait method's signature with an impl method's
+            //< Arguments are compared strictly by position, skipping the receiver (value/pointer
+            //< can differ). Generics bound to Self map to the target, and other types must match at
+            //< the base.
+        req_params: = req_m.node.get_fn_params()
+        impl_params: = impl_m.node.get_fn_params()
+        if req_params == null || impl_params == null
+            return true
+        // **A default value belongs only to the trait's declaration.** A second one on the impl
+        // would make a call's value depend on the path, invisible in the text (C++'s inherited
+        // defaults).
+        for ip in base_ast_ext.Param_cursor(impl_params, false)
+            d: = ip.get_param_default()
+            // **Skip the copied defaults** (`trait_default.kspl`); the flag is `ival`, 0 where
+            // written.
+            if d != null && d.ival != sema_decl_trait_default.INHERITED_DEFAULT
+                r.err(d,
+                    "a trait implementation cannot give a parameter a default value. A call through \
+                        the trait resolves to the trait's declaration, which does not see that \
+                        default. Write the default on the trait declaration instead")
+        unknown: = I32::sema_type_env.Builtin_type_id.unknown
+        $ok: = true
+        $param_ordinal: Sz = 0
+        $impl_cur: = base_ast_ext.Param_cursor(impl_params, false)
+        for rp in base_ast_ext.Param_cursor(req_params, false)
+            ip: = impl_cur.next().unwrap_or(null)
+            if ip == null
+                break
+            if param_ordinal >= 1
+                bi: = r.env.trait_cmp_base(rp.type_id, real_trait, real_target)
+                bp: = r.env.trait_cmp_base(ip.type_id, real_target, real_target)
+                // An unresolved type (Unknown, a generic parameter) is not compared.
+                if bi != unknown && bp != unknown &&
+                    (bi != bp ||
+                    r.env.is_pointer(rp.type_id) != r.env.is_pointer(ip.type_id) ||
+                    r.pointee_is_const(rp.type_id) != r.pointee_is_const(ip.type_id))
+                    defer $kind: = Str()
+                    kind.s("argument \{param_ordinal\}")
+                    kind_slice: = kind.slice()
+                    r.report_sig_mismatch(req_m.name, kind_slice, rp.type_id, ip.type_id, err_node)
+                    ok = false
+            param_ordinal += 1
+        return ok &&
+            r.check_trait_method_ret(req_m, impl_m, real_trait, real_target, err_node)
+    // Compares the return types by base type only: the thunk bridges value and pointer.
+    priv fn check_trait_method_ret(r: Self$@, req_m: Sema_symbol$@, impl_m: Sema_symbol@,
+        real_trait: I32, real_target: I32, err_node: Ast_node$@): Bool
+        // Symbol.type_id holds the return type resolved at collect time (Void by default).
+        unknown: = I32::sema_type_env.Builtin_type_id.unknown
+        // Caution: A trait returning `Self` needs the implementation to return `Self$@`. The thunk
+        // repacks it into the fat pointer. A value return is C's `&temporary`, which fails in C
+        // with no KSPL diagnostic.
+        req_ret_node: = req_m.node.get_decl_type_node()
+        // **`Self` itself and `Self` in a type argument differ**, with opposite fixes. One
+        // diagnostic would send the latter down **a path that cannot work**: "return it by
+        // pointer".
+        if req_ret_node != null && req_ret_node.mentions_self_type() &&
+            !req_ret_node.names_self_type()
+            defer $spelled: = req_ret_node.extract_type_name()
+            r.clear_scratch()
+                .s("method '\{req_m.name\}' of trait '\{r.env.display(real_trait)\}' has 'Self' \
+                    inside its return type ('\{spelled.slice()\}'), not as the whole of it. That \
+                    cannot be a trait method. Without a body, its slot in the method table would \
+                    need a different type for every implementor. A default body holds no slot. It \
+                    leaves that 'Self' unresolved when copied into a generic implementation. \
+                    Returning a pointer does not help, because what varies is the type itself. \
+                    Write the method on the concrete type instead (`impl<|...|> Keep<|S, T|> { ... \
+                    }`). Alternatively, give the trait a type parameter for the result. Return that \
+                    type parameter.")
+            r.err(err_node, r.scratch.slice())
+            return false
+        if req_ret_node != null && req_ret_node.mentions_self_type() &&
+            !r.env.is_pointer(impl_m.type_id)
+            r.clear_scratch()
+                .s("method '\{req_m.name\}' of trait '\{r.env.display(real_trait)\}' returns \
+                    'Self'. This implementation must return '\{r.env.display(real_target)\}$@' (a \
+                    pointer), not a value. Dispatch wraps the result in a trait value and needs an \
+                    address. A returned value has no storage that outlives the call. The caller \
+                    receives '\{r.env.display(real_trait)\}', never a raw pointer. The trait \
+                    therefore spells the return type as plain 'Self', as it does for the receiver. \
+                    To return your own type by value, give the trait a type parameter. Return that \
+                    type parameter instead")
+            r.err(err_node, r.scratch.slice())
+            return false
+        bi: = r.env.trait_cmp_base(req_m.type_id, real_trait, real_target)
+        bp: = r.env.trait_cmp_base(impl_m.type_id, real_target, real_target)
+        if bi == unknown || bp == unknown
+            return true
+        // **A value cannot stand for a pointer**, for the reason a `Self` return needs one: the
+        // thunk would hand out the address of a value that dies with the call. The other way, the
+        // thunk reads through the pointer (build_thunk_body in lower/vtable.kspl).
+        if bi == bp && r.env.is_pointer(req_m.type_id) &&
+            !r.env.is_pointer(impl_m.type_id)
+            r.clear_scratch()
+                .s("method '\{req_m.name\}' of trait '\{r.env.display(real_trait)\}' returns \
+                    '\{r.env.display(req_m.type_id)\}', a pointer, but this implementation returns \
+                    the value '\{r.env.display(impl_m.type_id)\}'. A call through the trait would \
+                    receive the address of a value that ends with the call. Return a pointer to \
+                    storage that outlives the call, or make the trait return the value")
+            r.err(err_node, r.scratch.slice())
+            return false
+        // **A read-only pointer cannot stand for a writable one**: the caller writes through what
+        // the trait promised (`s.get()$ = 7`), into memory the implementation handed out as
+        // read-only. The other way only narrows what the caller may do.
+        if bi == bp &&
+            !(r.pointee_is_const(impl_m.type_id) && r.env.is_pointer(req_m.type_id) &&
+            !r.pointee_is_const(req_m.type_id))
+            return true
+        r.report_sig_mismatch(req_m.name, "return", req_m.type_id, impl_m.type_id, err_node)
+        return false
+
+    priv fn pointee_is_const(r: Self@, type_id: I32): Bool //<
+        //< Whether type_id is a pointer to read-only memory (`T@`, not `T$@`)
+        //< trait_cmp_base strips the pointer with its `const`, so this is asked apart.
+        real: = r.env.get_real_type(type_id)
+        return r.env.is_pointer(real) && r.env.is_const(r.env.strip_ptr(real))
+
+    fn verify_trait_implementation(r: Self$@, target_id: I32, trait_id: I32, err_node: Ast_node$@):
+        Bool
+        real_trait: = r.env.get_real_type(trait_id)
+        trait_info: = r.env.get_info(real_trait)
+        $trait_def: sema_type_def.Trait_def$@ = null
+        switch trait_info
+        case .trait_type(d)
+            trait_def = d
+        default
+            defer $sb: = Str()
+            sb.s("'\{r.env.display(trait_id)\}' is not a trait")
+            r.err(err_node, sb.slice())
+            return false
+
+        r.warn_shadowed_known_trait(r.env.get_str(real_trait), err_node)
+
+        // Immutability is ignored in the trait comparison (see the note on implements_trait in
+        // sema/type/env.kspl).
+        real_target: = r.env.strip_const_deep(r.env.get_real_type(target_id))
+        target_str: = r.env.display(real_target)
+        t_entry: = r.env.id_to_type.get(real_target)
+        $success: = true
+
+        for req_m in trait_def.methods_list
+            impl_m: = t_entry.peek_method(req_m.name).unwrap_or(null)
+
+            if impl_m == null
+                // Caution: **Show the trait as written** (`std.lang.Eq<|S|>`), not its instance's
+                // mangled name (`Eq_S`).
+                trait_shown: = r.env.display(trait_id)
+                defer $err_sb: = Str()
+                err_sb
+                    .s("Type '\{target_str\}' does not implement required method '\{req_m.name\}' \
+                        of trait '\{trait_shown\}'")
+                r.err(err_node, err_sb.slice())
+                success = false
+            else
+                impl_m.flags.is_required = true
+                if r.env.get_str(real_trait).equals("std.lang.Ref_counted")
+                    impl_m.flags.is_used = true
+                req_params: = req_m.node.get_fn_params()
+                impl_params: = impl_m.node.get_fn_params()
+                $req_count: Sz = 0
+                $impl_count: Sz = 0
+                if req_params != null
+                    req_count = req_params.children.len
+                if impl_params != null
+                    impl_count = impl_params.children.len
+                if req_count != impl_count
+                    $err_sb: = Str()
+                    err_sb
+                        .s("method '\{req_m.name\}' argument count mismatch in trait \
+                            implementation. Expected \{req_count\}, got \{impl_count\}")
+                    r.err(err_node, err_sb.slice())
+                    err_sb.free()
+                    success = false
+                else if !r.check_trait_method_sig(req_m, impl_m, real_trait, real_target, err_node)
+                    success = false
+        return success
+
+    priv fn warn_shadowed_known_trait(r: Self$@, trait_fqn: U8[], err_node: Ast_node$@) //<
+        //< [W0501] Warns where the trait conformed to only shares a known trait's name
+        //< **ARC, the move check and release tracking silently stop working.** Known traits are
+        //< matched by FQN, so the fix is a `lang.` prefix. See "Automatic reference counting via
+        //< `Ref_counted` conformance" in docs/SPEC-programming-language.md.
+        if err_node == null
+            return
+        known: = sema_type_arc.shadowed_known_trait(trait_fqn)
+        if known.len == 0
+            return
+        simple: = known.fqn_last()
+        r.clear_scratch()
+            .s("[W0501] '\{trait_fqn\}' shadows the compiler-known '\{known\}'. Conforming to this \
+                declaration does not enable the built-in behavior. No other diagnostic reports this \
+                conflict. Write 'lang.\{simple\}' to target the real one.")
+        r.warn(err_node, r.scratch.slice())
+
+    fn check_trait_implementation(r: Self$@, target_id: I32, trait_id: I32, err_node: Ast_node$@):
+        Bool //<
+            //< Whether target_id implements trait_id, reporting at err_node where it does not
+            //< A trait itself satisfies that trait's constraint (`io.out()`'s Writer into
+            //< `f<|W: Writer|>(w: W)`).
+            //< Caution: Do not move this into `implements_trait`: ARC and the move check use it,
+            //< and a trait value would become subject to retain/release.
+        if r.env.get_real_type(target_id) == r.env.get_real_type(trait_id)
+            return true
+        if r.env.implements_trait(target_id, trait_id)
+            return true
+        if err_node != null
+            // Caution: **Do not show an internal name** such as `get_str`'s `std_list_Hashable_K`
+            // (the head top of `../type/display.kspl`).
+            target_shown: = r.env.display(r.env.get_real_type(target_id))
+            trait_shown: = r.env.display(trait_id)
+            r.clear_scratch()
+                .s("type '\{target_shown\}' does not explicitly implement trait '\{trait_shown\}'")
+            r.err(err_node, r.scratch.slice())
+            r.clear_scratch()
+                .s("If the implementation exists in another file, check for circular imports or a \
+                    missing explicit import of that file.")
+            r.hint(err_node, r.scratch.slice())
+        return false
+
+    fn resolve_operator_call(r: Self$@, type_id: I32, trait_name: U8[], method_name: U8[],
+        err_prefix: U8[], op: U8[], err_node: Ast_node$@): Op_method //<
+            //< Resolves an operator trait: **"is it implemented" and "which method" in one answer**
+            //< Caution: Split, each caller must handle "`user_defined` but not found", and easily
+            //< reverts silently to the built-in meaning (Principle 5). The contradiction is
+            //< reported here.
+        switch r.check_operator_trait(type_id, trait_name, err_prefix, op, err_node)
+        case .error
+            return .failed
+        case .user_defined
+            sym: = r.resolve_operator_method(type_id, method_name) catch
+                r.report_operator_method_missing(type_id, trait_name, method_name, err_node)
+                return .failed
+            return .user(sym)
+        default {}
+        return .builtin
+
+    fn report_operator_method_missing(r: Self$@, type_id: I32, trait_name: U8[],
+        method_name: U8[], err_node: Ast_node$@) //<
+            //< Reports "the trait is implemented, yet the method cannot be found by name"
+        type_str: = r.env.display(r.env.strip_ptr(type_id))
+        r.clear_scratch()
+            .s("type '\{type_str\}' implements '\{trait_name\}'. Its '\{method_name\}' method could \
+                not be resolved")
+        r.err(err_node, r.scratch.slice())
+
+    fn operator_index_param_id(r: Self$@, method_sym: Sema_symbol$@): I32 //<
+        //< The index type of an index operator (`Index_place.at` / `Index.get` / `Index_mut.set`)
+        //< Caution: **Do not hard-code the index type as `Sz`**, or `Map<|U8[], I32|>`'s `m["k"]`
+        //< fails with "expected 'Sz', but got 'U8[]'". The declaration is authoritative; `Sz` is a
+        //< fallback.
+        return r.operator_param_id(method_sym, 2, I32::sema_type_env.Builtin_type_id.size_type)
+
+    fn operator_value_param_id(r: Self$@, method_sym: Sema_symbol$@): I32 //<
+        //< The value type `Index_mut.set` takes, so `m[k] = .green` reads as `m.set(k, .green)`
+        return r.operator_param_id(method_sym, 3, I32::sema_type_env.Builtin_type_id.unknown)
+
+    priv fn operator_param_id(r: Self$@, method_sym: Sema_symbol$@, nth: Sz, fallback_id: I32): I32 //<
+        //< the type of an operator method's `nth` parameter, the receiver first
+        if method_sym == null || method_sym.node == null
+            return fallback_id
+        p_list: = method_sym.node.get_fn_params()
+        if p_list == null
+            return fallback_id
+        $seen: Sz = 0
+        for ch in base_ast_ext.Param_cursor(p_list, false)
+            seen += 1
+            if seen == nth
+                return r.index_param_type_of(ch, fallback_id)
+        return fallback_id
+
+    priv fn index_param_type_of(r: Self$@, param_node: Ast_node$@, fallback_id: I32): I32 //<
+        //< Gets the type from a formal-parameter node
+        //< Caution: **Do not rely on the `type_id` copy.** An instance's parameter can have it
+        //< empty, making a `Map<|U8[], I32|>`'s key `Sz`; it is resolved again in the declaring
+        //< file.
+        t_node: = param_node.get_decl_type_node()
+        if t_node == null
+            return fallback_id
+        resolved: = t_node.resolve_type(r) catch 0
+        if resolved != 0 && !sema_type_env.is_unknown(resolved)
+            return resolved
+        return t_node.type_id if t_node.type_id != 0 else fallback_id
+
+    priv fn refuse_unopened_operand(r: Self$@, real_type: I32, shown: U8[], op: U8[],
+        err_node: Ast_node$@): Bool //<
+            //< Refuses a Result or an Option as an operator's operand; false for any other type
+            //< **The usual cause is a call whose value was not taken out**, so the message names
+            //< the ways to take it out, not an `impl` the writer has no reason to add.
+        $what: U8[] = ""
+        if r.env.is_result(real_type)
+            what =
+                "a result: it holds an error where the call failed. Take the value out where it is \
+                    made: 'g()!' passes the error on to the caller, and 'g() catch <value>' uses a \
+                    value in its place"
+        else if r.env.is_option(real_type)
+            what =
+                "an optional: it may hold no value. Take the value out first: 'if v: = x' runs only \
+                    where x holds one, and 'x.unwrap_or(<value>)' uses a value in its place"
+        if what.len == 0
+            return false
+        r.clear_scratch().s("operator '\{op\}' cannot take '\{shown\}'. It is \{what\}")
+        r.err(err_node, r.scratch.slice())
+        return true
+
+    priv fn check_operator_trait(r: Self$@, type_id: I32, trait_name: U8[], err_prefix: U8[],
+        op: U8[], err_node: Ast_node$@): Op_trait_status
+        base_id: = r.env.strip_ptr(type_id)
+        if r.env.has_implemented_operator_trait(base_id, trait_name)
+            return .user_defined
+
+        // Caution: **Exclude a slice by its spelling.** As a `Slice<|T|>` instance it would get the
+        // unfixable advice "implement `Add`" (`../body/binary.kspl` rejects it).
+        if !r.env.is_pointer(type_id) && !r.env.is_slice(type_id) &&
+            !r.env.is_array(type_id) && !r.env.is_fn_ptr(type_id)
+            clean_type: = r.env.base_type_name(base_id)
+            clean_id: = r.env.get_or_add(clean_type)
+            real_type: = r.env.get_real_type(clean_id)
+            if real_type == 0 || sema_type_env.is_unknown(real_type)
+                return .not_applicable
+
+            is_builtin: =
+                r.env.is_numeric(real_type) ||
+                real_type == (I32::sema_type_env.Builtin_type_id.bool_type)
+            // Caution: **Only a simple enum is built in.** A tagged union is a struct in C, so `==`
+            // on it would reach the C compiler as `invalid operands to binary expression`
+            // (Principle 2).
+            $is_simple_enum: = false
+            $is_tagged: = false
+            entry: = r.env.id_to_type.get(real_type)
+            if entry != null
+                switch entry.info
+                case .enum_type(def)
+                    is_simple_enum = def.is_scalar()
+                    is_tagged = !is_simple_enum
+                default {}
+            if !is_builtin && !is_simple_enum
+                shown: = r.env.display(base_id)
+                if r.refuse_unopened_operand(real_type, shown, op, err_node)
+                    return .error
+                r.clear_scratch()
+                    .s("\{err_prefix\} '\{op\}' requires '\{shown\}' to implement '\{trait_name\}' \
+                        trait")
+                if is_tagged
+                    r.scratch
+                        .s(". Its variants carry data, so it has no built-in '\{op\}'. Take it \
+                            apart with 'switch'")
+                r.err(err_node, r.scratch.slice())
+                return .error
+        return .not_applicable

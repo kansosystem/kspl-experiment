@@ -1,0 +1,687 @@
+//< Resolves what is to the right of a `.`
+//< Three cases: a namespace, a built-in name, and a field or method.
+//< **`[]` and `as` are not here** (`ksplc/sema/body/postfix.kspl`): in one file, branching on the
+//< receiver's type would mix with branching on the name to the right. The enum-only rewrite of
+//< `\{e\}` lives here too, **so `.` is resolved in one place**.
+import "ksplc/base/ast" as base_ast + { Ast_node }
+import "ksplc/base/ast_ext" as base_ast_ext
+import "ksplc/base/ast_place" as base_ast_place
+import "ksplc/base/ast_spell" as base_ast_spell
+import "ksplc/base/core" as base_core
+import "ksplc/base/locate" as base_locate
+import "ksplc/base/near" as base_near
+import "ksplc/sema/body/coerce" as _sema_body_coerce // `wrap_implicit_cast`
+import "ksplc/sema/body/postfix" as sema_body_postfix
+import "ksplc/sema/body/resolve_path" as sema_body_resolve_path
+import "ksplc/sema/body/stmt_escape" as sema_body_stmt_escape
+import "ksplc/sema/decl/access" as sema_decl_access
+import "ksplc/sema/decl/mono" as _sema_decl_mono // `slice_type_of`
+import "ksplc/sema/decl/mono_name" as sema_decl_mono_name
+import "ksplc/sema/decl/mono_queue" as sema_decl_mono_queue
+import "ksplc/sema/decl/name" as sema_decl_name
+import "ksplc/sema/decl/resolve" as sema_decl_resolve
+import "ksplc/sema/decl/type_check" as sema_decl_type_check
+import "ksplc/sema/session/ctx" { Sema_ctx, Sema_error }
+import "ksplc/sema/session/import_table" // `is_file_imported`
+import "ksplc/sema/type/def" as sema_type_def
+import "ksplc/sema/type/display" as sema_type_display
+import "ksplc/sema/type/env" as sema_type_env
+import "ksplc/sema/type/query" as sema_type_query
+import "ksplc/sema/type/scope" as sema_type_scope + { Sema_symbol }
+import "std/chars"
+import "std/list" { List }
+import "std/str" { Str }
+
+priv fn refuse_variant_list(ctx: Sema_ctx$@, node: Ast_node$@, enum_id: I32, member: U8[]): Bool //<
+    //< Reports `variants`, `from_variant_name` or `from_tag` asked of an enum whose variant
+    //< carries data
+    //< The compiler makes the three only for an enum whose variants carry no payload
+    //< (`append_enum_members` in `../../parse/load.kspl`). Without this, the use reads as an
+    //< undefined name, and its hint says the enum is not a type.
+    if !member.equals("variants") && !member.equals("from_variant_name") &&
+        !member.equals("from_tag")
+        return false
+    enum_def: = ctx.env.get_enum_def(ctx.env.get_str(enum_id)).unwrap_or(null)
+    if enum_def == null || enum_def.is_scalar()
+        return false
+    entry: = ctx.env.id_to_type.get(enum_id)
+    if entry != null && entry.peek_method(member).is_some()
+        return false // the file writes its own
+    $carrier: U8[] = ""
+    for v in enum_def.variants_list
+        if v.payload_fields.len > 0
+            carrier = v.name
+            break
+    shown: = ctx.env.display(enum_id)
+    ctx.clear_scratch()
+        .s("enum '\{shown\}' has no '\{member\}': its variant '\{carrier\}' carries data, and a \
+            value with data cannot be listed or read back from a name or a tag. Only an enum whose \
+            variants carry no payload gets 'variants()', 'from_variant_name(name)' and \
+            'from_tag(tag)'")
+    ctx.err(node, ctx.scratch.slice())
+    return true
+
+fn infer_namespace_access(ctx: Sema_ctx$@, node: Ast_node$@, left: Ast_node$@,
+    sym_ptr: Sema_symbol$@, is_enum: Bool, expected_id: I32): I32!Sema_error
+    member_node: = node.get_postfix_member()
+    node.ice_assert(member_node != null, "Missing member identifier after namespace access")
+    member_name: = member_node.text
+    // The type left names, instantiated when it carries type arguments; 0 where left names none.
+    $owner_id: = 0
+
+    // A generic enum's variant (Option<|I32|>.some(v), mod.Option<|I32|>.some): left resolves to
+    // the template. So is_enum stays false, and nothing is monomorphized. A left with type
+    // arguments is therefore instantiated here (instantiate_struct handles enums too). A variant
+    // found there is enum_init.
+    // Caution: **Read the name as written** (`m.Box`, not the last segment `Box`). A bare name is
+    // looked up as this file's, and can find another file's type of that name.
+    if left.find_child(.k_type_args) != null
+        written: = ctx.read_written_type(left)
+        tmpl: = ctx.written_template(written)
+        // A type that declares no type parameters takes none (`Plain<|I32|>.mk(3)`); the call goes
+        // on through the type itself, as the refused arguments would bind nothing.
+        if named: = ctx.written_type_symbol(written)
+            if tmpl == null && named.kind.is_type()
+                sema_decl_type_check.refuse_type_args_on_plain_type(ctx, written)
+        if tmpl != null && written.args != null
+            // Caution: **Suppress only the arguments' resolution.** The instance is cached, so an
+            // error inside it, suppressed on a first use of this shape, is never reported.
+            saved_sup: = ctx.suppress_errors
+            ctx.suppress_errors = true
+            args: = written.args.build_resolved_type_args(ctx, tmpl)
+                catch sema_decl_resolve.unknown_args()
+            ctx.suppress_errors = saved_sup
+            $inst_name: = ctx.instance_written(written, args, node)
+                catch sema_decl_mono_name.unknown_type_str()
+            cid: = ctx.env.get_or_add(inst_name.slice())
+            owner_id = cid
+            inst_name.free()
+            if inst_def: = ctx.env.get_enum_def(ctx.env.get_str(cid))
+                switch inst_def.get_variant(member_name)
+                case .some(d)
+                    member_node.def_node = d.node
+                    node.set_kind(.k_enum_init)
+                    node.type_id = cid
+                    return cid
+                case .none {}
+
+    // An alias names the enum itself ("A typedef is only another name" in
+    // docs/SPEC-programming-language.md), so `Tone.dark` is the enum's variant. It is typed by the
+    // name as written, as `Pt::{…}` is, so a diagnostic spells it as the source does.
+    if is_enum || (sym_ptr != null && sym_ptr.kind.is_alias())
+        enum_name: = ctx.env.get_str(ctx.env.get_real_type(sym_ptr.type_id))
+        $variant_def: sema_type_def.Enum_variant$@ = null
+        if enum_def: = ctx.env.get_enum_def(enum_name)
+            switch enum_def.get_variant(member_name)
+            case .some(d)
+                variant_def = d
+            case .none {}
+
+        if variant_def != null
+            // The variant's name is linked to its declaration, as a `.red` is
+            // (`infer_implicit_enum_expr` in `expr.kspl`): go to definition, hover, references and
+            // rename read the link.
+            member_node.def_node = variant_def.node
+            node.set_kind(.k_enum_init)
+            node.type_id = sym_ptr.type_id
+            return sym_ptr.type_id
+        if refuse_variant_list(ctx, node, ctx.env.get_real_type(sym_ptr.type_id), member_name)
+            if ctx.fn_ctx.callee == node
+                throw .analysis_failed
+            return I32::sema_type_env.Builtin_type_id.unknown
+        // Not a variant: continue to the static-method resolution.
+    type_args_node: = node.get_type_args()
+    // **A method named as a value, not called**, is resolved here, where the type is known. The
+    // flattened path below would lose the instance its written type arguments name.
+    $owner_tmpl: Ast_node$@ = null
+    if owner_id == 0
+        if left.kind_id == .k_primitive_type
+            owner_id = left.type_id
+        else if sym_ptr != null && sym_ptr.kind.is_generic_type()
+            owner_tmpl = sym_ptr.node
+        else if sym_ptr != null && sym_ptr.kind.is_type()
+            owner_id = ctx.env.get_real_type(sym_ptr.type_id)
+        else if left.get_path_name().equals("Self") && ctx.fn_ctx.impl_name.len > 0
+            owner_id = ctx.env.type_to_id.get(ctx.fn_ctx.impl_name).unwrap_or(0)
+    is_value: = ctx.fn_ctx.callee != node
+
+    $new_path: = Str()
+    new_path.s(left.text).s(".").s(member_name)
+    if type_args_node != null
+        new_path.s(type_args_node.text)
+
+    node.set_kind(.k_expr_path)
+    slice: = new_path.slice()
+    node.text = base_core.arena.dup_str(slice)
+    new_path.free()
+    flat: = base_ast.new_ast_node_list()
+    if left.kind_id == .k_identifier || left.kind_id == .k_primitive_type
+        flat.push(left)
+    else
+        flat.push_all(left.children.slice())
+
+    flat.push(member_node)
+    if type_args_node != null
+        flat.push(type_args_node)
+    node.children = flat
+    if owner_tmpl != null
+        sema_body_resolve_path.refuse_method_of_bare_generic(ctx, node, left, member_node,
+            owner_tmpl, !is_value)
+        // A call stops here: its own lookup would find the template's member and build it from
+        // nothing, or report the name undefined a second time.
+        if !is_value
+            throw .analysis_failed
+        return I32::sema_type_env.Builtin_type_id.unknown
+    has_owner: = owner_id != 0 && !sema_type_env.is_unknown(owner_id)
+    if is_value && has_owner
+        return sema_body_resolve_path.infer_method_value(node, ctx, owner_id, left, member_node,
+            type_args_node, expected_id)!
+    // **A generic method called through its type** has no function until the call instantiates it.
+    // The call does so from the type left names and the method's own type arguments
+    // (sema/body/call.kspl). The type is recorded on the path's owner for that, since the flattened
+    // path no longer holds what left resolved to.
+    // So is any method of a generic type's instance: the call takes it from the instance's table
+    // (instance_method in sema/decl/name.kspl).
+    if has_owner
+        owner_base: = ctx.env.receiver_base_id(owner_id)
+        if _tmpl: = sema_decl_mono_name.lookup_method_template(ctx, owner_base, member_name)
+            sema_decl_name.named_fn(node).owner.type_id = owner_id
+            return I32::sema_type_env.Builtin_type_id.unknown
+        if _sym: = ctx.instance_method(owner_id, member_name)
+            sema_decl_name.named_fn(node).owner.type_id = owner_id
+            return I32::sema_type_env.Builtin_type_id.unknown
+        // An instance whose type arguments were refused has no methods, and that was the one
+        // mistake (check_type_constraint reports it at the type's use).
+        if ctx.has_failed_constraint(ctx.env.base_type_name(owner_id))
+            sema_decl_name.named_fn(node).owner.type_id = owner_id
+            return I32::sema_type_env.Builtin_type_id.unknown
+    return sema_body_resolve_path.infer_path_expr(node, ctx, expected_id)!
+
+fn warn_hidden_module(ctx: Sema_ctx$@, left: Ast_node$@, node: Ast_node$@, sym: Sema_symbol$@) //<
+    //< [W0502] Reports `io.out` where a local or parameter `io` hides the module `io` that has `out`
+    //< **Warn at the read, not at the declaration.** A parameter `desk: Desk$@` beside the module
+    //< `desk` hides nothing while the function reads only the parameter's own members. Only a read
+    //< of a name the module also publishes is open to two readings. The prelude's `lang`, which no
+    //< import line binds, is not reported.
+    member: = node.get_postfix_member()
+    if ctx.suppress_errors || sym == null || sym.flags.is_global || member == null
+        return
+    is_bare: =
+        left.kind_id == .k_identifier ||
+        (left.kind_id == .k_expr_path && left.children.len <= 1)
+    name: = left.get_path_name()
+    if !is_bare
+        return
+    alias: = ctx.peek_file_alias(ctx.file_name, name)
+    if alias == null || alias.decl_node == null
+        return
+    file_env: = ctx.env.files.get(alias.target_path).unwrap_or(null)
+    found: =
+        file_env.symbols.get(member.text).unwrap_or(null) if file_env != null else null
+    published: = found != null && found.vis != sema_type_scope.Visibility.file_private
+    if !published && !ctx.file_has_type(alias.target_path, member.text)
+        return
+    what: = "parameter" if sym.node != null && sym.node.kind_id == .k_fn_param else "local"
+    line: = ctx.line_of(sym.node.loc) if sym.node != null else 0
+    ctx.clear_scratch()
+        .s("[W0502] '\{name\}.\{member.text\}' reads the \{what\} '\{name\}' declared on line \
+            \{line\}, not the imported module '\{name\}', which also has '\{member.text\}'. Rename \
+            the \{what\}.")
+    ctx.warn(left, ctx.scratch.slice())
+
+fn check_builtin_dot_access(ctx: Sema_ctx$@, node: Ast_node$@, left: Ast_node$@, recv_id: I32,
+    member_node: Ast_node$@): I32? //<
+        //< Resolves a member of a built-in type: a slice's, a Result's or an array's; else none
+        //< recv_id is the receiver type with pointers already stripped by the caller's
+        //< receiver_base_id. This function ignores pointers entirely. The backend emits the
+        //< dereference from the receiver's pointer depth (emit_postfix_dot in gen/c/expr.kspl,
+        //< `.`'s lvalue path in gen/llvm/expr.kspl).
+    member_name_raw: = member_node.text
+    target_info: = ctx.env.get_info(recv_id)
+    $is_slice: = false
+    $is_array: = false
+    $base_slice_id: = recv_id
+    $arr_size: I32 = -1
+
+    slice_base: = ctx.env.slice_struct_elem(recv_id)
+    if slice_base != 0
+        is_slice = true
+        base_slice_id = slice_base
+    switch target_info
+    case .array(_b, s)
+        is_array = true
+        arr_size = s
+    default {}
+
+    // Caution: **Set the type on the member too.** The editor reads it from there; without it,
+    // `.len` and `.ptr` would be the only members a hover shows nothing for.
+    if is_slice && member_name_raw.equals("len")
+        member_node.ival = 1
+        member_node.type_id = I32::sema_type_env.Builtin_type_id.size_type
+        return .some(member_node.type_id)
+    if is_slice && member_name_raw.equals("ptr")
+        member_node.ival = 0
+        member_node.type_id = ctx.env.make_ptr(base_slice_id)
+        return .some(member_node.type_id)
+    if is_array && member_name_raw.equals("len")
+        if arr_size >= 0
+            if base_core.config.run_lint_checks && left != null && left.has_side_effect()
+                ctx.warn(left,
+                    "[W0102] Expression has side effects. Compile-time array length evaluation \
+                        discards the expression.")
+            defer $sb: = Str()
+            sb.s("\{arr_size\}")
+            node.morph(.k_integer, sb.slice())
+            return .some(I32::sema_type_env.Builtin_type_id.size_type)
+
+        ctx.err(node, "cannot get the length of an array with unresolved size")
+        return .some(I32::sema_type_env.Builtin_type_id.size_type)
+    return .none
+
+fn format_spec_item(method_name: U8[]): U8[] //<
+    //< Returns the format spec item whose desugaring calls method_name, or empty if there is none
+    //< The item is the SPEC of `\{value:SPEC\}`, as the user writes it.
+    //<
+    //< Caution: **Do not hard-code the method names.** Their canonical source is `fmt_method_*` in
+    //< `ksplc/base/core.kspl`, which `ksplc/parse/format_spec.kspl` uses too.
+    if method_name.equals(base_core.FMT_METHOD_PREC)
+        return "'.N'"
+    if method_name.equals(base_core.FMT_METHOD_HEX)
+        return "'x' / 'X'"
+    if method_name.equals(base_core.FMT_METHOD_PLUS)
+        return "'+'"
+    if method_name.equals(base_core.FMT_METHOD_CHAR)
+        return "'c'"
+    if method_name.equals(base_core.FMT_METHOD_SPEC)
+        return "the width / '0' / ',' items"
+    return ""
+
+priv fn reject_unimported_spec(ctx: Sema_ctx$@, member_node: Ast_node$@, spec_item: U8[],
+    method_name: U8[], file: U8[]) //<
+        //< Reports that a format spec's method is defined in a file this one does not import
+        //< Caution: **Name the item as written, not only the method.** `\{v:x\}` writes no
+        //< `fmt_hex`, so a message naming only the method points at nothing in the source.
+    ctx.clear_scratch()
+        .s("format spec: writing \{spec_item\} calls '\{method_name\}' in '\{file\}'. This file \
+            does not import '\{file\}'\n  Note: add 'import \"\{file\}\"' to this file")
+    ctx.err(member_node, ctx.scratch.slice())
+
+priv fn reject_slotless_trait_call(ctx: Sema_ctx$@, recv_id: I32, member_name_raw: U8[],
+    target_id: I32, member_node: Ast_node$@) //<
+        //< Rejects a call through an interface value to a method that has no vtable slot
+        //< target_id is the type as the user wrote it (for the diagnostic). recv_id is the
+        //< receiver type stripped of pointers and immutability (for the lookup).
+        //< Caution: **Do not let a method with no slot pass.** A method with a default body is not
+        //< in the vtable (has_vtable_slot in `../../base/ast_place.kspl`). **Call this on both the
+        //< found and the not-found path**; a trait value's method takes the found path.
+    switch ctx.env.get_info(ctx.env.receiver_base_id(recv_id))
+    case .trait_type(slot_def)
+        for m_sym in slot_def.methods_list
+            if m_sym.name.equals(member_name_raw) && !m_sym.node.has_vtable_slot()
+                base_type_str: = ctx.env.display(target_id)
+                ctx.clear_scratch()
+                    .s("method '\{member_name_raw\}' of trait '\{base_type_str\}' has a default \
+                        body. It holds no slot in a trait value's table of methods, so it cannot be \
+                        called through a trait value. Call it on the concrete type, or through a \
+                        type parameter bound by the trait. These calls reach the body that each \
+                        implementation received directly. A trait value dispatches only methods \
+                        that the trait declares without a body")
+                ctx.err(member_node, ctx.scratch.slice())
+                break
+    default {}
+
+fn infer_dot_access(ctx: Sema_ctx$@, node: Ast_node$@, _left: Ast_node$@, target_id: I32,
+    recv_id: I32, expected_id: I32): I32
+    member_node: = node.get_postfix_member()
+    node.ice_assert(member_node != null, "Missing member identifier after '.'")
+    member_name_raw: = member_node.text
+    // The method's own type arguments stay a child of the access, not part of its name.
+    type_args_node: = node.get_type_args()
+
+    if fast_out: = check_builtin_dot_access(ctx, node, _left, recv_id, member_node)
+        return fast_out
+
+    $found: = false
+    $type_id: = I32::sema_type_env.Builtin_type_id.unknown
+    defer $search_types: = List<|U8[]|>(null)
+
+    // Two candidates suffice: with pointers stripped, only immutability differs.
+    search_types.push(ctx.env.get_str(recv_id))
+    // The type with immutability stripped at every level finds the mutable type's methods. It is
+    // built through the type id: editing the string would confuse an immutable element with an
+    // immutable view. The reverse is not needed; collect_impl_decl rejects an immutable impl
+    // target.
+    stripped_id: = ctx.env.strip_const_deep(recv_id)
+    if stripped_id != recv_id
+        search_types.push(ctx.env.get_str(stripped_id))
+
+    for current_search_type in search_types
+        s_id: = ctx.env.get_or_add(current_search_type)
+        s_entry: = ctx.env.id_to_type.get(ctx.env.get_real_type(s_id))
+        if s_entry != null
+            if field_type: = find_field(ctx, node, member_node, s_entry, current_search_type)
+                type_id = field_type
+                found = true
+                break
+            // **Finish building the receiver's method table before the lookup.** The type may be
+            // instantiated inside this expression (`deepen(s).tag()`), and an unbuilt table says
+            // "no such method" (`ksplc/tests/generic_queue_test.kspl`).
+            // Caution: **Do not build it before the fields**; they exist as soon as the instance
+            // does.
+            ctx.ensure_instance_methods(recv_id) catch {}
+        hit: = find_method(ctx, s_entry, s_id, current_search_type, member_name_raw)
+        if hit.def == null
+            continue
+        if ctx.fn_ctx.callee != node
+            refuse_method_value_on_value(ctx, member_node, recv_id)
+            return I32::sema_type_env.Builtin_type_id.unknown
+        found = true
+        member_node.def_node = hit.def
+        node.def_node = hit.def
+        if hit.sym != null
+            ctx.mark_used(hit.sym)
+            check_method_import(ctx, member_node, hit.sym, recv_id)
+            ctx.check_visibility_and_mark_used(hit.sym, node)
+        type_id = hit.type_id
+        reject_slotless_trait_call(ctx, recv_id, member_name_raw, target_id, member_node)
+        node.set_kind(.k_method_access)
+        member_node.type_id = s_id
+        break
+
+    if !found && ctx.fn_ctx.callee == node && ctx.env.is_array(recv_id)
+        if view_id: = view_array_receiver(ctx, node, member_name_raw, recv_id)
+            return infer_dot_access(ctx, node, node.get_postfix_receiver(), view_id, view_id,
+                expected_id)
+    if !found
+        if target_id != 0 && !sema_type_env.is_unknown(target_id)
+            report_missing_member(ctx, member_node, recv_id, target_id,
+                ctx.fn_ctx.callee == node)
+        reject_slotless_trait_call(ctx, recv_id, member_name_raw, target_id, member_node)
+        node.set_kind(.k_method_access)
+        type_id = expected_id
+
+    if node.kind_id == .k_method_access
+        new_children: = base_ast.new_ast_node_list()
+        new_children.push(node.get_postfix_receiver())
+        new_children.push(member_node)
+        if type_args_node != null
+            new_children.push(type_args_node)
+        node.children = new_children
+
+    return type_id
+
+priv fn view_array_receiver(ctx: Sema_ctx$@, node: Ast_node$@, name: U8[], array_id: I32): I32? //<
+    //< The slice type a fixed-length array is viewed as to take slice method `name`, or none
+    //< **Only where the array outlives the frame** (`outlives_frame` in `stmt_escape.kspl`): behind
+    //< a pointer or in a global, `d.state.sub(0, n)` reads as `(U8[]::d.state).sub(0, n)`. Over a
+    //< local array the view would be a pointer into the frame with no cast on the page, so the
+    //< cast stays written there ("Which pointers into a frame are stopped from leaving it" in
+    //< docs/DESIGN-programming-language.md). The read-only view is tried first; a writable one
+    //< (`sub_mut`) asks of the array what the written cast `U8$[]::` asks.
+    elem_id: = ctx.env.strip_array(array_id)
+    left: = node.get_postfix_receiver()
+    if ctx.env.is_array(elem_id) || left == null ||
+        !sema_body_stmt_escape.outlives_frame(ctx, left)
+        return .none
+    for view_id in I32[]::{ ctx.slice_type_of(ctx.env.make_const(elem_id)),
+        ctx.slice_type_of(elem_id) }
+        if !has_method(ctx, view_id, name)
+            continue
+        left.wrap_implicit_cast(ctx, array_id, view_id)
+        sema_body_postfix.check_slice_cast_writability(ctx, left, view_id)
+        return .some(view_id)
+    return .none
+
+priv fn has_method(ctx: Sema_ctx$@, recv_id: I32, name: U8[]): Bool //<
+    //< Whether `recv_id`'s type has method `name`, found as infer_dot_access finds one
+    for search_id in I32[]::{ recv_id, ctx.env.strip_const_deep(recv_id) }
+        search: = ctx.env.get_str(search_id)
+        s_id: = ctx.env.get_or_add(search)
+        ctx.ensure_instance_methods(recv_id) catch {}
+        entry: = ctx.env.id_to_type.get(ctx.env.get_real_type(s_id))
+        if find_method(ctx, entry, s_id, search, name).def != null
+            return true
+    return false
+
+priv fn find_field(ctx: Sema_ctx$@, node: Ast_node$@, member_node: Ast_node$@,
+    s_entry: sema_type_def.Entry$@, search_type: U8[]): I32? //<
+        //< The type of the field member_node names, where the receiver is a struct that has one
+        //< It links the access to the field and checks the field's visibility.
+    switch s_entry.info
+    case .struct_type(struct_def)
+        for f_idx in Range(struct_def.fields_list.len)
+            field: = struct_def.fields_list.get(f_idx)
+            if !field.name.equals(member_node.text)
+                continue
+            member_node.def_node = field.node
+            node.def_node = field.node
+            member_node.ival = I32::f_idx
+            if ctx.symtab.resolve(search_type).is_some()
+                ctx.check_field_visibility(field, node)
+            return .some(field.type_id)
+    default {}
+    return .none
+
+priv struct Method_hit //< the method a `.name` finds
+    def: Ast_node$@ //< its declaration, or null where none is found
+    sym: Sema_symbol$@
+    type_id: I32
+
+priv fn find_method(ctx: Sema_ctx$@, s_entry: sema_type_def.Entry$@, s_id: I32, search_type: U8[],
+    name: U8[]): Method_hit //<
+        //< The method `name` of the type: from its method table, a generic template, or by its FQN
+        //< **It marks nothing used**: the caller does, once the call is allowed (`mark_used`).
+        //< A method whose return type is `Unknown` (a typo in a type argument) still counts.
+        //< Treated as absent, it would add a false "no such method" after the real error. Unknown
+        //< silences later errors.
+    $hit: = Method_hit::{ .def = null, .sym = null,
+        .type_id = I32::sema_type_env.Builtin_type_id.unknown }
+    if s_entry != null
+        if sym: = s_entry.peek_method(name)
+            hit = Method_hit::{ .def = sym.node, .sym = sym, .type_id = sym.type_id }
+            if hit.def != null
+                return hit
+    defer $full_name: = Str()
+    full_m_name: = full_name.s(search_type).c('.').s(name).slice()
+    if tmpl: = sema_decl_mono_name.lookup_method_template(ctx, s_id, name)
+        if tmpl.node != null
+            generic_fn_node: = tmpl.node
+            hit.def = generic_fn_node
+            // A generic method has no Sema_symbol until monomorphization (register_template in
+            // declare.kspl).
+            // Caution: Create one here, or the visibility and import checks are skipped entirely
+            // (a `priv` generic method becomes callable from another file).
+            hit.sym = Sema_symbol(.generic_fn, base_core.arena.dup_str(full_m_name),
+                generic_fn_node)
+            hit.sym.vis = generic_fn_node.get_visibility()
+            hit.sym.flags.is_method = true
+            hit.sym.apply_attributes()
+            return hit
+    sym: = ctx.symtab.peek(full_m_name).unwrap_or(null)
+    if sym != null && sym.type_id != 0
+        return Method_hit::{ .def = sym.node, .sym = sym, .type_id = sym.type_id }
+    return hit
+
+priv fn check_method_import(ctx: Sema_ctx$@, member_node: Ast_node$@, found_sym: Sema_symbol$@,
+    recv_id: I32) //<
+        //< Refuses an extension method whose defining file this file does not import
+    member_name_raw: = member_node.text
+    clean_struct: = ctx.env.get_str(recv_id)
+    struct_sym: = ctx.symtab.resolve(clean_struct).unwrap_or(null)
+    $struct_file: U8[] = ""
+    if struct_sym != null
+        struct_file = struct_sym.get_defined_in()
+    else
+        g_node: = ctx.generics.templates.get(clean_struct).unwrap_or(null)
+        if g_node != null
+            struct_file = g_node.loc.file()
+
+    // **A type that no declaration names counts as `std/lang`'s** (a scalar, a slice, an array, a
+    // `Result`), which every file imports. A method another file adds to it needs that file
+    // imported, as for any type. See "An extension method requires the import" in
+    // `../../../docs/SPEC-programming-language.md`.
+    // Caution: **Do not accept it because "some file loaded it".** The call would rest on what else
+    // the program imports, and [I0401] would call the import unused.
+    if ctx.env.is_slice(recv_id) ||
+        (struct_file.len == 0 && !is_declared_type(ctx, recv_id))
+        struct_file = base_locate.LANG_FILE_PATH
+    // **Not inside an instantiation**: the receiver's type can come from the type argument. A
+    // generic cannot import every file serving its bound. See "No diagnostic that depends on a
+    // generic's type argument" in `ksplc/docs/DESIGN-diagnostics.md`.
+    // Caution: **Still check whether it is imported**: that marks the import used. Otherwise
+    // [I0401] would tell the reader to delete a template's unmarked import.
+    method_file: = found_sym.get_defined_in()
+    // **Nor inside a trait's default body copied into another file's impl**, for the same reason:
+    // the receiver is the implementing type, and the trait's file cannot import each one's file.
+    if struct_file.len == 0 || method_file.len == 0 || struct_file.equals(method_file) ||
+        ctx.is_file_imported(method_file) || ctx.is_instantiating() ||
+        ctx.copied_body_file().len > 0
+        return
+    spec_item: = format_spec_item(member_name_raw)
+    if spec_item.len > 0
+        reject_unimported_spec(ctx, member_node, spec_item, member_name_raw, method_file)
+        return
+    ctx.clear_scratch()
+        .s("cannot call extension method '\{member_name_raw\}' because this file does not \
+            explicitly import its defining file '\{method_file\}'.\n  Note: add 'import \
+            \"\{method_file\}\"' to this file")
+    ctx.err(member_node, ctx.scratch.slice())
+
+priv fn report_missing_member(ctx: Sema_ctx$@, member_node: Ast_node$@, recv_id: I32,
+    target_id: I32, is_call: Bool) //<
+        //< Explains why the receiver's type has no member of that name, the one reason that applies
+        //< is_call says whether the access is a call's callee; only a call can reach an extension
+        //< method another file declares. target_id is the type as the user wrote it.
+    member_name_raw: = member_node.text
+    // Caution: **Show the sugar**: the registered name of `T[]` is `Slice<|T|>`, which the user did
+    // not write (`../type/display.kspl`). It is built here, on the error path alone: the found path
+    // runs at every member access.
+    base_type_str: = ctx.env.display(target_id)
+    // A trait's methods are looked up only through symtab.resolve, which filters by visibility, so
+    // a `priv` one ends up here. Report the access violation, as for an impl's priv method, not a
+    // false "no such method".
+    switch ctx.env.get_info(recv_id)
+    case .trait_type(trait_def)
+        for m_sym in trait_def.methods_list
+            if m_sym.name.equals(member_name_raw)
+                ctx.check_visibility_and_mark_used(m_sym, member_node)
+                return
+    default {}
+
+    spec_item: = format_spec_item(member_name_raw)
+    if spec_item.len > 0
+        // Caution: **Check the import before checking the type.** A file that does not import the
+        // methods may not have loaded them at all, and then no type seems to accept anything.
+        spec_file: = base_core.FMT_METHOD_FILE
+        if !ctx.is_file_imported(spec_file)
+            reject_unimported_spec(ctx, member_node, spec_item, member_name_raw, spec_file)
+            return
+        ctx.clear_scratch()
+            .s("format spec: type '\{base_type_str\}' does not take \{spec_item\}\n  Note: the \
+                width, '0' and ',' items apply to integers and floating point. '+' applies to \
+                signed integers and floating point. '.N' applies only to floating point. 'x' / 'X' \
+                apply only to integers. 'c' applies only to 'U8'.")
+        ctx.err(member_node, ctx.scratch.slice())
+        return
+
+    // A fixed-length array in the frame takes no slice method (view_array_receiver says where one
+    // does). The answer is the cast, not the import note. Rust and C convert implicitly, so readers
+    // expect it to work.
+    if ctx.env.is_array(recv_id)
+        at: = base_type_str.rfind_char('[').unwrap_or(base_type_str.len)
+        elem: = base_type_str.sub(0, at)
+        ctx.clear_scratch()
+            .s("type '\{base_type_str\}' has no field or method named '\{member_name_raw\}'\n  \
+                Note: a fixed-length array is not a slice. It takes a slice method only behind a \
+                pointer or in a global, since a view of a local array would point into this frame \
+                unseen. View it as a slice with an explicit cast: \
+                '(\{elem\}[]::x).\{member_name_raw\}(…)', where x is the array. Use parentheses so \
+                that the cast covers only the array.")
+        ctx.err(member_node, ctx.scratch.slice())
+        return
+
+    // An instance whose type arguments were refused has no methods, and that was the one mistake.
+    // check_const_arg / check_type_constraint report it at the type's use.
+    recv_name: = ctx.env
+        .get_str(ctx.env.get_clean_real_type(ctx.env.strip_ptr(recv_id)))
+    if ctx.has_failed_constraint(recv_name)
+        return
+    // Likewise an instance the method-table chain was cut short of (mono_queue.kspl).
+    if ctx.mono.chain_cut &&
+        ctx.env.instance_of(ctx.env.get_clean_real_type(ctx.env.strip_ptr(recv_id))).is_some()
+        return
+
+    // Caution: **Put the guidance in the error message itself.** A `hint` appears only under lint,
+    // so a plain compilation would say only "absent". The same holds for an `impl` on a built-in
+    // type in another file, such as the `fmt` that `\{x\}` calls.
+    ctx.clear_scratch()
+        .s("type '\{base_type_str\}' has no field or method named '\{member_name_raw\}'")
+    // **Without a call, only a field can stand there**, and no other file can add one. Name the
+    // field a typo most likely meant, never the import of an extension method. With a call, a
+    // method of a near name is the likelier cause than a file not imported.
+    near: = nearest_member(ctx, recv_id, member_name_raw, is_call)
+    if near.len > 0
+        ctx.scratch
+            .s("\n  Note: the \{"method" if is_call else "field"\} with the nearest name is \
+                '\{near\}'.")
+    else if is_call
+        ctx.scratch
+            .s("\n  Note: an extension method is visible only where its defining file is imported. \
+                If '\{member_name_raw\}' comes from another file, import that file. Check that the \
+                import is not cyclic.")
+    ctx.err(member_node, ctx.scratch.slice())
+
+priv fn nearest_member(ctx: Sema_ctx@, recv_id: I32, name: U8[], is_call: Bool): U8[] //<
+    //< The receiver's field, or method for a call, whose name is nearest to `name`, or empty
+    //< Near is `Nearest` in `ksplc/base/near.kspl`. Another file's `priv` method is not offered.
+    entry: = ctx.env.id_to_type
+        .get(ctx.env.get_clean_real_type(ctx.env.strip_ptr(recv_id)))
+    if entry == null
+        return ""
+    $near: = base_near.nearest_to(name)
+    if is_call
+        if entry.methods != null
+            here: =
+                ctx.symtab.current_file.file_name if ctx.symtab.current_file != null else ""
+            for m in entry.methods.items()
+                if m.value.vis != .file_private || m.value.get_defined_in().equals(here)
+                    near.offer(m.key)
+        return near.found().unwrap_or("")
+    switch entry.info
+    case .struct_type(def)
+        for field in def.fields_list
+            near.offer(field.name)
+    default {}
+    return near.found().unwrap_or("")
+
+priv fn refuse_method_value_on_value(ctx: Sema_ctx$@, member_node: Ast_node$@, recv_id: I32) //<
+    //< Refuses a method named through a value without being called (`p.m`)
+    //< A function value is an address alone, with no room for the receiver, so `p.m` has nothing to
+    //< stand for. Named through its type, the method is a function taking the receiver first. See
+    //< "A method as a value is named through its type" in docs/DESIGN-programming-language.md.
+    owner: = ctx.env.display(recv_id)
+    m: = member_node.text
+    // The hint names the type as a file inside its package writes it: no package path before it.
+    shown: = owner
+    head: = shown.sub(0, shown.find_str("<|").unwrap_or(shown.len))
+    $own_name: = shown
+    if last_dot: = head.rfind_char('.')
+        own_name = shown.sub_from(last_dot + 1)
+    ctx.clear_scratch()
+        .s("method '\{m\}' cannot be used as a value through a value of type '\{shown\}'. A \
+            function value holds no receiver\n  Hint: call the method with '.\{m\}(…)', or name it \
+            through its type with '\{own_name\}.\{m\}'. When naming it through its type, pass the \
+            receiver as its first argument")
+    ctx.err(member_node, ctx.scratch.slice())
+
+priv fn is_declared_type(ctx: Sema_ctx@, type_id: I32): Bool //<
+    //< Whether a declaration names the type (struct, enum or trait), aliases and marks stripped
+    switch ctx.env.get_info(ctx.env.get_clean_real_type(type_id))
+    case .struct_type
+        return true
+    case .enum_type
+        return true
+    case .trait_type
+        return true
+    default {}
+    return false

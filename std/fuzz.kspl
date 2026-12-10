@@ -1,0 +1,742 @@
+//< Fuzzing: feeding broken input to a program and counting how each trial ended
+//< **A trial is one run of the program, watched from outside.** It ends with the program's own
+//< answer, with a stop it announced (`panic:`), with a silent crash, or with no end before the
+//< timeout. Only the first is not a finding. **The same seed, seed files and count give the same
+//< trials**, so two numbers reproduce a finding. Why it is not coverage-guided is in "Fuzzing
+//< watches the program from outside" in `std/docs/DESIGN-system.md`. **Given null, a function frees
+//< its own work**, and its summary says how to free what it returns.
+import "std/argparse"
+import "std/chars"
+import "std/filepath"
+import "std/fs"
+import "std/io"
+import "std/list" { List }
+import "std/mem" + { Arena, Own_arena, dealloc }
+import "std/prng" { Prng }
+import "std/str" // `arena.text()`
+import "std/strfmt" as _strfmt
+import "std/subproc"
+import "std/sys"
+import "std/verdict"
+
+priv const STOP_MARK: U8[] = "panic:" //<
+    //< What the program prints before an announced stop
+    //< Every announced stop prints it: `panic`, the bounds and division checks, and an arena that
+    //< runs out.
+
+priv const CAPTURE_CAP: Sz = 4 * 1024 * 1024 //< how much of a trial's output is kept
+
+priv const MUTATION_KINDS: Sz = 6 //< the number of mutations; matches the branches of `mutate`
+
+priv const BITS: U8[8] = ::{ 1U8, 2U8, 4U8, 8U8, 16U8, 32U8, 64U8, 128U8 } //<
+    //< For each bit a flip can change, the byte with only that bit set
+    //< Caution: **Not `1 << n`**, which puts a value of undecided width into a `U8`, so what
+    //< happens at the eighth bit depends on the type in use.
+
+priv const SANITIZER_EXIT: U8[] = "exitcode=86" //<
+    //< What the address sanitizer is told before each trial: the exit code it ends with
+    //< **Its own default is 1, the program's "refused"** (`classify`). A read past the end that the
+    //< sanitizer stopped then counted as an answer. 86 is neither answer, and no signal's code.
+
+priv const CONFIRM_TIMES: I32 = 5 //<
+    //< How many times longer the timeout is when a trial that timed out is run again
+    //< **A program that never stops does not stop at any multiple**, and only those trials pay.
+
+priv const ASAN_CFLAGS: U8[] = "--cflags=-O1 -g -fno-omit-frame-pointer" //<
+    //< How the program under test is built with the address sanitizer
+    //< -O1, as the sanitizer slows it; `-g` and the frame pointer keep a stop's call row readable.
+
+priv const PLAIN_CFLAGS: U8[] = "--cflags=-O0" //< how it is built where the sanitizer is missing
+
+priv const BUILD_WAIT_MS: I32 = 30 * 60 * 1000 //< how long its sanitized build can take
+
+// ==========================================
+// The options, the seeds and the mutations
+// ==========================================
+
+pub struct Options //< the two numbers of a fuzz run, which reproduce it
+    pub trials: I64 //< how many trials
+    pub seed: I64 //< the random generator's starting seed
+
+pub fn declare( //< adds `--trials` and `--seed` to the caller's parser
+    //< The values in `options` at the call are the defaults. **Declare both options through this**:
+    //< the same names everywhere let the reproduce line that `scatter` prints run as printed.
+    parser: argparse.Parser$@, //< the parser that holds the program's other arguments
+    options: Options$@, //< where the two numbers are stored
+)
+    parser.int_opt("--trials", options.trials@, "how many rounds to scatter")
+    parser.int_opt("--seed", options.seed@,
+        "where the generator starts; the same seed gives the same rounds")
+
+pub struct Sanitized //< how the program under test is built, and whether with the address sanitizer
+    //< The driver builds it (`build`), so it knows. An out-of-range read stops where it happens
+    //< only in a sanitized build. Without one it passes unseen.
+    pub source: U8[] //< the source it is built from (`--build`); empty: it stands, built plain
+    pub ksplc: U8[] //< the compiler that builds it (`--ksplc`)
+    pub asan: Bool //< it was built with the sanitizer; `build` sets it
+    pub required: Bool //< a build without it is a failure (`--require-asan`)
+
+pub fn unsanitized(): Sanitized //< the values before the command line is read
+    return Sanitized::{ .source = "", .ksplc = "ksplc", .asan = false, .required = false }
+
+pub fn declare_asan( //< adds `--build`, `--ksplc` and `--require-asan` to the caller's parser
+    parser: argparse.Parser$@, //< the parser that holds the program's other arguments
+    sanitized: Sanitized$@, //< where the three are stored
+)
+    parser.str_opt("--build", sanitized.source@,
+        "the source the program under test is built from, with the address sanitizer if it can")
+    parser.str_opt("--ksplc", sanitized.ksplc@, "the compiler that builds it")
+    parser.flag("--require-asan", sanitized.required@, "a program built without it is a failure")
+
+pub fn build( //< builds the program under test from `--build`, and says how in a line
+    //< **First with the address sanitizer.** Where the C compiler holds no runtime for it, the
+    //< program is built plain at -O0. The first build's output goes to `asan.log` beside the
+    //< program, which then says why. Without `--build` the program stands already, built plain.
+    sanitized: Sanitized$@, //< what the command line said; `asan` is set to how it was built
+    exe: U8[], //< where the program goes
+    name: U8[], //< how the line names the program (`the reader`)
+    arena: Arena$@, //< where the line a failure stops on goes (null: the heap, freed with `dealloc`)
+): Void!U8[] //<
+    //< fails with the line to stop on: a build that cannot start, or a plain one that fails
+    if sanitized.source.len == 0
+        return
+    defer $work: = mem.scratch(null)
+    dir: = filepath.get_dir_name(exe)
+    fs.mkdir_all(dir) catch
+        throw arena.text().s("the folder ").s(dir).s(" cannot be made").take()
+    log: = filepath.join(dir, "asan.log", work.arena)
+    got: =
+        subproc.run_capture(U8[][]::{ sanitized.ksplc, "--sanitize=address", ASAN_CFLAGS,
+        sanitized.source, exe }, "", BUILD_WAIT_MS, CAPTURE_CAP, work.arena) catch
+            throw arena.text().s("cannot start ").s(sanitized.ksplc).take()
+    io.write_file(log,
+        work.arena.text().s(got.stdout_data).s(got.stderr_data).take()) catch
+            throw arena.text().s("cannot write ").s(log).take()
+    sanitized.asan = got.exited_with(0)
+    if sanitized.asan
+        io.out().s("# ").s(name).s(": with the address sanitizer\n")
+        return
+    // Caution: **Flush the line first.** The plain build writes to the same output, and its lines
+    // would come before it.
+    io.out().s("# ").s(name).s(": without the address sanitizer (").s(log).s(" says why)\n").flush()
+    code: =
+        subproc.spawn_wait(U8[][]::{ sanitized.ksplc, PLAIN_CFLAGS, sanitized.source, exe }, "")
+        catch
+            throw arena.text().s("cannot start ").s(sanitized.ksplc).take()
+    if code != 0
+        throw arena.text().s("the plain build of ").s(sanitized.source).s(" failed").take()
+
+pub fn report_asan(sanitized: Sanitized) //<
+    //< says whether the program under test is sanitized, in a line
+    //< A check where it is, or is required; a skip otherwise.
+    //< Caution: **Report it either way.** A program built without it passes the same way.
+    //< Nothing else would show that the most important failures go unchecked.
+    if sanitized.required || sanitized.asan
+        verdict.check("the program under test is built with the address sanitizer", sanitized.asan,
+            "the C compiler holds no sanitizer runtime (in the devcontainer, \
+                libclang-rt-<version>-dev), and `--require-asan` makes that a failure: leave it out \
+                where this machine lacks the runtime")
+    else
+        verdict.skip_check("building the program under test with the address sanitizer",
+            "this environment's C compiler holds no sanitizer runtime")
+
+pub fn again_with_asan( //< the reproduce line, carrying `--build` and `--ksplc` where it had them
+    //< So the run again builds the program as this one did.
+    sanitized: Sanitized, //< what the command line said
+    again: U8[], //< the line without them (`Setup.again`)
+    arena: Arena$@, //< where the line goes; null means the heap, freed with `dealloc`
+): U8[] //< the line to print
+    line: = arena.text().s(again)
+    if sanitized.source.len > 0
+        line.s(" --ksplc=\"").s(sanitized.ksplc).s("\" --build=\"").s(sanitized.source).s("\"")
+    return line.take()
+
+pub struct Setup //< what a fuzz driver's command line names
+    pub exe: U8[] //< the program under test, as a full path
+    pub work: U8[] //< the work folder, as a full path; it stands once `setup` returns
+    pub dirs: U8[][] //< the seed folders (`.` when none is named); empty for a driver taking none
+    pub again: U8[] //< the command that runs the driver again, without the two numbers
+    priv own: Own_arena //< the arena it lives in, when `setup` was given null
+
+impl Setup: Manual_free //< `free()` lets go the arena a setup made with null lives in
+    pub fn free(r: Self) //< lets go all it names, when `setup` was given null
+        //< Made in the caller's arena, it frees nothing: that arena does.
+        $own: = r.own
+        own.free()
+
+pub fn setup( //< reads `<program> <work folder> [seed folder ...]`, and makes the work folder
+    //< It declares the positional arguments and the two numbers (`declare`), so the caller declares
+    //< only its own options before the call. With `null`, `defer s.free()` frees the result.
+    parser: argparse.Parser$@, //< the driver's parser
+    options: Options$@, //< where the two numbers go; its values at the call are the defaults
+    run_as: U8[], //< how the driver is started (`ksplc run tests/fuzz_main.kspl`)
+    program: U8[], //< how the usage names the program under test (`<reader>`)
+    seed_dirs: Bool, //< whether seed folders can follow the work folder
+    arena: Arena$@, //< where the paths and the text go; null means an arena of its own and a `free()`
+): Setup!U8[] //<
+    //< the command line; fails with the line to stop on, in `arena` (null: `dealloc` it)
+    $work: = mem.scratch(arena)
+    $got: = setup_in(parser, options, run_as, program, seed_dirs, work.arena) catch why
+        // Caution: **Copy the line off the arena before the rewind.** It stands in the work.
+        // Copied into `arena` first, the rewind would take the copy too.
+        heap: Arena$@ = null
+        held: = heap.dup_str(why)
+        work.free()
+        line: = arena.dup_str(held)
+        dealloc(Void$@::held.ptr)
+        throw line
+    got.own = work.keep()
+    return got
+
+priv fn setup_in(parser: argparse.Parser$@, options: Options$@, run_as: U8[], program: U8[],
+    seed_dirs: Bool, arena: Arena$@): Setup!U8[] //<
+        //< setup's work, every part in `arena`
+    usage: = arena.text().s(program).s(" <work folder>")
+        .s(" [seed folder ...]" if seed_dirs else "").take()
+    parser.positional(usage)
+    declare(parser, options)
+    parser.parse() catch e
+        throw arena.text().s("\{e\}").take()
+    if parser.rest.len < 2 || (!seed_dirs && parser.rest.len > 2)
+        throw arena.text().s("usage: ").s(run_as).s(" ").s(usage).take()
+    exe: = filepath.absolute(parser.rest.get(0), arena) catch
+        throw "the working place cannot be read"
+    work: = filepath.absolute(parser.rest.get(1), arena) catch
+        throw "the working place cannot be read"
+    fs.mkdir_all(work) catch
+        throw "the work folder cannot be made"
+    $dirs: = List<|U8[]|>(arena)
+    for i in Range(parser.rest.len)
+        if i >= 2
+            dirs.push(parser.rest.get(i))
+    if seed_dirs && dirs.len == 0
+        dirs.push(".")
+    check_dirs(dirs.slice(), arena)!
+    again: = arena.text().s(run_as)
+    for a in parser.rest
+        again.s(" \"").s(a).s("\"")
+    return Setup::{ .exe = exe, .work = work, .dirs = dirs.slice(), .again = again.take() }
+
+pub fn check_dirs( //< fails unless every seed folder stands
+    //< Caution: **A seed folder that does not exist is an error**, not a folder with no seeds. A
+    //< path broken on its way here would fuzz with fewer seeds and pass.
+    dirs: U8[][], //< the seed folders
+    arena: Arena$@, //< where the text goes
+): Void!U8[] //< fails with the line to stop on
+    for d in dirs
+        if !fs.is_dir(d)
+            throw arena.text().s("the seed folder ").s(d).s(" does not stand").take()
+
+pub struct Input_kind //< one kind of input the program under test reads
+    pub name: U8[] //< the kind's name: what a seed's `kind` holds, and what the program is told
+    pub ext: U8[] //< the input file's ending
+        //< Caution: **Name it as the program expects for that kind**: another name can take another
+        //< code path.
+
+pub struct Sample //< one seed: bytes to mutate, and where they came from
+    pub kind: U8[] //< which input kind it is passed as (`Input_kind.name`)
+    pub name: U8[] //< where it came from; a finding uses this name
+    pub data: U8[] //< its bytes, never changed (`mutate` changes a copy)
+    pub built: Bool //< the program's own writer made it, so the program must read it back
+        //< `check_seeds` fails when such a seed is refused; any other refused seed is dropped.
+
+pub fn gather( //< collects the files with the given endings under the folders, as seeds
+    //< **In the order the folders are given, and within a folder in path order**, so the seeds are
+    //< the same on every machine. The kind is the ending that matched; the name is the path below.
+    //< Caution: **In a repository, skip the build output and `.git`** with `skip_dir`: a seed list
+    //< that changes with the last build reproduces nothing.
+    dirs: U8[][], //< where to look; a folder inside another one yields its files twice
+    skip_dir: fn(name: U8[]): Bool, //< true for a folder not to enter, as `fs.walk_files` takes it
+    endings: U8[][], //< the file endings to collect (`.md`, `.kspl`)
+    cap: I64, //< files of this many bytes or more are skipped
+    arena: Arena$@, //< where the list, the names and the bytes go; null means the heap, as below
+): List<|Sample|> //< the seeds found; a folder that cannot be walked is skipped
+    //< With `null`, free each seed's `name` and `data` with `dealloc`, then the list with `free()`.
+    $out: = List<|Sample|>(arena)
+    // The walk's paths are work, kept apart from `arena` (`mem.scratch`): each seed keeps a copy of
+    // its name.
+    defer $work: = mem.scratch(null)
+    for handed in dirs
+        // Caution: **Cut every trailing separator, `/` and `\` alike, but not the root.** The
+        // walk's paths start with the folder as `filepath.join` writes it: `a//` and `a\` both give
+        // `a/x`. A name measured from the folder as given would lose its first byte.
+        $dir: = handed
+        for dir.len > filepath.root_len(dir) && filepath.is_path_sep(dir[dir.len - 1])
+            dir = dir.sub(0, dir.len - 1)
+        files: = fs.walk_files(dir, skip_dir, work.arena) catch
+            continue
+        for path in files
+            $kind: U8[] = ""
+            for e in endings
+                if kind.len == 0 && path.ends_with(e)
+                    kind = e
+            if kind.len == 0
+                continue
+            info: = fs.stat(path) catch
+                continue
+            if info.size >= cap
+                continue
+            kept: = io.read_file(path, arena) catch
+                continue
+            $below: = path.sub_from(dir.len)
+            for below.len > 0 && filepath.is_path_sep(below[0])
+                below = below.sub_from(1)
+            name: = arena.dup_str(below)
+            out.push(Sample::{ .kind = kind, .name = name, .data = kept, .built = false })
+    return out
+
+fn pick( //< one seed of the given kind, or `all.len` if there is none
+    //< Caution: **It does not pick from all seeds**, or a kind with few seeds would almost never be
+    //< tested; the caller picks the kind first.
+    all: List<|Sample|>@, //< every seed
+    kind: U8[], //< the input kind
+    rng: Prng$@, //< the trial's random generator
+): Sz //< an index into `all`
+    n: = count_of(all, kind)
+    if n == 0
+        return all.len
+    $want: = rng.below(n)
+    for i in Range(all.len)
+        if !all.get(i).kind.equals(kind)
+            continue
+        if want == 0
+            return i
+        want -= 1
+    return all.len
+
+priv fn count_of(all: List<|Sample|>@, kind: U8[]): Sz //< how many seeds are of that kind
+    $n: Sz = 0
+    for i in Range(all.len)
+        if all.get(i).kind.equals(kind)
+            n += 1
+    return n
+
+fn mutate( //< returns the bytes with one random mutation applied
+    //< A bit flipped, bytes dropped, random bytes inserted, a run copied, the end cut off, or two
+    //< bytes swapped. Empty input is returned unchanged.
+    src: U8[], //< the seed; not changed
+    rng: Prng$@, //< the trial's random generator
+    arena: Arena$@, //< where a changed copy is stored
+): U8[] //< the changed bytes; a view of `src` when only the end is cut off
+    if src.len == 0
+        return src
+    kind: = rng.below(MUTATION_KINDS)
+    // Cutting off the end keeps only the front, so it needs no copy.
+    if kind == 4
+        return src.sub(0, 1 + rng.below(src.len))
+    $data: = List<|U8|>.new_with_cap(src.len + 16, arena)
+    data.push_all(src)
+    if kind == 0
+        at: = rng.below(data.len)
+        data.set(at, data.get(at) ^ BITS[rng.below(8)])
+    else if kind == 1
+        drop_bytes(data@, rng)
+    else if kind == 2
+        at: = rng.below(data.len + 1)
+        n: = 1 + rng.below(8)
+        for k in Range(n)
+            data.insert(at + k, U8::rng.below(256))
+    else if kind == 3
+        duplicate_bytes(data@, rng, arena)
+    else if data.len >= 2
+        i: = rng.below(data.len)
+        j: = rng.below(data.len)
+        was: = data.get(i)
+        data.set(i, data.get(j))
+        data.set(j, was)
+    return data.slice()
+
+priv fn drop_bytes(data: List<|U8|>$@, rng: Prng$@)
+    at: = rng.below(data.len)
+    room: = data.len - at
+    n: = 1 + rng.below(8 if room > 8 else room)
+    for _k in Range(n)
+        data.remove_at(at)
+
+priv fn duplicate_bytes(data: List<|U8|>$@, rng: Prng$@, arena: Arena$@) //<
+    //< Copies a short run of the bytes and inserts the copy at a random position
+    //< Caution: **Copy first, then insert**; inserting in front would shift the bytes not yet
+    //< copied.
+    at: = rng.below(data.len)
+    room: = data.len - at
+    n: = 1 + rng.below(16 if room > 16 else room)
+    $chunk: = List<|U8|>.new_with_cap(n, arena)
+    for k in Range(n)
+        chunk.push(data.get(at + k))
+    to: = rng.below(data.len + 1)
+    for k in Range(n)
+        data.insert(to + k, chunk.get(k))
+
+// ==========================================
+// A trial
+// ==========================================
+
+struct Trial //< the outcome of one trial
+    got: subproc.Run_result //< the run; the rerun with a longer timeout if the first timed out
+    slow: Bool //< it timed out the first time but ended within the longer timeout
+        //< Caution: **Report it when it is true** (`note` does): a trial near the timeout will one
+        //< day look hung.
+
+fn run_trial( //< runs one trial, in the caller's working directory
+    //< **A trial that times out is run again with a longer timeout** before it counts as a hang. A
+    //< busy machine can slow a finite trial past a wall-clock timeout.
+    argv: U8[][], //< the program and its arguments
+    ms: I32, //< the first timeout
+    arena: Arena$@, //< where the output is stored
+): Trial!subproc.Spawn_error //< the run, and whether it ended only within the longer timeout
+    sanitizer_exits_apart(arena)
+    first: = subproc.run_capture(argv, "", ms, CAPTURE_CAP, arena)!
+    if first.exit_code.is_some()
+        return Trial::{ .got = first, .slow = false }
+    again: = subproc.run_capture(argv, "", ms * CONFIRM_TIMES, CAPTURE_CAP, arena)!
+    return Trial::{ .got = again, .slow = again.exit_code.is_some() }
+
+priv fn sanitizer_exits_apart(arena: Arena$@) //<
+    //< Tells the address sanitizer of the trials to end with `SANITIZER_EXIT`
+    //< **What `ASAN_OPTIONS` already holds is kept**; the sanitizer takes the last setting of a
+    //< name, so this one goes at the end. A program built without the sanitizer reads none of it.
+    have: = sys.get_env("ASAN_OPTIONS").unwrap_or("")
+    if have.ends_with(SANITIZER_EXIT)
+        return
+    // Caution: **Build the new value before setting it**: setting can free what `get_env` gave.
+    want: =
+        (SANITIZER_EXIT if have.len == 0
+        else arena.text().s(have).s(":").s(SANITIZER_EXIT).take())
+    sys.set_env("ASAN_OPTIONS", want) catch
+        panic("fuzz: ASAN_OPTIONS cannot be set, so a sanitizer's stop would read as a refusal")
+
+// ==========================================
+// A fuzz run
+// ==========================================
+
+pub struct Campaign //< one fuzz run: the program under test, the input it reads, and its report
+    pub subject: U8[] //< the program under test, as the lines name it (`ksplc`, `std`)
+    pub argv: U8[][] //< the program and the arguments that come before the input file
+    pub tell_kind: Bool //< the kind's name goes before the input file (`<exe> <kind> <file>`)
+    pub after: U8[][] //< the arguments that come after the input file
+    pub work: U8[] //< where each trial's input is written, and a failing one kept
+    pub kinds: Input_kind[] //< the kinds of input; a trial takes one, then a seed of it (`pick`)
+    pub in_turn: Bool //< the kinds are taken in turn, not drawn at random
+    pub wait_ms: I32 //< a trial's first timeout (`run_trial`)
+    pub reach_div: Sz //< at least one trial in this many must be accepted (`check_reach`)
+    pub again: U8[] //< the command that starts this fuzz run, without the two numbers
+
+priv enum Trial_error //< why a trial gave no run to judge
+    unwritten //< its input could not be written
+    unstarted //< the program could not be started
+
+priv fn read_once(campaign: Campaign@, kind: Input_kind, data: U8[], arena: Arena$@):
+    Trial!Trial_error //<
+        //< Writes the bytes to the work folder's input file, and runs one trial on it
+        //< The file is overwritten every trial.
+    path: = filepath.join(campaign.work,
+        arena.text().s("mutant").s(kind.ext).take(), arena)
+    io.write_file(path, data) catch
+        throw .unwritten
+    $argv: = List<|U8[]|>(arena)
+    argv.push_all(campaign.argv)
+    if campaign.tell_kind
+        argv.push(kind.name)
+    argv.push(path)
+    argv.push_all(campaign.after)
+    return run_trial(argv.slice(), campaign.wait_ms, arena) catch
+        throw .unstarted
+
+pub fn check_seeds( //< has the program read every seed once, and returns those it accepted
+    //< Caution: **Do not continue silently if a seed cannot be written.** The program then reads
+    //< the previous trial's input, and the input fuzzed and the finding disagree. **Drop a refused
+    //< seed here, before fuzzing.** Otherwise every trial mutates a seed that is unreadable from
+    //< the start. **A seed that stops the program fails**: dropped, a file that crashes it goes
+    //< unseen.
+    campaign: Campaign@, //< the fuzz run
+    all: List<|Sample|>@, //< every seed; each is of one of the run's kinds
+    arena: Arena$@, //< where the list goes; null means the heap and a `free()`
+): List<|Sample|> //< the seeds the program accepted, each the same as in `all`
+    $live: = List<|Sample|>(arena)
+    // The trials and the lines are work, kept apart from `arena`, which takes `live`
+    // (`mem.scratch`).
+    defer $work: = mem.scratch(null)
+    $bad: = List<|U8[]|>(work.arena)
+    for i in Range(all.len)
+        one: = all.get(i)
+        at: = work.arena.text().s(one.kind).s(": ").s(one.name)
+        $at_kind: = campaign.kinds.len
+        for j in Range(campaign.kinds.len)
+            if campaign.kinds[j].name.equals(one.kind)
+                at_kind = j
+        if at_kind == campaign.kinds.len
+            bad.push(at.s(": is of no kind the run names").take())
+            continue
+        ran: =
+            read_once(campaign, campaign.kinds[at_kind], one.data, work.arena) catch e
+                bad
+                    .push(at.s(": cannot be written" if e == .unwritten else ": cannot be started")
+                    .take())
+                continue
+        if ran.got.exit_code.is_none()
+            bad.push(at.s(": does not end").take())
+            continue
+        if classify(ran.got@) != .ok
+            bad
+                .push(at.s(": stops the program (exit code=\{ran.got.exit_code.unwrap_or(-1)\})")
+                .take())
+            continue
+        if !ran.got.exited_with(0)
+            if one.built
+                bad.push(at.s(": what was written cannot be read back").take())
+            continue
+        live.push(one)
+    verdict.check_list(work.arena.text().s(campaign.subject)
+        .s(" answers every seed, and reads back the seeds ").s(campaign.subject).s(" wrote").take(),
+        all.len, "seeds", bad@,
+        "a seed that stops the program is a finding as it stands; one the program wrote must parse \
+            back, or the format's writer and reader have parted")
+    return live
+
+pub fn scatter( //< runs the trials, checks that they reached the program, and reports them
+    //< **A kind with no seed fails**, and is left out of the draw. Its input goes unfuzzed. No
+    //< machine lacks anything to explain it (`check_seeds` refused its seeds, or none is written).
+    campaign: Campaign@, //< the fuzz run
+    seeds: List<|Sample|>@, //< the seeds to mutate (`check_seeds`, or real files as they are)
+    what: U8[], //< what is scattered, as the heading names it (`byte sequences`)
+    options: Options, //< the two numbers of the run
+    arena: Arena$@, //< where the line a failure stops on goes (null: the heap, freed with `dealloc`)
+): Void!U8[] //< fails with the line to stop on: no seed, or a trial that could not be run
+    // The inputs, the outputs and the findings are work, kept apart from `arena`, which takes the
+    // line a failure stops on (`mem.scratch`).
+    defer $work: = mem.scratch(null)
+    $kinds: = List<|Input_kind|>(work.arena)
+    for k in campaign.kinds
+        if count_of(seeds, k.name) > 0
+            kinds.push(k)
+        else
+            verdict.check(work.arena.text().s("scattering at the ").s(k.name).s(" input").take(),
+                false, "no seed of it is left under the folders the seeds come from")
+    if kinds.len == 0
+        throw arena.dup_str("not one seed")
+    trials: = Sz::options.trials
+    io.out().s("\n# scattering broken ").s(what).s(" (\{trials\} trials, \{seeds.len\} seeds, ")
+        .s("rng seed \{options.seed\})\n")
+    $r: = Prng(U64::options.seed)
+    found: = findings_new(work.arena)
+    $read_ok: Sz = 0
+    for trial in Range(trials)
+        k: = kinds.get(trial % kinds.len if campaign.in_turn else r.below(kinds.len))
+        one: = seeds.get(pick(seeds, k.name, r@))
+        data: = mutate(one.data, r@, work.arena)
+        ran: = read_once(campaign, k, data, work.arena) catch e
+            if e == .unwritten
+                throw arena.dup_str("cannot write the broken input")
+            throw arena.text().s("cannot start ").s(campaign.argv[0]).take()
+        if ran.got.exited_with(0)
+            read_ok += 1
+        note(found, ran@, trial, one.name, data, campaign.work, k.ext)
+    check_reach(read_ok, trials, campaign.reach_div, work.arena)
+    report_all(found, options, campaign.subject, campaign.wait_ms, campaign.again, work.arena)
+
+pub fn run_main( //< a package's fuzz driver from start to end, as its `main` runs it
+    //< It reads the command line (`setup`), builds the reader (`build`), says whether it is
+    //< sanitized, checks the seeds, then scatters. **The driver is `tests/fuzz_main.kspl`** in its
+    //< package, and the program under test is `<reader>`, which reads one file of the kind named
+    //< before it.
+    subject: U8[], //< the program under test, as the lines name it (`std`)
+    about: U8[], //< what the driver does, as its usage says
+    defaults: Options, //< the two numbers where the command line names none
+    kinds: Input_kind[], //< the kinds of input the reader takes
+    wait_ms: I32, //< a trial's first timeout (`Campaign.wait_ms`)
+    reach_div: Sz, //< at least one trial in this many must be accepted (`Campaign.reach_div`)
+    seed_dirs: Bool, //< whether seed folders can follow the work folder
+    seeds: fn(dirs: U8[][], arena: Arena$@): List<|Sample|>, //< the seeds, given the seed folders
+    arena_bytes: Sz, //< the size of the arena the run works in, which it frees at the end
+): I32 //< the exit code, as `verdict.finish` gives it
+    verdict.begin("fuzz")
+    defer arena: = Arena(arena_bytes)
+    $o: = defaults
+    $a: = unsanitized()
+    p: = argparse.Parser.create("fuzz_main", about, arena)
+    declare_asan(p, a@)
+    s: =
+        setup(p, o@, "ksplc run tests/fuzz_main.kspl", "<reader>", seed_dirs, arena) catch why
+            return verdict.fatal(why)
+    // The path as given, so the line names the log as the command line did.
+    build(a@, p.rest.get(0), "the reader", arena) catch why
+        return verdict.fatal(why)
+    report_asan(a)
+    // The same reader and work folder run it again, from this folder.
+    c: = Campaign::{ .subject = subject, .argv = U8[][]::{ s.exe }, .tell_kind = true,
+        .after = U8[][]::{}, .work = s.work, .kinds = kinds, .in_turn = false, .wait_ms = wait_ms,
+        .reach_div = reach_div, .again = again_with_asan(a, s.again, arena) }
+    $all: = seeds(s.dirs, arena)
+    io.out().s("# assembling the seeds and reading them back (\{all.len\})\n")
+    $samples: = check_seeds(c@, all@, arena)
+    scatter(c@, samples@, "byte sequences", o, arena) catch why
+        return verdict.fatal(why)
+    return verdict.finish()
+
+// ==========================================
+// Counting and reporting the findings
+// ==========================================
+
+priv enum Verdict //< how one round ended
+    ok //< the program's own answer: it accepted the input (0) or refused it (1)
+    hang //< no end within the longer timeout
+    controlled_abort //< a stop it announced: a line of standard error starts with `STOP_MARK`
+    crash //< a silent end: a break in memory safety
+
+struct Finding //< one trial that did not end with the program's own answer
+    trial: Sz //< which trial
+    seed_name: U8[] //< the seed it was mutated from
+    saved: U8[] //< where the failing input was saved
+    why: U8[] //< how it ended
+        //< Caution: **No exit code when it timed out**: that code comes from the kill, not the
+        //< program.
+
+struct Findings //< the findings, grouped by how the trials ended
+    crashes: List<|Finding|>$@ //< the trials that crashed silently
+    aborts: List<|Finding|>$@ //< the trials that announced a stop
+    hangs: List<|Finding|>$@ //< the trials that did not end
+    arena: Arena$@ //< where the lists and each finding's text go
+    own: Own_arena //< that arena, when `findings_new` was given null; `free` lets it go
+
+fn findings_new( //< an empty set of findings
+    //< With `null`, `defer found.free()` frees it and every finding `note` adds.
+    arena: Arena$@, //< where they go; null means an arena of their own and a `free()`
+): Findings
+    defer $work: = mem.scratch(arena)
+    at: = work.arena
+    return Findings::{ .crashes = List<|Finding|>.create(at),
+        .aborts = List<|Finding|>.create(at), .hangs = List<|Finding|>.create(at), .arena = at,
+        .own = work.keep() }
+
+impl Findings: Manual_free //< `free()` lets go the arena findings made with null live in
+    fn free(r: Self) //< lets go every finding, when `findings_new` was given null
+        //< Made in the caller's arena, it frees nothing: that arena does.
+        $own: = r.own
+        own.free()
+
+priv fn classify(got: subproc.Run_result@): Verdict //< how a trial ended, seen from outside
+    //< Caution: **Do not decide by the exit code's sign**: a signal gives 128 plus its number on
+    //< POSIX and a raw status on Windows. What holds on both is "neither of the program's answers".
+    if got.exit_code.is_none()
+        return .hang
+    if got.exited_with(0) || got.exited_with(1)
+        return .ok
+    if announced_stop(got.stderr_data)
+        return .controlled_abort
+    return .crash
+
+priv fn announced_stop(err: U8[]): Bool //< whether a line of standard error starts with `STOP_MARK`
+    //< The runtime writes the mark there, at the start of a line, just before it stops.
+    //< Caution: **Do not look for the mark anywhere in the output.** A crash whose output only
+    //< quotes a line holding it was then listed as a stop the program announced.
+    if err.starts_with(STOP_MARK)
+        return true
+    for i in Range(err.len)
+        if err[i] == '\n' && err.sub_from(i + 1).starts_with(STOP_MARK)
+            return true
+    return false
+
+priv fn save_mutant(dir: U8[], kind: U8[], trial: Sz, data: U8[], ext: U8[], arena: Arena$@): U8[] //<
+    //< Saves the input that made a trial fail: a count alone cannot say which input it was
+    leaf: = arena.text().s("fuzz_").s(kind).s("_\{trial\}").s(ext).take()
+    path: = filepath.join(dir, leaf, arena)
+    io.write_file(path, data) catch
+        return "(could not keep it)"
+    return path
+
+fn note( //< records one trial, and saves its input if it is a finding
+    //< **A trial that ended with the program's own answer is not recorded**: that is the normal
+    //< end. A slow one (`Trial.slow`) is said on a line of its own.
+    findings: Findings, //< the findings
+    outcome: Trial@, //< the trial
+    trial: Sz, //< which trial it was
+    seed_name: U8[], //< the seed it was mutated from
+    data: U8[], //< the input the trial read
+    dir: U8[], //< where a failing input is saved
+    ext: U8[], //< the saved file's ending, the same one the trial read it under
+)
+    arena: = findings.arena
+    if outcome.slow
+        io.out().s("  trial \{trial\}: seed=").s(seed_name)
+            .s(" ran past the cap but ended once stretched\n")
+    v: = classify(outcome.got@)
+    if v == .ok
+        return
+    kind: = "hang" if v == .hang else ("ice" if v == .controlled_abort else "crash")
+    why: =
+        ("timed out" if v == .hang
+        else arena.text().s("exit code=\{outcome.got.exit_code.unwrap_or(-1)\}").take())
+    hit: = Finding::{ .trial = trial, .seed_name = seed_name,
+        .saved = save_mutant(dir, kind, trial, data, ext, arena), .why = why }
+    if v == .hang
+        findings.hangs.push(hit)
+    else if v == .controlled_abort
+        findings.aborts.push(hit)
+    else
+        findings.crashes.push(hit)
+
+priv fn check_reach( //< checks that some of the broken input got past the program's input check
+    //< **Only a trial the program accepted counts**; one it refused went no further. The minimum
+    //< differs per program, so the run gives the divisor (`Campaign.reach_div`). Without this
+    //< check, a fuzz run that reached nothing would go green.
+    read_ok: Sz, //< the trials that ended with 0
+    trials: Sz, //< all trials
+    floor_div: Sz, //< at least one trial in this many must have been accepted
+    arena: Arena$@, //< where the line's text is built
+)
+    verdict.check("some of the broken input is accepted and reaches deep into the reader",
+        read_ok * floor_div >= trials,
+        arena.text().s("\{read_ok\} of \{trials\} rounds").take())
+
+priv fn report(title: U8[], items: List<|Finding|>@)
+    if items.len == 0
+        return
+    io.out().s("\n# ").s(title).s("\n")
+    shown: =
+        items.len if items.len < verdict.MAX_FINDINGS_SHOWN else verdict.MAX_FINDINGS_SHOWN
+    for i in Range(shown)
+        f: = items.get(i)
+        io.out().s("  trial \{f.trial\}: seed=").s(f.seed_name).s(" ").s(f.why).s(" kept at=")
+            .s(f.saved).s("\n")
+    if items.len > verdict.MAX_FINDINGS_SHOWN
+        io.out().s("  (and \{items.len - verdict.MAX_FINDINGS_SHOWN\} more)\n")
+
+priv fn checked(what: U8[], trials: Sz, items: List<|Finding|>@, arena: Arena$@)
+    verdict.check(arena.text().s(what).s(" (\{trials\} rounds)").take(), items.len == 0,
+        arena.text().s("\{items.len\} found").take())
+
+fn report_all( //< prints the findings, the three check lines, and how to run it again
+    //< Caution: **Keep the three lines separate**, or the verdict cannot tell a crash from a hang.
+    //< **A fuzz run with no trials is a failure**, not three passes over nothing.
+    findings: Findings, //< the findings
+    options: Options, //< the two numbers the fuzz run used
+    subject: U8[], //< the program under test, as the lines name it (`ksplc`, `std`)
+    wait_ms: I32, //< the first timeout of each trial
+    again: U8[], //< the command that starts this fuzz run, without the two numbers
+    arena: Arena$@, //< where the text is built while reporting; null builds it on the heap
+)
+    defer $work: = mem.scratch(arena)
+    report_in(findings, options, subject, wait_ms, again, work.arena)
+
+priv fn report_in(findings: Findings, options: Options, subject: U8[], wait_ms: I32, again: U8[],
+    arena: Arena$@) //<
+        //< report_all's work, its text in `arena`
+    trials: = Sz::options.trials
+    if trials <= 0
+        verdict.check(arena.text().s(subject).s(" was scattered at").take(), false,
+            "not one round was run (--trials)")
+        return
+    // **Report the longer timeout**, which the second run confirmed.
+    report(arena.text().s("suspected not to end (ran past \{wait_ms * CONFIRM_TIMES\} ms)").take(),
+        findings.hangs)
+    report(arena.text().s("a stop it announced (").s(subject)
+        .s(" showing its insides instead of an answer)").take(), findings.aborts)
+    report("a break in memory safety", findings.crashes)
+    checked(arena.text().s(subject).s(" does not crash on broken input").take(), trials,
+        findings.crashes, arena)
+    checked(arena.text().s(subject).s(" announces no stop on broken input").take(), trials,
+        findings.aborts, arena)
+    checked(arena.text().s(subject).s(" ends on broken input").take(), trials, findings.hangs, arena)
+    if findings.crashes.len + findings.aborts.len + findings.hangs.len > 0
+        io.out().s("to reproduce: ").s(again)
+            .s(" --seed=\{options.seed\} --trials=\{options.trials\}\n")

@@ -1,0 +1,506 @@
+//< Infers the meaning of a path expression
+//< An identifier, an alias prefix, or a type's static member. Kept apart from `resolve.kspl`.
+import "ksplc/base/ast" { Ast_node, is_anon_fn_name }
+import "ksplc/base/ast_ext" as base_ast_ext
+import "ksplc/base/ast_place" as _base_ast_place
+import "ksplc/base/ast_spell" as base_ast_spell
+import "ksplc/base/c_name" as _base_c_name // `is_made_name`
+import "ksplc/base/core" as base_core
+import "ksplc/base/near" as base_near
+import "ksplc/sema/body/call" as sema_body_call
+import "ksplc/sema/body/expr" as _sema_body_expr // `infer_expr`
+import "ksplc/sema/body/generic_infer" as sema_body_generic_infer
+import "ksplc/sema/body/short_fn" as sema_body_short_fn
+import "ksplc/sema/body/stmt_escape" as sema_body_stmt_escape
+import "ksplc/sema/decl/access" as sema_decl_access
+import "ksplc/sema/decl/mono" as sema_decl_mono
+import "ksplc/sema/decl/mono_name" as sema_decl_mono_name
+import "ksplc/sema/decl/mono_queue" as _sema_decl_mono_queue // `ensure_instance_methods`
+import "ksplc/sema/decl/name" as sema_decl_name
+import "ksplc/sema/decl/resolve" as sema_decl_resolve
+import "ksplc/sema/session/ctx" { Sema_ctx, Sema_error }
+import "ksplc/sema/session/import_table" as sema_session_import_table
+import "ksplc/sema/type/display" as sema_type_display
+import "ksplc/sema/type/env" as sema_type_env
+import "ksplc/sema/type/query" as sema_type_query
+import "ksplc/sema/type/scope" { Sema_symbol }
+import "std/chars" // testing and slicing single characters
+import "std/list"
+import "std/str" { Str }
+
+// The type of a function used as a value without being called (its bare name passed or assigned as
+// a function pointer).
+// Caution: Without this match, a mismatched signature passes ksplc. It surfaces only as clang's
+// -Wincompatible-function-pointer-types ("Failing fast through an exception or an ICE" in
+// ksplc/docs/DESIGN-compiler.md). **Exempt only the four cases below.** "Pass unless a function
+// pointer is expected" lets a function pointer through where a `Callable1` is expected (a closure's
+// forgotten `;`). The user then sees a clang error naming `_anon_fn_1`.
+priv fn fn_value_type_id(node: Ast_node$@, ctx: Sema_ctx$@, sym: Sema_symbol$@, expected_id: I32,
+    is_method: Bool): I32!Sema_error
+    exp_real: = ctx.env.get_clean_real_type(expected_id)
+    // Nothing to match against: (1) no declaration (2) no expected type (`x: = f;`) (3) a generic
+    // call's opaque marker (4) variadic arguments.
+    if sym.node == null || sema_type_env.is_unknown(exp_real) ||
+        exp_real == ctx.env.generic_fn_value_type_id() || sym.node.has_variadic_param()
+        return expected_id
+    // `Void$@` is accepted for the FFI, where a function pointer is just an address.
+    if exp_real == (I32::sema_type_env.Builtin_type_id.void_ptr)
+        return expected_id
+
+    actual_id: = sema_decl_resolve.own_fn_type_id(sym.node, ctx)!
+    actual_str: = ctx.env.get_str(actual_id)
+    // Stay silent where something is unresolved (another diagnostic names the cause).
+    // An alias in a parameter is another name for its type (is_const_compatible's signatures).
+    if actual_id == exp_real ||
+        actual_str.find_str(base_core.UNKNOWN_TYPE_NAME).is_some() ||
+        ctx.env.is_const_compatible(actual_id, exp_real)
+        return expected_id
+
+    exp: = ctx.env.display(exp_real)
+    act: = ctx.env.display(actual_id)
+    ctx.clear_scratch()
+    // Caution: Do not show a synthesized name (`_anon_fn_1`), which the user did not write. See "A
+    // diagnostic points at 'the position the user wrote'" in ksplc/docs/DESIGN-diagnostics.md. Name
+    // the anonymous function as the source spells it.
+    // One that leaves out types is an instance: its path opens with the lifted function's name.
+    if is_anon_fn_name(sym.name) ||
+        (node.children.len > 0 && is_anon_fn_name(node.get_child(0).text))
+        ctx.scratch.s("this anonymous function")
+    else if sym.flags.is_generated_instance || is_method
+        // An instance's own name is mangled and a method's is qualified; show the path as written
+        // (`same<|I32|>`, `Holder<|I32|>.get`).
+        ctx.scratch.s("method '" if is_method else "function '")
+        node.get_full_path_str_to(ctx.scratch)
+        ctx.scratch.s("'")
+    else
+        ctx.scratch.s("function '\{sym.name\}'")
+    ctx.scratch.s(" cannot be used as '\{exp\}'. Its type is '\{act\}'")
+    ctx.append_missing_capture_list_note(exp_real)
+    ctx.err(node, ctx.scratch.slice())
+    return expected_id
+
+priv fn refuse_unwritten_type_args(ctx: Sema_ctx$@, at: Ast_node$@, what: U8[], name: U8[],
+    form: U8[], gen_params: Ast_node$@) //<
+        //< Reports a generic named as a value without its type arguments, with the form to write
+        //< `what` is "function" or "method"; `form` is the path to write, `<|…|>` included.
+    ctx.clear_scratch()
+        .s("generic \{what\} '\{name\}' cannot be used as a value without its type arguments. There \
+            are no call arguments from which to infer them\n  Hint: name one specialization with \
+            '\{form\}'. Write a type for each of ")
+    sema_body_generic_infer.write_gen_param_names(ctx, gen_params)
+    ctx.err(at, ctx.scratch.slice())
+
+priv fn instantiate_written(node: Ast_node$@, ctx: Sema_ctx$@,
+    fn_tmpl: sema_decl_mono.Fn_instance, tmpl: Ast_node$@, type_args: Ast_node$@):
+    Sema_symbol$@?!Sema_error //<
+        //< Builds the specialization of the template `tmpl` that `type_args` name
+        //< None once reported.
+    args: = type_args.build_resolved_type_args(ctx, tmpl)!
+    if !sema_decl_mono.written_generic_arity_matches(tmpl, args.len)
+        sema_decl_mono.check_written_generic_arity(ctx, tmpl, args.len, node)
+        return .none
+    return sema_body_call.instance_of_written_args(ctx, node, fn_tmpl, args)!
+
+priv fn specialization_named(node: Ast_node$@, ctx: Sema_ctx$@,
+    named: sema_decl_name.Written_name): Sema_symbol$@?!Sema_error //<
+        //< What a function named as a value stands for: itself, or the specialization it names
+        //< The written type arguments name the specialization, which is instantiated here. It gives
+        //< none once it reports a generic function without them, or them on a non-generic one. See
+        //< "A generic function used as a value names its specialization" in
+        //< docs/DESIGN-programming-language.md.
+    sym: = named.sym
+    type_args: = named.parts.own
+    gen_params: = sym.node.find_child(.k_type_gen_params) if sym.node != null else null
+    if gen_params == null || gen_params.children.len == 0
+        if type_args == null
+            return .some(sym)
+        sema_body_call.refuse_type_args_on_plain_fn(ctx, sym.name, type_args)
+        return .none
+    if named.template != sym.node
+        ctx.clear_scratch()
+            .s("generic method '\{sym.name\}' cannot be used as a value\n  Hint: call the method \
+                from a non-generic function. Use that function as the value")
+        ctx.err(node, ctx.scratch.slice())
+        return .none
+    if type_args == null
+        defer $form: = Str()
+        form.s(sym.name).s("<|…|>")
+        refuse_unwritten_type_args(ctx, node, "function", sym.name, form.slice(), gen_params)
+        return .none
+    got: = instantiate_written(node, ctx, named.fn_tmpl, sym.node, type_args)!
+    if inst: = got
+        // The instance's declaration is what the backends name (`get_c_identifier_for_sym_to` in
+        // lower/abi.kspl); the template has no code of its own.
+        inst.flags.is_used = true
+        node.def_node = inst.node
+        node.get_child(node.children.len - 2).def_node = inst.node
+    return got
+
+priv fn fn_value_id(node: Ast_node$@, ctx: Sema_ctx$@, named: sema_decl_name.Written_name,
+    expected_id: I32): I32!Sema_error //<
+        //< The type of a function's name used as a value rather than called
+        //< A generic function stands for the specialization written after it.
+    // An anonymous function that leaves out types takes them from the expected type first.
+    if node.children.len == 2 && is_anon_fn_name(node.get_child(0).text)
+        if slots: = sema_body_short_fn.slots_of(node)
+            if !sema_body_short_fn.fill(ctx, node, slots, expected_id)
+                return I32::sema_type_env.Builtin_type_id.unknown
+    if inst: = specialization_named(node, ctx, named)!
+        return value_of_fn(node, ctx, inst, expected_id, false)!
+    return I32::sema_type_env.Builtin_type_id.unknown
+
+priv fn bind_short_closure(node: Ast_node$@, ctx: Sema_ctx$@, sym: Sema_symbol$@, expected_id: I32):
+    I32!Sema_error //<
+        //< The type of a made local with no type yet: a short closure's temporary, bound here
+        //< Its declaration stands before this statement, where no type was expected
+        //< (infer_var_decl in `stmt.kspl`). The call that builds the environment is checked here,
+        //< once, with the slots filled from this place's expected type.
+    decl: = sym.node
+    made: = decl.get_var_decl_expr()
+    unknown: = I32::sema_type_env.Builtin_type_id.unknown
+    if !node.text.is_made_name()
+        return bind_waiting(node, ctx, sym, expected_id)!
+    lifted: = made.get_postfix_receiver()
+    if lifted == null || lifted.children.len != 2
+        return sym.type_id
+    if slots: = sema_body_short_fn.open_slots(ctx, node)
+        if !sema_body_short_fn.fill(ctx, node, slots, expected_id)
+            return sym.type_id
+    sym.type_id = made.infer_expr(ctx, unknown)!
+    decl.type_id = sym.type_id
+    // The instance is born inside this expression, so its `Callable` is registered here: a
+    // generic call reads it to bind its own type parameters.
+    ctx.ensure_instance_methods(sym.type_id)!
+    sema_body_stmt_escape.note_frame_pointer(ctx, decl.get_var_decl_id(), made)
+    return sym.type_id
+
+priv fn bind_waiting(node: Ast_node$@, ctx: Sema_ctx$@, sym: Sema_symbol$@, expected_id: I32):
+    I32!Sema_error //<
+        //< The type of a name bound to a short function literal, typed by this, its first use
+        //< **The first use is the first place that reads the name**, in the order sema reads the
+        //< function. Its expected type fills the literal's slots, as the literal's own place would.
+        //< The declaration is then typed as one with the types written. Any later use reads that
+        //< type, so a use that disagrees is an ordinary mismatch.
+    decl: = sym.node
+    made: = decl.get_var_decl_expr()
+    unknown: = I32::sema_type_env.Builtin_type_id.unknown
+    if made.kind_id != .k_expr_path ||
+        (made.children.len == 1 && !made.text.is_made_name())
+        return sym.type_id
+    if slots: = sema_body_short_fn.open_slots(ctx, node)
+        if !sema_body_short_fn.fill_at(ctx, made, slots, expected_id, node)
+            return sym.type_id
+    $id: = made.infer_expr(ctx, unknown)!
+    if id == ctx.env.generic_fn_value_type_id()
+        id = ctx.own_type_of_name(made)
+    made.type_id = id
+    sym.type_id = id
+    decl.type_id = id
+    sema_body_stmt_escape.note_frame_pointer(ctx, decl.get_var_decl_id(), made)
+    return id
+
+priv fn value_of_fn(node: Ast_node$@, ctx: Sema_ctx$@, sym: Sema_symbol$@, expected_id: I32,
+    is_method: Bool): I32!Sema_error //<
+        //< The type of the function sym, named at node as a value, checked against the expected
+        //< **A function's name takes its type from where it is written.** With nothing expected, it
+        //< is the mark generic_fn_value_type_id ("a function"). The position that receives it
+        //< supplies the type later (a generic call's parameter, the other side of a `==`).
+        //< Caution: Do not answer sym.type_id there. That is the function's return type, and
+        //< genllvm would compare or pass the address as that scalar.
+    if !sema_type_env.is_unknown(expected_id)
+        return fn_value_type_id(node, ctx, sym, expected_id, is_method)!
+    // An unresolved return type is reported at the declaration.
+    if sema_type_env.is_unknown(sym.type_id)
+        return I32::sema_type_env.Builtin_type_id.unknown
+    return ctx.env.generic_fn_value_type_id()
+
+fn infer_method_value(node: Ast_node$@, ctx: Sema_ctx$@, owner_id: I32, owner: Ast_node$@,
+    member: Ast_node$@, own_args: Ast_node$@, expected_id: I32): I32!Sema_error //<
+        //< The type of a method named through its type as a value
+        //< It is the function whose first parameter is the receiver as declared (`Plain.m`,
+        //< `Holder<|I32|>.get`, `Plain.gen<|I32|>`). owner_id is the type owner names, instantiated
+        //< from its written type arguments. The method's own are own_args, and a generic one
+        //< without them is refused. See "A method as a value is named through its type" in
+        //< docs/DESIGN-programming-language.md. Unknown once reported.
+    owner_real: = ctx.env.get_real_type(owner_id)
+    owner_name: = ctx.env.get_str(owner_real)
+    // The path as written (`Holder<|I32|>.get`), for a diagnostic.
+    defer $written: = Str()
+    owner.get_full_path_str_to(written)
+    written.s(".").s(member.text)
+    defer $fqn: = Str()
+    fqn.s(owner_name).s(".").s(member.text)
+    // A trait's method is a slot each conforming type fills, with no function of its own.
+    switch ctx.env.get_info(owner_real)
+    case .trait_type
+        ctx.clear_scratch()
+            .s("trait method '\{written.slice()\}' cannot be used as a value. Each type conforming \
+                to the trait has its own method\n  Hint: name the method on one conforming type, as \
+                in 'Circle.\{member.text\}'")
+        ctx.err(node, ctx.scratch.slice())
+        return I32::sema_type_env.Builtin_type_id.unknown
+    default {}
+    $sym: Sema_symbol$@ = null
+    if found: = ctx.resolve_type_method_fqn(fqn.slice())
+        if own_args != null
+            sema_body_call.refuse_type_args_on_plain_fn(ctx, written.slice(), own_args)
+            return I32::sema_type_env.Builtin_type_id.unknown
+        sym = found
+    else
+        $tmpl: Ast_node$@ = null
+        $fn_tmpl: = sema_decl_mono.Fn_instance::{ .template = "", .owner = 0,
+            .args = I32[]::{} }
+        if found_tmpl: = sema_decl_mono_name.lookup_method_template(ctx, owner_real, member.text)
+            tmpl = found_tmpl.node
+            fn_tmpl.template = found_tmpl.fqn
+            fn_tmpl.owner = found_tmpl.owner
+        if tmpl == null
+            shown: = ctx.env.display(owner_real)
+            ctx.clear_scratch().s("type '\{shown\}' has no method named '\{member.text\}'")
+            ctx.err(member, ctx.scratch.slice())
+            return I32::sema_type_env.Builtin_type_id.unknown
+        if own_args == null
+            written.s("<|…|>")
+            refuse_unwritten_type_args(ctx, node, "method", member.text, written.slice(),
+                tmpl.find_child(.k_type_gen_params))
+            return I32::sema_type_env.Builtin_type_id.unknown
+        inst: = instantiate_written(node, ctx, fn_tmpl, tmpl, own_args)! catch
+            return I32::sema_type_env.Builtin_type_id.unknown
+        sym = inst
+    // The method's own declaration (an instance's, for a generic) is what the backends name.
+    ctx.mark_used(sym)
+    node.def_node = sym.node
+    member.def_node = sym.node
+    ctx.check_visibility_and_mark_used(sym, node)
+    return value_of_fn(node, ctx, sym, expected_id, true)!
+
+fn refuse_method_of_bare_generic(ctx: Sema_ctx$@, node: Ast_node$@, owner: Ast_node$@,
+    member: Ast_node@, owner_tmpl: Ast_node$@, is_call: Bool) //<
+        //< Refuses a member of a generic type named with no type arguments, called or as a value
+        //< `Holder.get`, `Holder.mk(1)`: each instance has its own copy of the method, and nothing
+        //< here says which. A call's arguments do not choose it either: a generic type's are
+        //< written on the type ("Structs (`struct`)" in docs/SPEC-programming-language.md).
+    defer $name: = Str()
+    owner.get_full_path_str_to(name)
+    n: = name.slice()
+    m: = member.text
+    ctx.clear_scratch().s("generic type '\{n\}' needs its type arguments before ")
+    // A type's static `new` is called as the type, so the advice writes that call.
+    if is_call && m.equals("new")
+        ctx.scratch
+            .s("it can be called. Each instance has its own 'new'\n  Hint: call one instance with \
+                '\{n\}<|…|>(…)'. Write a type for each of ")
+    else if is_call
+        ctx.scratch
+            .s("'\{m\}' can be called through it. Each instance has its own '\{m\}'\n  Hint: call \
+                the method on one instance with '\{n\}<|…|>.\{m\}(…)'. Write a type for each of ")
+    else
+        ctx.scratch
+            .s("one of its methods can be used as a value. Each instance has its own '\{m\}'\n  \
+                Hint: name the method on one instance with '\{n\}<|…|>.\{m\}'. Write a type for \
+                each of ")
+    sema_body_generic_infer.write_gen_param_names(ctx,
+        owner_tmpl.find_child(.k_type_gen_params))
+    ctx.err(node, ctx.scratch.slice())
+
+fn infer_path_expr(node: Ast_node$@, ctx: Sema_ctx$@, expected_id: I32): I32!Sema_error
+    is_callee: = ctx.fn_ctx.callee == node
+    if node.children.len <= 1
+        name: = node.text if node.children.len == 0 else node.get_child(0).text
+        if name.equals("true") || name.equals("false")
+            return I32::sema_type_env.Builtin_type_id.bool_type
+        if name.equals("null")
+            return ctx.env.resolve_null_type(expected_id)
+        // Built-in intrinsics handled in call.kspl, not declared as symbols: Unknown keeps them
+        // from reading as undefined, and call.kspl decides the type.
+        if sema_body_call.intrinsic_of(name) != .not_intrinsic
+            return I32::sema_type_env.Builtin_type_id.unknown
+    named: = ctx.read_written_name(node)
+    sym: = named.sym
+    if named.reach == .by_fqn
+        ctx.report_name_by_fqn(node, named)
+        return I32::sema_type_env.Builtin_type_id.unknown
+    if sym == null
+        switch named.reach
+        case .instance_type
+            // A generic type's instance written whole names a type, which refuse_type_name tells
+            // from its template.
+            node.def_node = named.template
+        default
+            report_unread_name(ctx, node, named)
+        return I32::sema_type_env.Builtin_type_id.unknown
+
+    ctx.mark_used(sym)
+    node.def_node = sym.node
+    if named.parts.owner == null
+        if node.children.len >= 1
+            node.get_child(0).def_node = sym.node
+    else
+        last: = named.parts.name
+        if last.kind_id == .k_identifier
+            last.def_node = sym.node
+    ctx.check_visibility_and_mark_used(sym, node)
+
+    if sym.kind.names_function()
+        if !is_callee
+            return fn_value_id(node, ctx, named, expected_id)!
+    // Caution: **A type's own name is not a value.** Returning its type makes `x: = Row` emit an
+    // undefined C symbol, a C compiler error rather than a diagnostic (Principle 2). Unknown is
+    // rejected at the declaration instead (refuse_type_name); the `.` path (`Row.origin()`,
+    // `infer_namespace_access`) discards the result, so it costs nothing.
+    else if sym.kind.is_type()
+        return I32::sema_type_env.Builtin_type_id.unknown
+    if sema_type_env.is_unknown(sym.type_id) && sym.node != null &&
+        sym.node.kind_id == .k_decl_var && sym.node.type_id == 0
+        return bind_short_closure(node, ctx, sym, expected_id)!
+    return sym.type_id
+
+priv fn report_unread_name(ctx: Sema_ctx$@, node: Ast_node$@, named: sema_decl_name.Written_name) //<
+    //< Reports a value's name that names nothing this file can see
+    //< Caution: **Do not let a capitalized name through as "probably a type".** A mistyped
+    //< `Str_builde` becomes a genc ICE in an inferred declaration, and elsewhere a **C compiler
+    //< error** (Principle 2).
+    if named.parts.owner == null
+        name: = named.parts.name.text
+        if !ctx.get_file_alias(ctx.file_name, name) && !ctx.is_type_name(name)
+            report_undefined_path(ctx, node, name, false, "", name, false)
+        return
+    full_name: = node.get_full_path_str()
+    if named.parts.name.is_implicit_name() && named.parts.name.def_node == null
+        report_type_call_without_new(ctx, node, full_name)
+        return
+    report_undefined_path(ctx, node, full_name, named.head_file.len > 0,
+        node.get_child(0).text, node.get_path_name(), named.reach == .absent)
+
+fn refuse_type_name(ctx: Sema_ctx$@, node: Ast_node$@): Bool //<
+    //< Reports a value's expression that is a type's name (`Row`, `m.Row`, `Box<|I32|>`)
+    //< infer_path_expr leaves such a name with no type, and its declaration as the node's. It does
+    //< so because the left of a `.` (`Row.origin()`) is inferred as a value too. What asks for a
+    //< value refuses it here (settle_expected in expr.kspl, a comparison's side in binary.kspl).
+    if !node.is_path_or_ident()
+        return false
+    // `Self` inside an `impl` names its target, and resolves to no declaration of its own.
+    is_self: =
+        node.get_path_or_ident_name().equals("Self") && ctx.fn_ctx.impl_name.len > 0
+    if !is_self &&
+        (node.def_node == null || node.def_node.sym_ptr == null ||
+        !(Sema_symbol$@::node.def_node.sym_ptr).kind.is_type())
+        return false
+    written: = node.get_full_path_str()
+    ctx.clear_scratch()
+        .s("'\{written\}' names a type. A type is not a value. Write the value itself, a cast \
+            ('\{written\}::x'), or a call of the type ('\{written\}(…)')")
+    ctx.err(node, ctx.scratch.slice())
+    return true
+
+priv fn report_type_call_without_new(ctx: Sema_ctx$@, node: Ast_node$@, fqn_slice: U8[]) //<
+    //< Reports `T(...)` where T has no static `new`, naming the type the user wrote
+    if ctx.has_error_in_fn()
+        return
+    written: = fqn_slice.sub(0, fqn_slice.len - ".new".len)
+    ctx.clear_scratch()
+        .s("type '\{written\}' has no static 'new', so it cannot be called\n  Hint: declare a \
+            static 'fn new(…)' in the type's 'impl'. To build a struct from its fields, write \
+            '\{written\}::{ … }'.")
+    ctx.err(node, ctx.scratch.slice())
+    ctx.note_undefined_at(node)
+
+priv fn report_undefined_path(ctx: Sema_ctx$@, node: Ast_node$@, fqn_slice: U8[],
+    is_file_access: Bool, prefix: U8[], target_name: U8[], certain: Bool) //<
+        //< Reports a name that names nothing, or holds the report back as a likely repeat
+        //< **A name held back is noted as reported too**, so a call through it is not reported
+        //< again in other words (report_unresolved_callee in call.kspl). An error earlier in the
+        //< function often leaves a name undeclared (a failed `r: = …`), so its later uses repeat
+        //< it.
+    if !certain && fqn_slice.find_str("<|").is_some()
+        return
+    if ctx.has_error_in_fn()
+        ctx.note_undefined_at(node)
+        return
+    // What could not be resolved is the head segment on a path, and the name itself on a bare name.
+    // Advice pointing at `v` when `r.v`'s `r` is missing cannot be acted on.
+    unresolved_name: = prefix if prefix.len > 0 else target_name
+    // A name another file this one imports declares, written without the alias reaching it.
+    if !is_file_access
+        if reach: = ctx.alias_reaching(unresolved_name)
+            ctx.report_without_alias(node, unresolved_name, reach.path)
+            return
+    // Caution: Ask before writing the message. The type lookup reuses the scratch buffer.
+    prefix_is_type: = prefix.len > 0 && ctx.is_type_name(prefix)
+    ctx.clear_scratch().s("undefined path or identifier '\{fqn_slice\}'")
+    // A name missing inside an anonymous function is nearly always a capture attempt, and that
+    // advice replaces the general one. A file access (a name the file does not export) is checked
+    // first.
+    if is_file_access
+        ctx.scratch
+            .s("\n  Hint: '\{prefix\}' names a file. The file does not export '\{target_name\}'.")
+    else if !ctx.append_anon_fn_capture_note(unresolved_name) &&
+        !ctx.append_withheld_alias_note(unresolved_name)
+        if prefix.len > 0
+            if prefix_is_type
+                ctx.scratch
+                    .s("\n  Hint: type '\{prefix\}' exists. It has no static member \
+                        '\{target_name\}'.\n  Define static methods in 'impl' in the same file as \
+                        the struct or enum.")
+            else
+                ctx.scratch
+                    .s("\n  Hint: The prefix '\{prefix\}' is neither a known import alias nor a \
+                        type in the current scope.")
+        else if node == ctx.fn_ctx.assign_target
+            // Python and JavaScript declare a name by assigning it; KSPL declares with `: =`. A
+            // name one typo from one in scope is more likely a misspelled assignment.
+            if near: = nearest_name_in_scope(ctx, target_name)
+                ctx.scratch.s("\n  Hint: did you mean '\{near\}'?")
+            else
+                ctx.scratch
+                    .s("\n  Hint: to declare '\{target_name\}', write '\{target_name\}: = …'. Write \
+                        '$\{target_name\}: = …' to change it later.")
+        else
+            append_name_hint(ctx, unresolved_name)
+    ctx.err(node, ctx.scratch.slice())
+    ctx.note_undefined_at(node)
+
+priv const OTHER_LANGUAGE_NAMES: U8[][2][12] = ::{::{ "True", "write 'true'." },
+    ::{ "False", "write 'false'." }, ::{ "None", "an empty optional is '.none'." },
+    ::{ "nil", "an empty optional is '.none'." },
+    ::{ "undefined", "an empty optional is '.none'." },
+    ::{ "print", "write 'io.out().s(\"text\\n\")' after 'import \"std/io\"'." },
+    ::{ "println", "write 'io.out().s(\"text\\n\")' after 'import \"std/io\"'." },
+    ::{ "printf", "write 'io.out().s(\"\\{x\\}\\n\")' after 'import \"std/io\"'." },
+    ::{ "console", "write 'io.out().s(\"text\\n\")' after 'import \"std/io\"'." },
+    ::{ "range", "count with 'for i in Range(n)', from 0 to n - 1." },
+    ::{ "len", "a slice's length is its field 'len': 's.len'." },
+    ::{ "this", "a method names its receiver as its first parameter ('fn f(r: Self@)')." } } //<
+        //< Names Python, JavaScript, C and Java give to what KSPL spells otherwise, and the fix
+        //< "Appendix A" of `docs/SPEC-programming-language.md` lists the same habits.
+
+priv fn append_name_hint(ctx: Sema_ctx$@, name: U8[]) //<
+    //< Writes to scratch what to write instead of an undefined name, as near as can be told
+    //< In order: another language's word, a name in scope one typo away, then the general advice.
+    for row in OTHER_LANGUAGE_NAMES
+        if name.equals(row[0])
+            ctx.scratch.s("\n  Hint: '\{name\}' is not a KSPL name. In KSPL, ").s(row[1])
+            return
+    if near: = nearest_name_in_scope(ctx, name)
+        ctx.scratch.s("\n  Hint: did you mean '\{near\}'?")
+        return
+    ctx.scratch.s("\n  Hint: check for typos or missing imports.")
+
+priv fn nearest_name_in_scope(ctx: Sema_ctx$@, name: U8[]): U8[]? //<
+    //< The value or function name in scope nearest to `name` (`Nearest` in `base/near.kspl`)
+    //< In scope are the locals and this file's own declarations. Another file's names need an
+    //< alias, which the alias check names.
+    $near: = base_near.nearest_to(name)
+    for scope in ctx.symtab.scope_stack
+        for e in scope.items()
+            near.offer(e.value.name)
+    if ctx.symtab.current_file != null
+        for e in ctx.symtab.current_file.symbols.items()
+            sym: = e.value
+            if (sym.kind.is_value() || sym.kind.names_function()) && !sym.flags.is_method &&
+                !sym.flags.is_generated_instance
+                $short: = sym.name
+                if dot: = short.rfind_char('.')
+                    short = short.sub_from(dot + 1)
+                near.offer(short)
+    return near.found()

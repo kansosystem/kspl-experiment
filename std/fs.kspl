@@ -1,0 +1,991 @@
+//< The file tree itself: listing a directory, metadata, deleting, renaming, creating
+//< `std/io` handles a file's contents; this module handles the tree around them. `read_dir` returns
+//< one level in the filesystem's order, while `walk_files` descends and sorts, so two walks over
+//< the same tree give the same result.
+
+// ==========================================
+// Listing a directory and reading metadata (kspl_dir_*/kspl_path_info/kspl_mkdir) use entirely
+// different APIs on POSIX and Windows. So the per-OS glue code is in
+// ksplc/gen/runtime/hosted_fs.c and hosted_fs_win.c. The LLVM builds link the same C runtime, so
+// the result does not change with the backend.
+// ==========================================
+import "std/chars"
+import "std/filepath"
+import "std/io"
+import "std/list" { List }
+import "std/mem" + { Arena, dealloc }
+import "std/rand"
+import "std/str"
+import "std/strfmt" // `:x` in the interpolation of the random name suffix
+import "std/sys"
+
+extern fn kspl_dir_open(path_ptr: U8@, path_len: Sz): I64
+extern fn kspl_dir_read(handle: I64, buf: U8$@, cap: Sz): I32
+extern fn kspl_dir_close(handle: I64)
+extern fn kspl_is_exec(path_ptr: U8@, path_len: Sz): Bool
+extern fn kspl_is_read_only(path_ptr: U8@, path_len: Sz): Bool
+extern fn kspl_path_mtime_ns(path_ptr: U8@, path_len: Sz, ns_out: I64$@): Bool
+extern fn kspl_is_link(path_ptr: U8@, path_len: Sz): I32 //<
+    //< 1=a link, 0=not a link, -1=cannot tell
+    //< Caution: **Do not make it a Bool.** Turning "cannot tell" into false lets an unreadable
+    //< segment pass as "not a link" (has_link_on_path below).
+extern fn kspl_mkdir(path_ptr: U8@, path_len: Sz): I32
+extern fn kspl_mkdir_owned(path_ptr: U8@, path_len: Sz): I32 //< as `kspl_mkdir`, but mode 0700
+extern fn kspl_long_name(path_ptr: U8@, path_len: Sz, buf: U8$@, cap: Sz): I32 //<
+    //< The kept name of the path's last segment, written into buf: its length, -1=none
+extern fn kspl_copy_file(from_ptr: U8@, from_len: Sz, to_ptr: U8@, to_len: Sz): I32 //<
+    //< Copies `from` to a new `to` with its permission bits: 0=done, 1=no source, -1=refused
+extern fn kspl_create_owned(path_ptr: U8@, path_len: Sz, data: U8@, len: Sz): I32 //<
+    //< 0=written, 1=the name is taken, -1=refused
+extern fn kspl_replace_file(part_ptr: U8@, part_len: Sz, path_ptr: U8@, path_len: Sz, data: U8@,
+    len: Sz, owner_only: I32): I32 //< 0=replaced, on the disk; 1=the name is taken; -1=refused
+extern fn kspl_dir_trust(path_ptr: U8@, path_len: Sz): I32 //< `Dir_trust`'s order, from 0
+extern fn kspl_secret_trust(path_ptr: U8@, path_len: Sz): I32 //< `Secret_trust`'s order, from 0
+extern fn kspl_remove_path(path_ptr: U8@, path_len: Sz): I32
+extern fn kspl_lock_open(path_ptr: U8@, path_len: Sz): I64
+extern fn kspl_drive_mask(): U32 //< the drives with a letter: bit 0 is A; 0 off Windows
+extern fn kspl_lock_take(handle: I64, wait: I32): I32 //< 0=taken, 1=held elsewhere, -1=failed
+extern fn kspl_lock_close(handle: I64)
+extern fn kspl_rename_cstr(old_cstr: U8@, new_cstr: U8@): I32 //<
+    //< Renames the NUL-terminated path old_cstr to new_cstr
+    //< Caution: **Do not use `libc.rename`.** It is the narrow (ANSI) API, so on Windows a
+    //< non-ASCII path is read in the current code page (see the top of `kspl_win_to_wide` in
+    //< `ksplc/gen/runtime/hosted.c`).
+
+pub enum Fs_error //< why a filesystem operation failed
+    //< Every failure in this file is returned as this type (the same convention as `!Io_error` in
+    //< `std/io.kspl`). Only the predicates (`exists` / `is_dir`) do not fail, so they return
+    //< `Bool`. Splitting `operation_failed` further would need errno passed up from the C code
+    //< (ksplc/gen/runtime/hosted_fs.c). Do not split into variants what the code cannot tell apart.
+    //< **A name too long fails as the OS's refusal** ("A path that reaches no file fails as a
+    //< refusal" in `std/docs/DESIGN-system.md`).
+    not_found //< the named path does not exist, or could not be opened
+    invalid_path //< a path std refuses before the OS sees it: empty, too long or with a NUL
+    operation_failed //< the OS refused; it cannot tell whether it exists, permission, or no parent
+    too_deep //< a walk reached the depth limit (see `MAX_WALK_DEPTH`)
+    held_elsewhere //< another holder has the lock (only `File_lock.try_take`, which does not wait)
+    io(err: io.Io_error) //< reading or writing a file's contents failed; it names the file
+    mkdir_failed(at: U8[]) //< the segment that could not be created, as a view into the path
+        //< **Which segment it stopped at** tells a path problem from a permission problem. It is
+        //< not a copy; to keep it longer than the caller's path, the caller copies it.
+
+pub enum File_kind //< what stands at a path
+    file //< a regular file, read through to its end
+    dir //< a directory
+    other //< anything else: a FIFO or a socket, whose read can wait for good, or a device
+        //< Caution: **Do not serve or copy one as a file.** A FIFO's read waits for a writer that
+        //< can never come, and a device's never ends.
+
+pub struct File_info //< what the OS reports about one path
+    pub size: I64 //< the size in bytes
+    pub kind: File_kind //< a regular file, a directory or anything else
+    pub mtime: I64 //< the last modification time, in Unix epoch seconds, UTC
+
+// The lookups counted, declared as `std/mem.kspl` declares them.
+extern fn kspl_atomic_add_relaxed(ptr: Sz$@, delta: Sz): Sz
+extern fn kspl_atomic_load_relaxed(ptr: Sz$@): Sz
+
+// Caution: **Touch the count only through the atomic operations.** Threads look paths up at once,
+// and a plain `+=` loses some. They are relaxed, since the count orders nothing (`std/mem.kspl`).
+priv $lookups_made: Sz = 0
+
+pub fn lookups(): Sz //< how many times this process has asked the OS what stands at a path
+    //< **Each `stat`, `is_link`, `long_name` and `read_dir` counts one**, and so does each function
+    //< built on them (`exists`, `is_dir`, `join_under`). A test holds a path's cost to its steps by
+    //< this count, which is the same on every machine; a time is not.
+    return kspl_atomic_load_relaxed(lookups_made@)
+
+priv fn count_lookup() //< counts one lookup (`lookups`)
+    kspl_atomic_add_relaxed(lookups_made@, 1)
+
+priv fn check_path(path: U8[]): Void!Fs_error //< refuses what the OS cannot take as a path
+    //< It checks only the length and an inner NUL, which C reads as the end (each operation checks
+    //< whether the path exists). The runtime refuses both as well; this names the cause.
+    //< **An empty path is refused here too**, so every function answers it alike on every OS. The
+    //< OSes do not: POSIX finds nothing there, while Windows cannot resolve it at all.
+    //< Caution: **Do not call this where an empty path means a folder**: `filepath.absolute` reads
+    //< it as the working directory, `write_tree` as its `dir` and `join_under` as the root.
+    if path.len == 0 || path.len > filepath.MAX_PATH_LEN || path.contains_nul()
+        throw .invalid_path
+
+pub fn stat(path: U8[]): File_info!Fs_error //< what the OS reports about a path, following links
+    check_path(path)!
+    count_lookup()
+    $size: I64 = 0
+    $kind: I32 = 0
+    $mtime: I64 = 0
+    ok: = io.kspl_path_info(path.ptr, path.len, size@, kind@, mtime@)
+    if !ok
+        throw .not_found
+    return File_info::{ .size = size, .kind = file_kind(kind), .mtime = mtime }
+
+pub fn mtime_ns(path: U8[]): I64!Fs_error //< the last modification time, in nanoseconds
+    //< Counted from the Unix epoch, UTC. **As fine as the file system keeps it**: one that keeps
+    //< whole seconds gives a multiple of 10^9, and Windows a multiple of 100. `stat`'s `mtime` is
+    //< whole seconds, so two writes in one second look the same there.
+    //< Caution: **A link is followed on POSIX, not on Windows**, where the link's own time comes
+    //< back.
+    check_path(path)!
+    $ns: I64 = 0
+    if !kspl_path_mtime_ns(path.ptr, path.len, ns@)
+        throw .not_found
+    return ns
+
+priv fn file_kind(code: I32): File_kind //< `kspl_path_info`'s kind as the enum
+    switch code
+    case 0
+        return .file
+    case 1
+        return .dir
+    default
+        return .other
+
+pub fn is_executable(path: U8[]): Bool //< whether the owner's execute bit is set; Windows: false
+    //< Close to Python's `os.access(p, os.X_OK)`. **Always false on Windows**, which has no execute
+    //< bit.
+    //< Caution: **Do not use this to decide "can it be started"**: `can_run` below answers that.
+    return kspl_is_exec(path.ptr, path.len)
+
+pub fn is_read_only(path: U8[]): Bool //< whether a file stands there marked "not to be written"
+    //< On POSIX its owner's write bit is down (`chmod a-w`); on Windows its read-only mark is up.
+    //< False for a folder, and where nothing stands. A link is followed on POSIX.
+    //< Caution: **`replace_file`, `remove_path` and `rename_path` do not ask this**: a rename needs
+    //< only the folder's permission, so they go through. A caller that honours the mark asks first.
+    return kspl_is_read_only(path.ptr, path.len)
+
+priv const RUN_EXTS: U8[][4] = ::{ ".exe", ".com", ".bat", ".cmd" } //<
+    //< The extensions that can be started on Windows
+    //< **A bare program name is looked up with the same list** (`kspl_win_run_exts` in
+    //< `ksplc/gen/runtime/hosted_spawn_win.c`); change both together.
+    //< Caution: **Do not read `PATHEXT`**: whoever can change it can get something else started
+    //< (**do not trust a path the environment points to**, as with `PATH`).
+
+pub fn can_run(path: U8[]): Bool //< whether it can actually be started on this system
+    //< On Windows the extension decides (the trap is at `is_executable`). A folder cannot be
+    //< started on either.
+    info: = stat(path) catch
+        return false
+    if info.kind == .dir
+        return false
+    if !sys.is_windows()
+        return is_executable(path)
+    return runs_by_extension(path)
+
+fn runs_by_extension(path: U8[]): Bool //<
+    //< Whether Windows starts a file of this name: its extension is one of `RUN_EXTS`
+    //< It touches no OS, so a test checks it on every OS. **Trailing dots and spaces are dropped
+    //< first**, as Windows drops them, so `x.bat.` is a batch file (`kspl_win_is_batch` agrees).
+    $name: = path
+    for name.len > 0 && (name[name.len - 1] == '.' || name[name.len - 1] == ' ')
+        name = name.sub(0, name.len - 1)
+    ext: = filepath.last_ext(name)
+    for e in RUN_EXTS
+        if ext.equals_ignore_case(e)
+            return true
+    return false
+
+pub fn exists(path: U8[]): Bool //< whether anything exists at that path
+    stat(path) catch
+        return false
+    return true
+
+pub fn drives(arena: Arena$@): List<|U8[]|> //< the roots of Windows's drives, such as `C:\`
+    //< **A drive is listed by its letter alone, and none is read**: an empty card reader or a
+    //< network drive that is gone is still listed, and fails only where it is read. Off
+    //< Windows the list is empty, since the one root is `/`. A null arena puts each name on the
+    //< heap, and the caller frees each.
+    return drives_of(kspl_drive_mask(), arena)
+
+fn drives_of(mask: U32, arena: Arena$@): List<|U8[]|> //< `drives` for that mask of letters
+    //< It takes the mask, so a test checks the Windows answer on every system.
+    $out: = List<|U8[]|>(arena)
+    for i in Range(26)
+        if ((mask >> U32::i) & 1) != 0
+            out.push(arena.text().c('A' + U8::i).s(":\\").take())
+    return out
+
+pub fn is_dir(path: U8[]): Bool //< whether it is a directory; a link to one counts
+    info: = stat(path) catch
+        return false
+    return info.kind == .dir
+
+pub fn is_link(path: U8[]): Bool //< whether it is a link, without following it
+    //< **`is_dir` cannot tell**: it follows the link. A tree walk must **first decide whether it
+    //< can follow the link**. **A path that names no file gives false**: one that does not exist
+    //< (the functions that create paths call this), an empty one, one std refuses, one Windows
+    //< cannot convert, and one with a step too long to stand where nothing stands. **A path it
+    //< cannot look up for another reason gives true** ("A link test answers true when it cannot
+    //< tell" in `std/docs/DESIGN-system.md`).
+    check_path(path) catch
+        return false
+    count_lookup()
+    switch kspl_is_link(path.ptr, path.len)
+    case 0
+        return false
+    case 1
+        return true
+    default
+        // **A step longer than the OS allows names nothing, nor does anything below it.** The OS
+        // cannot look it up, so the runtime cannot tell, yet no file can stand there. Where
+        // something does stand (a file system with longer names), the runtime finds the link.
+        return !(has_step_too_long(path, sys.is_windows()) && !exists(path))
+
+priv fn has_step_too_long(path: U8[], windows: Bool): Bool //< whether a step is too long to stand
+    $start: = filepath.root_len_on(path, windows)
+    for start < path.len
+        end: = filepath.segment_end(path, start)
+        if name_too_long_on(path.sub(start, end - start), windows)
+            return true
+        start = end + 1
+    return false
+
+priv const MAX_NAME_BYTES: Sz = 765 //< the longest name in UTF-8: Windows's 255 UTF-16 units
+
+pub fn long_name( //< the name the file system keeps for a path's last segment
+    //< **On Windows a short name names the same entry**: `GIT~1` can stand for `.git`. So a check
+    //< on the name as written (does it start with a dot) misses it. Check the name this gives,
+    //< the long one, at each segment. POSIX keeps one name, so it is the last segment as written.
+    path: U8[], //< a path that stands; a wildcard in it (`*` `?` `<` `>` `"`) fails on Windows
+    arena: Arena$@, //< where the name goes; null means the heap, freed with `dealloc`
+): U8[]!Fs_error //< fails as `not_found` where nothing stands at the path
+    check_path(path)!
+    count_lookup()
+    $buf: U8[MAX_NAME_BYTES] = ::{}
+    n: = kspl_long_name(path.ptr, path.len, (U8$[]::buf).ptr, buf.len)
+    if n < 0
+        throw .not_found
+    return arena.dup_str((U8[]::buf).sub(0, n))
+
+pub enum Dir_trust //< who besides the current user could change what a directory holds
+    own //< no one: the current user owns it, and neither its group nor everyone can write it
+    missing //< it is not a directory, or cannot be read
+    foreign //< another user owns it
+    shared //< its group or everyone can write it
+    unchecked //< this OS's permissions are not read here (Windows, where an ACL decides)
+
+pub fn dir_trust( //< whether what a directory holds could have been put there by someone else
+    //< For a folder whose contents are run or built in. A file planted there by another user would
+    //< run as the current one ("A cache folder that others can write is refused" in
+    //< `std/docs/DESIGN-system.md`). A link is followed, so the folder it reaches is judged.
+    path: U8[],
+): Dir_trust
+    check_path(path) catch
+        return .missing
+    switch kspl_dir_trust(path.ptr, path.len)
+    case 0
+        return .own
+    case 2
+        return .foreign
+    case 3
+        return .shared
+    case 4
+        return .unchecked
+    default
+        return .missing
+
+pub enum Secret_trust //< who besides the current user could read or change a file with a secret
+    own //<
+        //< no one: the current user owns it, and neither its group nor everyone can read or write it
+    missing //< it is not a regular file, or cannot be read
+    foreign //< another user owns it
+    shared //< its group or everyone can read or write it
+    unchecked //< this OS's permissions are not read here (Windows, where an ACL decides)
+
+pub fn secret_trust( //< whether someone else could read or change a file holding a secret
+    //< For a private key or a password file, read before it is used ("A file holding a secret
+    //< must be private" in `std/docs/DESIGN-system.md`). A link is followed, so the file it
+    //< reaches is judged.
+    path: U8[],
+): Secret_trust
+    check_path(path) catch
+        return .missing
+    switch kspl_secret_trust(path.ptr, path.len)
+    case 0
+        return .own
+    case 2
+        return .foreign
+    case 3
+        return .shared
+    case 4
+        return .unchecked
+    default
+        return .missing
+
+pub fn mkdir(path: U8[]): Void!Fs_error //< creates one directory; fails if the path exists
+    check_path(path)!
+    if kspl_mkdir(path.ptr, path.len) != 0
+        throw .operation_failed
+
+pub fn remove_path(path: U8[]): Void!Fs_error //< deletes a file, or an empty directory
+    check_path(path)!
+    if kspl_remove_path(path.ptr, path.len) != 0
+        throw .operation_failed
+
+pub fn rename_path( //< renames or moves a file or a directory
+    old_path: U8[], //< its current path
+    new_path: U8[], //< its new path
+): Void!Fs_error
+    check_path(old_path)!
+    check_path(new_path)!
+    // check_path refused a NUL already; to_cstr's `.none` is the same refusal.
+    old_buf: = old_path.to_cstr().unwrap_or(null)
+    if old_buf == null
+        throw .invalid_path
+    defer dealloc(Void$@::old_buf)
+    new_buf: = new_path.to_cstr().unwrap_or(null)
+    if new_buf == null
+        throw .invalid_path
+    defer dealloc(Void$@::new_buf)
+    if kspl_rename_cstr(old_buf, new_buf) != 0
+        throw .operation_failed
+
+priv const MAX_ENTRY_NAME_LEN: Sz = 1024
+
+pub fn read_dir( //< one directory's entries, without descending
+    //< `.` and `..` are skipped, so the list holds only the entries. A name that cannot be read,
+    //< or a directory the OS stops reading part way, fails the call (`operation_failed`), never
+    //< hands back a listing cut short.
+    path: U8[], //< the directory to read
+    arena: Arena$@, //< where the names go; null uses the global heap and the caller frees each
+): List<|U8[]|>!Fs_error //< the bare names, in no fixed order; fails if it cannot be opened
+    check_path(path)!
+    count_lookup()
+    h: = kspl_dir_open(path.ptr, path.len)
+    if h == 0
+        throw .not_found
+    defer kspl_dir_close(h)
+    $out: = List<|U8[]|>(arena)
+    for
+        $name_buf: U8[MAX_ENTRY_NAME_LEN] = ::{}
+        n: = kspl_dir_read(h, name_buf@, MAX_ENTRY_NAME_LEN)
+        if n == 0
+            break
+        // Caution: **-1 is not the end.** A name can be too long for the buffer, or Windows cannot
+        // put it into UTF-8 (a lone surrogate). Or the OS stopped reading the directory part way.
+        // A stop there would hand back part of the listing.
+        if n < 0
+            if arena == null
+                for name in out.slice()
+                    dealloc(Void$@::name.ptr)
+            out.free()
+            throw .operation_failed
+        len: Sz = n
+        copy: = U8$@::arena.alloc(len)
+        mem.copy(Void$@::copy, Void$@::name_buf@, len)
+        out.push(U8[]::{ .ptr = copy, .len = len })
+    return out
+
+// ==========================================
+// Whether a path stays under a root, links included
+// ==========================================
+
+priv fn has_link_on_path(root: U8[], rel: U8[]): Bool //<
+    //< Whether any segment along `root/rel` is a link
+    //< A segment it cannot check counts as a link, save one too long to stand (`is_link`).
+    //< **The root itself is not checked**: a root that is a link is normal (macOS's `/tmp`).
+    //< Caution: **Check every segment.** Checking only the last lets a link in the middle through.
+    //< **Check the prefixes of the path `join` gives, the path the OS opens**, not segments joined
+    //< again. On POSIX `\` is an ordinary byte, so a link named `x\y` re-joined as `x/y` is not
+    //< looked at. An empty root gives `rel` alone and `C:` gives `C:rel`, not `/rel` and `C:/rel`.
+    defer $work: = mem.scratch(null)
+    whole: = filepath.join(root, rel, work.arena)
+    // `rel` has passed a text check, which refuses a leading separator. So `join` ends with `rel`
+    // whole, and the root's part is what comes before it.
+    base: = whole.len - rel.len
+    $start: Sz = 0
+    for start <= rel.len
+        end: = filepath.segment_end(rel, start)
+        seg: = rel.sub(start, end - start)
+        start = end + 1
+        prefix: = whole.sub(0, base + end)
+        if seg.len > 0 && is_link(prefix)
+            return true
+    return false
+
+priv const MAX_NAME_UNITS: Sz = 255 //< the longest name the common file systems hold
+    //< In bytes on Linux and macOS (`NAME_MAX`), in UTF-16 units on Windows (NTFS, exFAT). A
+    //< longer name fails as the OS refuses it, which `Fs_error` describes.
+
+fn name_too_long_on(name: U8[], windows: Bool): Bool //<
+    //< Whether one name is longer than the file system holds, on Windows or on POSIX
+    //< **Each OS counts in its own unit**, so the same name can fit on one OS and not the other:
+    //< 100 kana are 300 bytes but 100 UTF-16 units. A test checks both answers on every OS.
+    if !windows
+        return name.len > MAX_NAME_UNITS
+    // A UTF-8 lead byte starts one UTF-16 unit, or two from `0xF0` (outside the BMP).
+    $units: Sz = 0
+    for b in name
+        if b < 0x80U8 || b >= 0xC0U8
+            units += 1
+        if b >= 0xF0U8
+            units += 1
+    return units > MAX_NAME_UNITS
+
+pub fn stays_under( //< whether a relative path really stays inside the root, links included
+    //< It does both the text check (`filepath.is_safe_relative`) and the check that no segment
+    //< along the way is a link. **A path from outside goes through `join_under`**, which refuses
+    //< more forms; this is for a path the program's user wrote, where `\` may separate on Windows.
+    //< Caution: **Do not make callers call the two checks separately.** If each caller decides
+    //< which one it needs, the next caller added forgets one.
+    root: U8[], //< the directory the path must not climb out of
+    rel: U8[], //< the given path, relative to the root
+): Bool //< true only when neither the text nor a link climbs out
+    return filepath.is_safe_relative(rel) && !has_link_on_path(root, rel)
+
+pub enum Dot_names //< what `join_under` does with a name that starts with a dot
+    allowed //< it is joined as any other name
+    refused(shown: U8[][]) //< it is refused as `hidden`, save the names in `shown` (`.well-known`)
+
+pub fn join_under( //< joins a relative path from outside to a root, or says why it is refused
+    //< **The one door a path from outside takes to the file system**, such as a URL's path. On
+    //< every OS it refuses what the text shows (`filepath.outside_path_refusal`), a link on any
+    //< step, and with `dots` refused a dot name, by its long name too ("A path from outside goes
+    //< through one door" in `std/docs/DESIGN-system.md`).
+    //< Caution: **Do not check the path's parts again in the caller.** A second check drifts from
+    //< this one, and the next form found is then fixed in one of them only.
+    root: U8[], //< the folder the path must stay in, which the program chose; it is not checked
+    rel: U8[], //< the path from outside, `/` between its steps; empty means the root itself
+    dots: Dot_names, //< whether a name that starts with a dot is refused
+    arena: Arena$@, //< where the joined path goes; null means the heap, freed with `dealloc`
+): U8[]!filepath.Path_refusal //< `root/rel`, or the first reason found, in the order listed above
+    if rel.len == 0
+        return arena.dup_str(root)
+    if why: = filepath.outside_path_refusal(rel)
+        throw why
+    if has_link_on_path(root, rel)
+        throw .link
+    switch dots
+    case .refused(shown)
+        if has_hidden_on_path(root, rel, shown)
+            throw .hidden
+    case .allowed {}
+    return filepath.join(root, rel, arena)
+
+priv fn has_hidden_on_path( //< whether a step of a path under the root names a hidden file
+    //< A hidden name starts with a dot (`.git`, `.env`). Each step's long name (`long_name`) is
+    //< checked as well: Windows opens `.git` by its short name `GIT~1`.
+    //< Caution: **A long name that cannot be read hides what stands there**; where nothing stands,
+    //< the path is not hidden. The rules are "A hidden name is found by its long name too" in
+    //< `std/docs/DESIGN-system.md`.
+    root: U8[], //< the directory the path is under
+    rel: U8[], //< the path under the root, which `join_under` has checked: no empty step, no `\`
+    shown: U8[][], //< the dot names not hidden, compared byte for byte (`.well-known`)
+): Bool
+    $start: Sz = 0
+    for start <= rel.len
+        end: = filepath.segment_end(rel, start)
+        if is_hidden_name(rel.sub(start, end - start), shown)
+            return true
+        start = end + 1
+    start = 0
+    for start <= rel.len
+        end: = filepath.segment_end(rel, start)
+        start = end + 1
+        // The paths looked at go on the heap and back at once, so a caller needs no arena.
+        prefix: = filepath.join(root, rel.sub(0, end), null)
+        long: = long_name(prefix, null) catch
+            there: = exists(prefix)
+            dealloc(Void$@::prefix.ptr)
+            return there
+        dealloc(Void$@::prefix.ptr)
+        hidden: = is_hidden_name(long, shown)
+        dealloc(Void$@::long.ptr)
+        if hidden
+            return true
+    return false
+
+priv fn is_hidden_name(name: U8[], shown: U8[][]): Bool //< whether one name starts with a dot
+    if !name.starts_with(".")
+        return false
+    for s in shown
+        if name.equals(s)
+            return false
+    return true
+
+// ==========================================
+// Making every level, and walking a tree
+// ==========================================
+
+pub fn mkdir_all(path: U8[]): Void!Fs_error //< creates every missing level (`mkdir -p`)
+    //< A level that already exists counts as success. On a failure part way, it **stops there and
+    //< throws** `mkdir_failed` with the segment it could not create.
+    //< Caution: **`\` separates on every OS**: on POSIX a path holding one fails, `invalid_path`.
+    //< Split there, `a\b` would make a folder `a` that the OS never opens as part of `a\b`.
+    check_path(path)!
+    if has_posix_backslash(path)
+        throw .invalid_path
+    // The root (`filepath.root_len`) is assumed to exist: `mkdir("D:")` always fails on Windows.
+    $from: = filepath.root_len(path)
+    for from <= path.len
+        // At each separator, take the prefix up to it; the last prefix is the whole path.
+        end: = filepath.segment_end(path, from)
+        from = end + 1
+        prefix: = path.sub(0, end)
+        if is_dir(prefix)
+            continue
+        // Caution: **Losing the race to another process counts as success.** Of two processes
+        // making the same tree at once (parallel suites sharing `ksplc run`'s cache), one gets
+        // "already exists". A file at that path, or no permission, leaves `is_dir` false, and it
+        // fails.
+        if !made(prefix) && !is_dir(prefix)
+            throw .mkdir_failed(prefix)
+
+priv fn has_posix_backslash(path: U8[]): Bool //< whether a `\` stands in a path on POSIX
+    //< std/fs splits on `\` on every OS, while POSIX reads it as a byte of a name. A path holding
+    //< one is refused where the two readings would part.
+    return !sys.is_windows() && path.find_char('\\').is_some()
+
+priv fn made(path: U8[]): Bool
+    mkdir(path) catch
+        return false
+    return true
+
+pub fn walk_files( //< every file under a path, in one flat list (a narrower Python `os.walk`)
+    //< Each element starts with `path` (`walk_files(".")` gives `./std/io.kspl`).
+    //< **A link to a directory is not entered** (Python's `os.walk` default); a link to a file is
+    //< listed as a file.
+    //< **In a repository, give a `skip_dir` that leaves out `.git` and the build output**, or the
+    //< time and the result grow by an order of magnitude. Which folders those are is the caller's
+    //< knowledge: std cannot know that a folder named `out` holds only what a build made.
+    path: U8[], //< where the walk starts
+    skip_dir: fn(name: U8[]): Bool, //< true for a directory not to enter; it gets only the name
+    arena: Arena$@, //< where the paths go; null uses the heap: free each path, then the list
+): List<|U8[]|>!Fs_error //< the file paths in sorted order; fails if a directory cannot be read
+    // The walk works apart from the result, so a walk that fails leaves the caller nothing to free.
+    // It also works apart from `arena`, which takes the result while the work stands
+    // (`mem.scratch`).
+    defer $work: = mem.scratch(null)
+    $found: = List<|U8[]|>(work.arena)
+    walk_into(path, skip_dir, work.arena, found@, 0)!
+    sorted: = found.order_by(fn(left, right; ) { return left.compare(right$) }, work.arena)
+    $out: = List<|U8[]|>(arena)
+    for p in sorted
+        out.push(arena.dup_str(p))
+    return out
+
+pub fn skip_none(_name: U8[]): Bool //< a `skip_dir` that enters every directory
+    return false
+
+const MAX_WALK_DEPTH: Sz = 512 //< the maximum number of levels a walk descends, `glob`'s too
+    //< Each level is one native stack frame, so a deep tree (or a link cycle) would exhaust the
+    //< stack; `too_deep` lets the caller report the cause.
+
+priv fn walk_into(dir: U8[], skip_dir: fn(name: U8[]): Bool, arena: Arena$@,
+    out: List<|U8[]|>$@, depth: Sz): Void!Fs_error //<
+        //< Collects the files below dir into out
+    if depth >= MAX_WALK_DEPTH
+        throw .too_deep
+    entries: = read_dir(dir, arena)!
+    for name in entries // read_dir leaves out `.` and `..`
+        full: = filepath.join(dir, name, arena)
+        if !is_dir(full)
+            out.push(full)
+            continue
+        // Caution: **Do not enter a link to a directory** (Python's `os.walk` default). Followed,
+        // two links to `.` make a walk visit 2^depth directories before `MAX_WALK_DEPTH` stops it.
+        // A link out of the tree hands the caller files from elsewhere (a link to `~/.ssh`).
+        if skip_dir(name) || is_link(full)
+            continue
+        walk_into(full, skip_dir, arena, out, depth + 1)!
+
+// ==========================================
+// Finding files by a pattern of names, such as `src/*.c` or `src/**/*.h`
+// ==========================================
+// `*` stands for any run of characters within one name. `**` as a whole name stands for any number
+// of folders, none included. The rules and their reasons are "A pattern of names finds files" in
+// `std/docs/DESIGN-system.md`.
+
+pub fn glob( //< the files whose paths match a pattern, sorted by their bytes
+    //< Each path starts with the pattern's text before its first wildcard, as written. A folder is
+    //< never listed; a link to a file is. A pattern with no `*` names one file. A missing folder
+    //< matches nothing. **A dot name matches only a pattern name that starts with a dot**, and
+    //< `**` enters no dot folder, so `.git` stays out (Python's `glob` default). The walk follows
+    //< `walk_files`' rules: a link to a folder is not entered.
+    //< Caution: **`?`, `[`, `{` and `**` inside a name fail as `invalid_path`**, not read as text.
+    pattern: U8[], //< `/` between names, and `\` too on Windows; on POSIX a `\` fails it
+    arena: Arena$@, //< where the paths go; null uses the heap: free each path, then the list
+): List<|U8[]|>!Fs_error //< fails where the pattern is refused or a folder cannot be read
+    windows: = sys.is_windows()
+    // The walk works apart from the result, as `walk_files` does, so a failure leaves nothing.
+    defer $work: = mem.scratch(null)
+    $pat: = split_glob_on(pattern, windows, work.arena)!
+    $found: = List<|U8[]|>(work.arena)
+    if pat.names.len == 0
+        if exists(pattern) && !is_dir(pattern)
+            found.push(pattern)
+    else if is_dir(listed(pat.base))
+        collect_glob(pat.base, pat.names.slice(), 0, windows, work.arena, found@, 0)!
+    sorted: = found.order_by(fn(left, right; ) { return left.compare(right$) }, work.arena)
+    $out: = List<|U8[]|>(arena)
+    for i in Range(sorted.len)
+        // `**` can reach one file by two routes (`**/*/**/x`); it is listed once.
+        if i == 0 || !sorted[i].equals(sorted[i - 1])
+            out.push(arena.dup_str(sorted[i]))
+    return out
+
+struct Glob_pattern //< a pattern taken apart at its first name that holds a wildcard
+    base: U8[] //< the part before that name, as written; empty means the working folder
+    names: List<|U8[]|> //< that name and each one after it; `**` last is followed by `*`
+
+fn split_glob_on(pattern: U8[], windows: Bool, arena: Arena$@): Glob_pattern!Fs_error //<
+    //< The pattern taken apart, on Windows or on POSIX, or `invalid_path` where it is refused
+    //< It reads only the text, so a test checks both answers on every OS.
+    if pattern.len == 0 || pattern.len > filepath.MAX_PATH_LEN || pattern.contains_nul()
+        throw .invalid_path
+    // On POSIX `\` is a byte of a name, yet std splits at it (`filepath.is_path_sep`).
+    if !windows && pattern.find_char('\\').is_some()
+        throw .invalid_path
+    $names: = List<|U8[]|>(arena)
+    $base_end: = pattern.len
+    $start: = filepath.root_len_on(pattern, windows)
+    for start <= pattern.len
+        end: = filepath.segment_end(pattern, start)
+        name: = pattern.sub(start, end - start)
+        if is_refused_glob_name(name)
+            throw .invalid_path
+        if names.len == 0 && name.find_char('*').is_some()
+            base_end = start
+        if base_end < pattern.len
+            // An empty name after a wildcard (`a/*/`, `*//x`) names no file.
+            if name.len == 0
+                throw .invalid_path
+            names.push(name)
+        start = end + 1
+    if names.len > 0 && names[names.len - 1].equals("**")
+        names.push("*")
+    return Glob_pattern::{ .base = pattern.sub(0, base_end), .names = names }
+
+priv fn is_refused_glob_name(name: U8[]): Bool //< whether a name holds a wildcard std does not read
+    if name.find_char('?').is_some() || name.find_char('[').is_some() ||
+        name.find_char('{').is_some()
+        return true
+    return !name.equals("**") && name.find_str("**").is_some()
+
+fn glob_name_matches(pattern: U8[], name: U8[], windows: Bool): Bool //<
+    //< Whether one name matches one pattern name with `*` in it, on Windows or on POSIX
+    //< Windows ignores ASCII case, as it does when it opens a file. A test checks both answers.
+    if name.starts_with(".") && !pattern.starts_with(".")
+        return false
+    $p: Sz = 0
+    $n: Sz = 0
+    $star: Sz = -1 // where the last `*` stood; -1 before the first
+    $resume: Sz = 0 // where in the name that `*` stopped
+    for n < name.len
+        if p < pattern.len && pattern[p] == '*'
+            star = p
+            p += 1
+            resume = n
+        else if p < pattern.len && same_byte(pattern[p], name[n], windows)
+            p += 1
+            n += 1
+        else if star >= 0
+            // The last `*` takes one more byte, and the rest is tried again from there.
+            p = star + 1
+            resume += 1
+            n = resume
+        else
+            return false
+    for p < pattern.len && pattern[p] == '*'
+        p += 1
+    return p == pattern.len
+
+priv fn same_byte(want: U8, got: U8, windows: Bool): Bool //< one byte against another
+    return want.to_lower() == got.to_lower() if windows else want == got
+
+priv fn listed(dir: U8[]): U8[] //< the folder to read for `dir`; an empty one is the working folder
+    return dir if dir.len > 0 else "."
+
+priv fn collect_glob( //< adds to `out` each file under `dir` that matches `names` from `at` on
+    dir: U8[],
+    names: U8[][],
+    at: Sz,
+    windows: Bool,
+    arena: Arena$@,
+    out: List<|U8[]|>$@,
+    depth: Sz, //< how many folders below the pattern's base `dir` is
+): Void!Fs_error
+    if depth >= MAX_WALK_DEPTH
+        throw .too_deep
+    name: = names[at]
+    if name.equals("**")
+        // None: the rest matches here. One or more: each folder below takes the `**` on.
+        collect_glob(dir, names, at + 1, windows, arena, out, depth)!
+        for entry in read_dir(listed(dir), arena)!
+            full: = filepath.join(dir, entry, arena)
+            if !entry.starts_with(".") && is_dir(full) && !is_link(full)
+                collect_glob(full, names, at, windows, arena, out, depth + 1)!
+        return
+    last: = at + 1 == names.len
+    if name.find_char('*').is_none()
+        // A name written out is opened as written, a link included: the caller named it.
+        full: = filepath.join(dir, name, arena)
+        if last && exists(full) && !is_dir(full)
+            out.push(full)
+        else if !last && is_dir(full)
+            collect_glob(full, names, at + 1, windows, arena, out, depth + 1)!
+        return
+    for entry in read_dir(listed(dir), arena)!
+        if !glob_name_matches(name, entry, windows)
+            continue
+        full: = filepath.join(dir, entry, arena)
+        if last && !is_dir(full)
+            out.push(full)
+        // Caution: **Do not enter a link to a folder**, as `walk_files` does not: it can loop.
+        else if !last && is_dir(full) && !is_link(full)
+            collect_glob(full, names, at + 1, windows, arena, out, depth + 1)!
+
+// ==========================================
+// Making a scratch directory, and writing and copying a tree
+// ==========================================
+// **This module does not remove trees.** Checking whether an entry is a link and then descending
+// is a race. To close it, removal must be relative to a directory kept open. See "Creating refuses
+// a taken name, and trees are not removed" in `std/docs/DESIGN-system.md`.
+
+priv const MAX_UNIQUE_TRIES: Sz = 16 //< how many names `mkdir_unique` tries before giving up
+priv const MAX_PART_STEM: Sz = 233 //<
+    //< How much of a name `replace_file`'s temporary file keeps
+    //< The file system's limit on one name is 255 bytes. The temporary adds `.`, 16 hex digits
+    //< and `.part`.
+
+priv fn random_name( //< a path under `dir` whose name holds 16 random hex digits
+    dir: U8[],
+    before: U8[], //< the start of the name
+    after: U8[], //< the end of the name
+    arena: Arena$@, //< where the path goes
+): U8[]!Fs_error //< fails where no random number can be read
+    tail: = rand.u64() catch
+        throw .operation_failed
+    return filepath.join(dir,
+        arena.text().s(before).s("\{tail:016x\}").s(after).take(), arena)
+
+pub fn mkdir_unique( //< creates a directory only its owner can open, under a new name
+    //< **Creating it decides that it is new, not checking first**: `mkdir` fails on a path that
+    //< exists, a link included. A used name is retried with another random suffix (Python's
+    //< `mkdtemp`). **Nothing removes it.** Its creator removes it, or the directory that holds it.
+    //< **On POSIX its mode is 0700 from the start**, so others on the machine cannot list it or
+    //< read what is written into it. **On Windows the ACL it takes from its folder decides**, as
+    //< at `write_unique`.
+    base: U8[], //< where it goes; missing parent levels are created
+    prefix: U8[], //< the start of its name
+    arena: Arena$@, //< where the path goes; null means the heap, freed with `dealloc`
+): U8[]!Fs_error //< the new directory's path; fails if it cannot be created
+    mkdir_all(base)!
+    // Apart from `arena`, which takes the path while the work stands (`mem.scratch`).
+    defer $work: = mem.scratch(null)
+    for _try in Range(MAX_UNIQUE_TRIES)
+        path: = random_name(base, prefix, "", work.arena)!
+        check_path(path)!
+        if kspl_mkdir_owned(path.ptr, path.len) == 0
+            return arena.dup_str(path)
+        // Caution: **Retry only if the name was taken.** If it failed for any other reason (no
+        // permission, a file where `base` should be), every name would fail the same way.
+        if !exists(path)
+            throw .operation_failed
+    throw .operation_failed
+
+pub fn write_unique( //< writes a new file under a name nobody has used, readable by its owner
+    //< **Creating it decides that it is new**, as at `mkdir_unique`, so a link planted at the name
+    //< is not followed. The name is the prefix, 16 hex digits and the suffix.
+    //< **On POSIX its mode is 0600 from its first byte**, so it can hold what others on the machine
+    //< must not read (Python's `mkstemp`). **On Windows the ACL it takes from its folder decides**:
+    //< this sets none, as `dir_trust` reads none. **Nothing removes it.**
+    base: U8[], //< where it goes; missing parent levels are created
+    prefix: U8[], //< the start of its name
+    suffix: U8[], //< the end of its name, such as an extension
+    data: U8[], //< its whole content
+    arena: Arena$@, //< where the path goes; null means the heap, freed with `dealloc`
+): U8[]!Fs_error //< the new file's path; fails if it cannot be created or written
+    mkdir_all(base)!
+    // Apart from `arena`, which takes the path while the work stands (`mem.scratch`).
+    defer $work: = mem.scratch(null)
+    for _try in Range(MAX_UNIQUE_TRIES)
+        path: = random_name(base, prefix, suffix, work.arena)!
+        check_path(path)!
+        switch kspl_create_owned(path.ptr, path.len, data.ptr, data.len)
+        case 0
+            return arena.dup_str(path)
+        case 1
+            continue
+        default
+            throw .operation_failed
+    throw .operation_failed
+
+pub enum Replace_access //< who can read the file `replace_file` leaves
+    //< On Windows the ACL the file takes from its folder decides under either, as at
+    //< `write_unique`; `kept` carries the read-only mark instead.
+    kept //< as the replaced file allowed: its permission bits; a new file gets a plain write's
+    owner_only //< its owner alone (0600), whatever the replaced file allowed, as for a secret
+
+pub fn replace_file( //< replaces a file's whole content, so that a power cut cannot lose it
+    //< **A crash at any moment leaves the old content or the new**, never an empty or partial file.
+    //< Once it returns, the new content is on the disk. The price is a wait for the disk ("A
+    //< file is replaced durably, or not at all" in std/docs/DESIGN-system.md).
+    //< Caution: **A failure can come after the rename**, with the new content in place but not
+    //< known to be on the disk. A crash partway leaves a `<name>.<hex>.part` file beside it.
+    //< Caution: **`\` separates on every OS**: on POSIX a path holding one fails, `invalid_path`.
+    path: U8[], //< the file to replace or create; its folder must exist. A link there is replaced
+    data: U8[], //< its whole new content
+    access: Replace_access, //< who can read the result
+): Void!Fs_error
+    check_path(path)!
+    if has_posix_backslash(path)
+        throw .invalid_path
+    dir: = filepath.get_dir_name(path)
+    name: = filepath.get_file_name(path)
+    defer $work: = mem.scratch(null)
+    stem: = work.arena.text().s(name.utf8_head(MAX_PART_STEM)).s(".").take()
+    for _try in Range(MAX_UNIQUE_TRIES)
+        part_path: = random_name(dir, stem, ".part", work.arena)!
+        check_path(part_path)!
+        owner_only: = 1 if access == .owner_only else 0
+        got: =
+            kspl_replace_file(part_path.ptr, part_path.len, path.ptr, path.len, data.ptr, data.len,
+            owner_only)
+        switch got
+        case 0
+            return
+        case 1
+            continue
+        default
+            throw .operation_failed
+    throw .operation_failed
+
+pub fn write_tree( //< writes files under a directory, creating missing levels
+    //< `rels[i]` gets the contents `bodies[i]`; an existing file at that name is overwritten.
+    //< Caution: **A name that climbs out fails before anything is written**
+    //< (`filepath.is_safe_relative`), and so does one holding `\` on POSIX (`mkdir_all`). A link
+    //< inside the tree is still followed.
+    dir: U8[], //< the top of the tree
+    rels: U8[][], //< each file's name under `dir`, with `/` between its levels
+    bodies: U8[][], //< each file's contents, in the same order
+    arena: Arena$@, //< where the joined paths go while it works; null works on the heap
+): Void!Fs_error
+    if rels.len != bodies.len
+        throw .invalid_path
+    for rel in rels
+        if !filepath.is_safe_relative(rel) || has_posix_backslash(rel)
+            throw .invalid_path
+    defer $work: = mem.scratch(arena)
+    for i in Range(rels.len)
+        path: = filepath.join(dir, rels[i], work.arena)
+        parent: = filepath.get_dir_name(path)
+        if parent.len > 0
+            mkdir_all(parent)!
+        io.write_file(path, bodies[i]) catch e
+            throw .io(e)
+
+pub fn copy_tree( //< copies every file under one directory to a path that does not exist yet
+    //< The layout, empty folders included, and each file's permission bits are kept, **the bits
+    //< from the copy's first byte**. So a private file is never readable by others on the way.
+    //< **A link is not copied**, to a file or a directory alike, since it can lead outside. What
+    //< is neither a directory nor a regular file (a FIFO) fails it. A file goes a piece at a time.
+    //< Caution: **It fails if the destination already exists.** A copy mixed with files left by an
+    //< earlier run is not a copy of the tree, and nothing in it would show that.
+    from: U8[], //< the tree to copy
+    to: U8[], //< where the copy goes, which can be inside `from`; its parent is created if missing
+    skip_dir: fn(name: U8[]): Bool, //< true for a directory not to copy; it gets only the name
+    arena: Arena$@, //< where the paths go while it works; null works on the heap
+): Void!Fs_error
+    defer $work: = mem.scratch(arena)
+    // Caution: **Read the whole tree before anything is made.** A copy made inside `from` would
+    // otherwise be read as part of it, and copied into itself.
+    $steps: = List<|Copy_step|>(work.arena)
+    list_copy(from, to, skip_dir, work.arena, steps@, 0)!
+    parent: = filepath.get_dir_name(to)
+    if parent.len > 0
+        mkdir_all(parent)!
+    mkdir(to)!
+    for step in steps
+        if step.is_dir
+            mkdir(step.dest)!
+        else
+            copy_file(step.src, step.dest)!
+
+priv struct Copy_step //< one thing `copy_tree` makes, in the order it makes them
+    src: U8[] //< the file or folder in the tree
+    dest: U8[] //< where its copy goes
+    is_dir: Bool //< a folder is made, not copied
+
+priv fn list_copy(from: U8[], to: U8[], skip_dir: fn(name: U8[]): Bool, arena: Arena$@,
+    out: List<|Copy_step|>$@, depth: Sz): Void!Fs_error //<
+        //< Lists what `copy_tree` makes for the folder `from`, a folder before what it holds
+        //< Caution: **Name each copy by what `read_dir` gave**, joined to its folder's copy. A
+        //< parent read back from a path's text splits a POSIX name holding `\` into two folders.
+    if depth >= MAX_WALK_DEPTH
+        throw .too_deep
+    for name in read_dir(from, arena)!
+        src: = filepath.join(from, name, arena)
+        if is_link(src) // not followed, as `copy_tree` says
+            continue
+        dest: = filepath.join(to, name, arena)
+        is_dir: = is_dir(src)
+        if is_dir && skip_dir(name)
+            continue
+        out.push(Copy_step::{ .src = src, .dest = dest, .is_dir = is_dir })
+        if is_dir
+            list_copy(src, dest, skip_dir, arena, out, depth + 1)!
+
+pub fn copy_file( //< copies one file's contents and its permission bits to a new name
+    //< **The mode goes too, from the first byte.** Written fresh, a script would lose its execute
+    //< bit. A file only its owner could read would stand readable by others while it is
+    //< written. On Windows the read-only mark goes instead. Only a regular file is copied.
+    //< Caution: **It fails if the destination already stands**, so a link planted there is not
+    //< followed.
+    from_path: U8[], //< the file to copy
+    to_path: U8[], //< the new file; its folder must exist
+): Void!Fs_error //< `not_found` where the source cannot be opened
+    //< **A source that reaches no file gives `not_found` on every OS**, one Windows cannot convert
+    //< included. A destination the OS refuses gives `operation_failed`.
+    check_path(from_path)!
+    check_path(to_path)!
+    switch kspl_copy_file(from_path.ptr, from_path.len, to_path.ptr, to_path.len)
+    case 0
+        return
+    case 1
+        throw .not_found
+    default
+        throw .operation_failed
+
+// ==========================================
+// A lock on a file, shared between processes
+// ==========================================
+
+pub struct File_lock //< a lock on a file; another process that asks for it waits
+    //< **The OS releases it when the process ends**, however it ends (flock / LockFileEx). So no
+    //< lock outlives its holder, as a hand-made lock file does after a crash. The file serves only
+    //< as a name: nothing is written to it, and it stays where it was created. **Within the
+    //< process its owner releases it with `free()`**, usually by declaring it with `defer` in
+    //< front.
+    priv handle: I64 //< the runtime's handle; 0 once `free()` has released it
+
+impl File_lock: Move_only //< copying it would release one lock twice
+    priv fn open(path: U8[]): I64!Fs_error //< opens the file for locking, creating it if missing
+        check_path(path)!
+        h: = kspl_lock_open(path.ptr, path.len)
+        if h == 0
+            throw .operation_failed
+        return h
+
+    priv fn held(handle: I64, wait: I32): File_lock!Fs_error //<
+        //< takes the lock on `handle`, or closes `handle`
+        got: = kspl_lock_take(handle, wait)
+        if got == 0
+            return File_lock::{ .handle = handle }
+        kspl_lock_close(handle)
+        if got == 1
+            throw .held_elsewhere
+        throw .operation_failed
+
+    pub fn take(path: U8[]): File_lock!Fs_error //< takes the lock, waiting while another holds it
+        return File_lock.held(File_lock.open(path)!, 1)
+
+    pub fn try_take(path: U8[]): File_lock!Fs_error //< takes the lock if free, without waiting
+        //< If someone else holds it, it throws `held_elsewhere`, so a caller can report the wait
+        //< first.
+        return File_lock.held(File_lock.open(path)!, 0)
+
+impl File_lock: Manual_free //< it owns its lock and releases it with `free()`
+    pub fn free(r: Self$@) //< releases the lock and closes the file
+        if r.handle != 0
+            kspl_lock_close(r.handle)
+            r.handle = 0

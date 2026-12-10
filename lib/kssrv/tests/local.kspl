@@ -1,0 +1,599 @@
+//< Tests the file endpoints of a local server (`--local` on the tests' server)
+//< For local use; not a suite; part of `kssrv/tests/main.kspl`.
+//< **It can only be tested in a separate process.** Local or outward-facing is chosen at start-up,
+//< so one process cannot show both. Starting the server is the caller's job; this file holds only
+//< the checks after connecting. **A second endpoint is the same hole again**, so this checks that
+//< a path the static serving refuses is refused by the file endpoint too.
+import "kssrv/tests/client"
+import "std/chars"
+import "std/filepath"
+import "std/fs"
+import "std/io"
+import "std/list"
+import "std/mem" { Arena }
+import "std/sha256"
+import "std/str"
+import "std/strfmt" as _strfmt
+import "std/sys"
+import "std/tests/scratch"
+import "std/verdict"
+
+priv const PUT_BODY: U8[] = "かんそ\nwritten\n" //< the body written back
+    //< **Include something outside ASCII.** If anything on the way treats the bytes as a string,
+    //< only this shows it.
+
+const PAGE_BODY: U8[] = "<title>local page</title>\n" //< the page each `--local` run names
+    //< It stands outside the root, so the root's own `index.html` ("root index") never answers `/`.
+
+fn cases(port: I32, token: U8[], root: U8[], arena: Arena$@): Void!client.Http_end //<
+    //< Runs every check on the local-use server, one topic after another
+    auth: = client.bearer_head(token, arena)
+    early_cases(port, auth, arena)!
+    token_cases(port, auth, root, arena)!
+    host_cases(port, auth, arena)!
+    early_head_cases(port, auth, arena)!
+    continue_cases(port, auth, arena)!
+    refusal_cases(port, token, arena)!
+    status_cases(port, auth, arena)!
+    read_cases(port, auth, arena)!
+    stat_cases(port, auth, arena)!
+    list_cases(port, auth, root, arena)!
+    write_cases(port, auth, root, arena)!
+    plus_cases(port, auth, root, arena)!
+    read_only_cases(port, auth, root, arena)!
+    dot_cases(port, auth, root, arena)!
+    link_cases(port, auth, root, arena)!
+    conditional_cases(port, auth, arena)!
+    files_only_cases(port, auth, arena)!
+    full_table_cases(port, auth, arena)!
+
+priv fn early_head_cases(port: I32, auth: U8[], arena: Arena$@): Void!client.Http_end
+    defer $valid: = client.Conn.open(port)!
+    // Split the last CRLF too, so checking a partial head cannot lose authentication.
+    valid
+        .send(arena.text().s("PUT /api/file?path=early.txt HTTP/1.1\r\nHost: 127.0.0.1\r\n").s(auth)
+        .s("Content-Length: 5\r\n\r").take())!
+    valid.send("\nhe")!
+    $waiting: = false
+    _early: = valid.next(false, 50, arena) catch e
+        if e != .timed_out
+            throw e
+        waiting = true
+    verdict.check("an authorized upload waits for its remaining bytes", waiting, "")
+    valid.send("llo")!
+    saved: = valid.next(false, client.DEFAULT_TIMEOUT_MS, arena)!
+    client.expect_status("an authorized partial upload completes", saved, 200, arena)
+    read: = client.get(port, "/api/file?path=early.txt", auth, arena)!
+    verdict.check("the partial upload keeps all its bytes", read.body.equals("hello"), "")
+    // A token on the first request must not authorize the next one on that connection.
+    valid
+        .send("PUT /api/file?path=early.txt HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: \
+            200000\r\n\r\n")!
+    again: = valid.next(false, client.DEFAULT_TIMEOUT_MS, arena)!
+    client.expect_status("each keep-alive request needs its own token", again, 401, arena)
+
+priv fn continue_cases(port: I32, auth: U8[], arena: Arena$@): Void!client.Http_end //<
+    //< An upload that waits on `Expect: 100-continue` is told to go on, and a refused one is not
+    //< Without the interim answer, curl waits a second before it sends the body.
+    for round in Range(2)
+        authorized: = round == 1
+        defer $c: = client.Conn.open(port)!
+        head: = arena.text().s("PUT /api/file?path=early.txt HTTP/1.1\r\nHost: 127.0.0.1\r\n")
+            .s("Content-Length: 5\r\nExpect: 100-continue\r\n")
+        if authorized
+            head.s(auth)
+        c.send(head.s("\r\n").take())!
+        first: = c.next(false, client.DEFAULT_TIMEOUT_MS, arena) catch e
+            verdict.check("an upload with Expect gets an answer before its body", false,
+                e.reason())
+            continue
+        if !authorized
+            client.expect_status("a refused upload with Expect is not asked to go on", first, 401,
+                arena)
+            continue
+        client.expect_status("an upload with Expect is asked to go on", first, 100, arena)
+        c.send("hello")!
+        saved: = c.next(false, client.DEFAULT_TIMEOUT_MS, arena)!
+        client.expect_status("the upload after 100 Continue completes", saved, 200, arena)
+
+priv fn token_cases(port: I32, auth: U8[], root: U8[], arena: Arena$@): Void!client.Http_end //<
+    //< which files need the token
+    // **The page itself needs no token.** The page is how the token is passed on,
+    // so requiring one there leaves no way to pass it.
+    page: = client.get(port, "/", "", arena)!
+    ok1: = page.status == 200 && page.body.equals(PAGE_BODY)
+    verdict.check("even on --local the page is handed out without a token", ok1,
+        client.shown(page, arena))
+    guarded("the page", page, arena)
+    // **The root's own index never stands in for the page**: an HTML file there would get the
+    // token from the URL the server prints.
+    named: = client.get(port, "/index.html", "", arena)!
+    verdict.check("--local answers /index.html with the named page, not the root's index",
+        named.status == 200 && named.body.equals(PAGE_BODY), client.shown(named, arena))
+    // **Every other file needs the token.** From the token's origin, an HTML file in the root could
+    // read it. And any program on this machine could read the root. The page reads its pictures
+    // through `/api/file`.
+    for target in U8[][]::{ "/sub/one.txt", "/sub/", "/style.css" }
+        other: = client.get(port, target, "", arena)!
+        nm_o: = arena.text().s("--local hands out no file but the page without a token: ").s(target)
+            .take()
+        client.expect_status(nm_o, other, 401, arena)
+        guarded(target, other, arena)
+    // **Without the token, a link answers as every other name does.** Resolved before the token is
+    // checked, a link answers 403 and any other name 401. A client without the token then learns
+    // which names under the root are links.
+    if scratch.made_link("../secret.txt", filepath.join(root, "peek.txt", arena), arena)
+        for target in U8[][]::{ "/peek.txt", "/no-such.txt", "/.hidden" }
+            r: = client.get(port, target, "", arena)!
+            nm_p: = arena.text().s("--local answers a name without the token as any other: ")
+                .s(target).take()
+            client.expect_status(nm_p, r, 401, arena)
+    else
+        verdict.skip_check("--local answers a link without the token as any other name",
+            "a link cannot be made with `ln -s` in this environment")
+    with_token: = client.get(port, "/sub/one.txt", auth, arena)!
+    verdict.check("--local hands out a file under the root to the token",
+        with_token.status == 200 && with_token.body.equals("one\n"),
+        client.shown(with_token, arena))
+
+priv fn guarded(what: U8[], resp: client.Resp, arena: Arena$@) //<
+    //< Checks that a local answer refuses every frame, sends no referrer, and says nosniff
+    //< ("What guards the page in the browser" in `docs/SPEC-local-server.md`)
+    verdict.check(arena.text().s("--local refuses frames and referrers, and says nosniff: ").s(what)
+        .take(),
+        client.header(resp, "content-security-policy").equals("frame-ancestors 'none'") &&
+        client.header(resp, "referrer-policy").equals("no-referrer") &&
+        client.header(resp, "x-content-type-options").equals("nosniff"), resp.head)
+
+priv fn host_cases(port: I32, auth: U8[], arena: Arena$@): Void!client.Http_end //<
+    //< the `Host` a request names
+    // **A page whose name is re-pointed at 127.0.0.1 (DNS rebinding) sends its own name.** So the
+    // server refuses a request naming another host, even for the page or with the token.
+    // The status of each refusal is pinned by the rows of "Only the loopback's name" in
+    // `docs/SPEC-local-server.md`. Only what those rows cannot see is checked here.
+    rebound: = "Host: attacker.example\r\n"
+    r_api: = client.get(port, "/api/status",
+        arena.text().s(rebound).s(auth).take(), arena)!
+    verdict.check("--local refuses a Host other than the loopback: with the token, in JSON",
+        r_api.status == 403 && client.is_json(r_api), client.shown(r_api, arena))
+
+    // **A second `Host` is refused even where it names the loopback again.** The specification's
+    // row sends two different names only.
+    twice: = client.get(port, "/", "Host: 127.0.0.1\r\nHost: 127.0.0.1\r\n", arena)!
+    client.expect_status("--local refuses a request naming Host twice: one name twice", twice, 400,
+        arena)
+    // **A target naming its host is judged by that host**, which stands in for `Host` (RFC 9112
+    // §3.2.2). Judged by `Host`, a request could name the loopback there and another host here.
+    named: = client.request(port, "GET http://attacker.example/ HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+        1, client.DEFAULT_TIMEOUT_MS, false, arena)!
+    client.expect_status("--local refuses a target naming another host, whatever Host says",
+        named.get(0), 403, arena)
+    own: = client.request(port, "GET http://127.0.0.1/ HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n", 1,
+        client.DEFAULT_TIMEOUT_MS, false, arena)!
+    verdict.check("--local serves the page to a target naming the loopback",
+        own.get(0).status == 200 && own.get(0).body.equals(PAGE_BODY),
+        client.shown(own.get(0), arena))
+
+priv fn refusal_cases(port: I32, token: U8[], arena: Arena$@): Void!client.Http_end //<
+    //< a missing or wrong token
+    // Caution: **Do not decide per endpoint whether a token is needed**, or a new endpoint forgets.
+    // This also checks that the existing endpoints need one.
+    for target in U8[][]::{ "/api/status", "/api/file?path=sub/one.txt",
+        "/api/stat?path=sub/one.txt" }
+        r: = client.get(port, target, "", arena)!
+        nm: = arena.text().s("--local refuses a request with no token: ").s(target).take()
+        client.expect_status(nm, r, 401, arena)
+    // Caution: **Do not put the raw header in the check's name.** A CRLF in it breaks the output's
+    // lines, so what was tried is described in words.
+    bad_names: U8[][3] = ::{ "an empty token", "a different token", "a token with no Bearer" }
+    bad_heads: U8[][3] = ::{ "Authorization: Bearer \r\n", "Authorization: Bearer deadbeef\r\n",
+        "Authorization: deadbeef\r\n" }
+    for i in Range(3)
+        r: = client.get(port, "/api/file?path=sub/one.txt", bad_heads[i], arena)!
+        nm: = arena.text().s("--local refuses a token that does not match: ").s(bad_names[i]).take()
+        client.expect_status(nm, r, 401, arena)
+    // Caution: A token that merely **starts with** the real one must not pass (a prefix match would
+    // let it through).
+    longer: = client.bearer_head(arena.text().s(token).c('x').take(), arena)
+    extra: = client.get(port, "/api/file?path=sub/one.txt", longer, arena)!
+    client.expect_status("--local refuses characters appended behind the token", extra, 401, arena)
+    // **The scheme's name is compared ignoring case** (RFC 9110, section 11.1); the token is not.
+    for scheme in U8[][]::{ "bearer", "BEARER" }
+        head: = arena.text().s("Authorization: ").s(scheme).c(' ').s(token).s("\r\n").take()
+        r: = client.get(port, "/api/status", head, arena)!
+        nm: = arena.text().s("--local takes the scheme in another case: ").s(scheme).take()
+        client.expect_status(nm, r, 200, arena)
+
+priv fn status_cases(port: I32, auth: U8[], arena: Arena$@): Void!client.Http_end //<
+    //< what `/api/status` declares
+    // **It must declare that it is for local use.** The page reads this and shows the local tools
+    // (rather than having to probe the server to find out).
+    st0: = client.get(port, "/api/status", auth, arena)!
+    verdict.check("--local's status declares it is for local use",
+        client.doc_of(st0, arena).get("local").as_bool().unwrap_or(false),
+        client.shown(st0, arena))
+
+priv fn read_cases(port: I32, auth: U8[], arena: Arena$@): Void!client.Http_end //< reading a file
+    got: = client.get(port, "/api/file?path=sub/one.txt", auth, arena)!
+    ok2: = got.status == 200 && got.body.equals("one\n")
+    verdict.check("GET /api/file returns the content", ok2, client.shown(got, arena))
+    // Caution: **Do not guess the type from the content.** The receiver trusts a guessed type and
+    // interprets the content by it.
+    ctype: = client.header(got, "content-type")
+    verdict.check("/api/file returns as octet-stream", ctype.equals("application/octet-stream"),
+        ctype)
+
+    // A path the static serving refuses must be refused here too.
+    for q in U8[][]::{ "path=../secret.txt", "path=%2e%2e/secret.txt", "path=sub/../../secret.txt" }
+        r: = client.get(port, arena.text().s("/api/file?\{q\}").take(), auth, arena)!
+        nm: = arena.text().s("/api/file refuses outside the root too: \{q\}").take()
+        client.expect_status(nm, r, 403, arena)
+    // **`path=` is relative to the root.** So an absolute path in any OS's spelling is refused. It
+    // is never looked up under the root with its leading separator dropped.
+    for q in U8[][]::{ "path=/etc/passwd", "path=%2Fetc%2Fpasswd", "path=//sub/one.txt",
+        "path=C:%5CWindows%5Cwin.ini", "path=C:sub/one.txt", "path=%5C%5Cserver%5Cshare%5Cx" }
+        r: = client.get(port, arena.text().s("/api/file?\{q\}").take(), auth, arena)!
+        nm: = arena.text().s("/api/file refuses an absolute path: \{q\}").take()
+        client.expect_status(nm, r, 403, arena)
+    abs_stat: = client.get(port, "/api/stat?path=/sub/one.txt", auth, arena)!
+    client.expect_status("/api/stat refuses an absolute path too", abs_stat, 403, arena)
+    missing: = client.get(port, "/api/file?path=nope.txt", auth, arena)!
+    client.expect_status("a name that is not there is 404", missing, 404, arena)
+    // On some OSes `fopen` succeeds on a folder. Judged by the read result alone, it looks like a
+    // broken file.
+    folder: = client.get(port, "/api/file?path=sub", auth, arena)!
+    client.expect_status("a folder is not returned as a file", folder, 404, arena)
+    named: = client.get(port, "/api/file", auth, arena)!
+    client.expect_status("/api/file with no name is 400", named, 400, arena)
+    head_raw: = client.raw("HEAD", "/api/file?path=sub/one.txt", auth, "", arena)
+    heads: = client.request(port, head_raw, 1, client.DEFAULT_TIMEOUT_MS, true, arena)!
+    client.check_405("there is no HEAD on /api/file", heads.get(0), "GET, PUT", arena)
+    verdict.check("the HEAD refused on /api/file is JSON's", client.is_json(heads.get(0)),
+        heads.get(0).head)
+
+priv fn stat_cases(port: I32, auth: U8[], arena: Arena$@): Void!client.Http_end //<
+    //< whether a file has changed
+    st: = client.get(port, "/api/stat?path=sub/one.txt", auth, arena)!
+    doc: = client.doc_of(st, arena)
+    ok3: =
+        st.status == 200 && doc.get("size").as_int().unwrap_or(-1) == 4 &&
+        doc.get("changed_at").as_int64().unwrap_or(0I64) > 0I64
+    verdict.check("/api/stat returns the size and the time", ok3, client.shown(st, arena))
+    // Caution: **Do not return the content.** Returned here, the same content comes by two paths.
+    verdict.check("/api/stat does not return the content",
+        st.body.find_str("one").is_none(), client.shown(st, arena))
+    st_gone: = client.get(port, "/api/stat?path=nope.txt", auth, arena)!
+    client.expect_status("/api/stat on a name that is not there is 404", st_gone, 404, arena)
+
+priv const LISTED_MAX: Sz = 2000 //< the most names one listing returns, as the protocol sets it
+
+priv fn list_cases(port: I32, auth: U8[], root: U8[], arena: Arena$@): Void!client.Http_end //<
+    //< the names in one folder, for a Save As dialog
+    listed: = filepath.join(root, "listed", arena)
+    fs.mkdir_all(filepath.join(listed, "c", arena)) catch
+        verdict.check("/api/list names the folders and files", false, "the folder cannot be made")
+        return
+    fs.write_tree(listed, U8[][]::{ "b.txt", "a.txt", ".hid" }, U8[][]::{ "b", "a", "h" }, arena)
+        catch
+            verdict.check("/api/list names the folders and files", false, "the files cannot be made")
+            return
+    // **A link is left out**, so the dialog never offers a way out of the root.
+    linked: = scratch.made_link("..", filepath.join(listed, "d", arena), arena)
+    // **A name holding a `\` is left out too**: only POSIX allows one, and a save there fails.
+    if !sys.is_windows()
+        io.write_file(arena.text().s(listed).s("/b\\s.txt").take(), "s") catch
+            verdict.check("/api/list leaves out a name holding a `\\`", false,
+                "the file cannot be made")
+            return
+    r: = client.get(port, "/api/list?path=listed", auth, arena)!
+    want: = "{\"folders\":[\"c\"],\"files\":[\"a.txt\",\"b.txt\"],\"more\":false}"
+    verdict.check("/api/list names the folders and files, sorted, hidden names left out",
+        r.status == 200 && r.body.equals(want), client.shown(r, arena))
+    if !sys.is_windows()
+        back: = client.get(port, "/api/file?path=listed/b%5Cs.txt", auth, arena)!
+        client.expect_status("/api/file refuses a name holding a `\\` on POSIX", back, 403, arena)
+    if !linked
+        verdict.skip_check("/api/list leaves a link out",
+            "a link cannot be made with `ln -s` in this environment")
+    top: = client.get(port, "/api/list", auth, arena)!
+    verdict.check("/api/list with no path names the root",
+        top.status == 200 && top.body.find_str("\"listed\"").is_some(),
+        client.shown(top, arena))
+    dot: = client.get(port, "/api/list?path=.", auth, arena)!
+    verdict.check("/api/list of `.` names the root, as no path does",
+        dot.status == 200 && dot.body.equals(top.body), client.shown(dot, arena))
+    // **A hidden folder is not listed either**, as no listing names it.
+    fs.mkdir_all(filepath.join(listed, ".hd", arena)) catch
+        verdict.check("/api/list refuses a hidden folder", false, "the folder cannot be made")
+        return
+    hidden: = client.get(port, "/api/list?path=listed/.hd", auth, arena)!
+    client.expect_status("/api/list refuses a hidden folder", hidden, 403, arena)
+    for q in U8[][]::{ "path=..", "path=listed/../..", "path=/etc" }
+        out: = client.get(port, arena.text().s("/api/list?\{q\}").take(), auth, arena)!
+        nm: = arena.text().s("/api/list refuses outside the root: \{q\}").take()
+        client.expect_status(nm, out, 403, arena)
+    file: = client.get(port, "/api/list?path=listed/a.txt", auth, arena)!
+    client.expect_status("/api/list on a file is 404", file, 404, arena)
+    none: = client.get(port, "/api/list?path=listed", "", arena)!
+    client.expect_status("/api/list needs the token", none, 401, arena)
+    // **One more name than the cap** shows that `more` tells the page others stand there.
+    many: = filepath.join(root, "many", arena)
+    fs.mkdir_all(many) catch
+        verdict.check("/api/list stops at its cap", false, "the folder cannot be made")
+        return
+    for i in Range(LISTED_MAX + 1)
+        io.write_file(filepath.join(many, arena.text().s("f\{i\}").take(), arena), "") catch
+            verdict.check("/api/list stops at its cap", false, "the files cannot be made")
+            return
+    capped: = client.get(port, "/api/list?path=many", auth, arena)!
+    verdict.check("/api/list stops at its cap and says more stand there",
+        capped.status == 200 && capped.body.ends_with("\"more\":true}"),
+        client.shown(capped, arena))
+
+fn digest(bytes: U8[], arena: Arena$@): U8[] //< the SHA-256 of `bytes` in lowercase hex
+    $hex: U8[sha256.HEX_LEN] = ::{}
+    sha256.write_hex(sha256.hash(bytes), U8$[]::hex)
+    return arena.dup_str(U8[]::hex)
+
+priv fn conditional_cases(port: I32, auth: U8[], arena: Arena$@): Void!client.Http_end //<
+    //< A stale writer and a second creator must leave the first writer's bytes intact
+    path: = "/api/file?path=conditional.txt"
+    missing: = arena.text().s(auth).s("X-Kanso-If-Content: missing\r\n").take()
+    first: = client.put_file(port, path, missing, "original", arena)!
+    client.expect_status("conditional creation succeeds once", first, 200, arena)
+    second: = client.put_file(port, path, missing, "overwrite", arena)!
+    client.expect_status("conditional creation refuses an existing file", second, 409, arena)
+    expected: = arena.text().s(auth).s("X-Kanso-If-Content: ").s(digest("original", arena))
+        .s("\r\n").take()
+    saved: = client.put_file(port, path, expected, "winner", arena)!
+    client.expect_status("matching content allows the write", saved, 200, arena)
+    stale: = client.put_file(port, path, expected, "loser", arena)!
+    client.expect_status("a stale baseline refuses the write", stale, 409, arena)
+    got: = client.get(port, path, auth, arena)!
+    verdict.check("the first writer's bytes survive", got.body.equals("winner"),
+        client.shown(got, arena))
+    bad: = arena.text().s(auth).s("X-Kanso-If-Content: invalid\r\n").take()
+    refused: = client.put_file(port, path, bad, "bad", arena)!
+    client.expect_status("malformed content guards are refused", refused, 400, arena)
+    // **A folder at the path is told apart from a mismatch**, guarded or not: a page told only
+    // "not as expected" reads the file again, finds none, and offers to write it there again.
+    for guarded in Range(2)
+        head: = missing if guarded == 1 else auth
+        on_folder: = client.put_file(port, "/api/file?path=sub", head, "x", arena)!
+        said: = client.doc_of(on_folder, arena)
+        verdict.check("a write onto a folder says that a folder stands there",
+            on_folder.status == 409 &&
+            said.get("cause").as_str().unwrap_or("").equals("folder") &&
+            said.get("error").as_str().unwrap_or("").find_str("\"sub\"").is_some(),
+            client.shown(on_folder, arena))
+
+priv fn write_cases(port: I32, auth: U8[], root: U8[], arena: Arena$@): Void!client.Http_end //<
+    //< writing a file
+    put: = client.put_file(port, "/api/file?path=sub/two.txt", auth, PUT_BODY, arena)!
+    ok4: =
+        put.status == 200 &&
+        client.doc_of(put, arena).get("wrote").as_int().unwrap_or(-1) == PUT_BODY.len
+    verdict.check("PUT /api/file returns the length written", ok4, client.shown(put, arena))
+    // Caution: **Compare the written string byte by byte.** A length check alone passes even with
+    // the encoding broken.
+    back: = client.get(port, "/api/file?path=sub/two.txt", auth, arena)!
+    ok5: = back.status == 200 && back.body.equals(PUT_BODY)
+    verdict.check("the string written comes back byte for byte", ok5,
+        client.shown(back, arena))
+    // Caution: **Leave no half-written file.** The body is written beside the file first, under a
+    // name of its own, and that name must be gone once the write is done.
+    $parts: Sz = 0
+    names: = fs.read_dir(filepath.join(root, "sub", arena), arena)
+        catch panic("sub/ must be readable")
+    for name in names
+        if name.ends_with(".part")
+            parts += 1
+    verdict.check("no half-written file is left", parts == 0, "a .part file stands in sub/")
+    // Writing twice adds no file (it replaces the one of the same name).
+    again: = client.put_file(port, "/api/file?path=sub/two.txt", auth, "second\n", arena)!
+    twice: = client.get(port, "/api/file?path=sub/two.txt", auth, arena)!
+    ok6: = again.status == 200 && twice.body.equals("second\n")
+    verdict.check("writing twice replaces", ok6, client.shown(twice, arena))
+    // Caution: **Hold the reading connection open while writing**, as a page does. An empty file
+    // read on it stayed open in the server, and Windows cannot replace an open file. Only
+    // Windows shows it: elsewhere the rename goes through.
+    empty: = filepath.join(root, "sub/empty.txt", arena)
+    io.write_file(empty, "") catch panic("sub/ must be writable")
+    defer $held: = client.Conn.open(port)!
+    held.send(client.raw("GET", "/api/file?path=sub/empty.txt", auth, "", arena))!
+    read: = held.next(false, client.DEFAULT_TIMEOUT_MS, arena)!
+    client.expect_status("an empty file is read", read, 200, arena)
+    over: = client.put_file(port, "/api/file?path=sub/empty.txt", auth, "now\n", arena)!
+    client.expect_status("an empty file read on an open connection can be written", over, 200,
+        arena)
+    // Caution: **A write keeps the file's mode.** Suppose it is written to another name and renamed
+    // over the file. A file only its owner can read would then be readable by others. A script
+    // would lose its execute bit.
+    two: = filepath.join(root, "sub/two.txt", arena)
+    if scratch.set_mode(two, "700", arena) &&
+        scratch.mode_shown(two, arena).equals("-rwx------")
+        _kept: = client.put_file(port, "/api/file?path=sub/two.txt", auth, "third\n", arena)!
+        after: = scratch.mode_shown(two, arena)
+        verdict.check("a write keeps the file's mode", after.equals("-rwx------"), after)
+    else
+        verdict.skip_check("a write keeps the file's mode",
+            "this system has no POSIX mode for `chmod` to set and `ls -l` to read")
+    // Caution: Apply the root check to writing too (fix reading alone and a path outside the root
+    // can still be written).
+    out: = client.put_file(port, "/api/file?path=%2e%2e/secret.txt", auth, "x", arena)!
+    client.expect_status("PUT refuses outside the root too", out, 403, arena)
+    made: = client.put_file(port, "/api/file?path=memo-images/image-1.png", auth, "png\n", arena)!
+    client.expect_status("a write makes the one folder its file goes in", made, 200, arena)
+    // **A refusal names the folder to make**, or the person cannot tell what is missing.
+    deep: = client.put_file(port, "/api/file?path=none/deeper/a.png", auth, "x", arena)!
+    said: = client.doc_of(deep, arena).get("error").as_str().unwrap_or("")
+    verdict.check("but not a tree of folders, and the refusal names the folder missing",
+        deep.status == 409 && said.find_str("\"none\"").is_some() &&
+        client.doc_of(deep, arena).get("cause").as_str().unwrap_or("").equals("folders"),
+        client.shown(deep, arena))
+    on_file: = client.put_file(port, "/api/file?path=sub/two.txt/a.png", auth, "x", arena)!
+    said_file: = client.doc_of(on_file, arena).get("error").as_str().unwrap_or("")
+    verdict.check("a write below a file is refused, naming the file",
+        on_file.status == 409 && said_file.find_str("\"sub/two.txt\" is a file").is_some(),
+        client.shown(on_file, arena))
+    // A file further up is still named as a file, never as a folder to make.
+    below: = client.put_file(port, "/api/file?path=sub/two.txt/more/a.png", auth, "x", arena)!
+    said_below: = client.doc_of(below, arena).get("error").as_str().unwrap_or("")
+    verdict.check("a write two steps below a file names the file too",
+        below.status == 409 && said_below.find_str("\"sub/two.txt\" is a file").is_some() &&
+        client.doc_of(below, arena).get("cause").as_str().unwrap_or("").equals("folders"),
+        client.shown(below, arena))
+
+priv fn plus_cases(port: I32, auth: U8[], root: U8[], arena: Arena$@): Void!client.Http_end //<
+    //< A `+` in `path=` is a `+`, never a space: only `%XX` is decoded
+    put: = client.put_file(port, "/api/file?path=sub/a+b.txt", auth, "plus\n", arena)!
+    verdict.check("a write to a name holding `+` makes that name, not one with a space",
+        put.status == 200 && fs.exists(filepath.join(root, "sub/a+b.txt", arena)) &&
+        !fs.exists(filepath.join(root, "sub/a b.txt", arena)), client.shown(put, arena))
+    back: = client.get(port, "/api/file?path=sub/a+b.txt", auth, arena)!
+    verdict.check("and it is read back under the same name",
+        back.status == 200 && back.body.equals("plus\n"), client.shown(back, arena))
+    size: = client.get(port, "/api/stat?path=sub/a+b.txt", auth, arena)!
+    client.expect_status("`/api/stat` reads the `+` the same way", size, 200, arena)
+
+priv fn read_only_cases(port: I32, auth: U8[], root: U8[], arena: Arena$@): Void!client.Http_end //<
+    //< A file marked read-only is not replaced, and the answer says why
+    //< **The save is a rename**, which the OS lets through whatever the file's own mark says.
+    io.write_file(filepath.join(root, "sub/locked.txt", arena), "kept\n") catch
+        panic("sub/ must be writable")
+    if !scratch.mark_read_only(filepath.join(root, "sub", arena), "locked.txt", arena)
+        verdict.skip_check("a write to a read-only file is refused",
+            "this machine has no tool that marks a file read-only")
+        return
+    path: = "/api/file?path=sub/locked.txt"
+    expected: = arena.text().s(auth).s("X-Kanso-If-Content: ").s(digest("kept\n", arena)).s("\r\n")
+        .take()
+    for guarded in Range(2)
+        over: = client.put_file(port, path, expected if guarded == 1 else auth, "lost\n", arena)!
+        said: = client.doc_of(over, arena)
+        verdict.check("a write to a read-only file is refused, and says that it is read-only",
+            over.status == 409 &&
+            said.get("cause").as_str().unwrap_or("").equals("read_only") &&
+            said.get("error").as_str().unwrap_or("").find_str("\"sub/locked.txt\" is read-only")
+            .is_some(), client.shown(over, arena))
+    got: = client.get(port, path, auth, arena)!
+    verdict.check("the read-only file keeps its bytes", got.body.equals("kept\n"),
+        client.shown(got, arena))
+    // A write that expects no file there is told so, as for any file that stands.
+    missing: = arena.text().s(auth).s("X-Kanso-If-Content: missing\r\n").take()
+    made: = client.put_file(port, path, missing, "lost\n", arena)!
+    verdict.check("a creation over a read-only file is a plain mismatch",
+        made.status == 409 &&
+        client.doc_of(made, arena).get("cause").as_str().is_none(), client.shown(made, arena))
+
+priv const DOT_RELS: U8[][2] = ::{ ".git/config", ".hidden" } //< the dot names a write tries
+priv const DOT_BODIES: U8[][2] = ::{ "[core]\n", "hidden\n" } //< what each holds before
+
+priv fn dot_cases(port: I32, auth: U8[], root: U8[], arena: Arena$@): Void!client.Http_end //<
+    //< A write to a dot name is refused, and a read of one is answered
+    // Caution: **A write to `.git/config` runs a command later**: its `core.fsmonitor` runs on the
+    // next `git status`. So even the token must not write there.
+    fs.write_tree(root, U8[][]::DOT_RELS, U8[][]::DOT_BODIES, arena) catch
+        verdict.check("PUT /api/file refuses a dot name", false, "the files cannot be made")
+        return
+    for i in Range(DOT_RELS.len)
+        rel: = DOT_RELS[i]
+        // The 403 is pinned by the rows of "Writing" in `docs/SPEC-local-server.md`.
+        _put: = client.put_file(port, arena.text().s("/api/file?path=\{rel\}").take(), auth, "x\n",
+            arena)!
+        kept: = io.read_file(filepath.join(root, rel, arena), arena) catch ""
+        nm_k: = arena.text().s("a refused write leaves the dot name as it was: \{rel\}").take()
+        verdict.check(nm_k, kept.equals(DOT_BODIES[i]), kept)
+        got: = client.get(port, arena.text().s("/api/file?path=\{rel\}").take(), auth, arena)!
+        nm_r: = arena.text().s("GET /api/file still reads a dot name: \{rel\}").take()
+        verdict.check(nm_r, got.status == 200 && got.body.equals(DOT_BODIES[i]),
+            client.shown(got, arena))
+
+priv const SECRET_BODY: U8[] = "secret\n" //< what `secret.txt`, outside the root, holds
+
+priv fn link_cases(port: I32, auth: U8[], root: U8[], arena: Arena$@): Void!client.Http_end //<
+    //< A link to outside the root is refused even with the token, read and write alike
+    // **The token is no key past a link**: a link at the end and a folder link mid-path both fail.
+    // `peek.txt` is made by `token_cases`; a run started again finds it standing.
+    peek: =
+        fs.is_link(filepath.join(root, "peek.txt", arena)) ||
+        scratch.made_link("../secret.txt", filepath.join(root, "peek.txt", arena), arena)
+    up: =
+        fs.is_link(filepath.join(root, "up", arena)) ||
+        scratch.made_link("..", filepath.join(root, "up", arena), arena)
+    if !peek || !up
+        verdict.skip_check("the file endpoints refuse a link with the token",
+            "a link cannot be made with `ln -s` in this environment")
+        return
+    for rel in U8[][]::{ "peek.txt", "up/secret.txt" }
+        for ep in U8[][]::{ "file", "stat" }
+            r: = client.get(port, arena.text().s("/api/\{ep\}?path=\{rel\}").take(), auth, arena)!
+            nm_g: = arena.text().s("GET /api/\{ep\} refuses a link with the token: \{rel\}").take()
+            verdict.check(nm_g, r.status == 403 && r.body.find_str("secret").is_none(),
+                client.shown(r, arena))
+        put: = client.put_file(port, arena.text().s("/api/file?path=\{rel\}").take(), auth,
+            "overwritten\n", arena)!
+        nm_p: = arena.text().s("PUT /api/file refuses a link with the token: \{rel\}").take()
+        client.expect_status(nm_p, put, 403, arena)
+    outside: =
+        io.read_file(filepath.join(root, "../secret.txt", arena), arena) catch ""
+    verdict.check("a refused write through a link leaves the file outside as it was",
+        outside.equals(SECRET_BODY), outside)
+
+priv fn files_only_cases(port: I32, auth: U8[], arena: Arena$@): Void!client.Http_end //<
+    //< files, and nothing else
+    // No endpoint starts a program, even for the token.
+    for gone in U8[][]::{ "/api/run", "/api/plugins" }
+        r: = client.get(port, gone, auth, arena)!
+        nm_g: = arena.text().s("--local answers files only: ").s(gone).s(" is not there").take()
+        client.expect_status(nm_g, r, 404, arena)
+    // **Nor does a build**: only a program's own endpoints build, and this server adds none
+    // (`conn.Endpoints`; ksmd's server adds the build).
+    built: = client.post_json(port, "/api/build?path=mine.kspl", auth, "", 10000, arena)!
+    client.expect_status("with no endpoints of its own, /api/build is not there", built, 404, arena)
+    allowed: = client.get(port, "/api/allow?path=mine.kspl", auth, arena)!
+    client.expect_status("with no endpoints of its own, /api/allow is not there", allowed, 404,
+        arena)
+
+priv fn early_cases(port: I32, auth: U8[], arena: Arena$@): Void!client.Http_end //<
+    //< refuses a head before its body
+    for which in Range(3)
+        defer $c: = client.Conn.open(port)!
+        host: = "untrusted.example" if which == 1 else "localhost"
+        target: = "/" if which == 2 else "/api/file?path=early.txt"
+        method: = "GET" if which == 2 else "PUT"
+        head: = arena.text().s(method).s(" ").s(target).s(" HTTP/1.1\r\nHost: ").s(host)
+            .s("\r\nContent-Length: 200000\r\nConnection: close\r\n")
+        if which == 1
+            head.s(auth)
+        c.send(head.s("\r\n").take())!
+        got: = c.next(false, client.DEFAULT_TIMEOUT_MS, arena)!
+        client.expect_status("a refused head needs no body", got, 403 if which == 1 else 401, arena)
+
+priv const TABLE_CAP: Sz = 128 //< `MAX_CONNS` in `kssrv/conn.kspl`
+    //< The server is driven from outside, so the figure is stated here, as `PER_PEER` is.
+
+priv fn full_table_cases(port: I32, auth: U8[], arena: Arena$@): Void!client.Http_end //<
+    //< With every slot held by an idle connection, a newcomer is taken and the oldest closed
+    //< **A page's tabs keep their connections open, idle.** Refused, a newcomer would wait out the
+    //< idle timer, and the page it asks for would not open.
+    $held: = list.List<|client.Conn$@|>(arena)
+    defer
+        for c in held@
+            c.free()
+    asker: = client.Conn.open_in(port, arena)!
+    held.push(asker)
+    for _i in Range(TABLE_CAP - 1)
+        held.push(client.Conn.open_in(port, arena)!)
+    $full: = false
+    deadline: = sys.deadline_after_ms(client.DEFAULT_TIMEOUT_MS)
+    for !full && sys.mono_us() < deadline
+        asker.send(client.raw("GET", "/api/status", auth, "", arena))!
+        st: = asker.next(false, client.DEFAULT_TIMEOUT_MS, arena)!
+        full =
+            client.doc_of(st, arena).get("connections_open").as_int64().unwrap_or(-1I64) == I64::TABLE_CAP
+        sys.sleep_ms(10)
+    verdict.check("every slot is held by an idle connection", full, "the table never filled")
+    page: = client.get(port, "/", "", arena)!
+    verdict.check("with every slot idle, a newcomer is served",
+        page.status == 200 && page.body.equals(PAGE_BODY), client.shown(page, arena))

@@ -1,0 +1,474 @@
+//< The endpoints under `/api/`
+//< To add an endpoint, add one row to `ROUTES` and one case to `Api.queue`. How a response is
+//< queued (`conn.queue_response`) lives in `kssrv/conn.kspl`.
+//< **Do not let the local-use endpoints (`--local`) face outward.** The file endpoints read and
+//< write under the root, so facing outward they **do not exist** (`Reach`).
+import "kssrv/conn"
+import "std/chars"
+import "std/filepath"
+import "std/fs"
+import "std/http"
+import "std/io"
+import "std/json" + { Json_builder }
+import "std/list" { List }
+import "std/mem" { Arena, heap_used_bytes }
+import "std/sha256" + { Sha256 }
+import "std/str" { Str }
+import "std/sys"
+import "std/url"
+
+const API_PREFIX: U8[] = "/api/" //< the JSON API's prefix
+    //< Below it a routing table answers, not static serving.
+
+pub fn queue_json(connection: conn.Conn$@, status: I32, val: json.Value, keep: Bool,
+    allow: U8[] = "") //<
+        //< Builds one JSON value and queues it as the response; `allow` is a 405's `Allow`
+    defer $body: = Str()
+    val.dump(body@)
+    conn.queue_response(connection, status, "application/json", body.slice(), keep, allow)
+
+pub fn queue_json_error( //< queues an error answer in JSON
+    connection: conn.Conn$@,
+    status: I32,
+    allow: U8[] = "", //< a 405's `Allow`
+    keep: Bool = false, //< whether the request was read whole and its client keeps the connection
+)
+    reason: = http.reason_phrase(status).unwrap_or("")
+    $b: = Json_builder(connection.arena)
+    val: = b.obj().set("error", b.str_val(reason)).set("status", b.int_val(status)).build()
+    // The connection stays open after a refusal only as `queue_error` on the static side decides.
+    queue_json(connection, status, val, keep && conn.keeps_after(status), allow)
+
+fn queue_api_status(connection: conn.Conn$@, ctx: conn.Ctx@, keep: Bool) //<
+    //< `GET /api/status`: returns that it is running, and how much it has handled
+    $b: = Json_builder(connection.arena)
+    // Caution: **Say whether it is for local use.** Otherwise the page shows the local tools even
+    // where there are no file endpoints: buttons that do nothing. Without the token this is a 401,
+    // so nothing leaks.
+    // **The root is told only for local use**, to the holder of the token. Facing outward, its
+    // absolute path would tell anyone who asks how this machine's folders are laid out.
+    $val: = b.obj().set("root", b.str_val(ctx.root if ctx.is_local() else ""))
+        .set("local", b.bool_val(ctx.is_local()))
+        .set("conditional_writes", b.bool_val(ctx.is_local()))
+        .set("uptime_s", b.int_val(sys.wall_seconds() - conn.stats.started_s))
+        .set("requests", b.int_val(conn.stats.requests))
+        .set("connections_total", b.int_val(conn.stats.connections_total))
+        .set("connections_open", b.int_val(conn.stats.connections_open))
+        .set("connections_refused", b.int_val(conn.stats.connections_refused))
+        .set("writes", b.int_val(conn.stats.writes))
+        .set("max_connections", b.int_val(conn.MAX_CONNS))
+        .set("heap_bytes", b.int_val(heap_used_bytes()))
+    // Caution: **The file-system lookups are told only for local use.** Facing outward, the count
+    // a request adds would tell how many of a path's steps stand, which a 404 keeps back.
+    if ctx.is_local()
+        val = val.set("fs_lookups", b.int_val(fs.lookups()))
+    queue_json(connection, 200, val.build(), keep)
+
+pub fn path_or_refuse( //< the path that `?path=` names under the root, the root joined in, or none
+    //< None means a 400 or a 403 is queued. An empty path is the root itself. A write refuses a
+    //< dot name through `dots` ("`/api/` does not go through static serving" in
+    //< `lib/kssrv/docs/DESIGN-server.md`).
+    //< Caution: **Check the value after the decode, but keep a leading `/`.** Only a URL's path
+    //< opens with one. So here `/etc/passwd` is an absolute path, refused, never under the root.
+    connection: conn.Conn$@,
+    query: U8[],
+    root: U8[],
+    need_name: Bool,
+    dots: fs.Dot_names,
+    dot_is_root: Bool = false, //< whether `.` alone names the root, as for a listing
+): U8[]?
+    $rel: U8[] = path_param(connection, query) catch
+        return .none
+    if dot_is_root && rel.equals(".")
+        rel = ""
+    if need_name && rel.len == 0
+        // The root itself is not a file; this endpoint needs a name.
+        queue_json_error(connection, 400)
+        return .none
+    path: = fs.join_under(root, rel, dots, connection.arena) catch _why
+        queue_json_error(connection, 403)
+        return .none
+    return .some(path)
+
+pub fn path_param(connection: conn.Conn$@, query: U8[]): U8[]? //<
+    //< What `?path=` holds, decoded once, empty where it is absent; none means a 400 is queued
+    //< Caution: **A `+` stays a `+`** (`url.parse_uri_query`). No form writes this query, and read
+    //< as a space, `a+b.txt` would name the file `a b.txt`: a write would make a file nobody named.
+    params: = url.parse_uri_query(query, connection.arena) catch _e
+        queue_json_error(connection, 400)
+        return .none
+    return .some(params.find("path").unwrap_or(""))
+
+fn url_rel(path: U8[]): U8[] //< a URL's path as a path under the root
+    //< **Its leading `/`s are dropped, and one at its end**: `/docs/` names the folder `docs`, as
+    //< `/docs` does. A second `/` at the end stays, and `fs.join_under` refuses the empty step.
+    $rel: = path
+    for rel.len > 0 && rel[0] == '/'
+        rel = rel.sub_from(1)
+    return rel.sub(0, rel.len - 1) if rel.len > 0 && rel[rel.len - 1] == '/' else rel
+
+// ==========================================
+// The local-use endpoints (files, and whether something changed)
+// **These endpoints do not exist facing outward**: without `--local`, `queue_api` answers them
+// with a 404. `GET /api/file?path=<p>` returns that file's bytes; `PUT /api/file?path=<p>` writes
+// the body.
+// ==========================================
+fn queue_api_file(connection: conn.Conn$@, target: conn.Target, req: http.Request@, root: U8[],
+    keep: Bool)
+    // Caution: **A write never reaches a dot name.** A write to `.git/config` can set a command
+    // that the next `git status` runs. A read of a dot name is let through.
+    reads: = req.method.equals("GET")
+    dots: fs.Dot_names = .allowed if reads else .refused(U8[][]::{})
+    path: U8[] = path_or_refuse(connection, target.query, root, true, dots) catch
+        return
+    // Only GET and PUT come here (`ROUTES`).
+    if reads
+        queue_get_file(connection, path, keep)
+        return
+    // **Say that a folder stands there**: a page told only "not as expected" reads the file again,
+    // finds none, and offers to write it there again, for ever.
+    if fs.is_dir(path)
+        queue_conflict(connection, "folder",
+            connection.arena.text().s("A folder stands at \"").s(under_root(path, root))
+            .s("\". Save the file under another name.").take())
+        return
+    if expected: = req.headers.find("X-Kanso-If-Content")
+        status: = check_content(path, expected, connection.arena)
+        if status != 200
+            queue_json_error(connection, status)
+            return
+    // Caution: **A file marked read-only is not replaced.** The save is a rename, which needs only
+    // the folder's permission, so the OS would let it through and the mark would mean nothing.
+    // **Asked after the conditional check**: a write that expects no file there is told "it
+    // exists", which is why it writes nothing.
+    if fs.is_read_only(path)
+        queue_conflict(connection, "read_only",
+            connection.arena.text().s("\"").s(under_root(path, root))
+            .s("\" is read-only. Save under another name, or allow writing to the file.").take())
+        return
+    queue_put_file(connection, path, root, req.body, keep)
+
+fn queue_get_file(connection: conn.Conn$@, path: U8[], keep: Bool) //<
+    //< Queues the file at `path` as the response, typed octet-stream
+    //< **The type is not guessed from the content**, since a receiver trusts a guessed type.
+    //< Reading it as UTF-8 is the caller's job; the server does not guess the encoding.
+    $size: Sz = 0
+    if found: = conn.regular_file_size(path)
+        size = found
+    else
+        queue_json_error(connection, 404)
+        return
+    file: = io.open(path, "rb") catch _e
+        queue_json_error(connection, 500)
+        return
+    conn.queue_file(connection, 200, "application/octet-stream", file, 0, size, keep,
+        http.headers(connection.arena).build())
+
+priv fn check_content(path: U8[], expected: U8[], arena: Arena$@): I32 //<
+    //< checks a conditional write's baseline
+    //< The event loop checks and replaces without yielding to another request.
+    //< This orders writes through this server; it cannot lock out unrelated filesystem writers.
+    if expected.equals("missing")
+        return 409 if fs.exists(path) else 200
+    if !is_digest(expected)
+        return 400
+    if conn.regular_file_size(path).is_none()
+        return 409
+    now: U8[] = content_digest(path, arena) catch
+        return 500
+    return 200 if now.equals(expected) else 409
+
+pub fn is_digest(text: U8[]): Bool //< whether `text` is a SHA-256 digest in lowercase hex
+    if text.len != sha256.HEX_LEN
+        return false
+    for c in text
+        if !(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'f')
+            return false
+    return true
+
+pub fn content_digest(path: U8[], arena: Arena$@): U8[]? //<
+    //< The SHA-256 of a file's bytes in lowercase hex; none where it cannot be read
+    //< Caution: **Only an ordinary file is opened**, as for a GET (`conn.regular_file_size`): a
+    //< FIFO's read waits for ever and holds the server.
+    if conn.regular_file_size(path).is_none()
+        return .none
+    defer $file: = io.open(path, "rb") catch
+        return .none
+    $hash: = Sha256()
+    $buf: U8[8192] = ::{}
+    for
+        n: = file.read(U8$[]::buf) catch
+            return .none
+        if n == 0
+            break
+        hash.update((U8[]::buf).sub(0, n))
+    return .some(hex_of(hash.finalize(), arena))
+
+pub fn hex_of(digest: U8[sha256.DIGEST_SIZE], arena: Arena$@): U8[] //< a digest as 64 hex digits
+    $hex: U8[sha256.HEX_LEN] = ::{}
+    sha256.write_hex(digest, U8$[]::hex)
+    return arena.dup_str(U8[]::hex)
+
+fn queue_put_file(connection: conn.Conn$@, path: U8[], root: U8[], body: U8[], keep: Bool) //<
+    //< Writes `body` to the file at `path` and queues a response saying how much was written
+    //< Caution: **Answer 200 only once the body is on the disk** (`fs.replace_file`). An editor
+    //< told "saved" drops its copy. So a save that a power cut then loses is lost for good. The
+    //< file keeps its mode. The body's cap is in `kssrv/server.kspl` (a 413 never reaches here).
+    // A write into a folder that is not there yet makes that one folder first, as a page's
+    // images go into a folder named for their document. Its own folder must stand already.
+    if why: = folder_refusal(path, root, connection.arena)
+        queue_conflict(connection, "folders", why)
+        return
+    if !make_folder_for(path)
+        queue_json_error(connection, 500)
+        return
+    fs.replace_file(path, body, .kept) catch _e
+        // No folder, or not writable: not a missing name, so not a 404.
+        queue_json_error(connection, 500)
+        return
+    $b: = Json_builder(connection.arena)
+    val: = b.obj().set("wrote", b.int_val(body.len)).build()
+    queue_json(connection, 200, val, keep)
+
+priv fn queue_conflict(connection: conn.Conn$@, cause: U8[], why: U8[]) //<
+    //< A 409 that is not a conditional write's mismatch: `cause` names the case, `error` says why
+    //< **The page tells the cases apart by `cause`**, so it never says "changed on disk" for a
+    //< file that cannot be written at all.
+    $b: = Json_builder(connection.arena)
+    val: = b.obj().set("error", b.str_val(why)).set("cause", b.str_val(cause))
+        .set("status", b.int_val(409)).build()
+    queue_json(connection, 409, val, false)
+
+priv fn folder_refusal(path: U8[], root: U8[], arena: Arena$@): U8[]? //<
+    //< Why the folders above `path` cannot take it, naming the folder at fault; none if they can
+    //< A write makes at most the one folder its file goes in, so the folder above that one must
+    //< stand. **The answer names it**, or the person cannot tell which folder to make.
+    parent: = filepath.get_dir_name(path)
+    if parent.len == 0 || fs.is_dir(parent)
+        return .none
+    above: = filepath.get_dir_name(parent)
+    if !fs.exists(parent) && (above.len == 0 || fs.is_dir(above))
+        return .none
+    // **A file among the steps is named as a file**, however far up it stands. Named as a folder
+    // that does not exist, the person would try to make a folder where the file is. The walk up
+    // ends at the root, which stands.
+    $step: = parent
+    for step.len > root.len && !fs.exists(step)
+        step = filepath.get_dir_name(step)
+    if fs.exists(step) && !fs.is_dir(step)
+        return .some(arena.text().s("\"\{under_root(step, root)\}\" is a file, not a folder. ")
+            .s("Choose a path whose folders stand.").take())
+    return .some(arena.text().s("The folder \"\{under_root(above, root)\}\" does not exist. ")
+        .s("A write makes only the folder its file goes in, so make that folder first.").take())
+
+priv fn under_root(path: U8[], root: U8[]): U8[] //< a path as the page names it, from the root
+    $rel: = path.sub_from(root.len) if path.starts_with(root) else path
+    for rel.len > 0 && (rel[0] == '/' || rel[0] == '\\')
+        rel = rel.sub_from(1)
+    return rel
+
+priv fn make_folder_for(path: U8[]): Bool //<
+    //< makes the one missing folder a file goes in; false if it cannot
+    parent: = filepath.get_dir_name(path)
+    if parent.len == 0 || fs.exists(parent)
+        return true
+    fs.mkdir(parent) catch _e
+        return false
+    return true
+
+fn queue_api_stat(connection: conn.Conn$@, query: U8[], root: U8[], keep: Bool) //<
+    //< `GET /api/stat?path=<p>`: returns whether something changed
+    //< Caution: **Do not return the content**, or it arrives by two paths (the file endpoint reads
+    //< it). **Nothing is missed**: it returns "how things are now", not "how many times it
+    //< changed", so it catches up however many changes happen in between.
+    target: U8[] = path_or_refuse(connection, query, root, false, .allowed) catch
+        return
+    info: = fs.stat(target) catch _e
+        queue_json_error(connection, 404)
+        return
+    $b: = Json_builder(connection.arena)
+    val: = b.obj().set("size", b.int_val(info.size))
+        .set("changed_at", b.int_val(info.mtime)).build()
+    queue_json(connection, 200, val, keep)
+
+priv const MAX_LISTED: Sz = 2000 //< the most names one listing returns
+
+fn queue_api_list(connection: conn.Conn$@, query: U8[], root: U8[], keep: Bool) //<
+    //< `GET /api/list?path=<folder>`: the names in one folder under the root, for a Save As dialog
+    //< `{"folders":[…],"files":[…],"more":false}`, each list sorted. Empty or `.` is the root.
+    //< Caution: **Names only, and only what the page could open anyway.** No content and no size.
+    //< A link is left out, so the dialog never offers a way out of the root. So is a hidden name
+    //< (`.git`), whose folder is not listed either (403), and anything neither folder nor file.
+    //< At most `MAX_LISTED` names come back; `more` says that others stand there.
+    // **No link check here**: `path_or_refuse` refused any below the root, and a root can be one.
+    folder: U8[] =
+        path_or_refuse(connection, query, root, false, .refused(U8[][]::{}), true) catch
+            return
+    if !fs.is_dir(folder)
+        queue_json_error(connection, 404)
+        return
+    names: = fs.read_dir(folder, connection.arena) catch _e
+        queue_json_error(connection, 404)
+        return
+    sorted: = names.order_by(fn(left, right; ) { return left.compare(right$) }, connection.arena)
+    $b: = Json_builder(connection.arena)
+    $folders: = b.arr()
+    $files: = b.arr()
+    $listed: Sz = 0
+    $more: = false
+    for name in sorted
+        // **A name the file endpoint would refuse is left out**, by the same check: a dot name, a
+        // link, a `\` (only POSIX allows one), a short name's form and the rest.
+        full: =
+            fs.join_under(folder, name, .refused(U8[][]::{}), connection.arena) catch _why
+                continue
+        is_folder: = fs.is_dir(full)
+        if !is_folder && conn.regular_file_size(full).is_none()
+            continue
+        if listed == MAX_LISTED
+            more = true
+            break
+        listed += 1
+        if is_folder
+            folders = folders.push(b.str_val(name))
+        else
+            files = files.push(b.str_val(name))
+    val: = b.obj().set("folders", folders.build()).set("files", files.build())
+        .set("more", b.bool_val(more)).build()
+    queue_json(connection, 200, val, keep)
+
+priv enum Reach //< in which mode an endpoint exists
+    both
+    local //< only for local use
+        //< **Facing outward it does not**: with no token, anyone could read and write under the
+        //< root.
+
+priv fn reaches(connection: conn.Conn$@, ctx: conn.Ctx@, reach: Reach, keep: Bool): Bool //<
+    //< Whether the endpoint exists in this mode
+    //< Where it does not, the 404 is already queued.
+    here: = exists_here(ctx, reach)
+    if !here
+        queue_json_error(connection, 404, "", keep)
+    return here
+
+priv fn exists_here(ctx: conn.Ctx@, reach: Reach): Bool //<
+    //< whether an endpoint so reached exists here
+    switch reach
+    case .both
+        return true
+    case .local
+        return ctx.is_local()
+
+priv fn queue_ok(connection: conn.Conn$@, keep: Bool) //< returns only "it took effect"
+    //< **A response with no content is JSON too**, so the page need not branch on the format.
+    $b: = Json_builder(connection.arena)
+    queue_json(connection, 200, b.obj().build(), keep)
+
+fn queue_api_here(connection: conn.Conn$@) //<
+    //< `GET /api/here`: the page holds this connection open for as long as the page is open
+    //< **Nothing is ever sent on it.** The connection itself is the message, and closing the tab
+    //< closes it, so the server learns the moment the page goes, with no timer.
+    //< Caution: **Do not answer and close.** Then the server would know only "someone asked a while
+    //< ago", and how long ago is the guess this avoids.
+    conn.queue_stream_head(connection)
+    connection.holding = true
+
+fn queue_api_stop(connection: conn.Conn$@) //<
+    //< `POST /api/stop`: answers, and the server stops once the answer has gone out
+    //< **The answer comes first**, so the asker tells "it stopped" from "the connection broke". The
+    //< accept loop does the stopping (`conn.stop_asked_by`).
+    conn.stop_asked_by = connection.serial
+    queue_ok(connection, false)
+
+// ==========================================
+// The dispatch under `/api/`, checked before static serving (a file named `api` under the root
+// loses)
+// ==========================================
+
+priv enum Api //< the endpoint a route reaches
+    file
+    stat
+    list
+    here
+    stop
+    status
+
+priv struct Route //< one entry point under `/api/`
+    path: U8[] //< the path
+    reach: Reach //< in which mode it exists; in the other it is a 404 (`reaches`)
+    methods: U8[] //< the methods it takes, as a 405's `Allow` names them; another one is a 405
+    api: Api //< the endpoint it reaches
+
+priv const ROUTES: Route[6] = ::{ //<
+    //< Every entry point, with who may reach it and by which methods
+    //< **The guards run once, here, for every row**: decided per endpoint, a new one forgets one.
+    //< `/api/file` has no `HEAD`: `/api/stat` gives the size and whether it exists (Principle 6).
+    Route::{ .path = "/api/file", .reach = .local, .methods = "GET, PUT", .api = .file },
+    Route::{ .path = "/api/stat", .reach = .local, .methods = "GET", .api = .stat },
+    Route::{ .path = "/api/list", .reach = .local, .methods = "GET", .api = .list },
+    Route::{ .path = "/api/here", .reach = .local, .methods = "GET", .api = .here },
+    Route::{ .path = "/api/stop", .reach = .local, .methods = "POST", .api = .stop },
+    Route::{ .path = "/api/status", .reach = .both, .methods = "GET", .api = .status },
+}
+
+priv fn takes(methods: U8[], method: U8[]): Bool //< whether `methods` names that method
+    $rest: = methods
+    for rest.len > 0
+        cut: = rest.find_char(',').unwrap_or(rest.len)
+        if rest.sub(0, cut).trim_spaces().equals(method)
+            return true
+        rest = rest.sub_from(cut + 1) if cut < rest.len else ""
+    return false
+
+fn takes_method(path: U8[], method: U8[], ctx: conn.Ctx@): Bool //<
+    //< Whether `queue_api` would take that method on that path, rather than answer 404 or 405
+    for r in ROUTES
+        if path.equals(r.path)
+            return exists_here(ctx, r.reach) && takes(r.methods, method)
+    if own: = ctx.own
+        if methods: = own.methods(path)
+            return ctx.is_local() && takes(methods, method)
+    return false
+
+fn queue_api(connection: conn.Conn$@, target: conn.Target, req: http.Request$@, ctx: conn.Ctx$@,
+    keep: Bool)
+    // The connection pump authorizes the head before reading its body.
+    for r in ROUTES
+        if !target.path.equals(r.path)
+            continue
+        if !reaches(connection, ctx, r.reach, keep)
+            return
+        if !takes(r.methods, req.method)
+            queue_json_error(connection, 405, r.methods, keep)
+            return
+        r.api.queue(connection, target, req, ctx, keep)
+        return
+    // **A program's own endpoints pass the same guards**: they exist for local use alone.
+    if own: = ctx.own
+        if methods: = own.methods(target.path)
+            if !reaches(connection, ctx, .local, keep)
+                return
+            if !takes(methods, req.method)
+                queue_json_error(connection, 405, methods, keep)
+                return
+            own.queue(connection, target, req, ctx, keep)
+            return
+    queue_json_error(connection, 404, "", keep)
+
+impl Api
+    priv fn queue(r: Self, connection: conn.Conn$@, target: conn.Target, req: http.Request$@,
+        ctx: conn.Ctx$@, keep: Bool) //<
+            //< Hands one request to this endpoint, once `queue_api`'s guards have passed
+        switch r
+        case .file
+            queue_api_file(connection, target, req, ctx.root, keep)
+        case .stat
+            queue_api_stat(connection, target.query, ctx.root, keep)
+        case .list
+            queue_api_list(connection, target.query, ctx.root, keep)
+        case .here
+            queue_api_here(connection)
+        case .stop
+            queue_api_stop(connection)
+        case .status
+            queue_api_status(connection, ctx, keep)

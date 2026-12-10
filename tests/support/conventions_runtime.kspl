@@ -1,0 +1,501 @@
+//< Catches the C runtime and the KSPL side drifting apart (not the suite)
+//< **Each side builds alone.** A bit, a name or a body the two hold apart compiles either way. It
+//< breaks only on the platform or the path that reads it. Split from `conventions_match.kspl`,
+//< which runs it.
+import "std/chars" // `trim_spaces`
+import "std/list" { List }
+import "std/mem" { Arena }
+import "std/str"
+import "std/strfmt" as _strfmt
+import "std/strnum" // `parse_size`
+import "std/verdict"
+import "tests/support/conventions_scan" as scan + { Sample }
+import "tests/support/harness"
+
+// ==========================================
+// The machine table names the hosts as the runtime spells them `kspl_host_machine` (the runtime)
+// builds the host's name from two macros. ksplc looks that name up in its table. A spelling
+// changed on one side refuses every compile on that host until `--machine` is given.
+// ==========================================
+priv const HOST_C: U8[] = "ksplc/gen/runtime/hosted.c"
+priv const MACHINE_TABLE: U8[] = "ksplc/base/target.kspl"
+
+priv fn check_host_spellings(arena: Arena$@)
+    c: = harness.read_under_root(HOST_C)
+    archs: = scan.find_all(c, "#define KSPL_HOST_ARCH \"", "\"", arena)
+    oses: = scan.find_all(c, "#define KSPL_HOST_OS \"", "\"", arena)
+    $bad: = List<|U8[]|>(arena)
+    $seen: Sz = 0
+    if archs.len == 0 || oses.len == 0
+        bad
+            .push(arena.text().s("could not read the host's spellings out of ").s(HOST_C).take())
+    for name in scan.find_all(harness.read_under_root(MACHINE_TABLE), ".name = \"", "\"", arena)
+        for os in oses
+            tail: = arena.text().c('-').s(os).take()
+            if name.ends_with(tail) && !os.equals("unknown")
+                seen += 1
+                if !archs.contains(name.sub(0, name.len - tail.len))
+                    bad.push(name)
+    verdict.check_list("every hosted machine in the table is a name the runtime can build", seen,
+        "machines", bad@,
+        arena.text().s("spell the row as `KSPL_HOST_ARCH \"-\" KSPL_HOST_OS` in ").s(HOST_C).take())
+
+// ==========================================
+// The LLVM side holds no body for a `kspl_*` Only the C runtime (`ksplc emit-runtime`) holds an
+// OS-touching `kspl_*`'s body; the IR `declare`s it from `std/`'s `extern` (the start of
+// "The backends (Genc / Genllvm) and the runtime ABI" in `../../ksplc/docs/DESIGN-backends.md`).
+// ==========================================
+priv const LLVM_MODULE: U8[] = "ksplc/gen/llvm/module.kspl"
+priv const LLVM_CTX: U8[] = "ksplc/gen/llvm/ctx.kspl"
+
+// The `kspl_*` the IR may hold its own translation unit's copy of.
+// Caution: **To add one, the C side must be `static inline` too.**
+priv const LLVM_INLINE_OK: U8[][_] = ::{ "kspl_bounds_check", "kspl_div_check", "kspl_sdiv",
+    "kspl_smod", "kspl_sdiv32", "kspl_smod32", "kspl_shift_check", "kspl_tag_check",
+    "kspl_tag_range_check" }
+
+priv fn is_inline_ok(name: U8[]): Bool
+    for e in LLVM_INLINE_OK
+        if name.equals(e)
+            return true
+    return false
+
+priv fn collect_declared(out: List<|U8[]|>$@, arena: Arena$@) //<
+    //< The names of the `kspl_*` that an `extern fn` in `std/` and the like declares
+    //< One under a `#cfg(...)` is read too, since either backend may build it.
+    specs: = scan.kspl_specs_with(U8[][]::{ ":!tests/" }, arena)
+    for rel in harness.tracked_matching(specs)
+        for line in harness.read_under_root(rel).lines(arena)
+            push_kspl_fn(line.trim_spaces(), out)
+
+priv fn push_kspl_fn(line: U8[], out: List<|U8[]|>$@) //<
+    //< adds the name an `extern fn kspl_*(` line declares
+    sig: = line.strip_prefix("pub ").strip_prefix("priv ")
+    if !sig.starts_with("extern fn kspl_")
+        return
+    rest: = sig.sub_from(10)
+    at: = rest.find_char('(').unwrap_or(0)
+    if at > 0
+        scan.push_unique(out, rest.sub(0, at))
+
+priv fn collect_module_symbols(defined: List<|U8[]|>$@, declared: List<|U8[]|>$@, arena: Arena$@) //<
+    //< The names of the symbols a `define` / `declare` at a line's start in `module.kspl` emits
+    //< Each name is taken from after the `@`, up to the `(`. The `llvm.*` built-ins are not
+    //< counted.
+    for line in harness.read_under_root(LLVM_MODULE).lines(arena)
+        t: = line.trim_spaces()
+        is_def: = t.starts_with("define ")
+        if !is_def && !t.starts_with("declare ")
+            continue
+        if at: = t.find_str("@")
+            rest: = t.sub_from(at + 1)
+            open: = rest.find_char('(').unwrap_or(0)
+            if open == 0
+                continue
+            name: = rest.sub(0, open)
+            if name.starts_with("llvm.")
+                continue
+            scan.push_unique(defined if is_def else declared, name)
+
+priv const PREAMBLE_HEAD: U8[] = "const PREAMBLE_FNS:" //<
+    //< The line that starts `ctx.kspl`'s table of what the preamble emits itself
+    //< One entry per line follows it, up to a line holding only `}`.
+
+priv fn collect_preamble(named: List<|U8[]|>$@, by_hand: List<|U8[]|>$@, arena: Arena$@): Bool //<
+    //< The names the table holds, and among them those with no `.ret`
+    //< Those are emitted by hand in `module.kspl`. It returns false where the table is not found.
+    $in_table: = false
+    $found: = false
+    for line in harness.read_under_root(LLVM_CTX).lines(arena)
+        t: = line.trim_spaces()
+        if !in_table
+            in_table = t.starts_with(PREAMBLE_HEAD)
+            found = found || in_table
+            continue
+        if t.equals("}")
+            break
+        names: = scan.find_all(t, ".name = \"", "\"", arena)
+        if names.len == 0
+            continue
+        named.push(names.get(0))
+        if t.find_str(".ret = ").is_none()
+            by_hand.push(names.get(0))
+    return found && named.len > 0
+
+priv fn push_unheld(put_out: List<|U8[]|>@, verb: U8[], std_declared: List<|U8[]|>@,
+    by_hand: List<|U8[]|>@, bad: List<|U8[]|>$@, arena: Arena$@) //<
+        //< Lists what `module.kspl` emits by hand under a name `std` declares
+        //< It lists only a name the table does not leave to it.
+    for n in put_out
+        if std_declared.contains(n) && !by_hand.contains(n)
+            bad
+                .push(arena.text().s(n).s(": ").s(LLVM_MODULE).s(" ").s(verb).s(" it by hand and ")
+                .s(LLVM_CTX).s("'s preamble_fns does not hold it without a .ret").take())
+
+priv fn check_facade(arena: Arena$@)
+    $std_declared: = List<|U8[]|>(arena)
+    $defined: = List<|U8[]|>(arena)
+    $declared: = List<|U8[]|>(arena)
+    collect_declared(std_declared@, arena)
+    collect_module_symbols(defined@, declared@, arena)
+
+    // (1) The only `kspl_*` bodies in the IR are the ones that are `static inline` on the C side.
+    $bad: = List<|U8[]|>(arena)
+    for n in defined
+        if n.starts_with("kspl_") && !is_inline_ok(n)
+            bad
+                .push(arena.text().s(n)
+                .s(": there is a body in the IR (the C runtime alone holds a body)").take())
+    verdict.check_list("there is no kspl_* body on the LLVM side", defined.len, "symbols", bad@,
+        "put the body under ksplc/gen/runtime/ and leave the IR to std's extern declare")
+
+    // (2) What `module.kspl` emits by hand under a name `std` also declares is in the table with
+    // no `.ret`, so `decl.kspl` skips `std`'s declare; and each such entry is emitted there. One
+    // alone is an `invalid redefinition` or an unresolved symbol, **failing far from the cause**
+    // (assembling the `.ll`, unseen until `make LLVM=1`). The table's own `declare`s and the
+    // skipping come from one list and need no matching.
+    $named: = List<|U8[]|>(arena)
+    $by_hand: = List<|U8[]|>(arena)
+    // Caution: **Fail where it is not found.** Continue with an empty list and the check goes green
+    // having checked nothing.
+    if !collect_preamble(named@, by_hand@, arena)
+        verdict.check(arena.text().s("\{LLVM_CTX\}'s preamble_fns can be read").take(), false,
+            "the table is not found")
+        return
+    $bad2: = List<|U8[]|>(arena)
+    push_unheld(defined@, "defines", std_declared@, by_hand@, bad2@, arena)
+    push_unheld(declared@, "declares", std_declared@, by_hand@, bad2@, arena)
+    for n in by_hand
+        if !defined.contains(n) && !declared.contains(n)
+            bad2
+                .push(arena.text().s(n).s(": ").s(LLVM_CTX).s("'s preamble_fns leaves it to ")
+                .s(LLVM_MODULE).s(", which does not put it out (it becomes an unresolved symbol)")
+                .take())
+    verdict.check_list("what LLVM's preamble puts out by hand lines up with preamble_fns",
+        named.len, "names", bad2@,
+        "a function the preamble writes by hand must be in `preamble_fns`, and each listed one \
+            written")
+
+// ==========================================
+// The reactor's token marks agree between the KSPL side and the C side **The marks are in two
+// places.** The `pub const` in `std/reactor.kspl`, and the bits `kspl_net_poll` builds.
+// `std/net.kspl` holds the one it asks for itself, so its marks are among the C side's too.
+// ==========================================
+priv const REACTOR_KSPL: U8[] = "std/reactor.kspl"
+priv const REACTOR_USER: U8[] = "std/net.kspl"
+priv const REACTOR_C: U8[] = "ksplc/gen/runtime/hosted_net.c"
+priv const REACTOR_KSPL_MARK: U8[] = ": U8 = 0x"
+priv const REACTOR_C_MARK: U8[] = "rv |= 0x"
+
+priv fn bits_after(text: U8[], mark: U8[], arena: Arena$@): List<|U8[]|> //<
+    //< Pushes the one digit right after `mark`
+    $out: = List<|U8[]|>(arena)
+    for line in text.lines(arena)
+        if at: = line.find_str(mark)
+            rest: = line.sub_from(at + mark.len)
+            if rest.len > 0 && rest.ptr.is_digit()
+                out.push(rest.sub(0, 1))
+    return out
+
+priv fn check_reactor_bits(arena: Arena$@)
+    $ours: = bits_after(harness.read_under_root(REACTOR_KSPL), REACTOR_KSPL_MARK, arena)
+    $theirs: = bits_after(harness.read_under_root(REACTOR_C), REACTOR_C_MARK, arena)
+    $bad: = List<|U8[]|>(arena)
+    for b in ours.slice()
+        if !theirs.contains(b)
+            bad
+                .push(arena.text().s("0x").s(b).s(" is not in ").s(REACTOR_C).take())
+    for b in theirs.slice()
+        if !ours.contains(b)
+            bad
+                .push(arena.text().s("0x").s(b).s(" is not in ").s(REACTOR_KSPL).take())
+    $users: = bits_after(harness.read_under_root(REACTOR_USER), REACTOR_KSPL_MARK, arena)
+    for b in users.slice()
+        if !theirs.contains(b)
+            bad
+                .push(arena.text().s("0x").s(b).s(" in ").s(REACTOR_USER).s(" is not in ")
+                .s(REACTOR_C).take())
+    verdict.check_list("the reactor's token marks agree between the KSPL side and the C side",
+        ours.len, "marks", bad@,
+        "to add a mark, add it on both sides (the origin is the pub const in `std/reactor.kspl`)")
+
+// ==========================================
+// The child's stdio bits agree between the KSPL side and the C side `std/subproc.kspl` sums the
+// `STDIO_*` constants, and `kspl_proc_start` tests each by its number. A bit that one side moves
+// pipes the wrong stream. Nothing fails until a child's output goes missing.
+// ==========================================
+priv const STDIO_KSPL: U8[] = "std/subproc.kspl"
+priv const STDIO_C: U8[] = "ksplc/gen/runtime/hosted_spawn.c"
+priv const STDIO_C_WIN: U8[] = "ksplc/gen/runtime/hosted_spawn_win.c" //<
+    //< the Windows half, the only reader of bit 8 (no window)
+
+priv fn check_stdio_bits(arena: Arena$@)
+    $ours: = List<|U8[]|>(arena)
+    for line in harness.read_under_root(STDIO_KSPL).lines(arena)
+        if line.starts_with("priv const STDIO_")
+            if at: = line.find_str("= ")
+                rest: = line.sub_from(at + 2)
+                scan.push_unique(ours@,
+                    rest.sub(0, rest.find_char(' ').unwrap_or(rest.len)))
+    $theirs: = List<|U8[]|>(arena)
+    for path in U8[][]::{ STDIO_C, STDIO_C_WIN }
+        for b in scan.find_all(harness.read_under_root(path), "(stdio & ", ")", arena)
+            scan.push_unique(theirs@, b)
+    $bad: = List<|U8[]|>(arena)
+    scan.diff_into(ours@, theirs@, STDIO_KSPL, STDIO_C, bad@, arena)
+    scan.diff_into(theirs@, ours@, STDIO_C, STDIO_KSPL, bad@, arena)
+    verdict.check_list("the child's stdio bits agree between the KSPL side and the C side",
+        ours.len, "bits", bad@, "to add a bit, add it on both sides")
+
+// ==========================================
+// The extensions a bare program name is looked up with on Windows are the ones that can be started
+// `kspl_win_run_exts` (the runtime) finds a bare name such as `tool` with each extension in turn.
+// `RUN_EXTS` in `std/fs.kspl` says which files can be started. One left out of one side starts a
+// file std calls unrunnable, or fails to find one it calls runnable. Only a Windows run shows it.
+// ==========================================
+priv const RUN_EXTS_KSPL: U8[] = "std/fs.kspl"
+priv const RUN_EXTS_KSPL_HEAD: U8[] = "priv const RUN_EXTS:"
+priv const RUN_EXTS_C_HEAD: U8[] = "kspl_win_run_exts[] = {"
+
+priv fn listed_after(text: U8[], head: U8[], quote: U8[], arena: Arena$@): List<|U8[]|> //<
+    //< The quoted texts between `head` and the first `}` after it, in order; empty where none is
+    if at: = text.find_str(head)
+        rest: = text.sub_from(at + head.len)
+        return scan.find_all(rest.sub(0, rest.find_char('}').unwrap_or(rest.len)), quote, "\"",
+            arena)
+    return List<|U8[]|>(arena)
+
+priv fn run_exts_disagree(text: U8[], arena: Arena$@): Bool //<
+    //< Whether a sample's C half and KSPL half fail to list the same extensions in the same order
+    //< **The order counts**: the runtime tries them in turn, so `tool.exe` wins over `tool.bat`.
+    switch text.find_str(STATUS_SPLIT)
+    case .none
+        return true
+    case .some(at)
+        c: = listed_after(text.sub(0, at), RUN_EXTS_C_HEAD, "L\"", arena)
+        ours: =
+            listed_after(text.sub_from(at + STATUS_SPLIT.len), RUN_EXTS_KSPL_HEAD, "\"", arena)
+        if c.len == 0 || c.len != ours.len
+            return true
+        for i in Range(c.len)
+            if !c.get(i).equals(ours.get(i))
+                return true
+        return false
+
+// The samples for the judgment above: the agreeing pair, and one break of each kind.
+priv const RUN_EXTS_SAMPLES: Sample[_] = ::{
+    Sample::{ .text =
+        "static const wchar_t *const kspl_win_run_exts[] = {L\".exe\", L\".bat\"};\n@@@\npriv const \
+            RUN_EXTS: U8[][2] = ::{ \".exe\", \".bat\" } //< what can be started\n",
+        .hits = false },
+    Sample::{ .text =
+        "static const wchar_t *const kspl_win_run_exts[] = {L\".exe\"};\n@@@\npriv const RUN_EXTS: \
+            U8[][2] = ::{ \".exe\", \".bat\" }\n", .hits = true },
+    Sample::{ .text =
+        "static const wchar_t *const kspl_win_run_exts[] = {L\".exe\", L\".cmd\"};\n@@@\npriv const \
+            RUN_EXTS: U8[][2] = ::{ \".exe\", \".bat\" }\n", .hits = true },
+    Sample::{ .text =
+        "static const wchar_t *const kspl_win_run_exts[] = {L\".bat\", L\".exe\"};\n@@@\npriv const \
+            RUN_EXTS: U8[][2] = ::{ \".exe\", \".bat\" }\n", .hits = true },
+    Sample::{ .text = "static const int other[] = {1};\n@@@\npriv const OTHER: I32 = 1\n",
+        .hits = true },
+}
+
+priv fn check_run_exts(arena: Arena$@)
+    scan.check_samples("the judgment of the run extensions' agreement can fire",
+        Sample[]::RUN_EXTS_SAMPLES, "run_exts_samples", run_exts_disagree, arena)
+    joined: = arena.text().s(harness.read_under_root(STDIO_C_WIN)).s(STATUS_SPLIT)
+        .s(harness.read_under_root(RUN_EXTS_KSPL)).take()
+    verdict.check(arena.text().s("kspl_win_run_exts in ").s(STDIO_C_WIN)
+        .s(" lists RUN_EXTS's extensions in its order").take(),
+        !run_exts_disagree(joined, arena),
+        arena.text().s("change both together: RUN_EXTS in ").s(RUN_EXTS_KSPL)
+        .s(" says what can be started").take())
+
+// ==========================================
+// Windows's exit codes read as POSIX signals: the runtime's table and std's DESIGN-system.md
+// ==========================================
+priv const STATUS_C: U8[] = "ksplc/gen/runtime/hosted_proc.c"
+priv const STATUS_DOC: U8[] = "std/docs/DESIGN-system.md"
+priv const STATUS_C_HEAD: U8[] = "KSPL_LINK I32 kspl_win_status_code("
+priv const STATUS_DOC_HEAD: U8[] = "### A child's end is one code on every OS"
+priv const STATUS_SPLIT: U8[] = "@@@\n" //< parts a sample into its C half and its table half
+
+priv fn c_status_rows(text: U8[], arena: Arena$@): List<|U8[]|> //<
+    //< The `NAME=code` pairs of `kspl_win_status_code`
+    //< Each `case` line names an NTSTATUS in a `/* STATUS_... */` comment, and the next `return`
+    //< gives the code of every name before it.
+    $out: = List<|U8[]|>(arena)
+    if at: = text.find_str(STATUS_C_HEAD)
+        body: = text.sub_from(at)
+        if end: = body.find_str("default:")
+            $pending: = List<|U8[]|>(arena)
+            for line in body.sub(0, end).lines(arena)
+                names: = scan.find_all(line, "/* ", " */", arena)
+                name: = names.get(0).trim_spaces() if names.len == 1 else ""
+                if line.find_str("case ").is_some() && name.starts_with("STATUS_")
+                    pending.push(name)
+                codes: = scan.find_all(line, "return ", ";", arena)
+                if codes.len == 1
+                    for i in Range(pending.len)
+                        out
+                            .push(arena.text().s(pending.get(i)).c('=')
+                            .s(codes.get(0).trim_spaces()).take())
+                    pending = List<|U8[]|>(arena)
+    return out
+
+priv fn doc_status_rows(text: U8[], arena: Arena$@): List<|U8[]|> //<
+    //< The `NAME=code` pairs of the DESIGN-system.md table
+    //< Every `` `STATUS_...` `` in a row's first cell is paired with the row's last cell.
+    $out: = List<|U8[]|>(arena)
+    if at: = text.find_str(STATUS_DOC_HEAD)
+        after: = text.sub_from(at + STATUS_DOC_HEAD.len)
+        section: = after.sub(0, after.find_str("\n### ").unwrap_or(after.len))
+        for line in section.lines(arena)
+            if !line.starts_with("| `STATUS_")
+                continue
+            cells: = line.trim_spaces().split('|', arena)
+            if cells.len < 4
+                continue
+            code: = cells.get(cells.len - 2).trim_spaces()
+            for name in scan.find_all(cells.get(1), "`", "`", arena)
+                if name.starts_with("STATUS_")
+                    out.push(arena.text().s(name).c('=').s(code).take())
+    return out
+
+priv fn status_tables_disagree(text: U8[], arena: Arena$@): Bool //<
+    //< Whether a sample's C half and table half fail to agree (an empty half counts as failing)
+    switch text.find_str(STATUS_SPLIT)
+    case .none
+        return true
+    case .some(at)
+        c: = c_status_rows(text.sub(0, at), arena)
+        doc: = doc_status_rows(text.sub_from(at + STATUS_SPLIT.len), arena)
+        if c.len == 0 || c.len != doc.len
+            return true
+        for i in Range(c.len)
+            if !doc.contains(c.get(i))
+                return true
+        return false
+
+// The samples for the judgment above: the agreeing pair, and one break of each kind.
+// Caution: **Keep a sample for each way the two can part.** These are a code changed, a name
+// missing on either side, and a half that parses to nothing.
+priv const STATUS_SAMPLES: Sample[_] = ::{
+    Sample::{ .text =
+        "KSPL_LINK I32 kspl_win_status_code(U32 st) {\ncase 0xC0000005u: /* STATUS_ACCESS_VIOLATION \
+            */\ncase 0xC00000FDu: /* STATUS_STACK_OVERFLOW */\nreturn 139; /* SIGSEGV */\ncase \
+            0xC000013Au: /* STATUS_CONTROL_C_EXIT */\nreturn 130;\ndefault:\n}\n@@@\n### A child's \
+            end is one code on every OS\n| `STATUS_ACCESS_VIOLATION`, `STATUS_STACK_OVERFLOW` | \
+            `SIGSEGV` | 139 |\n| `STATUS_CONTROL_C_EXIT` | `SIGINT` | 130 |\n", .hits = false },
+    Sample::{ .text =
+        "KSPL_LINK I32 kspl_win_status_code(U32 st) {\ncase 0xC0000005u: /* STATUS_ACCESS_VIOLATION \
+            */\ncase 0xC00000FDu: /* STATUS_STACK_OVERFLOW */\nreturn 139; /* SIGSEGV */\ncase \
+            0xC000013Au: /* STATUS_CONTROL_C_EXIT */\nreturn 130;\ndefault:\n}\n@@@\n### A child's \
+            end is one code on every OS\n| `STATUS_ACCESS_VIOLATION`, `STATUS_STACK_OVERFLOW` | \
+            `SIGSEGV` | 134 |\n| `STATUS_CONTROL_C_EXIT` | `SIGINT` | 130 |\n", .hits = true },
+    Sample::{ .text =
+        "KSPL_LINK I32 kspl_win_status_code(U32 st) {\ncase 0xC0000005u: /* STATUS_ACCESS_VIOLATION \
+            */\ncase 0xC00000FDu: /* STATUS_STACK_OVERFLOW */\nreturn 139; /* SIGSEGV */\ncase \
+            0xC000013Au: /* STATUS_CONTROL_C_EXIT */\nreturn 130;\ndefault:\n}\n@@@\n### A child's \
+            end is one code on every OS\n| `STATUS_ACCESS_VIOLATION` | `SIGSEGV` | 139 |\n| \
+            `STATUS_CONTROL_C_EXIT` | `SIGINT` | 130 |\n", .hits = true },
+    Sample::{ .text =
+        "KSPL_LINK I32 kspl_win_status_code(U32 st) {\ncase 0xC0000005u: /* STATUS_ACCESS_VIOLATION \
+            */\nreturn 139;\ndefault:\n}\n@@@\n### A child's end is one code on every OS\n| \
+            `STATUS_ACCESS_VIOLATION`, `STATUS_STACK_OVERFLOW` | `SIGSEGV` | 139 |\n| \
+            `STATUS_CONTROL_C_EXIT` | `SIGINT` | 130 |\n", .hits = true },
+    Sample::{ .text =
+        "int other(void) {\ndefault:\n}\n@@@\n### A child's end is one code on every OS\n| \
+            `STATUS_ACCESS_VIOLATION`, `STATUS_STACK_OVERFLOW` | `SIGSEGV` | 139 |\n| \
+            `STATUS_CONTROL_C_EXIT` | `SIGINT` | 130 |\n", .hits = true },
+    Sample::{ .text =
+        "KSPL_LINK I32 kspl_win_status_code(U32 st) {\ncase 0xC0000005u: /* STATUS_ACCESS_VIOLATION \
+            */\ncase 0xC00000FDu: /* STATUS_STACK_OVERFLOW */\nreturn 139; /* SIGSEGV */\ncase \
+            0xC000013Au: /* STATUS_CONTROL_C_EXIT */\nreturn 130;\ndefault:\n}\n@@@\n### Another \
+            section\n", .hits = true },
+}
+
+priv fn check_status_table(arena: Arena$@)
+    scan.check_samples("the judgment of the NTSTATUS tables' agreement can fire",
+        Sample[]::STATUS_SAMPLES, "status_samples", status_tables_disagree, arena)
+    c: = c_status_rows(harness.read_under_root(STATUS_C), arena)
+    doc: = doc_status_rows(harness.read_under_root(STATUS_DOC), arena)
+    $gaps: = List<|U8[]|>(arena)
+    if c.len == 0
+        gaps
+            .push(arena.text().s(STATUS_C).s(": no `case` rows found in kspl_win_status_code")
+            .take())
+    scan.diff_into(c@, doc@, STATUS_C, STATUS_DOC, gaps@, arena)
+    scan.diff_into(doc@, c@, STATUS_DOC, STATUS_C, gaps@, arena)
+    verdict.check_list("Windows's NTSTATUS codes read as the same signals in the runtime and the \
+        doc", c.len, "codes", gaps@, "fix the side that is wrong (a row is `NAME=code`)")
+
+// ==========================================
+// The runtime's path buffers hold every path std lets through. `MAX_PATH_LEN` in
+// `std/filepath.kspl` refuses a longer path before the runtime sees it, and `KSPL_PATH_CAP` sizes
+// each narrow path buffer. A cap one short refuses a path std promised to pass. A buffer sized by
+// a bare number keeps its old size when the cap moves.
+// ==========================================
+priv const PATH_LEN_KSPL: U8[] = "std/filepath.kspl"
+priv const PATH_CAP_USERS: U8[][_] = ::{ "ksplc/gen/runtime/hosted_fs.c",
+    "ksplc/gen/runtime/hosted_spawn.c" } //< the POSIX files that size a path buffer
+priv const PATH_LEN_HEAD: U8[] = "pub const MAX_PATH_LEN: Sz = "
+priv const PATH_CAP_HEAD: U8[] = "#define KSPL_PATH_CAP "
+
+priv fn number_after(text: U8[], head: U8[]): Sz //<
+    //< The number right after the first `head` in `text`, or -1 where there is none
+    if at: = text.find_str(head)
+        return text.parse_size(at + head.len) catch -1
+    return -1
+
+priv fn path_caps_disagree(text: U8[], arena: Arena$@): Bool //<
+    //< Whether a sample's C half and KSPL half fail to agree on the path cap
+    //< The C half fails too where a buffer is sized by the cap's bare number.
+    switch text.find_str(STATUS_SPLIT)
+    case .none
+        return true
+    case .some(at)
+        c: = text.sub(0, at)
+        cap: = number_after(c, PATH_CAP_HEAD)
+        len: = number_after(text.sub_from(at + STATUS_SPLIT.len), PATH_LEN_HEAD)
+        bare: = arena.text().s("[\{cap\}]").take()
+        return cap < 0 || len < 0 || cap != len + 1 || c.find_str(bare).is_some()
+
+// The samples for the judgment above: the agreeing pair, and one break of each kind.
+priv const PATH_CAP_SAMPLES: Sample[_] = ::{
+    Sample::{ .text =
+        "#define KSPL_PATH_CAP 4096\nchar path[KSPL_PATH_CAP];\n@@@\npub const MAX_PATH_LEN: Sz = \
+            4095 //< the longest path\n", .hits = false },
+    Sample::{ .text = "#define KSPL_PATH_CAP 4096\n@@@\npub const MAX_PATH_LEN: Sz = 4096\n",
+        .hits = true },
+    Sample::{ .text =
+        "#define KSPL_PATH_CAP 4096\nchar path[4096];\n@@@\npub const MAX_PATH_LEN: Sz = 4095\n",
+        .hits = true },
+    Sample::{ .text = "char path[4096];\n@@@\npub const MAX_PATH_LEN: Sz = 4095\n", .hits = true },
+    Sample::{ .text = "#define KSPL_PATH_CAP 4096\n@@@\npub const OTHER: Sz = 4095\n",
+        .hits = true },
+}
+
+priv fn check_path_cap(arena: Arena$@)
+    scan.check_samples("the judgment of the path cap's agreement can fire",
+        Sample[]::PATH_CAP_SAMPLES, "path_cap_samples", path_caps_disagree, arena)
+    c: = arena.text().s(harness.read_under_root(HOST_C))
+    for rel in PATH_CAP_USERS
+        c.s(harness.read_under_root(rel))
+    joined: = c.s(STATUS_SPLIT).s(harness.read_under_root(PATH_LEN_KSPL)).take()
+    verdict.check(arena.text().s("KSPL_PATH_CAP in ").s(HOST_C)
+        .s(" is MAX_PATH_LEN + 1 and sizes every path buffer").take(),
+        !path_caps_disagree(joined, arena),
+        arena.text().s("set KSPL_PATH_CAP to ").s(PATH_LEN_KSPL)
+        .s("'s MAX_PATH_LEN + 1, and size each path buffer by the name").take())
+
+fn run(arena: Arena$@) //< runs every check that the runtime and the KSPL side agree
+    //< Caution: **Call it from `conventions_match.kspl`'s `run`** (there is one suite).
+    check_reactor_bits(arena)
+    check_stdio_bits(arena)
+    check_run_exts(arena)
+    check_status_table(arena)
+    check_path_cap(arena)
+    check_host_spellings(arena)
+    check_facade(arena)

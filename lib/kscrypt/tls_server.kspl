@@ -1,0 +1,362 @@
+//< The server half of TLS: a certificate with its key, and each connection's TLS on a socket
+//< It needs OpenSSL 1.1.1 or later. **Every call returns at once**: a connection's TLS never waits
+//< on its socket, so one server thread can serve many connections ("The server half never waits"
+//< in `lib/kscrypt/docs/DESIGN-bindings.md`). The caller keeps each deadline. Each session reads
+//< and writes through the core both halves share (`lib/kscrypt/session.kspl`).
+//< **Every byte crosses through `std/net`**, as in `lib/kscrypt/tls.kspl`, so no SIGPIPE is raised.
+//< Caution: **A passphrase is never asked for.** A key protected by one is refused, so no start
+//< waits for a person at the keyboard.
+import "kscrypt/crypto"
+import "kscrypt/session" + { Tls_session_error }
+import "kscrypt/tls"
+import "std/mem" + { Arena, dealloc }
+import "std/net"
+import "std/str" // `to_cstr`
+import "std/sys"
+
+// OpenSSL's C API that only the server half calls. `long` crosses as in `lib/kscrypt/tls.kspl`.
+
+##link("ssl", "crypto")
+extern fn TLS_server_method(): tls.SSL_METHOD@
+extern fn SSL_CTX_use_certificate(ctx: tls.SSL_CTX$@, cert: tls.X509$@): I32
+extern fn SSL_CTX_use_PrivateKey(ctx: tls.SSL_CTX$@, pkey: crypto.EVP_PKEY$@): I32
+extern fn SSL_CTX_set_cipher_list(ctx: tls.SSL_CTX$@, list: Void@): I32
+extern fn SSL_CTX_set_options(ctx: tls.SSL_CTX$@, op: Sz)
+extern fn SSL_set_accept_state(ssl: tls.SSL$@)
+extern fn BIO_new_mem_buf(buf: Void@, len: I32): tls.BIO$@
+extern fn PEM_read_bio_X509(bp: tls.BIO$@, reuse: Void$@, cb: Void@, user_data: Void$@):
+    tls.X509$@
+extern fn PEM_read_bio_PrivateKey(bp: tls.BIO$@, reuse: Void$@, cb: tls.Pem_password_cb,
+    user_data: Void$@): crypto.EVP_PKEY$@
+extern fn X509_free(cert: tls.X509$@)
+extern fn X509_check_issued(issuer: tls.X509$@, subject: tls.X509$@): I32
+extern fn X509_get0_notBefore(cert: tls.X509$@): tls.ASN1_TIME@
+extern fn X509_get0_notAfter(cert: tls.X509$@): tls.ASN1_TIME@
+extern fn ASN1_TIME_diff(pday: I32$@, psec: I32$@, from: tls.ASN1_TIME@, to: tls.ASN1_TIME@): I32
+extern fn ASN1_TIME_print(bp: tls.BIO$@, time: tls.ASN1_TIME@): I32
+extern fn X509_get_subject_name(cert: tls.X509$@): tls.X509_NAME$@
+extern fn X509_NAME_oneline(name: tls.X509_NAME$@, buf: U8$@, size: I32): U8$@
+extern struct X509_STORE
+extern fn SSL_CTX_get_cert_store(ctx: tls.SSL_CTX@): X509_STORE$@
+extern fn X509_STORE_add_cert(store: X509_STORE$@, cert: tls.X509$@): I32
+extern fn SSL_CTX_add_client_CA(ctx: tls.SSL_CTX$@, cert: tls.X509$@): I32
+extern fn SSL_CTX_get_ciphers(ctx: tls.SSL_CTX@): Void$@
+extern fn OPENSSL_sk_num(stack: Void$@): I32
+extern fn OPENSSL_sk_value(stack: Void$@, index: I32): tls.SSL_CIPHER@
+extern fn SSL_CIPHER_get_kx_nid(cipher: tls.SSL_CIPHER@): I32
+extern fn SSL_CIPHER_is_aead(cipher: tls.SSL_CIPHER@): I32
+extern fn SSL_SESSION_get0_peer(session: tls.SSL_SESSION$@): tls.X509$@
+
+priv const SSL_CTRL_CHAIN_CERT: I32 = 89 //< SSL_CTRL_CHAIN_CERT, behind SSL_CTX_add0_chain_cert
+priv const SSL_OP_NO_RENEGOTIATION: Sz = 0x40000000 //< SSL_OP_NO_RENEGOTIATION
+priv const SSL_CTRL_SET_MAX_PROTO_VERSION: I32 = 124 //< SSL_CTRL_SET_MAX_PROTO_VERSION
+priv const NID_KX_ECDHE: I32 = 1038 //< NID_kx_ecdhe: an ephemeral elliptic-curve key exchange
+priv const NID_KX_ANY: I32 = 1063 //< NID_kx_any: a TLS 1.3 suite, which names no key exchange
+priv const MAX_CHAIN: Sz = 10 //< the most certificates a chain file is read for
+priv const TEXT_CAP: Sz = 256 //< room for the subject's or the expiry's text
+
+// Caution: **Name the TLS 1.2 suites, and leave TLS 1.3's to OpenSSL.** OpenSSL's own 1.2 list
+// keeps suites without forward secrecy and CBC suites. Every TLS 1.3 suite is AEAD already.
+priv const TLS12_CIPHERS: U8[] = "ECDHE+AESGCM:ECDHE+CHACHA20\0" //<
+    //< the TLS 1.2 suites taken: an ephemeral key exchange and an AEAD cipher, nothing else
+
+pub enum Tls_setup_error //< why a certificate and its key could not serve
+    no_certificate //< the certificate text holds no PEM certificate
+    certificate_refused //< OpenSSL refused the certificate: a key too weak for its level, say
+    chain_out_of_order //< a certificate after the first did not issue the one before it
+    no_key //< the key text holds no PEM private key that can be read
+    no_client_ca //< the text of the CAs a client's certificate must come from holds none
+    cipher_refused //<
+        //< a TLS 1.2 suite named is unknown, or lacks an ephemeral key exchange or an AEAD cipher
+    key_encrypted //< a passphrase protects the key, and none is ever asked for
+    key_mismatch //< the key does not belong to the first certificate
+    ctx_failed //< OpenSSL setup failed (SSL_CTX_new and similar)
+
+pub struct Tls_server //< a certificate chain and its key, ready to answer handshakes
+    priv ctx: tls.SSL_CTX$@
+    pub chain_len: Sz //< how many certificates the chain holds, the server's own first
+    pub lone_leaf: Bool //< one certificate another issued: its intermediate is likely missing
+    pub starts_at: I64 //< when the first certificate becomes valid, in Unix epoch seconds
+    pub expires_at: I64 //< when the first certificate stops being valid, in Unix epoch seconds
+    pub subject: U8[] //< the first certificate's subject, as OpenSSL prints it on one line
+    pub expiry: U8[] //< the first certificate's expiry, as OpenSSL prints a time
+
+priv fn seconds_until(time: tls.ASN1_TIME@): I64 //<
+    //< how far from now `time` lies, negative for a past one
+    $days: I32 = 0
+    $secs: I32 = 0
+    if ASN1_TIME_diff(days@, secs@, null, time) != 1
+        return 0I64
+    return I64::days * 86400I64 + I64::secs
+
+priv fn time_text(time: tls.ASN1_TIME@, arena: Arena$@): U8[] //< `time` as OpenSSL prints a time
+    bio: = tls.BIO_new(tls.BIO_s_mem())
+    if bio == null
+        return ""
+    defer tls.BIO_free(bio)
+    $buf: U8[TEXT_CAP] = ::{}
+    if ASN1_TIME_print(bio, time) != 1
+        return ""
+    n: = tls.BIO_read(bio, Void$@::buf@, I32::TEXT_CAP)
+    if n <= 0
+        return ""
+    return arena.dup_str(U8[]::{ .ptr = buf@, .len = n })
+
+priv fn subject_text(cert: tls.X509$@, arena: Arena$@): U8[] //< the subject on one line (`/CN=...`)
+    $buf: U8[TEXT_CAP] = ::{}
+    if X509_NAME_oneline(X509_get_subject_name(cert), buf@, I32::TEXT_CAP) == null
+        return ""
+    $n: Sz = 0
+    for n < TEXT_CAP && buf[n] != 0U8
+        n += 1
+    return arena.dup_str(U8[]::{ .ptr = buf@, .len = n })
+
+priv fn only_strong(ctx: tls.SSL_CTX@): Bool //<
+    //< Whether every TLS 1.2 suite the context takes has an ephemeral key exchange and an AEAD
+    //< cipher, and at least one does
+    stack: = SSL_CTX_get_ciphers(ctx)
+    if stack == null
+        return false
+    $twelve: Sz = 0
+    for i in Range(OPENSSL_sk_num(stack))
+        cipher: = OPENSSL_sk_value(stack, I32::i)
+        kx: = SSL_CIPHER_get_kx_nid(cipher)
+        if kx == NID_KX_ANY
+            continue
+        if kx != NID_KX_ECDHE || SSL_CIPHER_is_aead(cipher) != 1
+            return false
+        twelve += 1
+    return twelve > 0
+
+priv fn pem_bio(text: U8[]): tls.BIO$@? //< a read-only memory BIO over `text`
+    //< None where OpenSSL cannot make one, or the text is longer than its length can say.
+    if text.len > tls.MAX_TLS_IO_LEN
+        return .none
+    bio: = BIO_new_mem_buf(Void@::text.ptr, I32::text.len)
+    if bio == null
+        return .none
+    return .some(bio)
+
+priv fn use_chain(server: Tls_server$@, cert_pem: U8[], arena: Arena$@): Void!Tls_setup_error //<
+    //< Gives the context the chain in `cert_pem`, the server's own certificate first
+    bio: tls.BIO$@ = pem_bio(cert_pem) catch
+        throw .no_certificate
+    defer tls.BIO_free(bio)
+    first: = PEM_read_bio_X509(bio, null, null, null)
+    if first == null
+        throw .no_certificate
+    // `SSL_CTX_use_certificate` takes a reference of its own, so this one is freed here.
+    defer X509_free(first)
+    if SSL_CTX_use_certificate(server.ctx, first) != 1
+        throw .certificate_refused
+    server.starts_at = sys.wall_seconds() + seconds_until(X509_get0_notBefore(first))
+    server.expires_at = sys.wall_seconds() + seconds_until(X509_get0_notAfter(first))
+    server.subject = subject_text(first, arena)
+    server.expiry = time_text(X509_get0_notAfter(first), arena)
+    server.chain_len = 1
+    $prev: tls.X509$@ = first
+    self_issued: = X509_check_issued(first, first) == tls.X509_V_OK
+    for server.chain_len < MAX_CHAIN
+        next: = PEM_read_bio_X509(bio, null, null, null)
+        if next == null
+            break
+        if X509_check_issued(next, prev) != tls.X509_V_OK
+            X509_free(next)
+            throw .chain_out_of_order
+        // `add0` takes this reference over, and the context frees it with itself.
+        if tls.SSL_CTX_ctrl(server.ctx, SSL_CTRL_CHAIN_CERT, 0, Void$@::next) != 1
+            X509_free(next)
+            throw .ctx_failed
+        prev = next
+        server.chain_len += 1
+    // The read past the last certificate leaves "no start line" in the error queue.
+    crypto.ERR_clear_error()
+    server.lone_leaf = server.chain_len == 1 && !self_issued
+
+priv fn use_key(ctx: tls.SSL_CTX$@, key_pem: U8[]): Void!Tls_setup_error //<
+    //< Gives the context the key in `key_pem`, and checks that it belongs to the certificate
+    bio: tls.BIO$@ = pem_bio(key_pem) catch
+        throw .no_key
+    defer tls.BIO_free(bio)
+    $asked: = false
+    key: =
+        PEM_read_bio_PrivateKey(bio, null, tls.kscrypt_refuse_passphrase, Void$@::asked@)
+    crypto.ERR_clear_error()
+    if asked
+        if key != null
+            crypto.EVP_PKEY_free(key)
+        throw .key_encrypted
+    if key == null
+        throw .no_key
+    defer crypto.EVP_PKEY_free(key)
+    if SSL_CTX_use_PrivateKey(ctx, key) != 1 || tls.SSL_CTX_check_private_key(ctx) != 1
+        crypto.ERR_clear_error()
+        throw .key_mismatch
+
+impl Tls_server
+    pub fn load( //< reads a PEM certificate chain and its PEM key, and checks they belong together
+        //< It reads text, not files, so where the files are and who may read them stay the
+        //< caller's. Neither text is kept: OpenSSL holds its own copy.
+        cert_pem: U8[], //< the server's certificate first, then each one that issued the last
+        key_pem: U8[], //< the private key, unencrypted
+        arena: Arena$@, //< holds `subject` and `expiry`
+    ): Tls_server$@!Tls_setup_error
+        ctx: = tls.SSL_CTX_new(TLS_server_method())
+        if ctx == null
+            throw .ctx_failed
+        s: = mem.new(Tls_server::{})
+        s.ctx = ctx
+        // Caution: **State the floor and the 1.2 suites outright**, as the client does: otherwise
+        // openssl.cnf decides them. Renegotiation is off: a peer could make it cost the server CPU.
+        SSL_CTX_set_options(ctx, SSL_OP_NO_RENEGOTIATION)
+        if tls.SSL_CTX_ctrl(ctx, tls.SSL_CTRL_SET_MIN_PROTO_VERSION, tls.TLS1_2_VERSION, null) != 1
+            || SSL_CTX_set_cipher_list(ctx, Void@::TLS12_CIPHERS.ptr) != 1
+            s.free()
+            throw .ctx_failed
+        use_chain(s, cert_pem, arena) catch e
+            s.free()
+            throw e
+        use_key(ctx, key_pem) catch e
+            s.free()
+            throw e
+        return s
+
+    pub fn require_client_cert( //< refuses every client without a certificate these CAs issued
+        //< For a peer that must prove who it is, as a device on a test bench does. The server then
+        //< names the CAs in its handshake, and a session reads the client's subject
+        //< (`Tls_session.peer_subject`).
+        //< **A client without one, or with another CA's, fails the handshake** (`handshake_failed`
+        //< on the session). It applies to the sessions started after it.
+        r: Self$@,
+        ca_pem: U8[], //< the CAs' certificates as PEM text, one after another
+    ): Void!Tls_setup_error
+        bio: tls.BIO$@ = pem_bio(ca_pem) catch
+            throw .no_client_ca
+        defer tls.BIO_free(bio)
+        store: = SSL_CTX_get_cert_store(r.ctx)
+        $count: Sz = 0
+        for count < MAX_CHAIN
+            ca: = PEM_read_bio_X509(bio, null, null, null)
+            if ca == null
+                break
+            // Both calls take references of their own, so this one is freed here.
+            added: =
+                X509_STORE_add_cert(store, ca) == 1 && SSL_CTX_add_client_CA(r.ctx, ca) == 1
+            X509_free(ca)
+            if !added
+                crypto.ERR_clear_error()
+                throw .ctx_failed
+            count += 1
+        // The read past the last certificate leaves "no start line" in the error queue.
+        crypto.ERR_clear_error()
+        if count == 0
+            throw .no_client_ca
+        tls.SSL_CTX_set_verify(r.ctx, tls.SSL_VERIFY_PEER | tls.SSL_VERIFY_FAIL_IF_NO_PEER_CERT,
+            null)
+
+    pub fn limit_to_tls12(r: Self$@): Void!Tls_setup_error //<
+        //< Speaks TLS 1.2 at most, as a device that knows no 1.3 does
+        //< For a test bench that must meet such a device's handshake. The floor stays 1.2.
+        if tls.SSL_CTX_ctrl(r.ctx, SSL_CTRL_SET_MAX_PROTO_VERSION, tls.TLS1_2_VERSION, null) != 1
+            crypto.ERR_clear_error()
+            throw .ctx_failed
+
+    pub fn use_tls12_ciphers( //< narrows the TLS 1.2 suites to those named, as OpenSSL names them
+        //< For meeting a device that speaks one suite (`ECDHE-RSA-AES128-GCM-SHA256`).
+        //< Caution: **It only narrows.** A suite without an ephemeral key exchange, or without an
+        //< AEAD cipher, is refused (`cipher_refused`), and the suites stay as they were. TLS 1.3's
+        //< suites are OpenSSL's, and stay.
+        r: Self$@,
+        names: U8[], //< the suites, separated by `:` (`ECDHE-ECDSA-AES256-GCM-SHA384:…`)
+    ): Void!Tls_setup_error
+        c_names: U8$@ = names.to_cstr() catch
+            throw .cipher_refused
+        defer dealloc(Void$@::c_names)
+        if SSL_CTX_set_cipher_list(r.ctx, Void@::c_names) != 1
+            crypto.ERR_clear_error()
+            throw .cipher_refused
+        if !only_strong(r.ctx)
+            // Back to the server's own list, so a refusal changes nothing.
+            if SSL_CTX_set_cipher_list(r.ctx, Void@::TLS12_CIPHERS.ptr) != 1
+                crypto.ERR_clear_error()
+                throw .ctx_failed
+            throw .cipher_refused
+
+impl Tls_server: Manual_free //< it owns its OpenSSL context and frees it with `free()`
+    pub fn free(r: Self$@) //< frees the context; sessions started from it hold their own reference
+        tls.SSL_CTX_free(r.ctx)
+        dealloc(Void$@::r)
+
+pub struct Tls_session //< one connection's TLS, server side, on a non-blocking `std/net` socket
+    //< Caution: **It does not own the socket.** The caller closes the socket after `free()`.
+    //< The client half is `Tls_client_session` in `lib/kscrypt/session.kspl`.
+    core: session.Session_core //< unmarked, so the tests can read what the handshake agreed
+
+impl Tls_session
+    pub fn start(server: Tls_server$@): Tls_session$@!tls.Tls_error //<
+        //< Starts the TLS of one accepted connection; the handshake runs inside `read`
+        ssl: = tls.memory_ssl(server.ctx)!
+        SSL_set_accept_state(ssl)
+        s: = mem.new(Tls_session::{})
+        s.core.init(ssl, true)
+        return s
+
+    pub fn peer_subject(r: Self@, arena: Arena$@): U8[]? //<
+        //< The client's certificate's subject on one line (`/CN=device-1`), once the handshake
+        //< has verified it; none where the server asks for no certificate
+        //< (`Tls_server.require_client_cert`)
+        if !r.core.ready()
+            return .none
+        session: = tls.SSL_get_session(r.core.ssl)
+        if session == null
+            return .none
+        cert: = SSL_SESSION_get0_peer(session)
+        if cert == null
+            return .none
+        return .some(subject_text(cert, arena))
+
+    pub fn ready(r: Self@): Bool //< whether the handshake has finished
+        return r.core.ready()
+
+    pub fn pending(r: Self@): Bool //< whether bytes wait for the socket to take them
+        //< While true, watch the socket for writable and call `flush`.
+        return r.core.pending()
+
+    pub fn buffered(r: Self@): Bool //< whether bytes already received wait inside OpenSSL
+        //< While true, call `read` again: **no socket wait reports these bytes**, since they have
+        //< left the socket. A `read` that gives `would_block` leaves none behind.
+        return r.core.buffered()
+
+    pub fn flush(r: Self$@, tcp: net.Tcp_stream@): Void!Tls_session_error //<
+        //< Sends what waits for the socket; `would_block` where the socket took only part
+        r.core.flush(tcp)!
+
+    pub fn read( //< receives and returns how much arrived; 0 once the peer has ended
+        //< It runs the handshake first, and gives one record at most: **call it again while
+        //< `buffered` is true**. 0 comes for a close_notify and for a TCP close alike: the
+        //< request's own length shows a cut request ("The server half never waits" in
+        //< `lib/kscrypt/docs/DESIGN-bindings.md`). An empty `buf` gives 0 at once and runs nothing.
+        r: Self$@,
+        tcp: net.Tcp_stream$@,
+        buf: U8$[], //< where the bytes go
+    ): Sz!Tls_session_error
+        return r.core.read(tcp, buf)!
+
+    pub fn write( //< encrypts some of `buf` and returns how much it took; a partial take is normal
+        //< **It takes nothing while bytes still wait for the socket** (`would_block`), so a slow
+        //< reader holds at most one record per connection.
+        r: Self$@,
+        tcp: net.Tcp_stream$@,
+        buf: U8[], //< the bytes to send
+    ): Sz!Tls_session_error
+        return r.core.write(tcp, buf)!
+
+    pub fn close(r: Self$@, tcp: net.Tcp_stream$@) //<
+        //< Queues the close_notify and sends what the socket takes at once; it never waits
+        //< A peer that does not read loses the close_notify, and needs none to see the end.
+        r.core.close(tcp)
+
+impl Tls_session: Manual_free //< it owns its OpenSSL state and frees it with `free()`
+    pub fn free(r: Self$@) //< frees the TLS state, sending nothing; the socket stays the caller's
+        tls.SSL_free(r.core.ssl)
+        dealloc(Void$@::r)

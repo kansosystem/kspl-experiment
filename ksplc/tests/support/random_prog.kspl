@@ -1,0 +1,736 @@
+//< Writes a small KSPL program from a seed, valid by construction
+//< The random equivalence suite (`suite/random_equiv_test.kspl`) builds each program through every
+//< backend and compares the runs. Each value's type is tracked, so every operation is one the
+//< language accepts. Each divisor is made odd and each shift amount is masked into range. Each
+//< index is taken modulo its length and each loop is bounded. A stop the language defines is
+//< written only on purpose, as the program's last statement, and `Program.stop` names it.
+//< The same seed always writes the same program, so a seed is enough to reproduce a failure.
+import "ksplc/tests/support/random_prog_expr" { Gen, Var, Arr, Svar, Func, Shape, En, NAMES, BITS,
+    INTS, BOOL, SZ, ENUM_TY, NONE, COST_CAP, ARITH, BITWISE, signed, mask, line, fresh, paren,
+    int_ty, narrow_or_same, lowest, highest, raw_value, lit_text, lit, i64_lit, expr, cond, test,
+    other_side, index }
+import "std/list" { List }
+import "std/mem" { Arena }
+import "std/prng" { Prng }
+import "std/str" { Str }
+
+enum Stop //< the stop a program is written to end on
+    none //< it ends with 0
+    divide //< an integer division by zero
+    shift //< a shift amount past the width
+    index //< an index past the length
+    tag //< a cast to an enum from a value that is no tag
+
+struct Program //< one program and how it must end
+    text: U8[]
+    stop: Stop
+
+impl Stop
+    fn words(r: Self): U8[] //< the start of the line the stop writes, empty for none
+        switch r
+        case .none
+            return ""
+        case .divide
+            return "panic: division by zero"
+        case .shift
+            return "panic: shift amount out of range"
+        case .index
+            return "panic: index out of bounds"
+        case .tag
+            return "panic: enum "
+
+priv const NEGATIVE_SHIFT: U8[] =
+    "a negative `I64` constant shifted left: gcc 13 at `-O2` warns `left shift of negative value` \
+        about C that shifts the value as a `U64`, which C defines" //<
+            //< an open finding of gcc's, with no fault in the C ksplc writes
+priv const GCC_OVERFLOW: U8[] =
+    "a narrow value folded from constants: gcc 13 warns `overflow in conversion … changes value \
+        from '255' to '255'` about C whose value fits (-Woverflow)" //<
+            //< an open finding of gcc's; the suite turns -Woverflow off for gcc unless `open` is set
+
+priv const WRAPPED_CONSTANT: U8[] =
+    "a test against two constants whose value wraps (`x < ((-21I8) << 7I8)`, `(10I64 & x) >= \
+        (-9223372036854775807I64 - 127I8)`): ksplc's fold reads the wrap as an overflow and cannot \
+        tell the answer is fixed; gcc folds the wrapped value and warns -Wtype-limits; written by \
+        `random_prog_expr.other_side`" //<
+            //< an open finding of the language's: ksplc accepts it, and the C compiler's word reaches
+            //< the user
+
+priv const FIXED_COMPARISON: U8[] =
+    "a comparison whose answer gcc proves fixed (`(K4 * v) == (v * K4)`, `U8::(x | 32767I16) > y`): \
+        gcc 13 warns -Wtautological-compare or -Wtype-limits; written by `random_prog_expr.cond`" //<
+            //< an open finding of gcc's: no person writes either, so ksplc stays as it is
+
+const OPEN_FINDINGS: U8[][_] = ::{ NEGATIVE_SHIFT, GCC_OVERFLOW, WRAPPED_CONSTANT,
+    FIXED_COMPARISON } //<
+        //< What the generator leaves out by default, as a build of it fails today
+        //< Each is a program the language accepts. `write`'s `open` writes them too, for a
+        //< campaign.
+
+priv const LOOP_CAP: Sz = 600 //< about how many passes the loops around a statement may make
+priv const SPECS: U8[][_] = ::{ "", "", ":x", ":X", ":08", ":,", ":5", ":012x" } //<
+    //< the format specifiers an integer result is printed with
+
+priv const PRELUDE: U8[] =
+    """import "std/io"
+import "std/strfmt"
+
+priv $chk: U64 = 0
+
+priv fn mix(v: U64)
+    chk = (chk ^ v) * 1099511628211U64 + 7U64
+
+priv enum Gen_err
+    no
+
+priv fn gmix<|T|>(a: T, b: T): T
+    return (a ^ b) + (a * b)
+
+priv fn gsel<|T|>(c: Bool, a: T, b: T): T
+    if c
+        return a
+    return b
+
+priv fn gsum<|T|>(xs: T[]): T
+    $acc: = T::0
+    for x in xs
+        acc += x
+    return acc
+
+priv fn gvia<|T|>(f: Callable1<|T, T|>, v: T): T
+    return f.call(v)
+
+priv fn gap<|T|>(f: fn(a: T, b: T): T, x: T, y: T): T
+    return f(x, y)
+
+priv fn gmay<|T|>(v: T, fail: Bool): T!Gen_err
+    if fail
+        throw .no
+    return v
+
+priv fn gid<|T|>(v: T): T
+    return v
+
+priv fn gsh<|T|>(a: T, n: U8): T
+    return (a << (n & 7U8)) ^ (a >> 1U8)
+
+""" //< what every program starts with: the checksum and the generic helpers
+
+// ==========================================
+// Statements
+// ==========================================
+
+priv fn block(gen: Gen$@, count: Sz, depth: Sz, mix_from: Sz, ret: Sz = 1000) //<
+    //< `count` statements one level deeper, then each value declared from mix_from on mixed in
+    //< The mixing reads every local, so none is left unread, and folds it into the checksum. Where
+    //< ret is a type, the block ends by returning a value of it.
+    gen.indent += 1
+    vars_at: = gen.vars.len
+    arrs_at: = gen.arrs.len
+    svars_at: = gen.svars.len
+    for _i in Range(count)
+        stmt(gen, depth)
+    for i in Range.from(mix_from, gen.vars.len)
+        v: = gen.vars.get(i)
+        if v.bare
+            line(gen,
+                gen.arena.text().s("mix(U64::(").s(v.text).s("))").take())
+    for i in Range.from(arrs_at, gen.arrs.len)
+        r: = gen.arrs.get(i)
+        ty: = NAMES[r.ty]
+        line(gen,
+            gen.arena.text().s("mix(U64::(gsum<|").s(ty).s("|>(").s(ty).s("[]::").s(r.text).s(")))")
+            .take())
+    for i in Range.from(svars_at, gen.svars.len)
+        line(gen,
+            gen.arena.text().s("mix(U64::(").s(gen.svars.get(i).text).s(".f0))").take())
+    if count == 0 && mix_from == gen.vars.len && arrs_at == gen.arrs.len &&
+        svars_at == gen.svars.len
+        line(gen, "mix(0U64)")
+    if ret != NONE
+        line(gen, gen.arena.text().s("return ").s(expr(gen, ret, 3)).take())
+    for gen.vars.len > vars_at
+        gen.vars.pop()
+    for gen.arrs.len > arrs_at
+        gen.arrs.pop()
+    for gen.svars.len > svars_at
+        gen.svars.pop()
+    gen.indent -= 1
+
+priv fn stmt(gen: Gen$@, depth: Sz) //< one statement, maybe holding blocks while depth is left
+    gen.cost += gen.mult
+    nested: = depth > 0 && gen.cost < COST_CAP
+    switch gen.rng.below(21)
+    case 0, 1, 2, 3
+        decl(gen)
+    case 4, 5
+        assign(gen)
+    case 6, 7, 8
+        compound(gen)
+    case 9
+        line(gen,
+            gen.arena.text().s("mix(U64::(").s(expr(gen, gen.rng.below(INTS + 1), 3)).s("))").take())
+    case 10, 11
+        if nested
+            branch(gen, depth)
+        else
+            compound(gen)
+    case 12
+        if nested
+            switch_int(gen, depth)
+        else
+            decl(gen)
+    case 13
+        if nested
+            switch_other(gen, depth)
+        else
+            assign(gen)
+    case 14
+        if nested
+            for_range(gen, depth)
+        else
+            decl(gen)
+    case 15, 16
+        if nested
+            for_counted(gen, depth)
+        else
+            compound(gen)
+    case 17
+        array_decl(gen)
+    case 18
+        struct_decl(gen)
+    case 19
+        enum_decl(gen)
+    default
+        if gen.loops > 0 && !gen.in_closure
+            line(gen, gen.arena.text().s("if ").s(test(gen, 2)).take())
+            gen.indent += 1
+            line(gen, "continue" if gen.rng.chance(60) else "break")
+            gen.indent -= 1
+        else
+            decl(gen)
+
+priv fn decl(gen: Gen$@) //< `$vN: T = …`, or one that only reads
+    t: = gen.rng.below(INTS + 1)
+    name: = fresh(gen, "v")
+    mutable: = gen.rng.chance(70)
+    e: = expr(gen, t, 3)
+    line(gen,
+        gen.arena.text().s("$" if mutable else "").s(name).s(": ").s(NAMES[t]).s(" = ").s(e).take())
+    gen.vars.push(Var::{ .text = name, .ty = t, .place = mutable, .bare = true })
+
+priv struct Place //< somewhere a value can be written
+    text: U8[]
+    ty: Sz
+
+priv fn place(gen: Gen$@): Place? //< a place to write, a variable or an element
+    $n: Sz = 0
+    for v in gen.vars
+        if v.place
+            n += 1
+    $writable_arrs: Sz = 0
+    for r in gen.arrs
+        if r.place
+            writable_arrs += 1
+    if writable_arrs > 0 && (n == 0 || gen.rng.chance(30))
+        $k: = gen.rng.below(writable_arrs)
+        for r in gen.arrs
+            if r.place
+                if k == 0
+                    at: = gen.arena.text().s(r.text).s("[").s(index(gen, r.len, 2)).s("]").take()
+                    return .some(Place::{ .text = at, .ty = r.ty })
+                k -= 1
+    if n == 0
+        return .none
+    $k: = gen.rng.below(n)
+    for v in gen.vars
+        if v.place
+            if k == 0
+                return .some(Place::{ .text = v.text, .ty = v.ty })
+            k -= 1
+    return .none
+
+priv fn assign(gen: Gen$@) //< `place = …`
+    switch place(gen)
+    case .some(p)
+        e: = expr(gen, p.ty, 3)
+        line(gen, gen.arena.text().s(p.text).s(" = ").s(e).take())
+    case .none
+        decl(gen)
+
+priv fn compound(gen: Gen$@) //< `place op= …`, with the divisor and the shift amount guarded
+    switch place(gen)
+    case .some(p)
+        a: = gen.arena
+        if p.ty == BOOL
+            ops: = U8[][]::{ "&=", "|=", "^=" }
+            op: = ops[gen.rng.below(3)]
+            line(gen,
+                a.text().s(p.text).s(" ").s(op).s(" ")
+                .s(other_side(gen, BOOL, 3, p.text, op)).take())
+            return
+        switch gen.rng.below(10)
+        case 0, 1, 2
+            op: = ARITH[gen.rng.below(3)]
+            line(gen,
+                a.text().s(p.text).s(" ").s(op).s("= ")
+                .s(expr(gen, narrow_or_same(gen, p.ty), 3)).take())
+        case 3, 4
+            op: = BITWISE[gen.rng.below(3)]
+            line(gen,
+                a.text().s(p.text).s(" ").s(op).s("= ")
+                .s(other_side(gen, narrow_or_same(gen, p.ty), 3, p.text, op)).take())
+        case 5, 6
+            s: = narrow_or_same(gen, p.ty)
+            d: = paren(gen, expr(gen, s, 2), "|", lit_text(gen, s, 1U64))
+            line(gen,
+                a.text().s(p.text).s(" /= " if gen.rng.chance(50) else " %= ").s(d).take())
+        default
+            s: = int_ty(gen)
+            amt: =
+                paren(gen, expr(gen, s, 2), "&",
+                lit_text(gen, s, U64::(BITS[p.ty] - 1)))
+            line(gen,
+                a.text().s(p.text).s(" <<= " if gen.rng.chance(50) else " >>= ").s(amt).take())
+    case .none
+        decl(gen)
+
+priv fn nested_block(gen: Gen$@, depth: Sz) //< a block of one to three statements
+    block(gen, 1 + gen.rng.below(3), depth - 1, gen.vars.len)
+
+priv fn branch(gen: Gen$@, depth: Sz) //< `if`, maybe with `else if` and `else`
+    line(gen, gen.arena.text().s("if ").s(test(gen, 3)).take())
+    nested_block(gen, depth)
+    if gen.rng.chance(30)
+        line(gen, gen.arena.text().s("else if ").s(test(gen, 2)).take())
+        nested_block(gen, depth)
+    if gen.rng.chance(50)
+        line(gen, "else")
+        nested_block(gen, depth)
+
+priv fn case_values(gen: Gen$@, type_index: Sz): List<|U8[]|> //<
+    //< distinct case labels `type_index` can hold
+    $all: = List<|I64|>(gen.arena)
+    for i in Range(8)
+        all.push(i)
+    if BITS[type_index] <= 32
+        all.push(highest(type_index))
+        if signed(type_index)
+            all.push(lowest(type_index))
+            all.push(-1I64)
+    else if signed(type_index)
+        all.push(highest(type_index))
+        all.push(-1I64)
+    $out: = List<|U8[]|>(gen.arena)
+    $taken: = List<|I64|>(gen.arena)
+    n: = 1 + gen.rng.below(3)
+    for out.len < n
+        v: = all.get(gen.rng.below(all.len))
+        if !taken.contains(v)
+            taken.push(v)
+            out.push(gen.arena.text().s("\{v\}").take())
+    return out
+
+priv fn switch_int(gen: Gen$@, depth: Sz) //< `switch` on an integer, with a `default`
+    t: = int_ty(gen)
+    line(gen, gen.arena.text().s("switch ").s(expr(gen, t, 2)).take())
+    vals: = case_values(gen, t)
+    $i: Sz = 0
+    for i < vals.len
+        labels: = gen.arena.text().s("case ").s(vals.get(i))
+        i += 1
+        if i < vals.len && gen.rng.chance(40)
+            labels.s(", ").s(vals.get(i))
+            i += 1
+        line(gen, labels.take())
+        nested_block(gen, depth)
+    line(gen, "default")
+    nested_block(gen, depth)
+
+priv fn switch_other(gen: Gen$@, depth: Sz) //< `switch` on a `Bool` or on an enum value
+    $evs: = List<|Var|>(gen.arena)
+    for v in gen.vars
+        if v.ty >= ENUM_TY
+            evs.push(v)
+    if evs.len == 0 || gen.rng.chance(40)
+        line(gen, gen.arena.text().s("switch ").s(cond(gen, 2)).take())
+        first: = "true" if gen.rng.chance(50) else "false"
+        line(gen, gen.arena.text().s("case ").s(first).take())
+        nested_block(gen, depth)
+        line(gen,
+            "default" if gen.rng.chance(30) else "case false" if first.equals("true")
+            else "case true")
+        nested_block(gen, depth)
+        return
+    v: = evs.get(gen.rng.below(evs.len))
+    en: = gen.ens.get(v.ty - ENUM_TY)
+    line(gen, gen.arena.text().s("switch ").s(v.text).take())
+    $k: Sz = 0
+    for k < en.tags.len
+        labels: = gen.arena.text().s("case .v\{k\}")
+        k += 1
+        if k < en.tags.len && gen.rng.chance(40)
+            labels.s(", .v\{k\}")
+            k += 1
+        if k < en.tags.len && gen.rng.chance(25)
+            line(gen, labels.take())
+            nested_block(gen, depth)
+            line(gen, "default")
+            k = en.tags.len
+        else
+            line(gen, labels.take())
+        nested_block(gen, depth)
+
+priv fn loop_body(gen: Gen$@, depth: Sz, trip: Sz, var_at: Sz) //< a loop's body, run trip times
+    saved: = gen.mult
+    gen.mult = gen.mult * (trip if trip > 0 else 1)
+    gen.loops += 1
+    block(gen, 1 + gen.rng.below(4), depth - 1, var_at)
+    gen.loops -= 1
+    gen.mult = saved
+
+priv fn for_range(gen: Gen$@, depth: Sz) //< `for … in` over a `Range`, an array or a slice
+    a: = gen.arena
+    var_at: = gen.vars.len
+    if gen.arrs.len > 0 && gen.rng.chance(30)
+        r: = gen.arrs.get(gen.rng.below(gen.arrs.len))
+        if gen.mult * r.len > LOOP_CAP
+            decl(gen)
+            return
+        x: = fresh(gen, "x")
+        line(gen, a.text().s("for ").s(x).s(" in ").s(r.text).take())
+        gen.vars.push(Var::{ .text = x, .ty = r.ty, .place = false, .bare = true })
+        loop_body(gen, depth, r.len, var_at)
+        gen.vars.pop()
+        return
+    i: = fresh(gen, "i")
+    $trip: Sz = 0
+    $head: U8[] = ""
+    switch gen.rng.below(3)
+    case 0
+        trip = 1 + gen.rng.below(6)
+        head = a.text().s("Range(\{trip\})").take()
+    case 1
+        trip = 1 + gen.rng.below(6)
+        head = a.text().s("Range(\{trip\}).rev()").take()
+    default
+        start: = I64::gen.rng.below(30) - 10I64
+        step: = I64::(1 + gen.rng.below(4))
+        span: = I64::gen.rng.below(25)
+        if gen.rng.chance(50)
+            head = a.text().s("Range.stepped(\{start\}, \{start + span\}, \{step\})").take()
+        else
+            head = a.text().s("Range.stepped(\{start + span\}, \{start\}, \{-step\})").take()
+        trip = Sz::((span + step - 1I64) / step)
+    if gen.mult * (trip if trip > 0 else 1) > LOOP_CAP
+        decl(gen)
+        return
+    line(gen, a.text().s("for ").s(i).s(" in ").s(head).take())
+    gen.vars.push(Var::{ .text = i, .ty = SZ, .place = false, .bare = true })
+    loop_body(gen, depth, trip, var_at)
+    gen.vars.pop()
+
+priv fn for_counted(gen: Gen$@, depth: Sz) //<
+    //< A C-style `for` over a narrow counter near the edge of its type
+    //< The step may be a value worked out each pass, a call among it, which must be computed
+    //< before the step's own line. The counter is never written by the body, and the bounds leave
+    //< room for the largest step, so the loop ends.
+    a: = gen.arena
+    t: = int_ty(gen)
+    span: = I64::(1 + gen.rng.below(30))
+    lo_min: = lowest(t) + 4I64
+    lo_max: = highest(t) - span - 4I64
+    $lo: I64 = 0I64
+    switch gen.rng.below(3)
+    case 0
+        lo = lo_min + I64::gen.rng.below(4)
+    case 1
+        lo = lo_max - I64::gen.rng.below(4)
+    default
+        lo =
+            (I64::gen.rng.below(8) - 4I64) if signed(t) else I64::gen.rng.below(8) + 4I64
+    if lo < lo_min
+        lo = lo_min
+    if lo > lo_max
+        lo = lo_max
+    trip: = Sz::span
+    if gen.mult * trip > LOOP_CAP
+        decl(gen)
+        return
+    var_at: = gen.vars.len
+    i: = fresh(gen, "k")
+    ty: = NAMES[t]
+    gen.vars.push(Var::{ .text = i, .ty = t, .place = false, .bare = true })
+    saved: = gen.mult
+    gen.mult = gen.mult * trip
+    $step: U8[] = i64_lit(gen, t, 1I64 + I64::gen.rng.below(4))
+    if gen.rng.chance(60)
+        step = a.text().s("(").s(i64_lit(gen, t, 1I64)).s(" + (").s(expr(gen, t, 2)).s(" & ")
+            .s(i64_lit(gen, t, 3I64)).s("))").take()
+    gen.mult = saved
+    up: = gen.rng.chance(50)
+    head: = a.text().s("for $").s(i).s(": ").s(ty).s(" = ")
+    if up
+        head.s(i64_lit(gen, t, lo)).s("; ").s(i).s(" < ").s(i64_lit(gen, t, lo + span)).s("; ").s(i)
+            .s(" += ")
+    else
+        head.s(i64_lit(gen, t, lo + span)).s("; ").s(i).s(" > ").s(i64_lit(gen, t, lo)).s("; ").s(i)
+            .s(" -= ")
+    line(gen, head.s(step).take())
+    loop_body(gen, depth, trip, var_at)
+    gen.vars.pop()
+
+priv fn array_decl(gen: Gen$@) //< `$aN: T[L] = ::{ … }`, and now and then a slice over it
+    t: = int_ty(gen)
+    ty: = NAMES[t]
+    len: = 2 + gen.rng.below(4)
+    name: = fresh(gen, "a")
+    b: = gen.arena.text().s("$").s(name).s(": ").s(ty).s("[\{len\}] = ::{ ")
+    for i in Range(len)
+        b.s(", " if i > 0 else "").s(expr(gen, t, 2))
+    line(gen, b.s(" }").take())
+    gen.arrs.push(Arr::{ .text = name, .ty = t, .len = len, .place = true })
+    if gen.rng.chance(40)
+        sl: = fresh(gen, "sl")
+        line(gen,
+            gen.arena.text().s(sl).s(": = ").s(ty).s("[]::").s(name).take())
+        gen.arrs.push(Arr::{ .text = sl, .ty = t, .len = len, .place = false })
+
+priv fn struct_decl(gen: Gen$@) //< `$sN: StK = StK::{ … }`, its fields and its array readable
+    if gen.shapes.len == 0
+        decl(gen)
+        return
+    k: = gen.rng.below(gen.shapes.len)
+    sh: = gen.shapes.get(k)
+    name: = fresh(gen, "s")
+    b: = gen.arena.text().s("$").s(name).s(": St\{k\} = St\{k\}::{ ")
+    for i in Range(sh.fields.len)
+        b.s(".f\{i\} = ").s(expr(gen, sh.fields.get(i), 2)).s(", ")
+    b.s(".fa = ::{ ")
+    for i in Range(sh.arr_len)
+        b.s(", " if i > 0 else "").s(expr(gen, sh.arr_ty, 1))
+    line(gen, b.s(" } }").take())
+    for i in Range(sh.fields.len)
+        f: = gen.arena.text().s(name).s(".f\{i\}").take()
+        gen.vars
+            .push(Var::{ .text = f, .ty = sh.fields.get(i), .place = true, .bare = false })
+    fa: = gen.arena.text().s(name).s(".fa").take()
+    gen.arrs
+        .push(Arr::{ .text = fa, .ty = sh.arr_ty, .len = sh.arr_len, .place = true })
+    gen.svars.push(Svar::{ .text = name, .shape = k, .place = true, .ptr = false })
+
+priv fn enum_decl(gen: Gen$@) //< `eN: EnK = …`, a variant or a cast from a tag picked at run time
+    if gen.ens.len == 0
+        decl(gen)
+        return
+    k: = gen.rng.below(gen.ens.len)
+    en: = gen.ens.get(k)
+    name: = fresh(gen, "e")
+    $value: U8[] = ""
+    if gen.rng.chance(40)
+        value = gen.arena.text().s(".v\{gen.rng.below(en.tags.len)\}").take()
+    else
+        x: = i64_lit(gen, en.base, en.tags.get(gen.rng.below(en.tags.len)))
+        y: = i64_lit(gen, en.base, en.tags.get(gen.rng.below(en.tags.len)))
+        value = gen.arena.text().s("En\{k\}::(gsel<|").s(NAMES[en.base]).s("|>(")
+            .s(cond(gen, 2)).s(", ").s(x).s(", ").s(y).s("))").take()
+    line(gen, gen.arena.text().s(name).s(": En\{k\} = ").s(value).take())
+    gen.vars.push(Var::{ .text = name, .ty = ENUM_TY + k, .place = false, .bare = true })
+
+// ==========================================
+// Declarations and the program
+// ==========================================
+
+priv fn new_gen(seed: U64, open: Bool, arena: Arena$@): Gen
+    return Gen::{ .rng = Prng(seed), .arena = arena, .out = Str(), .indent = 0, .next = 0,
+        .vars = List<|Var|>(arena), .arrs = List<|Arr|>(arena), .svars = List<|Svar|>(arena),
+        .fns = List<|Func|>(arena), .shapes = List<|Shape|>(arena), .ens = List<|En|>(arena),
+        .mult = 1, .cost = 0, .loops = 0, .in_closure = false, .open = open }
+
+priv fn shapes_and_enums(gen: Gen$@) //< the struct and enum types, written out
+    for k in Range(1 + gen.rng.below(2))
+        $fields: = List<|Sz|>(gen.arena)
+        for _i in Range(1 + gen.rng.below(3))
+            fields.push(int_ty(gen))
+        sh: = Shape::{ .fields = fields, .arr_ty = int_ty(gen),
+            .arr_len = 2 + gen.rng.below(3) }
+        line(gen, gen.arena.text().s("priv struct St\{k\}").take())
+        for i in Range(fields.len)
+            line(gen,
+                gen.arena.text().s("    f\{i\}: ").s(NAMES[fields.get(i)]).take())
+        line(gen,
+            gen.arena.text().s("    fa: ").s(NAMES[sh.arr_ty]).s("[\{sh.arr_len\}]").take())
+        line(gen, "")
+        gen.shapes.push(sh)
+    bases: = Sz[]::{ 0, 1, 2, 3, 4, 5, 6 }
+    for k in Range(1 + gen.rng.below(2))
+        base: = bases[gen.rng.below(bases.len)]
+        $tags: = List<|I64|>(gen.arena)
+        n: = 2 + gen.rng.below(3)
+        for tags.len < n
+            v: = I64::(raw_value(gen, base) & (mask(base) >> 1U64))
+            if !tags.contains(v)
+                tags.push(v)
+        line(gen,
+            gen.arena.text().s("priv enum En\{k\}: ").s(NAMES[base]).take())
+        for i in Range(tags.len)
+            line(gen, gen.arena.text().s("    v\{i\} = \{tags.get(i)\}").take())
+        line(gen, "")
+        gen.ens.push(En::{ .base = base, .tags = tags })
+
+priv fn globals(gen: Gen$@) //< mutable globals and constants, readable everywhere
+    for _i in Range(2 + gen.rng.below(3))
+        t: = gen.rng.below(INTS + 1)
+        name: = fresh(gen, "g")
+        line(gen,
+            gen.arena.text().s("priv $").s(name).s(": ").s(NAMES[t]).s(" = ").s(lit(gen, t)).take())
+        gen.vars.push(Var::{ .text = name, .ty = t, .place = true, .bare = false })
+    for _i in Range(1 + gen.rng.below(2))
+        t: = int_ty(gen)
+        name: = fresh(gen, "K")
+        line(gen,
+            gen.arena.text().s("priv const ").s(name).s(": ").s(NAMES[t]).s(" = ")
+            .s(lit(gen, t)).take())
+        gen.vars.push(Var::{ .text = name, .ty = t, .place = false, .bare = false })
+    line(gen, "")
+
+priv fn function(gen: Gen$@, serial: Sz) //<
+    //< `f` and its serial: some parameters, a body, a returned value
+    a: = gen.arena
+    $params: = List<|Sz|>(a)
+    for _i in Range(gen.rng.below(5))
+        params.push(gen.rng.below(INTS + 1))
+    st: =
+        gen.rng.below(gen.shapes.len) if gen.shapes.len > 0 && gen.rng.chance(40) else NONE
+    by_ptr: = gen.rng.chance(50)
+    ret: = int_ty(gen)
+    name: = a.text().s("f\{serial\}").take()
+    globals_at: = gen.vars.len
+    head: = a.text().s("priv fn ").s(name).s("(")
+    for i in Range(params.len)
+        p: = a.text().s("p\{i\}").take()
+        head.s(", " if i > 0 else "").s(p).s(": ").s(NAMES[params.get(i)])
+        gen.vars
+            .push(Var::{ .text = p, .ty = params.get(i), .place = false, .bare = true })
+    if st != NONE
+        head.s(", " if params.len > 0 else "").s("ps: St\{st\}").s("$@" if by_ptr else "")
+        sh: = gen.shapes.get(st)
+        for i in Range(sh.fields.len)
+            f: = a.text().s("ps.f\{i\}").take()
+            gen.vars
+                .push(Var::{ .text = f, .ty = sh.fields.get(i), .place = by_ptr, .bare = false })
+        gen.arrs
+            .push(Arr::{ .text = "ps.fa", .ty = sh.arr_ty, .len = sh.arr_len, .place = by_ptr })
+        gen.svars.push(Svar::{ .text = "ps", .shape = st, .place = false, .ptr = by_ptr })
+    line(gen, head.s("): ").s(NAMES[ret]).take())
+    if st != NONE
+        line(gen, "    mix(U64::(ps.f0))")
+    gen.cost = 0
+    gen.mult = 1
+    // The parameters are mixed in at the end too, so none is left unread.
+    block(gen, 4 + gen.rng.below(8), 2, globals_at, ret)
+    line(gen, "")
+    for gen.vars.len > globals_at
+        gen.vars.pop()
+    gen.arrs.clear()
+    gen.svars.clear()
+    gen.fns
+        .push(Func::{ .name = name, .params = params, .st = st, .by_ptr = by_ptr, .ret = ret,
+        .cost = gen.cost + 1 })
+
+priv fn main_fn(gen: Gen$@, stop: Stop) //< `main`: each function called, its result printed
+    a: = gen.arena
+    line(gen, "fn main()")
+    gen.indent = 1
+    gen.cost = 0
+    gen.mult = 1
+    globals_at: = gen.vars.len
+    for k in Range(gen.fns.len)
+        f: = gen.fns.get(k)
+        r: = a.text().s("r\{k\}").take()
+        args: = a.text()
+        for i in Range(f.params.len)
+            args.s(", " if i > 0 else "").s(expr(gen, f.params.get(i), 1))
+        if f.st != NONE
+            s: = a.text().s("m\{k\}").take()
+            sh: = gen.shapes.get(f.st)
+            b: = a.text().s("$" if f.by_ptr else "").s(s).s(": St\{f.st\} = St\{f.st\}::{ ")
+            for i in Range(sh.fields.len)
+                b.s(".f\{i\} = ").s(lit(gen, sh.fields.get(i))).s(", ")
+            b.s(".fa = ::{ ")
+            for i in Range(sh.arr_len)
+                b.s(", " if i > 0 else "").s(lit(gen, sh.arr_ty))
+            line(gen, b.s(" } }").take())
+            args.s(", " if f.params.len > 0 else "").s(s).s("@" if f.by_ptr else "")
+            line(gen,
+                a.text().s(r).s(": = ").s(f.name).s("(").s(args.take()).s(")").take())
+            line(gen, a.text().s("mix(U64::(").s(s).s(".f0))").take())
+        else
+            line(gen,
+                a.text().s(r).s(": = ").s(f.name).s("(").s(args.take()).s(")").take())
+        spec: = SPECS[gen.rng.below(SPECS.len)]
+        line(gen,
+            a.text().s("io.out().s(\"").s(r).s("=\\{").s(r).s(spec).s("\\}\\n\")").take())
+        gen.vars.push(Var::{ .text = r, .ty = f.ret, .place = false, .bare = false })
+    for i in Range(globals_at)
+        v: = gen.vars.get(i)
+        if v.ty <= SZ
+            line(gen,
+                a.text().s("io.out().s(\"").s(v.text).s("=\\{").s(v.text).s("\\}\\n\")").take())
+    line(gen, "io.out().s(\"chk=\\{chk\\}\\n\")")
+    planted(gen, stop)
+
+priv fn planted(gen: Gen$@, stop: Stop) //< the stop the program ends on, if any
+    //< The value that breaks the rule is worked out at run time from the checksum, so no
+    //< translation can see it coming.
+    a: = gen.arena
+    if stop == .none
+        return
+    line(gen, "zero: I32 = I32::(chk & 0U64)")
+    switch stop
+    case .divide
+        line(gen, "io.out().s(\"\\{100I32 / zero\\}\\n\")")
+    case .shift
+        line(gen, "io.out().s(\"\\{1U32 << U8::(zero + 40I32)\\}\\n\")")
+    case .index
+        line(gen, "held: I32[3] = ::{ 1I32, 2I32, 3I32 }")
+        line(gen, "io.out().s(\"\\{held[Sz::(zero) + 3]\\}\\n\")")
+    case .tag
+        k: = gen.rng.below(gen.ens.len)
+        en: = gen.ens.get(k)
+        $v: I64 = 0I64
+        for en.tags.contains(v)
+            v += 1I64
+        line(gen,
+            a.text().s("bad: = En\{k\}::(").s(NAMES[en.base]).s("::(zero) + ")
+            .s(i64_lit(gen, en.base, v)).s(")").take())
+        line(gen, "io.out().s(\"\\{I64::(bad)\\}\\n\")")
+    case .none {}
+
+fn write( //< the program the seed gives
+    seed: U64,
+    open: Bool, //< it also writes the shapes of `OPEN_FINDINGS`, which fail today
+    arena: Arena$@,
+): Program
+    $g: = new_gen(seed, open, arena)
+    $stop: Stop = .none
+    switch g.rng.below(12)
+    case 0
+        stop = .divide
+    case 1
+        stop = .shift
+    case 2
+        stop = .index
+    case 3
+        stop = .tag
+    default {}
+    g.out.s("//< Written by `ksplc/tests/support/random_prog.kspl` from the seed \{seed\}\n")
+    g.out.s(PRELUDE)
+    shapes_and_enums(g@)
+    globals(g@)
+    for k in Range(4 + g.rng.below(6))
+        function(g@, k)
+    main_fn(g@, stop)
+    text: = arena.dup_str(g.out.slice())
+    g.out.free()
+    return Program::{ .text = text, .stop = stop }

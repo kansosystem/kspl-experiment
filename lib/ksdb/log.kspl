@@ -1,0 +1,411 @@
+//< An append-only log whose records can still be read after a power cut
+//< The smallest way for a device to keep a sensor's time series, or a policy it was sent.
+//< **It never rewrites a record.** It only appends, so every finished record survives a power
+//< cut. A binding to SQLite does not fit here. It hands the work to libsqlite3 by FFI, which
+//< needs a C backend and a library a freestanding microcontroller does not have.
+
+// ==========================================
+// `lib/ksdb/docs/DESIGN-storage.md` holds a record's layout, the order its parts are written in,
+// and what a power cut leaves behind. It also says why appending stops at `full` instead of
+// wrapping.
+// ==========================================
+
+import "ksdb/store" { Store }
+import "std/bytes"
+import "std/math"
+
+// Using it:
+//   store: = ram.make(U8$[]::buf, 4096);        // a 4KB sector
+//   $lg: = ksdblog.Log.open(store);
+//   lg.append(kind_sample, "…") catch { … };
+//   $it: = lg.iter(); for it.next() { … }        // oldest first
+//   n: = lg.last(kind_policy, U8$[]::dst)?;     // the newest one of that kind
+pub const HEADER_SIZE: Sz = 8 //< the size of a record's header, in bytes
+// Where each field sits in a record's header (the layout is in lib/ksdb/docs/DESIGN-storage.md).
+priv const LEN_AT: Sz = 0 //< the content's length (U16)
+priv const KIND_AT: Sz = 2 //< the record's kind (U16)
+priv const CRC_AT: Sz = 4 //< the CRC (U32) of the header before it and of the content
+priv const CRC_SEED: U32 = 0xffffffff //< CRC-32 starts from this and is finished by xoring it
+
+pub const MAX_PAYLOAD: Sz = 0xfffe //< the largest content one record can hold
+    //< `0xFFFF` marks an empty slot, so it cannot be a content length.
+priv const EMPTY_LEN: U16 = 0xffff //< the `len` an erased slot reads as (nothing is written yet)
+priv const MAX_KEPT: Sz = 8 //< how many kinds `reset_keeping` can keep
+    //< Their places are held on the stack, since the log holds no heap; a device keeps two or
+    //< three.
+priv const CHUNK_SIZE: Sz = 64 //< how many bytes are read at a time
+    //< Caution: The buffer lives on the stack, so keep it small: a microcontroller's task stack is
+    //< only a few kilobytes.
+
+pub enum Ksdb_error //< why an append or a read failed
+    full //< the medium has no room left; the log only appends, so this lasts until a `reset`
+    too_large //< the content is longer than `MAX_PAYLOAD`, or does not fit in one sector
+    write_failed //< the medium refused a write or an erase
+    too_small //< the `dst` passed to `last` or `Cursor.read` is shorter than the content
+    not_found //< no record of that kind exists
+        //< Caution: **Do not report "there is none" as length 0.** A record with empty content is
+        //< legitimate (see the caution on `Cursor`'s `started`). An empty record would then read as
+        //< "there is none": the writer wrote it, cannot read it back, and nothing shows why.
+
+pub struct Log //< an append-only log on one `Store` that can be read again after a power cut
+    priv store: Store
+    // The position to write next. **`open` has checked that everything from here on is erased.**
+    priv tail: Sz
+
+priv fn align4(size: Sz): Sz //< rounds up to a multiple of 4
+    //< Caution: **Keep record boundaries aligned.** Otherwise the header's 2-byte integer sits at
+    //< an odd address, and a target that reads it directly faults.
+    return (size + 3) - ((size + 3) % 4)
+
+priv fn record_span(payload_len: Sz): Sz //<
+    //< One record's length: the header, the content and the padding
+    return align4(HEADER_SIZE + payload_len)
+
+priv struct Chunks //< a read of `left` bytes from `at`, one chunk at a time
+    //< Caution: **It holds no buffer**; the caller passes one `CHUNK_SIZE` array to every `next`,
+    //< so a walk costs one chunk of stack however long the range.
+    priv store: Store
+    priv at: Sz
+    priv left: Sz
+
+impl Chunks
+    priv fn next(r: Self$@, chunk: U8$[]): U8[] //< reads the next part of the range into chunk
+        n: = math.min(r.left, chunk.len)
+        v: = chunk.sub_mut(0, n)
+        r.store.read_at(r.at, v)
+        r.at += n
+        r.left -= n
+        return v
+
+priv fn crc_range(store: Store, at: Sz, len: Sz, seed: U32): U32 //<
+    //< Computes the CRC of `len` bytes from `at`, continuing from `seed`
+    //< `crc32` can be continued, so reading in chunks gives the same value as reading all at once.
+    $c: U32 = seed
+    $chunk: U8[CHUNK_SIZE] = ::{}
+    $rd: = Chunks::{ .store = store, .at = at, .left = len }
+    for rd.left > 0
+        c = rd.next(U8$[]::chunk).crc32(c)
+    return c
+
+priv fn head_crc(header: U8[]): U32 //<
+    //< the CRC over the header's fields before its own, unfinished
+    return header.sub(0, CRC_AT).crc32(CRC_SEED)
+
+priv fn record_is_valid(store: Store, at: Sz, header: U8[]): Bool //<
+    //< Whether the CRC of the record at `at`, whose header has been read into `header`, matches
+    //< The CRC covers the header except its own crc field.
+    c: =
+        crc_range(store, at + HEADER_SIZE, header.get_u16_le(LEN_AT), head_crc(header))
+    return (c ^ CRC_SEED) == header.get_u32_le(CRC_AT)
+
+priv fn is_erased(store: Store, at: Sz, len: Sz): Bool //< whether len bytes from at are erased
+    $chunk: U8[CHUNK_SIZE] = ::{}
+    $rd: = Chunks::{ .store = store, .at = at, .left = len }
+    for rd.left > 0
+        for b in rd.next(U8$[]::chunk)
+            if b != 0xff
+                return false
+    return true
+
+priv fn erase_or_throw(store: Store, at: Sz): Void!Ksdb_error //< erases the sector holding at
+    if !store.erase_sector(at)
+        throw .write_failed
+
+priv fn copy_record(store: Store, from: Sz, to: Sz): Void!Ksdb_error //<
+    //< Copies the finished record at `from` to the erased place `to`, the content first
+    //< **The header goes last, as in `append`**, so a cut partway leaves an empty slot or a broken
+    //< record, never a header over missing content. The header is copied as it is: the same
+    //< `len`, `kind` and content give the same CRC.
+    $h: U8[HEADER_SIZE] = ::{}
+    store.read_at(from, U8$[]::h)
+    header: = U8[]::h
+    $chunk: U8[CHUNK_SIZE] = ::{}
+    $rd: = Chunks::{ .store = store, .at = from + HEADER_SIZE,
+        .left = header.get_u16_le(LEN_AT) }
+    $at: Sz = to + HEADER_SIZE
+    for rd.left > 0
+        part: = rd.next(U8$[]::chunk)
+        if !store.program_at(at, part)
+            throw .write_failed
+        at += part.len
+    if !store.program_at(to, header)
+        throw .write_failed
+
+priv fn cursor(store: Store, end: Sz): Cursor //< a walk over the records in [0, end)
+    return Cursor::{ .store = store, .at = 0, .end = end, .started = false, .len = 0, .kind = 0 }
+
+impl Log
+    pub fn open(store: Store): Log //< scans the medium and opens the log where it can append
+        //< **It scans on every open**: a position stored separately would be a second source of
+        //< truth, and after a power cut they would disagree. **If the scan ends where the medium is
+        //< not erased, it moves to the next sector**: a half-written record cannot be written over.
+        // Caution: **Check the medium's sizes here.** A sector size of 0 never advances the scan,
+        // and one that does not divide the capacity erases into the next region, both silently.
+        assert(store.sector_size > 0, "ksdb: Store.sector_size has to be greater than 0")
+        assert(store.capacity % store.sector_size == 0,
+            "ksdb: Store.capacity has to be divisible by sector_size")
+        // **How to walk the records lives only in `Cursor`.** A copy here would make the scan
+        // (`iter`) and the choice of the append position (here) two separate rules. They would
+        // disagree as soon as one reads a sector the other skipped.
+        $it: = cursor(store, store.capacity)
+        $after_last: Sz = 0
+        for it.next()
+            after_last = it.at + record_span(it.len)
+        // **Check the whole rest of that sector, not just a header's worth.** `append` writes the
+        // content first and the header last, so the likeliest power cut leaves the content written
+        // and the header still erased. This reads one sector at most.
+        if after_last < store.capacity
+            room: = store.next_sector(after_last) - after_last
+            if !is_erased(store, after_last, room)
+                after_last = store.next_sector(after_last)
+        return Log::{ .store = store, .tail = after_last }
+
+    pub fn append( //< adds one record without crossing a sector boundary or erasing anything
+        //< **A record stays inside one sector**: if it spanned two, erasing one would leave only
+        //< the header in the other. **No sector is erased here**, since erasing `tail`'s sector
+        //< would take its finished records with it. A region not erased is only skipped; erasing is
+        //< `reset`'s job.
+        r: Self$@,
+        kind: U16, //< the caller's own tag; `iter` returns it and `last` matches on it
+        payload: U8[],
+    ): Void!Ksdb_error
+        if payload.len > MAX_PAYLOAD
+            throw .too_large
+        span: = record_span(payload.len)
+        if span > r.store.sector_size
+            throw .too_large
+        // Caution: **Do not stop at a region that is not erased.** A half-written record can remain
+        // in a sector beyond `tail`'s, which `open` does not check. Skip it; when nothing fits any
+        // more, throw `full`.
+        // **`tail` moves only past what cannot be used, or after the write.** Moved on the way to
+        // `full`, it would refuse every later record that still fits.
+        $at: = r.tail
+        $found: = false
+        for !found
+            // If the record would span two sectors, try again from the start of the next one.
+            if r.store.sector_base(at) != r.store.sector_base(at + span - 1)
+                at = r.store.next_sector(at)
+            if at + span > r.store.capacity
+                throw .full
+            // **Entering a sector, check all of the rest of it, as `open` does.** An erase cut by
+            // a power loss can leave a sector's start erased and an old record after it.
+            need: =
+                r.store.next_sector(at) - at if at == r.store.sector_base(at) else span
+            if is_erased(r.store, at, need)
+                found = true
+            else
+                at = r.store.next_sector(at)
+                r.tail = at
+        $head: U8[HEADER_SIZE] = ::{}
+        hv: = U8$[]::head
+        hv.put_u16_le(LEN_AT, U16::payload.len)
+        hv.put_u16_le(KIND_AT, kind)
+        hv.put_u32_le(CRC_AT, payload.crc32(head_crc(U8[]::head)) ^ CRC_SEED)
+        // Caution: **Write the content first and the header last.** The other way round, a power
+        // cut after the header leaves a record with a correct length but no content. Content first,
+        // the header stays erased, so the scan sees an empty slot and the partial write never
+        // counts.
+        if payload.len > 0
+            if !r.store.program_at(at + HEADER_SIZE, payload)
+                throw .write_failed
+        if !r.store.program_at(at, U8[]::head)
+            throw .write_failed
+        r.tail = at + span
+
+    pub fn reset(r: Self$@): Void!Ksdb_error //< erases the whole medium; the records are lost
+        //< Use it before a device's first write, and after someone has copied the records off a
+        //< full log. A device is erased when it leaves the factory, not after it has been written.
+        $at: Sz = 0
+        for at < r.store.capacity
+            erase_or_throw(r.store, at)!
+            at += r.store.sector_size
+        r.tail = 0
+
+    pub fn reset_keeping( //< erases the medium but keeps the newest record of each kind listed
+        //< **A power cut at any step leaves each kept kind's newest record readable**, as it was:
+        //< they are copied to a spare sector before anything else is erased, then copied back to
+        //< the head ("Keeping a few records through an erase" in
+        //< `lib/ksdb/docs/DESIGN-storage.md`).
+        //< `too_large`, with nothing erased, when the kept records do not fit in one sector, when
+        //< more than eight kinds are listed, or when no sector after the head is free of them.
+        r: Self$@,
+        kinds: U16[], //< the kinds to keep; a kind with no record is skipped
+    ): Void!Ksdb_error
+        if kinds.len > MAX_KEPT
+            throw .too_large
+        // Where each kept record is now, its span, and how much room the copies need together.
+        $kept_at: Sz[MAX_KEPT] = ::{}
+        $kept_span: Sz[MAX_KEPT] = ::{}
+        $kept: Sz = 0
+        $room: Sz = 0
+        for kind in kinds
+            $found: = true
+            it: = r.find_last(kind) catch
+                found = false
+                fallback cursor(r.store, 0)
+            // A kind listed twice is copied once.
+            for i in Range(kept)
+                if kept_at[i] == it.at
+                    found = false
+            if found
+                kept_at[kept] = it.at
+                kept_span[kept] = record_span(it.len)
+                room += kept_span[kept]
+                kept += 1
+        if kept == 0
+            r.reset()!
+            return
+        size: = r.store.sector_size
+        if room > size
+            throw .too_large
+        // The spare sector: the first one after the head that holds none of the kept records.
+        // **Not the head itself**: the copies end there, so they must be staged somewhere else.
+        $spare: Sz = size
+        $busy: = true
+        for busy && spare < r.store.capacity
+            busy = false
+            for i in Range(kept)
+                if r.store.sector_base(kept_at[i]) == spare
+                    busy = true
+            if busy
+                spare += size
+        if busy
+            throw .too_large
+        // 1. Stage the copies in the spare sector. Erasing it loses no kept record.
+        erase_or_throw(r.store, spare)!
+        $to: Sz = spare
+        for i in Range(kept)
+            copy_record(r.store, kept_at[i], to)!
+            to += kept_span[i]
+        // 2. Erase everything else. From here the spare sector's copies stand in for the originals.
+        // Caution: **Erase from the head upward.** A kind's older records lie before its newest, so
+        // they go first. Erased downward, a cut just after the newest original went would leave an
+        // older one beyond the spare sector, which would then read as that kind's newest.
+        $at: Sz = 0
+        for at < r.store.capacity
+            if at != spare
+                erase_or_throw(r.store, at)!
+            at += size
+        // 3. Copy them back to the head, then drop the staged ones.
+        $off: Sz = 0
+        for i in Range(kept)
+            copy_record(r.store, spare + off, off)!
+            off += kept_span[i]
+        erase_or_throw(r.store, spare)!
+        r.tail = room
+
+    pub fn used(r: Self@): Sz //< the number of bytes in use, which is where the next record goes
+        return r.tail
+
+    pub fn iter(r: Self@): Cursor //< a walk over the records, oldest first
+        //< It is separate from `Log`, so appending during a scan breaks neither.
+        // It stops at `tail`: going to `capacity` would walk the erased sectors to the end for the
+        // same answer, which costs too much in a loop.
+        return cursor(r.store, r.tail)
+
+    priv fn find_last(r: Self@, kind: U16): Cursor!Ksdb_error //<
+        //< The cursor on the newest record of `kind`, or `not_found`
+        //< Copying and comparing use the same search; reading stays in `Cursor.read`.
+        $found: Cursor? = .none
+        $it: = r.iter()
+        for it.next()
+            if it.kind == kind
+                found = .some(it)
+        if last: = found
+            return last
+        throw .not_found
+
+    pub fn last( //< copies out the newest record of that kind and returns its length
+        //< This is how a device keeps a policy it was sent. The same kind is appended again and
+        //< again and **the newest one wins**. So a power cut mid-write leaves the old policy in
+        //< force. A caller that is fine with 0 when there is none can write `catch 0`.
+        r: Self@,
+        kind: U16,
+        dst: U8$[], //< the destination; if it is shorter than the content, it throws `too_small`
+    ): Sz!Ksdb_error
+        return r.find_last(kind)!.read(dst)!
+
+    pub fn last_equals( //< whether the newest record of that kind already holds this data
+        //< false if there is none. **It lets the caller skip writing what has not changed.** Each
+        //< append uses up space: a policy of a few KB fills the medium in a few dozen writes.
+        //< It needs no output buffer. It reads in chunks, since a second record-sized buffer costs
+        //< too much of a device's RAM.
+        r: Self@,
+        kind: U16,
+        data: U8[], //< the bytes to compare against, read one chunk at a time
+    ): Bool
+        it: = r.find_last(kind) catch
+            return false
+        if Sz::it.len != data.len
+            return false
+        $chunk: U8[CHUNK_SIZE] = ::{}
+        $rd: = Chunks::{ .store = r.store, .at = it.payload_at(), .left = it.len }
+        $done: Sz = 0
+        for rd.left > 0
+            for b in rd.next(U8$[]::chunk)
+                if b != data[done]
+                    return false
+                done += 1
+        return true
+
+pub struct Cursor //< a walk over the records, oldest first, kept separate from the `Log`
+    //< **It looks only up to `end`, the range `open` checked**: a half-written record can lie
+    //< beyond it, so the scan must not go further.
+    priv store: Store
+    pub at: Sz //< the start of the record it points at now
+        //< `Log.open` reads it to find the end of the last record.
+    priv end: Sz
+    // Whether it has advanced to the first record.
+    // Caution: **Do not decide this from `len` and `kind`.** A record with empty content and kind 0
+    // is legitimate, and would be misread as "it has not started yet".
+    priv started: Bool
+    pub len: U16 //< the current record's content length
+    pub kind: U16 //< the tag the current record was appended with
+
+impl Cursor
+    pub fn next(r: Self$@): Bool //< moves to the next record; false when none is left
+        //< Caution: **It must not stop at a garbled record.** A power cut can leave one
+        //< half-written record, and stopping there would make everything appended after it (in the
+        //< next sector) unreadable forever.
+        //< **It must not stop at an erased region either.** Appending leaves a gap at a sector's
+        //< end rather than span two sectors, so stopping at that gap misses the next sector's
+        //< records.
+        if r.started
+            r.at += record_span(r.len)
+        r.started = true
+        $h: U8[HEADER_SIZE] = ::{}
+        header: = U8[]::h
+        for r.at + HEADER_SIZE <= r.end
+            r.store.read_at(r.at, U8$[]::h)
+            len: = header.get_u16_le(LEN_AT)
+            span: = record_span(len)
+            valid: =
+                len != EMPTY_LEN && r.at + span <= r.end &&
+                record_is_valid(r.store, r.at, header)
+            if valid
+                r.len = len
+                r.kind = header.get_u16_le(KIND_AT)
+                return true
+            // **It must always advance**; with a sector size of 0 the scan would never end.
+            // `Log.open` rejects that size up front, so no check is needed here (Principle 5: a
+            // check that can never fire reads as "this can happen").
+            r.at = r.store.next_sector(r.at)
+        return false
+
+    pub fn payload_at(r: Self@): Sz //< where the current record's content begins
+        return r.at + HEADER_SIZE
+
+    pub fn read( //< copies the current record's content out and returns its length
+        //< **A record longer than `dst` is refused, not cut**: a cut record reads as a whole
+        //< shorter
+        //< one, and nothing shows that its end is missing. `len` says beforehand how much room it
+        //< needs.
+        r: Self@,
+        dst: U8$[], //< the destination; if it is shorter than the content, it throws `too_small`
+    ): Sz!Ksdb_error
+        n: = Sz::r.len
+        if n > dst.len
+            throw .too_small
+        if n > 0
+            r.store.read_at(r.payload_at(), dst.sub_mut(0, n))
+        return n

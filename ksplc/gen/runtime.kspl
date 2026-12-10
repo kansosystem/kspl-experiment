@@ -1,0 +1,462 @@
+//< The C runtime that completes both backends' output, as text that ksplc supplies
+//< **Both backends take the runtime from here**, so neither backend imports the other for it.
+//< The C backend writes it around the generated body. The LLVM backend references its version
+//< symbol. `ksplc emit-runtime` writes it alone.
+//< **The declaration half (`write_decls`) goes into every translation unit, and the body half
+//< (`write_impl`) into only one.** Under a split compile, the body in every unit would make its
+//< non-static functions and initialized globals duplicate definitions at link time.
+import "ksplc/base/cache" as base_cache
+import "ksplc/base/core" as base_core
+import "std/chars"
+import "std/list" { List }
+import "std/map" { Map }
+import "std/math"
+import "std/str" { Str }
+// The runtime's sources (the type definitions, the tracing machinery, the panic and bounds checks,
+// the process isolation). They are kept in `.h` and `.c` files and built into the compiler with
+// embed. Each file's head says which half it is.
+embed "ksplc/gen/runtime/core.h" as rt_core_decls
+embed "ksplc/gen/runtime/core.c" as rt_core_impl
+embed "ksplc/gen/runtime/freestanding.h" as rt_freestanding_decls
+embed "ksplc/gen/runtime/freestanding.c" as rt_freestanding_impl
+embed "ksplc/gen/runtime/hosted.h" as rt_hosted_decls
+// **hosted's body half is split into files, yet joined into one translation unit in this order.**
+// They cannot be compiled separately (the later ones use the first file's includes and static
+// helpers). `write_impl` below keeps the order.
+// Caution: **An added file not listed there breaks silently** (only that file's functions become
+// undefined). The split follows std's own subjects. A file whose name ends in `_win` holds the
+// Windows half of the file before it.
+embed "ksplc/gen/runtime/hosted.c" as rt_hosted_impl
+embed "ksplc/gen/runtime/hosted_io.c" as rt_hosted_io
+embed "ksplc/gen/runtime/hosted_proc.c" as rt_hosted_proc
+embed "ksplc/gen/runtime/hosted_thread.c" as rt_hosted_thread
+embed "ksplc/gen/runtime/hosted_fs.c" as rt_hosted_fs
+embed "ksplc/gen/runtime/hosted_fs_win.c" as rt_hosted_fs_win
+embed "ksplc/gen/runtime/hosted_spawn.c" as rt_hosted_spawn
+embed "ksplc/gen/runtime/hosted_spawn_win.c" as rt_hosted_spawn_win
+embed "ksplc/gen/runtime/hosted_net.c" as rt_hosted_net
+
+fn write_decls(out: Writer): Writer //<
+    //< The runtime's declaration half (the system headers plus the `.h` side), its helpers in it
+    return write_decls_with(out, null)
+
+fn write_decls_apart(out: Writer, helpers: Helpers$@): Writer //<
+    //< The declaration half without its helpers, which go to `helpers` in their order
+    //< Genc writes each helper a unit calls, after the rest (`write_called_helpers`).
+    return write_decls_with(out, helpers)
+
+priv fn write_decls_with($out: Writer, helpers: Helpers$@): Writer //<
+    //< The declaration half, its helpers taken out into `helpers` where that is not null
+    //< Caution: **Every object-like macro the includes `#define` must be removed by the `#undef`
+    //< below** (`si_pid`, `L_tmpnam`, `math_errhandling`, ...). Otherwise, where KSPL emits the
+    //< same name unprefixed (a local, a parameter, a field), the macro expands.
+    out = out
+        .s("""
+#define _POSIX_C_SOURCE 200809L
+// The XSI level of the same edition, beside it. sigaltstack is XSI. It gives a crash report a
+// stack to run on once the program's own has run out (hosted.c's "A crash says what happened").
+// The bare POSIX level hides XSI on glibc and musl. Windows has neither level.
+#if !defined(_WIN32)
+#define _XOPEN_SOURCE 700
+#endif
+// Caution: **On macOS, always raise _DARWIN_C_SOURCE too.** Apple's headers hide "what is not in
+// POSIX.1" where `_POSIX_C_SOURCE` is defined. What hides includes sysconf's _SC_NPROCESSORS_ONLN
+// (an extension) and even the BSD type aliases <sys/*.h> uses internally (u_int / u_char /
+// u_short). Define nothing, and macOS's default is the equivalent of _DARWIN_C_SOURCE. So this is
+// the setting that "goes back to the default" (only the declarations multiply; the ABI does
+// not change).
+// Caution: **Place it ahead of the includes.** Defined afterwards, it does not take effect. The
+// include guards of the headers already read are raised.
+// glibc publishes these unconditionally, so **dropping it passes on Linux and surfaces on
+// macOS alone**.
+#if defined(__APPLE__)
+#define _DARWIN_C_SOURCE
+#endif
+// The oldest Windows the runtime is written for is Windows 10, whose C runtime is UCRT. State it
+// rather than take the headers' default, which differs per SDK. An older MinGW's is Windows 7,
+// and it hides GetCurrentThreadStackLimits (Windows 8) from kspl_stack_floor.
+// Caution: **Raise WINVER with it**: some headers gate on WINVER alone. A higher one given with
+// -D stays, as the headers then only declare more.
+#if defined(_WIN32) && (!defined(_WIN32_WINNT) || _WIN32_WINNT < 0x0A00)
+#undef _WIN32_WINNT
+#define _WIN32_WINNT 0x0A00
+#endif
+#if defined(_WIN32) && (!defined(WINVER) || WINVER < 0x0A00)
+#undef WINVER
+#define WINVER 0x0A00
+#endif
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdarg.h>
+// Caution: **Keep floating-point contraction off.** clang may otherwise join `a * b + c` into one
+// fused multiply-add that rounds once, and only at some levels or on some targets: 0.1 * 10.0 +
+// -1.0 gave 0.0 at -O0 and 5.55e-17 at -O2. The LLVM backend emits no fused operation. The pragma
+// stands in the C, so it holds for every build of it, a user's own included. gcc warns on it, and
+// its ISO modes (-std=c99, which every ksplc build passes) contract nothing.
+#if defined(__clang__)
+#pragma STDC FP_CONTRACT OFF
+#endif
+""")
+    if !base_core.config.is_freestanding
+        out = out
+            .s("""
+#include <stdio.h>
+// The premise for std/rand.kspl's CSPRNG (kspl_rand_fill, hosted.c) using rand_s() on Windows.
+// #defined after stdlib.h, it is ignored by the header guard (where that has already been
+// included). So it must be defined ahead of here (stdlib.h's first include), without fail. On
+// POSIX/macOS it is an unrelated macro name and harmless.
+#define _CRT_RAND_S
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <math.h>
+#include <signal.h>
+#if !defined(_WIN32)
+/* The six below stand here because they name sigaction's handler fields and siginfo's address,
+   names the list below removes. A signal is taken only where it is at its default: a handler
+   already set (a sanitizer's, the host program's) is left alone. The program's own handler
+   (kspl_sigaction_kept) is the one exception: the program asked for it. */
+/* Puts handler on sig for every delivery, and returns the handler before it (or SIG_ERR). It is
+   hosted.c's kspl_signal on POSIX. C's signal() under -std=c99 is System V's: the first delivery
+   puts the default back, so a second signal ends the program. SA_RESTART makes a read or write
+   that a signal cuts short go on, in C code (stdio, a C library) as well as in the runtime.
+   **A handler it returns is put back whole.** One taken with SA_SIGINFO (the runtime's crash
+   handler, on its own stack) is kept, and given back with its flags: set as a plain handler, it
+   read a siginfo that was never passed, and lost the stack an overflow is reported on. */
+#define KSPL_KEPT_SIGNALS 65 /* every signal number up to Linux's last real-time one; NSIG is
+                                 not in strict C99's headers */
+static struct sigaction kspl_kept_actions[KSPL_KEPT_SIGNALS];
+static int kspl_kept_whole[KSPL_KEPT_SIGNALS];
+__attribute__((unused)) static void (*kspl_sigaction_kept(int sig, void (*handler)(int)))(int) {
+    struct sigaction sa, old;
+    if (sig <= 0 || sig >= KSPL_KEPT_SIGNALS) return SIG_ERR;
+    if (kspl_kept_whole[sig] && kspl_kept_actions[sig].sa_handler == handler) {
+        sa = kspl_kept_actions[sig];
+    } else {
+        memset(&sa, 0, sizeof(sa));
+        sa.sa_handler = handler;
+        sigemptyset(&sa.sa_mask);
+        sa.sa_flags = SA_RESTART;
+    }
+    if (sigaction(sig, &sa, &old) != 0) return SIG_ERR;
+    if (old.sa_flags & SA_SIGINFO) {
+        kspl_kept_actions[sig] = old;
+        kspl_kept_whole[sig] = 1;
+    }
+    return old.sa_handler;
+}
+
+/* Whether sig is at its default, whatever its flags say.
+   Caution: **Read the handler alone.** macOS keeps SA_SIGINFO across exec while it puts the handler
+   back to SIG_DFL. A child of a KSPL program (the test runner, `ksplc run`) then read its SIGSEGV
+   as taken, set no crash handler, and crashed with no line. */
+__attribute__((unused)) static int kspl_signal_at_default(int sig) {
+    struct sigaction old;
+    if (sigaction(sig, NULL, &old) != 0) return 0;
+    return old.sa_handler == SIG_DFL;
+}
+
+/* Puts handler on sig (for hosted_proc.c's groups). */
+__attribute__((unused)) static void kspl_take_default_signal(int sig, void (*handler)(int)) {
+    struct sigaction sa;
+    if (!kspl_signal_at_default(sig)) return;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = handler;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = SA_RESTART;
+    (void)sigaction(sig, &sa, NULL);
+}
+
+/* Whether handler is on sig now (for hosted_proc.c's forked child, which puts it back, and for
+   hosted_io.c's closed pipe, which leaves a handler the program set alone). */
+__attribute__((unused)) static int kspl_signal_is(int sig, void (*handler)(int)) {
+    struct sigaction cur;
+    if (sigaction(sig, NULL, &cur) != 0) return 0;
+    return (cur.sa_flags & SA_SIGINFO) == 0 && cur.sa_handler == handler;
+}
+
+/* Puts action on a fault, run on the alternate stack (hosted.c's crash section); 1 where taken. */
+__attribute__((unused)) static int kspl_take_default_fault(int sig,
+    void (*action)(int, siginfo_t *, void *)) {
+    struct sigaction sa;
+    if (!kspl_signal_at_default(sig)) return 0;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_sigaction = action;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    return sigaction(sig, &sa, NULL) == 0;
+}
+
+/* The address a fault names. */
+__attribute__((unused)) static uintptr_t kspl_fault_addr(const siginfo_t *info) {
+    return (uintptr_t)info->si_addr;
+}
+#endif
+
+/* These are object-like macros the headers above `#define`, of the same names as KSPL's
+   identifiers. Unremoved, they are expanded at the positions that come out bare (a local
+   variable, a formal parameter, a struct field) and become a C compiler error. The runtime reads
+   none of them, but for the six functions above.
+   Caution: The names removed differ per target: si_* / sa_* / sigev_* come from POSIX's
+   <signal.h>, and environ / popen / strcasecmp / sys_errlist and the like from Windows's CRT.
+   An #undef of an undefined macro is correct C, so both lists can stay and pass on either
+   target. */
+#undef L_ctermid
+#undef L_tmpnam
+#undef P_tmpdir
+#undef environ
+#undef math_errhandling
+#undef matherr
+#undef onexit_t
+#undef pclose
+#undef popen
+#undef sa_handler
+#undef sa_sigaction
+#undef si_addr
+#undef si_addr_lsb
+#undef si_arch
+#undef si_band
+#undef si_call_addr
+#undef si_fd
+#undef si_int
+#undef si_lower
+#undef si_overrun
+#undef si_pid
+#undef si_pkey
+#undef si_ptr
+#undef si_status
+#undef si_stime
+#undef si_syscall
+#undef si_timerid
+#undef si_uid
+#undef si_upper
+#undef si_utime
+#undef si_value
+#undef sigev_notify_attributes
+#undef sigev_notify_function
+#undef strcasecmp
+#undef strncasecmp
+#undef sys_errlist
+#undef sys_nerr
+#undef wcswcs
+#undef wpopen
+""")
+    out = put_header(out, rt_core_decls, helpers)
+    target: = rt_freestanding_decls if base_core.config.is_freestanding else rt_hosted_decls
+    return put_header(out, target, helpers)
+
+// ==========================================
+// The helpers: the header's static inline functions. **A unit holds only those it calls**, so no
+// C compiler warns of one unused, a compiler without GNU C's `unused` included. A comment line
+// `helper: <name>` marks each one in the header; the helper runs to the next empty line or mark.
+// ==========================================
+
+priv const HELPER_MARK: U8[] = "/* helper: " //< how a helper's mark line opens
+
+struct Helper //< one helper of the declaration half: a definition, or a prototype before one
+    name: U8[] //< the `kspl_` name it defines or declares
+    text: U8[] //< its lines, its mark first, each ending in a line break
+
+enum Helper_use //< how far a unit's use of one helper is known
+    unused //< nothing calls it yet
+    called //< something calls it; what it calls in turn is not read yet
+    read //< called, and what it calls marked too
+
+struct Helpers //< the helpers taken out of the declaration half, and which of them a unit calls
+    list: List<|Helper|> //< in the header's order
+    use: Map<|U8[], Helper_use|> //< by name, every helper's
+
+impl Helpers: Manual_free
+    fn free(r: Self$@)
+        r.list.free()
+        r.use.free()
+
+priv fn put_header($out: Writer, text: U8[], helpers: Helpers$@): Writer //<
+    //< One header's text; where `helpers` is not null, each helper goes there instead
+    if helpers == null
+        return out.s(text)
+    $open: = false
+    $start: Sz = 0
+    $at: Sz = 0
+    for at < text.len
+        end: = at + text.sub_from(at).find_char('\n').unwrap_or(text.len - at)
+        next: = math.min(end + 1, text.len)
+        line: = text.sub(at, end - at)
+        if line.starts_with(HELPER_MARK)
+            open = true
+            start = at
+            name: = line.sub_from(HELPER_MARK.len)
+            word: = name.sub(0, name.find_char(' ').unwrap_or(name.len))
+            helpers.list.push(Helper::{ .name = word, .text = "" })
+            helpers.use.set(word, .unused)
+        else if line.len == 0
+            open = false
+        if open
+            last: = helpers.list.len - 1
+            helpers.list
+                .set(last,
+                Helper::{ .name = helpers.list.get(last).name,
+                .text = text.sub(start, next - start) })
+        else
+            out = out.s(text.sub(at, next - at))
+        at = next
+    return out
+
+priv fn note_called_helpers(text: U8[], helpers: Helpers$@) //<
+    //< It marks each helper whose name stands in a helper's `text` as called
+    //< A comment or a literal that names one is not a call.
+    $i: Sz = 0
+    for
+        at: = next_c_name(text, i)
+        if at >= text.len
+            return
+        w: = text.sub(at, c_name_len(text, at))
+        i = at + w.len
+        mark_called(w, helpers)
+
+fn mark_called(name: U8[], helpers: Helpers$@) //<
+    //< It marks the helper of that name as called, unless it is marked already
+    //< **The key stays the helper's own name**: `name` can be a view that changes after.
+    if helpers.use.get(name).unwrap_or(.read) != .unused
+        return
+    for h in helpers.list
+        if h.name.equals(name)
+            helpers.use.set(h.name, .called)
+            return
+
+fn write_called_helpers(out: Writer, helpers: Helpers$@): Writer //<
+    //< It writes, in their order, the helpers marked as called, and those they call in turn
+    $changed: = true
+    for changed
+        changed = false
+        for h in helpers.list
+            if helpers.use.get(h.name).unwrap_or(.read) == .called
+                helpers.use.set(h.name, .read)
+                for g in helpers.list
+                    if g.name.equals(h.name)
+                        note_called_helpers(g.text, helpers)
+                changed = true
+    $w: = out
+    for h in helpers.list
+        if helpers.use.get(h.name).unwrap_or(.unused) == .read
+            w = w.s(h.text)
+    return w
+
+const IMPL_HALF_MARK: U8[] = "/* ---- kspl runtime implementation half ---- */\n" //<
+    //< The mark at the start of the body half
+    //< Caution: **Do not change it.** It appears both in `emit-runtime`'s output and in the
+    //< generated C, where the program's body sits between the two halves.
+    //< `tests/suite/emit_runtime_test.kspl` cuts both there to compare them.
+
+fn write_impl($out: Writer): Writer //< the runtime's body half (the `.c` side)
+    //< It goes into only one translation unit.
+    out = from_file(out.s(IMPL_HALF_MARK), "core.c", rt_core_impl)
+    if base_core.config.is_freestanding
+        out = from_file(out, "freestanding.c", rt_freestanding_impl)
+    else
+        out = from_file(out, "hosted.c", rt_hosted_impl)
+        out = from_file(out, "hosted_io.c", rt_hosted_io)
+        out = from_file(out, "hosted_proc.c", rt_hosted_proc)
+        out = from_file(out, "hosted_thread.c", rt_hosted_thread)
+        out = from_file(out, "hosted_fs.c", rt_hosted_fs)
+        out = from_file(out, "hosted_fs_win.c", rt_hosted_fs_win)
+        out = from_file(out, "hosted_spawn.c", rt_hosted_spawn)
+        out = from_file(out, "hosted_spawn_win.c", rt_hosted_spawn_win)
+        out = from_file(out, "hosted_net.c", rt_hosted_net)
+    return out
+
+priv fn from_file(out: Writer, name: U8[], text: U8[]): Writer //<
+    //< One runtime file's text, behind a `#line` that names the file
+    //< **The body half follows the program's last `#line`.** Without one of its own, a C compiler
+    //< error, a debugger and a sanitizer's report name a runtime function by the program's last
+    //< file, at a line past its end. The name is the file's place in this repository, the same on
+    //< every machine, so both stages of the bootstrap write the same text.
+    return out.s("#line 1 \"ksplc/gen/runtime/").s(name).s("\"\n").s(text)
+
+priv const ABI_HASH_LEN: Sz = 16 //< the length of the version in the version symbol
+    //< The version is computed from **the runtime's whole source**.
+    //< Caution: **Do not compute it from the declaration half only**, or a runtime whose bodies
+    //< alone changed would pass. genllvm references the symbol (the IR always links the runtime
+    //< from outside), so an IR file and a runtime of another version do not link.
+
+fn append_abi_symbol(out: Str$@)
+    defer $text: = Str()
+    write_impl(write_decls(text@))
+    hex: = base_cache.hash_hex(text.slice())
+    out.s("kspl_runtime_abi_").s((U8[]::hex).sub(0, ABI_HASH_LEN))
+
+fn write_unit($out: Writer): Writer //<
+    //< It writes only the runtime, as one translation unit (`emit-runtime`)
+    //< The version symbol's body goes at the end.
+    //< Caution: **Use the same function as the preamble.** Built separately, the name embedded in
+    //< an artifact and the name in the shipped runtime could disagree, with both passing unnoticed.
+    out = write_impl(write_decls(out))
+    defer $sym: = Str()
+    append_abi_symbol(sym@)
+    // Caution: **Do not put anything before it.** tests/suite/emit_runtime_test.kspl cuts "the
+    // runtime itself" out of the emitted file at this line.
+    out = out.s("\nvoid ").s(sym.slice()).s("(void) {}\n")
+    return out
+
+fn c_names(): List<|U8[]|> //<
+    //< Every `kspl_` name the runtime written for this build spells in its code, once each
+    //< A program's own global spelled the same meets it in C (`C_names` in `../lower/abi.kspl`).
+    //< Comments and literals are skipped, so a name only a comment mentions is no name. The
+    //< names are copies on the compilation's arena; the list is the caller's to free.
+    defer $text: = Str()
+    write_impl(write_decls(text@))
+    s: = text.slice()
+    $out: = List<|U8[]|>(null)
+    defer $seen: = Map<|U8[], Bool|>(null)
+    $i: Sz = 0
+    for
+        at: = next_c_name(s, i)
+        if at >= s.len
+            return out
+        word: = s.sub(at, c_name_len(s, at))
+        i = at + word.len
+        if word.starts_with("kspl_") && seen.get(word).is_none()
+            seen.set(word, true)
+            out.push(base_core.arena.dup_str(word))
+
+priv fn c_name_len(text: U8[], at: Sz): Sz //< the length of the name that starts at `at`
+    $end: = at + 1
+    for end < text.len && text[end].is_alnum()
+        end += 1
+    return end - at
+
+priv fn next_c_name(text: U8[], from: Sz): Sz //<
+    //< Where the next name in C text from `from` starts, comments and literals skipped
+    //< It is `text.len` where none is left.
+    $i: = from
+    for i < text.len
+        b: = text[i]
+        if b.is_alpha()
+            return i
+        if b == '/' && i + 1 < text.len && text[i + 1] == '*'
+            i = skip_past(text, i + 2, "*/")
+        else if b == '/' && i + 1 < text.len && text[i + 1] == '/'
+            i = skip_past(text, i + 2, "\n")
+        else if b == '"' || b == '\''
+            i = skip_literal(text, i)
+        else if b.is_digit()
+            // A number's letters (`0x1Fu`) are no name.
+            for i < text.len && (text[i].is_alnum() || text[i] == '.')
+                i += 1
+        else
+            i += 1
+    return text.len
+
+priv fn skip_past(text: U8[], from: Sz, close: U8[]): Sz //< the position after the next `close`
+    if at: = text.sub_from(from).find_str(close)
+        return from + at + close.len
+    return text.len
+
+priv fn skip_literal(text: U8[], open: Sz): Sz //<
+    //< the position after the C literal opening at `open`
+    quote: = text[open]
+    $i: = open + 1
+    for i < text.len && text[i] != quote && text[i] != '\n'
+        i += 1 if text[i] != '\\' else 2
+    return i + 1 if i < text.len else text.len

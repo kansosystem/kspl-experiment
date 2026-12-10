@@ -1,0 +1,337 @@
+//< Where the on-disk cache lives, and the "identity of ksplc itself" that caches share
+//< Note: It lives in base, below its users (`ksplc/parse/ast_cache.kspl`, `ksplc/tools/run.kspl`
+//< and `ksplc/fmt/file.kspl`), since the parse layer must not import a tool.
+import "ksplc/base/core" as base_core
+import "ksplc/base/locate" as base_locate
+import "std/filepath"
+import "std/fs"
+import "std/io"
+import "std/list" { List }
+import "std/map" { Map }
+import "std/math"
+import "std/mem" { Arena, dealloc }
+import "std/sha256"
+import "std/str" { Str }
+import "std/strnum"
+import "std/sys"
+
+const CACHE_ENV_NAME: U8[] = "KSPLC_CACHE_DIR" //< the variable that sets the cache folder
+    //< It is also the fallback where neither HOME nor LOCALAPPDATA gives a folder.
+
+const AST_KIND: U8[] = "ast" //< the kinds of cache, one subfolder each
+    //< The path is `<cache folder>/<kind>/…`.
+    //< Caution: Add each new kind to clear_all too, or `ksplc clean` silently leaves it behind.
+const RUN_KIND: U8[] = "run"
+const FMT_KIND: U8[] = "fmt"
+
+fn exit_unlocated(tool: U8[]) //< it ends a command that finds no folder for its cache
+    //< `tool` names the command in the message (`ksplc`, `ksplc run`).
+    //< Caution: **Always name the fix** (the environment variable). In an environment with neither
+    //< HOME nor LOCALAPPDATA it is the only way to set the folder.
+    io.err().s(tool).s(": cannot locate a cache directory. Set \{CACHE_ENV_NAME\} to choose one\n")
+    sys.exit(1)
+
+fn refused_root(root: U8[], arena: Arena$@): U8[] //<
+    //< Why the cache folder cannot be used; empty where it can
+    //< **What it holds is built into the user's programs.** A normalized AST can carry inline
+    //< assembly, and `ksplc run` runs what it finds there. So a folder that another user could
+    //< write is refused, as git refuses a repository another user owns ("A cache folder that others
+    //< can write is refused" in `std/docs/DESIGN-system.md`). This user makes a missing folder here
+    //< first. If that fails, the caller's own creation reports it.
+    fs.mkdir_all(root) catch {}
+    switch fs.dir_trust(root)
+    case .foreign
+        return arena.text()
+            .s("the cache directory \{root\} belongs to another user. A file planted there would be \
+                built into your programs. Set \{CACHE_ENV_NAME\} to a directory of your own").take()
+    case .shared
+        return arena.text()
+            .s("the cache directory \{root\} can be written by its group or by everyone. A file \
+                planted there would be built into your programs. Run 'chmod go-w \{root\}', or set \
+                \{CACHE_ENV_NAME\} to a directory of your own").take()
+    default
+        return ""
+
+fn refused_inside(dir: U8[], arena: Arena$@): U8[] //<
+    //< Why a folder inside the cache folder cannot be used; empty where it can
+    //< **Each folder on the way to what is run is judged as the root is** (`refused_root`
+    //< above). The root alone is not enough: a folder planted in it while it could be written
+    //< stays once the root is mended (`chmod go-w`), and what that folder holds would be run.
+    //< Caution: **Do not advise `chmod go-w` here.** Unlike the root, this folder holds files
+    //< that may already have been planted, and the `chmod` would leave them. It is removed.
+    switch fs.dir_trust(dir)
+    case .foreign
+        return arena.text()
+            .s("the cache directory \{dir\} belongs to another user. What it holds could have been \
+                planted there. Have it removed, or set \{CACHE_ENV_NAME\} to a directory of your \
+                own").take()
+    case .shared
+        return arena.text()
+            .s("the cache directory \{dir\} can be written by its group or by everyone. What it \
+                holds could have been planted there. Run 'rm -r \{dir\}', or set \{CACHE_ENV_NAME\} \
+                to a directory of your own").take()
+    default
+        return ""
+
+fn exit_refused(tool: U8[], why: U8[]) //< it ends a command whose cache folder is refused
+    io.err().s(tool).s(": ").s(why).c('\n')
+    sys.exit(1)
+
+priv $root_warned: Bool = false //<
+    //< whether the AST cache's refusal has been reported in this process
+
+fn append_cache_root(out: Str$@): Bool //< it writes the cache folder into out
+    //< True where a folder was found. It follows XDG's convention; Windows uses %LOCALAPPDATA%.
+    explicit: = sys.get_env(CACHE_ENV_NAME).unwrap_or("")
+    if explicit.len > 0
+        out.s(explicit)
+        return true
+    xdg: = sys.get_env("XDG_CACHE_HOME").unwrap_or("")
+    if xdg.len > 0
+        out.s(xdg).s("/ksplc")
+        return true
+    local_app: = sys.get_env("LOCALAPPDATA").unwrap_or("")
+    if local_app.len > 0
+        out.s(local_app).s("/ksplc/cache")
+        return true
+    home: = sys.get_env("HOME").unwrap_or("")
+    if home.len > 0
+        out.s(home).s("/.cache/ksplc")
+        return true
+    return false
+
+fn append_self_identity(out: Str$@): Bool //<
+    //< It writes into out the name that tells this build of ksplc apart
+    //< **It must be part of the cache's key.** The grammar (`ksplc/kspl.kspeg`) and the
+    //< normalization live inside ksplc. So a rebuilt ksplc can answer the same source differently.
+    //< Caution: On false, do not use the cache at all, rather than use it without the key.
+    //< Caution: **Take the executable from `append_exe_path`, never from argv[0].** Started
+    //< through PATH, argv[0] is a bare name, read from the working folder: there it names an
+    //< unrelated file or none. Two builds would then share one key, or nothing would be cached.
+    defer $self_path: = Str()
+    if !base_locate.append_exe_path(self_path@)
+        return false
+    info: = fs.stat(self_path.slice()) catch fs.File_info::{ .size = 0, .kind = .other,
+        .mtime = 0 }
+    if info.size <= 0 || info.kind != .file
+        return false
+    // **The time in nanoseconds, not `info.mtime`'s whole seconds.** Two builds of one size
+    // written to one path within a second would otherwise share every entry, and a compiler fixed
+    // by one constant often keeps its size.
+    mtime_ns: = fs.mtime_ns(self_path.slice()) catch
+        return false
+    out.s(self_path.slice()).c('\0').s("\{info.size\}\0\{mtime_ns\}\0")
+    return true
+
+const HASH_HEX_LEN: Sz = sha256.HEX_LEN //< a sha256 as 64 hexadecimal characters
+    //< It is the cache's file name, and the key written inside it.
+
+typedef Hash_hex = U8[HASH_HEX_LEN]
+
+fn hash_hex(data: U8[]): Hash_hex //< the digest as fixed-size text, without allocating
+    $hex: U8[HASH_HEX_LEN] = ::{}
+    sha256.write_hex(sha256.hash(data), U8$[]::hex)
+    return hex
+
+// ==========================================
+// The digest of each input as it was read. `ksplc run` keeps a build while every input still has
+// the digest written beside it (`deps_text` in `../tools/run.kspl`). **The digest must be
+// of the bytes compiled**: one taken from the disk after the build would take in a file saved
+// during it, and the old build would then pass as the new one's until the next edit.
+// ==========================================
+priv $read_digests: Map<|U8[], U8[]|>$@ = null //< each input's digest, by path; null while unkept
+
+fn keep_read_digests() //< from here on, each input read keeps its digest (for `--emit-deps`)
+    //< **Only a compile that writes the deps keeps them.** A language server reads the same files
+    //< again for hours, and would pay for a digest it never uses.
+    if read_digests == null
+        read_digests = base_core.perm_arena
+            .create(Map<|U8[], U8[]|>.new_with_cap(64, base_core.perm_arena))
+
+fn note_read(path: U8[], data: U8[]) //< it keeps the digest of `data`, just read from `path`
+    //< **A file read twice with different bytes keeps no digest**: no one digest stands for what
+    //< was compiled, so the deps are not written and the next run builds again.
+    if read_digests == null
+        return
+    hex: = hash_hex(data)
+    switch read_digests.get(path)
+    case .some(old)
+        if !old.equals(U8[]::hex)
+            read_digests.set(path, "")
+    case .none
+        read_digests.set(base_core.perm_arena.dup_str(path),
+            base_core.perm_arena.dup_str(U8[]::hex))
+
+fn read_digest(path: U8[]): U8[] //< the digest kept for `path` when it was read; empty where none
+    if read_digests == null
+        return ""
+    return read_digests.get(path).unwrap_or("")
+
+// ==========================================
+// Cleaning the cache. A rebuilt ksplc cannot use any entry the old one made (the key holds ksplc's
+// identity). So **without cleaning, the cache grows by megabytes per build**. It is split into
+// folders with hexadecimal names. Old ones are removed only when a new one is created.
+// ==========================================
+priv const GEN_NAME_LEN: Sz = 16
+
+priv const MAX_GENERATIONS: Sz = 8 //< how many generations are kept
+    //< Caution: **Do not make it too small.** The self-hosting check runs seed / stage1 / stage2
+    //< and the LLVM backend's build: **different ksplcs in turn**. The maximum size is the count ×
+    //< one generation's size, tens of MB once `--define` variants add up in one.
+
+priv fn is_hex_digit(ch: U8): Bool
+    return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f')
+
+priv fn is_hex_name(name: U8[], name_len: Sz): Bool //<
+    //< Whether a name is one the cleaning can remove (name_len hexadecimal digits)
+    //< Caution: **Check this before removing**, so anything unrelated in the folder stays.
+    if name.len != name_len
+        return false
+    for i in Range(name.len)
+        if !is_hex_digit((name.ptr + i)$)
+            return false
+    return true
+
+priv fn is_own_dir(path: U8[]): Bool //< whether it is a folder itself, not a link to one
+    //< Caution: **Do not descend through a link.** The cleaning removes what it lists. So a link
+    //< planted in a shared cache (`run/<hex>` pointing at a home folder) would make it empty the
+    //< target. Inside a folder, the link itself is removed (`fs.remove_path` does not follow it).
+    //< At the top it is left alone, like anything else the cleaning does not recognise.
+    return !fs.is_link(path) && fs.is_dir(path)
+
+priv fn remove_cache_dir(dir: U8[], levels: Sz, arena: Arena$@): Bool //<
+    //< It removes the files in a folder the cleaning chose, then the folder itself
+    //< True on success. **It goes at most `levels` folders deep**, counting `dir` as one: two for
+    //< a `ksplc run` slot, whose `obj/` is one level below. It gives up at a subfolder below that,
+    //< so it removes nothing unexpected.
+    names: = fs.read_dir(dir, arena) catch
+        return false
+    for name in names
+        child: = filepath.join(dir, name, arena)
+        if is_own_dir(child)
+            if levels <= 1 || !remove_cache_dir(child, levels - 1, arena)
+                return false // an unexpected layout; leave it alone
+            continue
+        fs.remove_path(child) catch
+            return false
+    fs.remove_path(dir) catch
+        return false
+    return true
+
+priv const USED_MARKER: U8[] = "used" //< the "last used" mark, holding that time in seconds
+    //< **The folder's own time is not enough.** A hit writes nothing, so the time stays old and
+    //< **the most used slot would be the first removed**.
+    //< The time is written in the file rather than read from its metadata. So prune_dirs compares
+    //< against the clock that wrote it, and a test can create a slot last used an hour ago.
+
+fn touch_dir(dir: U8[], arena: Arena$@) //< it marks dir as "used just now"
+    //< Caution: **Call it every time**, or a slot removed mid-run makes that process fail for no
+    //< visible reason.
+    path: = filepath.join(dir, USED_MARKER, arena)
+    io.write_file(path, arena.text().s("\{sys.wall_seconds()\}").take()) catch {}
+
+priv fn used_time(dir: U8[], dir_time: I64, arena: Arena$@): I64 //< the time dir was last used
+    //< The time the mark holds; where it holds none (empty, or no mark), the newer of the mark
+    //< file's own time and the folder's.
+    path: = filepath.join(dir, USED_MARKER, arena)
+    info: = fs.stat(path) catch
+        return dir_time
+    file_time: = math.max(info.mtime, dir_time)
+    text: = io.read_file(path, null) catch
+        return file_time
+    defer dealloc(Void$@::text.ptr)
+    return text.to_i64() catch file_time
+
+fn prune_dirs(base_dir: U8[], name_len: Sz, keep: Sz, spare_secs: I64, live: U8[], arena: Arena$@) //<
+    //< It removes the least recently used folders under `base_dir`, keeping keep of them
+    //< It looks only at folders named by name_len hexadecimal digits. Beyond keep, it also spares
+    //< any used within the last spare_secs seconds.
+    //< `live` (in use now) is never removed but counts towards keep. A spare_secs of 0 spares none.
+    //< Caution: **Call it only when a new folder was created**, or every hit reads the folder too.
+    names: = fs.read_dir(base_dir, arena) catch
+        return
+    $kept: = List<|U8[]|>(arena)
+    $times: = List<|I64|>(arena)
+    $room: = keep
+    for name in names
+        if !is_hex_name(name, name_len)
+            continue
+        full: = filepath.join(base_dir, name, arena)
+        if !is_own_dir(full)
+            continue
+        if full.equals(live)
+            room = room - 1 if room > 0 else 0
+            continue
+        info: = fs.stat(full) catch
+            continue
+        kept.push(full)
+        times.push(used_time(full, info.mtime, arena))
+    if kept.len <= room
+        return
+    // Keep the newest. The count is about keep, so it removes the oldest in a loop, not sorting.
+    cutoff: = sys.wall_seconds() - spare_secs
+    for kept.len > room
+        $oldest: Sz = 0
+        for i in Range.from(1, kept.len)
+            if times.get(i) < times.get(oldest)
+                oldest = i
+        // Caution: **Stop at the first one used within spare_secs.** It can be another process's,
+        // still being written, and every one left is newer still.
+        if spare_secs > 0 && times.get(oldest) >= cutoff
+            return
+        remove_cache_dir(kept.get(oldest), 2, arena)
+        kept.set(oldest, kept.get(kept.len - 1))
+        times.set(oldest, times.get(kept.len - 1))
+        kept.truncate(kept.len - 1)
+        times.truncate(times.len - 1)
+
+fn append_generation_dir(kind: U8[], out: Str$@, arena: Arena$@): Bool //<
+    //< It writes `<cache folder>/<kind>/<generation>` into out and creates that folder
+    //< False where no folder is found (then no cache). Old generations go only when one is created.
+    defer $self_id: = Str()
+    if !append_self_identity(self_id@)
+        return false
+    hex: = hash_hex(self_id.slice())
+
+    defer $root: = Str()
+    if !append_cache_root(root@)
+        return false
+    // A refused folder costs only the cache, so the compile goes on without it, said once.
+    why: = refused_root(root.slice(), arena)
+    if why.len > 0
+        if !root_warned
+            root_warned = true
+            io.err().s("ksplc: not using the cache: ").s(why).c('\n')
+        return false
+    base_dir: = filepath.join(root.slice(), kind, arena)
+    dir: = filepath.join(base_dir, (U8[]::hex).sub(0, GEN_NAME_LEN), arena)
+    is_new: = !fs.is_dir(dir)
+    fs.mkdir_all(dir) catch
+        return false
+    for inside in U8[][]::{ base_dir, dir }
+        why_inside: = refused_inside(inside, arena)
+        if why_inside.len > 0
+            if !root_warned
+                root_warned = true
+                io.err().s("ksplc: not using the cache: ").s(why_inside).c('\n')
+            return false
+    // Nothing is spared: a generation removed mid-run only costs that run some misses, since every
+    // write into it is a rename that can fail.
+    if is_new
+        prune_dirs(base_dir, GEN_NAME_LEN, MAX_GENERATIONS, 0, dir, arena)
+    out.s(dir)
+    return true
+
+fn clear_all(out: Str$@, arena: Arena$@): Bool //<
+    //< It removes everything in the cache folder and writes that folder's path into out
+    //< False where no folder is found. Only folders with hexadecimal names go, so a
+    //< `KSPLC_CACHE_DIR` that holds other things loses nothing else.
+    if !append_cache_root(out)
+        return false
+    why: = refused_root(out.slice(), arena)
+    if why.len > 0
+        exit_refused("ksplc", why)
+    prune_dirs(filepath.join(out.slice(), AST_KIND, arena), GEN_NAME_LEN, 0, 0, "", arena)
+    prune_dirs(filepath.join(out.slice(), RUN_KIND, arena), HASH_HEX_LEN, 0, 0, "", arena)
+    prune_dirs(filepath.join(out.slice(), FMT_KIND, arena), GEN_NAME_LEN, 0, 0, "", arena)
+    return true

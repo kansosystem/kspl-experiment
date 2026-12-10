@@ -1,0 +1,396 @@
+//< A thin client that speaks HTTP directly to kssrv
+//< Not a suite; part of `kssrv/tests/main.kspl`.
+//< **An external command (curl) cannot do this.** Several keep-alive requests on one connection,
+//< and connecting everything before sending at once, need this file to own the connection.
+//< Caution: **Always give it a timeout.** The server handles everything in one loop, so once it
+//< cannot answer, a read never returns. The socket is non-blocking and gives up at the timeout.
+import "std/chars"
+import "std/http"
+import "std/json"
+import "std/list" { List }
+import "std/mem" { Arena, alloc, dealloc }
+import "std/net"
+import "std/str" { Str }
+import "std/strfmt" as _strfmt
+import "std/strnum"
+import "std/sys"
+import "std/verdict"
+
+const HOST: U8[] = "127.0.0.1" //< the address to connect to
+    //< The loopback skips the firewall check, so Windows does not ask for permission.
+
+priv const CHUNK: Sz = 64 * 1024 //< the most one read takes
+    //< It reads again when that is not enough.
+
+priv const SEND_TIMEOUT_MS: I32 = 30000 //< the cap on waiting to finish sending (milliseconds)
+    //< Separate from the receive timeout: a stalled send means the server is not reading.
+
+priv const SPIN_READS: Sz = 512 //< how many times to spin on a re-read before sleeping
+    //< One read is about a microsecond, so this waits one millisecond's worth without sleeping.
+    //< Caution: **Do not remove it** (the reason is inside `next`).
+
+pub enum Http_end //< why a response could not be read
+    // It could not connect: it was refused, or no socket could be made.
+    connect_failed
+    // The connect got no answer within its time limit.
+    // Caution: **Keep it apart from a refusal.** A refusal says nothing listens or the queue of
+    // waiting connections is full; no answer says the packets go unanswered.
+    connect_timed_out
+    // The sending or receiving itself failed.
+    io_failed
+    // The server closed before the response was complete.
+    closed
+    // No complete response arrived by the timeout.
+    timed_out
+    // The response breaks HTTP's rules, so `std/http` does not read it.
+    unreadable
+
+impl Http_end
+    pub fn reason(r: Self): U8[]
+        switch r
+        case .connect_failed
+            return "could not connect: it was refused, or no socket could be made"
+        case .connect_timed_out
+            return "the connect got no answer within its time limit"
+        case .io_failed
+            return "the send or receive failed"
+        case .closed
+            return "it was closed midway through the response"
+        case .timed_out
+            return "it did not return by the timeout"
+        case .unreadable
+            return "the response breaks HTTP's rules"
+
+pub struct Resp //< one response, as `std/http` reads it
+    pub status: I32
+    headers: http.Headers //< `header` looks one up
+    head: U8[] //< the status line and the headers as they arrived, for a check's message
+    pub body: U8[]
+
+impl Conn: Manual_free
+    fn free(r: Self$@)
+        r.sock.free()
+        r.acc.free()
+        dealloc(Void$@::r.buf.ptr)
+
+struct Conn //< one connection
+    //< **A response's boundary is not a read's**, so reads are collected and responses cut out.
+    sock: net.Tcp_stream$@
+    acc: Str
+    // The read buffer.
+    // Caution: **Keep one per connection.** One per read fills the arena with buffers on a sweep.
+    buf: U8$[]
+
+impl Conn
+    fn open(port: I32): Conn!Http_end
+        sock: = net.Tcp_stream.connect(HOST, port) catch e
+            if e == net.Net_error.timed_out
+                throw .connect_timed_out
+            throw .connect_failed
+        sock.set_nonblocking() catch
+            sock.free()
+            throw .connect_failed
+        return Conn::{ .sock = sock, .acc = Str(),
+            .buf = U8$[]::{ .ptr = U8$@::alloc(CHUNK), .len = CHUNK } }
+
+    fn open_in(port: I32, arena: Arena$@): Conn$@!Http_end //<
+        //< Returns a connection allocated in the arena
+        //< It is the same split as `std/list`'s `List.new` and `List.create`. **Use this one to
+        //< hold several at once**: a value in a `List` cannot be passed as the `Self$@` that `send`
+        //< needs. **It ends in `_in`** ("A constructor's name says where the returned thing goes"
+        //< in `std/docs/DESIGN-core.md`). It returns a pointer, not a value. It opens rather than
+        //< makes an empty one, so `create` would not name it.
+        c: = Conn$@::arena.alloc(sizeof(Conn))
+        c$ = Conn.open(port)!
+        return c
+
+    fn send(r: Self@, raw: U8[]): Void!Http_end //< sends raw bytes completely
+        deadline: = sys.deadline_after_ms(SEND_TIMEOUT_MS)
+        $sent: Sz = 0
+        for sent < raw.len
+            n: = write_step(r.sock, raw.sub_from(sent))
+            if n == FAIL_STEP
+                throw .io_failed
+            if n <= 0
+                if sys.mono_us() > deadline
+                    throw .timed_out
+                sys.sleep_ms(1)
+                continue
+            sent += n
+
+    fn next(r: Self$@, to_head: Bool, timeout_ms: I32, arena: Arena$@): Resp!Http_end //<
+        //< Reads one response
+        //< `to_head` reads the answer to a HEAD: it names a `Content-Length`, but no body comes.
+        deadline: = sys.deadline_after_ms(timeout_ms)
+        $spins: Sz = 0
+        for sys.mono_us() <= deadline
+            // Caution: **Try to cut a response out before reading.** The previous read may hold the
+            // whole next response, and reading first would wait for nothing.
+            got: = take_resp(r, to_head, arena)!
+            if v: = got
+                return v
+            n: = recv_step(r.sock, r.buf)
+            if n == FAIL_STEP
+                throw .io_failed
+            if n == 0
+                throw .closed
+            if n < 0
+                // Caution: **Do not sleep on the first empty read**, or every response gets a
+                // minimum of the time slept.
+                if spins < SPIN_READS
+                    spins += 1
+                    continue
+                sys.sleep_ms(1)
+                continue
+            spins = 0
+            r.acc.s(U8$[]::{ .ptr = r.buf.ptr, .len = n })
+        throw .timed_out
+
+priv const FAIL_STEP: I32 = -2 //< a result of one transport step
+    //< Caution: **Keep "not yet possible" apart from "it failed"**, or a routine would_block fails.
+priv const AGAIN_STEP: I32 = -1
+
+priv fn write_step(sock: net.Tcp_stream@, buf: U8[]): I32
+    n: = sock.write(buf) catch e
+        switch e
+        case .would_block
+            return AGAIN_STEP
+        default
+            return FAIL_STEP
+    return I32::n
+
+priv fn recv_step(sock: net.Tcp_stream@, buf: U8$[]): I32
+    n: = sock.read(buf) catch e
+        switch e
+        case .would_block
+            return AGAIN_STEP
+        default
+            return FAIL_STEP
+    return I32::n
+
+priv fn take_resp(connection: Conn$@, to_head: Bool, arena: Arena$@): Resp?!Http_end //<
+    //< Cuts one response out of the collected bytes (none if it is incomplete)
+    text: = U8[]::connection.acc.slice()
+    // **An interim answer is cut out here, as a response of its own.** `std/http` passes it over,
+    // as a client should, but a check looks for the `100 Continue` itself.
+    if text.starts_with("HTTP/1.1 1") && !text.starts_with("HTTP/1.1 101")
+        end: = text.find_str("\r\n\r\n") catch
+            return .none
+        status: = text.sub(9, 3).to_i64() catch
+            throw .unreadable
+        // Caution: **Copy the head before the drop**, which moves the bytes `text` views.
+        head: = arena.dup_str(text.sub(0, end + 4))
+        connection.acc.drop_prefix(end + 4)
+        return .some(Resp::{ .status = I32::status, .headers = http.headers(arena).build(),
+            .head = head, .body = "" })
+    // `std/http` copies the parts into the arena, so they outlive the trimmed buffer.
+    got: =
+        (http.parse_response_to_head(text, arena) if to_head
+        else http.parse_response(text, arena)) catch e
+            switch e
+            case .incomplete
+                return .none
+            default
+                throw .unreadable
+    resp: = Resp::{ .status = got.status, .headers = got.headers,
+        .head = arena.dup_str(text.sub(0, got.consumed - got.body.len)), .body = got.body }
+    connection.acc.drop_prefix(got.consumed)
+    return .some(resp)
+
+fn header(resp: Resp, name: U8[]): U8[] //< a header's value, by `std/http`'s lookup
+    //< Empty where there is none; case is ignored.
+    return resp.headers.find(name).unwrap_or("")
+
+pub const DEFAULT_TIMEOUT_MS: I32 = 10000 //< the default receiving timeout (milliseconds)
+
+pub fn request(port: I32, raw: U8[], expect: Sz, timeout_ms: I32, to_head: Bool, arena: Arena$@):
+    List<|Resp|>!Http_end //<
+        //< Sends raw request bytes on one connection and reads `expect` responses
+        //< Several keep-alive responses are read in order too.
+    defer $conn: = Conn.open(port)!
+    conn.send(raw)!
+    $out: = List<|Resp|>(arena)
+    for _k in Range(expect)
+        out.push(conn.next(to_head, timeout_ms, arena)!)
+    return out
+
+struct Stream //<
+    //< Reads a response with no declared length until the server closes
+    //< Caution: **Do not rely on `Content-Length`**: the length is unknown, and only the close ends
+    //< it. The connection stays open, so a request can be sent in the middle.
+    conn: Conn
+
+pub fn raw( //< the bytes of one request
+    //< **`Content-Length` goes with every method but GET, HEAD and DELETE**, which carry no body
+    //< here. Without it, the server waits for a body (a POST with none still says 0).
+    method: U8[], //< `GET`, `POST` and so on
+    target: U8[], //< the path and the query
+    extra: U8[], //< header lines, each ending in CRLF (the token, a content type), or empty
+    body: U8[], //< the body, or empty
+    arena: Arena$@, //< where the bytes go
+): U8[]
+    // The loopback's name, as a browser sends it: under `--local` any other `Host` is refused. A
+    // case naming another host puts its own in `extra`.
+    b: = arena.text().s(method).c(' ').s(target).s(" HTTP/1.1\r\n")
+    if extra.find_str("Host:").is_none()
+        b.s("Host: 127.0.0.1\r\n")
+    b.s(extra)
+    if !method.equals("GET") && !method.equals("HEAD") && !method.equals("DELETE")
+        b.s("Content-Length: \{body.len\}\r\n")
+    return b.s("\r\n").s(body).take()
+
+fn open_stream(port: I32, target: U8[], extra: U8[], arena: Arena$@): Stream!Http_end
+    $conn: = Conn.open(port)!
+    conn.send(raw("GET", target, extra, "", arena)) catch e
+        conn.free()
+        throw e
+    return Stream::{ .conn = conn }
+
+fn head_stream(port: I32, target: U8[], arena: Arena$@): Stream!Http_end //<
+    //< Sends one HEAD that closes the connection, so `drain` shows whatever follows the head
+    $conn: = Conn.open(port)!
+    conn.send(raw("HEAD", target, "Connection: close\r\n", "", arena)) catch e
+        conn.free()
+        throw e
+    return Stream::{ .conn = conn }
+
+impl Stream
+    fn shut_write(r: Self@): Bool //<
+        //< Closes only the sending half, keeping the receiving half open for the response
+        //< **This is not a disconnect** (see `peer_done` in `kssrv/conn.kspl`).
+        //< Caution: **Do not declare `shutdown` here** (`std/net`'s `shut_write` is used instead).
+        r.conn.sock.shut_write() catch
+            return false
+        return true
+
+    fn drain(r: Self$@, timeout_ms: I32, arena: Arena$@): U8[] //<
+        //< Reads until the close and returns the content after the head
+        //< Caution: **Have a timeout** (if the server never closes, it waits forever).
+        deadline: = sys.deadline_after_ms(timeout_ms)
+        for sys.mono_us() <= deadline
+            n: = recv_step(r.conn.sock, r.conn.buf)
+            if n == 0 || n == FAIL_STEP
+                break
+            if n < 0
+                sys.sleep_ms(1)
+                continue
+            // Caution: **Append it to the collected bytes** (the read buffer is overwritten next
+            // read).
+            r.conn.acc.s(U8[]::{ .ptr = r.conn.buf.ptr, .len = n })
+        whole: = r.conn.acc.slice()
+        if at: = whole.find_str("\r\n\r\n")
+            return arena.dup_str(whole.sub_from(at + 4))
+        return arena.dup_str("")
+
+    fn read_head(r: Self$@, timeout_ms: I32) //< reads until the head is in, or the time runs out
+        //< For a connection the server holds open: reading to the close would take the whole wait.
+        deadline: = sys.deadline_after_ms(timeout_ms)
+        for sys.mono_us() <= deadline &&
+            r.conn.acc.slice().find_str("\r\n\r\n").is_none()
+            n: = recv_step(r.conn.sock, r.conn.buf)
+            if n == 0 || n == FAIL_STEP
+                break
+            if n < 0
+                sys.sleep_ms(1)
+                continue
+            r.conn.acc.s(U8[]::{ .ptr = r.conn.buf.ptr, .len = n })
+
+    fn head(r: Self$@, arena: Arena$@): U8[] //< only the head, after reading is done
+        //< Caution: **Check this too.** The content alone passes with a head saying
+        //< `Content-Length: 0` (this file reads to the close), where **a client that follows the
+        //< protocol reads no body**.
+        whole: = r.conn.acc.slice()
+        if at: = whole.find_str("\r\n\r\n")
+            return arena.dup_str(whole.sub(0, at + 2))
+        return arena.dup_str(whole)
+
+// Declares that this type owns its resources and releases them in `free()` (without it the
+// use-after-free check does not work).
+impl Stream: Manual_free
+    fn free(r: Self$@)
+        r.conn.free()
+
+pub fn get(port: I32, target: U8[], extra: U8[], arena: Arena$@): Resp!Http_end //<
+    //< Sends one GET and returns the response
+    //< `extra` holds extra header lines (`"Connection: close\r\n"` and the like).
+    got: =
+        request(port, raw("GET", target, extra, "", arena), 1, DEFAULT_TIMEOUT_MS, false, arena)!
+    return got.get(0)
+
+priv const JSON_TYPE: U8[] = "Content-Type: application/json\r\n" //< a JSON body's header line
+
+pub fn post_json(port: I32, target: U8[], extra: U8[], body: U8[], timeout_ms: I32,
+    arena: Arena$@): Resp!Http_end //<
+        //< POSTs one JSON body with the header lines in `extra`, and returns the response
+        //< `extra` may be empty (to test having no token). **The local endpoints need a token**
+        //< (`bearer_head`).
+    bytes: =
+        raw("POST", target, arena.text().s(extra).s(JSON_TYPE).take(), body, arena)
+    got: = request(port, bytes, 1, timeout_ms, false, arena)!
+    return got.get(0)
+
+fn post_empty(port: I32, target: U8[], arena: Arena$@): Resp!Http_end //<
+    //< POSTs with no body and returns the response
+    got: =
+        request(port, raw("POST", target, "", "", arena), 1, DEFAULT_TIMEOUT_MS, false, arena)!
+    return got.get(0)
+
+fn dump_of(value: json.Value, arena: Arena$@): U8[] //<
+    //< Turns a JSON value into a string (for display in checks)
+    defer $out: = Str()
+    value.dump(out@)
+    return arena.dup_str(out.slice())
+
+fn doc_of(resp: Resp, arena: Arena$@): json.Value //< reads the body as JSON (null if it cannot)
+    doc: = json.parse(resp.body, arena) catch
+        return .null_val
+    return doc.val
+
+// ==========================================
+// The forms used in a check's message and name
+// Caution: **Put the refused form into the check's name.** Without it, reading the failed line is
+// not enough to fix it.
+// ==========================================
+
+const NAME_BODY_MAX: Sz = 36 //< the most characters of the request put into the name
+const SHOWN_BODY_MAX: Sz = 200 //< the most body bytes put into the message
+
+pub fn shown(resp: Resp, arena: Arena$@): U8[] //<
+    //< A summary of one response (for a check's message)
+    body: =
+        resp.body if resp.body.len <= SHOWN_BODY_MAX else resp.body.sub(0, SHOWN_BODY_MAX)
+    return arena.text().s("\{resp.status\} ").s(body).take()
+
+fn is_json(resp: Resp): Bool //< whether the answer says its body is JSON, a body sent or not
+    return header(resp, "content-type").equals("application/json")
+
+pub fn check_405(name: U8[], resp: Resp, allow: U8[], arena: Arena$@) //<
+    //< Checks that a 405 comes back, naming in `Allow` the methods that would have been taken
+    said: = header(resp, "allow")
+    verdict.check(name, resp.status == 405 && said.equals(allow),
+        arena.text().s("\{resp.status\} Allow: ").s(said).take())
+
+pub fn expect_status(name: U8[], resp: Resp, want: I32, arena: Arena$@): Bool //<
+    //< Checks that the status is `want`, showing the response where it is not
+    return verdict.check(name, resp.status == want, shown(resp, arena))
+
+fn short(text: U8[]): U8[]
+    return text if text.len <= NAME_BODY_MAX else text.sub(0, NAME_BODY_MAX)
+
+fn filler(size: Sz, arena: Arena$@): U8[] //<
+    //< Makes a body of one repeated character (for testing a cap)
+    out: = arena.text()
+    for _k in Range(size)
+        out.c('x')
+    return out.take()
+
+pub fn put_file(port: I32, target: U8[], auth: U8[], body: U8[], arena: Arena$@): Resp!Http_end
+    got: =
+        request(port, raw("PUT", target, auth, body, arena), 1, DEFAULT_TIMEOUT_MS, false, arena)!
+    return got.get(0)
+
+pub fn bearer_head(token: U8[], arena: Arena$@): U8[] //<
+    //< Builds the one header line that carries the token
+    //< Caution: **Build it in one place only**: a bare token sent as the header just gets a 401,
+    //< and the response cannot say what was sent.
+    return arena.text().s("Authorization: Bearer ").s(token).s("\r\n").take()

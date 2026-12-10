@@ -1,0 +1,523 @@
+import "ksai/model_file" as ai_file
+import "ksai/safetensors" as ai_st
+import "ksai/tensor" + { Tensor }
+import "std/buf" { Buf_writer }
+import "std/bytes" as std_bytes
+import "std/io"
+import "std/list"
+import "std/math"
+import "std/mem" + { Arena }
+import "std/str" { Str }
+import "std/strfmt" as _strfmt
+import "std/verdict"
+
+// ==========================================
+// Arena.from_buffer: an Arena running on a fixed static buffer the caller owns, which lets ksai run
+// on a microcontroller with no malloc.
+// ==========================================
+fn test_arena_from_buffer()
+    verdict.start("[Arena] from_buffer: allocating from a static buffer, free of malloc...")
+    storage: Sz[8192] = ::{} // 64KB. An Sz array, so it aligns naturally to an 8-byte boundary
+    $sa: = Arena.from_buffer(Void$@::storage@, sizeof(Sz) * 8192)
+
+    heap_before: = mem.heap_requested_total_bytes()
+    p1: = sa.alloc(1024)
+    p2: = sa.alloc(2048)
+    assert(p1 != null && p2 != null, "Arena.from_buffer: alloc must succeed within capacity")
+    after_alloc: = mem.heap_requested_total_bytes()
+    assert(after_alloc == heap_before, "Arena.from_buffer: alloc must never call libc.malloc")
+
+    x_shape: Sz[2] = ::{ 2, 3 }
+    $x: = Tensor<|F32|>(Sz[]::x_shape, sa@)
+    x.fill(F32::2.0)
+    w_shape: Sz[2] = ::{ 3, 2 }
+    w: = Tensor<|F32|>(Sz[]::w_shape, sa@)
+    w.fill(F32::0.5)
+    y: = x.matmul(w) catch // [2,2], each element = Σ_3(2.0*0.5) = 3.0
+        panic("matmul shape mismatch")
+    for i in Range(y.size)
+        diff: = (y.data + i)$ - 3.0
+        ad: = math.abs(diff)
+        assert(ad < 1.0e-6, "Arena.from_buffer: ksai matmul must work on a static buffer")
+    after_ops: = mem.heap_requested_total_bytes()
+    assert(after_ops == heap_before,
+        "Arena.from_buffer: ksai tensor ops must never call libc.malloc")
+
+    // free() is a no-op on caller-owned memory, but the usage is read before it. The use-after-free
+    // check treats `.free()` as a release by its name and cannot know this one is a no-op.
+    used_bytes: = I32::sa.get_total_used()
+    sa.free()
+    after_free: = mem.heap_requested_total_bytes()
+    assert(after_free == heap_before, "Arena.from_buffer: free() must be a no-op")
+    // Not built into `sa`: free() was just called on it (the use-after-free check).
+    $tail: U8[96] = ::{}
+    $tw: = Buf_writer(U8$[]::tail)
+    verdict
+        .pass(tw.s("(used \{used_bytes\}/\{I32::(sizeof(Sz) * 8192)\} bytes, 0 libc.malloc calls)")
+        .slice())
+    check_from_buffer_unaligned()
+
+fn check_from_buffer_unaligned() //<
+    //< Checks that an arena over an unaligned buffer still hands out aligned addresses
+    //< Caution: **Given a buffer at an unaligned address, the addresses it hands out must still be
+    //< aligned.** The naturally aligned `Sz[8192]` above cannot tell who does the aligning. If this
+    //< breaks, a Cortex-M's alignment fault loops in the default handler: it hangs with no sign.
+    verdict.start("[Arena] from_buffer: an unaligned head still deals out aligned addresses...")
+    bytes: U8[512] = ::{}
+    $sa: = Arena.from_buffer(Void$@::((U8$@::bytes@) + 1), 511)
+    for i in Range(8)
+        p: = sa.alloc(1 + i * 3)
+        assert(p != null, "Arena.from_buffer: alloc must succeed on an unaligned buffer")
+        assert(Sz::p % 8 == 0, "Arena.from_buffer: must align the buffer it was handed")
+    verdict.pass("")
+// ==========================================
+// Tensor's operator overloading (`+`/`-`/`*`/`[]` by way of std/ops) through real operator syntax,
+// not a method call. The subscript is an `Index_place` (it returns a place), so reading,
+// assigning, compound assigning and taking the address are all tested.
+// ==========================================
+fn test_tensor_operators(arena: Arena$@)
+    verdict.start("[Tensor] operator overload (+, -, *, []) test...")
+    shape: Sz[1] = ::{ 3 }
+    // **Do not put a `$` on it.** `Tensor`'s `at` declares its receiver `Self@` (it reads the
+    // descriptor and returns the mutable pointer inside). So it needs no writable receiver. With a
+    // `$` here, a loosened rule would not make this fail.
+    a: = Tensor<|F32|>(Sz[]::shape, arena)
+    b: = Tensor<|F32|>(Sz[]::shape, arena)
+    a[0] = F32::2.0
+    a[1] = F32::4.0
+    a[2] = F32::6.0
+    b[0] = F32::1.0
+    b[1] = F32::3.0
+    b[2] = F32::5.0
+
+    sum: = a + b
+    diff: = a - b
+    prod: = a * b
+
+    expected_sum: F32[3] = ::{ 3.0, 7.0, 11.0 }
+    expected_diff: F32[3] = ::{ 1.0, 1.0, 1.0 }
+    expected_prod: F32[3] = ::{ 2.0, 12.0, 30.0 }
+
+    for i in Range(3)
+        assert(sum[i] == expected_sum[i], "Tensor '+' operator produced a wrong result")
+        assert(diff[i] == expected_diff[i], "Tensor '-' operator produced a wrong result")
+        assert(prod[i] == expected_prod[i], "Tensor '*' operator produced a wrong result")
+
+    // Compound assignment and taking the address cannot be built from a `get` and `set` that pass
+    // values, so they prove the subscript returns a place.
+    sum[0] += F32::10.0
+    assert(sum[0] == F32::13.0, "'t[i] += v' did not update the element in place")
+    slot: = sum[1]@
+    slot$ = F32::99.0
+    assert(sum[1] == F32::99.0, "writing through 't[i]@' did not reach the element")
+
+    // Writing into a destination received by value (as `matmul_into`'s `out` is). If this were
+    // rejected, `(t.data + i)$ = v` would write the element while `t[i] = v` could not.
+    fill_first(sum, F32::7.0)
+    assert(sum[0] == F32::7.0, "writing 't[i]' through a by-value parameter did not reach it")
+    verdict.pass("`a + b` / `a - b` / `a * b` / `t[i]` all work via real operator syntax.")
+priv fn fill_first(values: Tensor<|F32|>, val: F32) //<
+    //< Writes into an element of a `Tensor` received by value
+    //< **No `$` is written on the receiver.** It is the same way ksai's `matmul_into` /
+    //< `grad_matmul_input_into` receive a destination.
+    values[0] = val
+// ==========================================
+// A shape mismatch is thrown as a recoverable `Tensor_error`, not a panic, and the caller
+// continues with a catch.
+// ==========================================
+fn test_tensor_error_recoverable(arena: Arena$@)
+    verdict.start("[Tensor] shape mismatch is a catchable Tensor_error, not a panic...")
+
+    // matmul: [2,3] * [4,2] must fail, since the inner dimensions do not match
+    a_shape: Sz[2] = ::{ 2, 3 }
+    b_shape: Sz[2] = ::{ 4, 2 }
+    $a: = Tensor<|F32|>(Sz[]::a_shape, arena)
+    b: = Tensor<|F32|>(Sz[]::b_shape, arena)
+    a.fill(F32::1.0)
+    b.fill(F32::1.0)
+
+    $matmul_caught: = false
+    _bad: = a.matmul(b) catch
+        matmul_caught = true
+        fallback a
+    assert(matmul_caught, "matmul shape mismatch must throw a catchable Tensor_error")
+    // Each of these would read or write past a row, or never end, if it were taken.
+    row_shape: Sz[2] = ::{ 1, 6 }
+    row: = Tensor<|F32|>(Sz[]::row_shape, arena)
+    row.fill(F32::1.0)
+    assert(refuses_rope(row, 0), "a RoPE head width of 0 must be refused")
+    assert(refuses_rope(row, 4), "a RoPE head width that does not tile the row must be refused")
+    assert(!refuses_rope(row, 6), "a RoPE head width that tiles the row is taken")
+    cache_shape: Sz[2] = ::{ 4, 3 }
+    $cache: = Tensor<|F32|>(Sz[]::cache_shape, arena)
+    two_rows: Sz[2] = ::{ 2, 3 }
+    $several: = false
+    cache.update_row(0, Tensor<|F32|>(Sz[]::two_rows, arena)) catch
+        several = true
+    assert(several, "update_row must refuse a source of several rows, not copy the first")
+    one_row: Sz[2] = ::{ 1, 3 }
+    $negative: = false
+    cache.update_row(-1, Tensor<|F32|>(Sz[]::one_row, arena)) catch
+        negative = true
+    assert(negative, "update_row must refuse row -1, not write before the tensor")
+
+    verdict
+        .pass("Shape mismatches propagate as Tensor_error and are handled without crashing the \
+            process.")
+priv fn refuses_rope(values: Tensor<|F32|>, head_dim: Sz): Bool //< whether RoPE refuses that width
+    $x: = values
+    _r: = x.apply_rope_neox(0, head_dim, head_dim, 10000.0) catch
+        return true
+    return false
+
+priv fn refuses_view(values: Tensor<|F32|>, first: Sz, num_rows: Sz): Bool //<
+    //< whether view_rows refuses
+    $x: = values
+    _v: = x.view_rows(first, num_rows, values.arena) catch
+        return true
+    return false
+
+fn test_view_rows(arena: Arena$@) //< a view of rows from any row, and a rejection past the end
+    verdict.start("[Tensor] view_rows sees the rows asked for, from any row, without copying...")
+    shape: Sz[2] = ::{ 4, 3 }
+    $t: = Tensor<|F32|>(Sz[]::shape, arena)
+    for i in Range(t.size)
+        (t.data + i)$ = F32::i
+    tail: = t.view_rows(1, 3, arena) catch panic("view_rows refused rows that stand")
+    assert(tail.shape[0] == 3 && tail.shape[1] == 3 && tail.size == 9,
+        "view_rows: the view is the rows asked for")
+    assert(tail.data$ == F32::3.0, "view_rows: the view starts at its first row")
+    (t.data + 11)$ = F32::-1.0
+    assert((tail.data + 8)$ == F32::-1.0, "view_rows: the view shares the elements, not a copy")
+    $refused: = false
+    _past: = t.view_rows(2, 3, arena) catch
+        refused = true
+        fallback t
+    assert(refused, "view_rows: rows past the end are refused")
+    // Each of these passed a signed `first + num_rows > rows` and viewed memory outside `t`.
+    assert(refuses_view(t, -1, 2), "view_rows: a negative first row is refused")
+    assert(refuses_view(t, 1, -1), "view_rows: a negative row count is refused")
+    assert(refuses_view(t, 5, -2), "view_rows: a first row past the end is refused")
+    verdict.pass("view_rows views rows from any row, shares them, and refuses rows past the end")
+
+// ==========================================
+// The round trip of writing safetensors out then reading it back.
+// Caution: **Send reading and writing through one path.** A check on one side passes where both
+// are wrong the same way.
+// ==========================================
+fn test_safetensors_roundtrip(arena: Arena$@)
+    verdict.start("[Safetensors] the write-out then read-back round trip test...\n")
+    path: = "out/tmp/kspl_test_debug_roundtrip.safetensors"
+
+    w_shape: Sz[2] = ::{ 2, 3 }
+    w: = Tensor<|F32|>(Sz[]::w_shape, arena)
+    for i in Range(w.size)
+        (w.data + i)$ = F32::i + F32::0.5
+
+    $writer: = ai_st.Safetensors_writer()
+    writer.add("w", w)
+    ai_file.save_safetensors(writer@, path)
+        catch panic("save_safetensors should succeed for a writable out/ path")
+
+    loaded: = ai_file.load_safetensors(path, arena)
+        catch panic("load_safetensors should read back the file just written")
+    got: = loaded.get_tensor<|F32|>("w", arena)
+        catch panic("get_tensor should find the tensor that was added before save")
+    assert(got.size == w.size, "safetensors roundtrip must preserve the element count")
+    for i in Range(w.size)
+        assert((got.data + i)$ == (w.data + i)$,
+            "safetensors roundtrip must preserve every element bit-for-bit")
+
+    verdict.pass("not one element is garbled over the header length, header and data round trip.")
+fn test_model_file_leaves_no_heap() //<
+    //< That a model file is read once, into its arena, and leaves nothing on the heap
+    //< **The bytes, refused or not, belong to the arena passed in.** Read onto the heap first, a
+    //< load holds the file twice at its peak. Left there, a server that reloads files grows by a
+    //< file per load. Freeing the arena has to return the heap to where it was.
+    verdict.start("[Safetensors] a model file is read once into its arena, leaving no heap...")
+    big_path: = "out/tmp/kspl_test_debug_big.safetensors"
+    big_shape: Sz[1] = ::{ 256 * 1024 }
+    scratch: = Arena(64 * 1024)
+    big: = Tensor<|F32|>(Sz[]::big_shape, scratch)
+    big.fill(F32::0.5)
+    $writer: = ai_st.Safetensors_writer()
+    writer.add("w", big)
+    ai_file.save_safetensors(writer@, big_path)
+        catch panic("save_safetensors should succeed for a writable out/ path")
+    scratch.free()
+    file_len: = big.size * sizeof(F32)
+    heap_before: = mem.heap_used_bytes()
+    asked_before: = mem.heap_requested_total_bytes()
+    model: = Arena(64 * 1024)
+    loaded: = ai_file.load_safetensors(big_path, model)
+        catch panic("load_safetensors should read back the file just written")
+    asked: = mem.heap_requested_total_bytes() - asked_before
+    read: = loaded.get_tensor<|F32|>("w", model) catch panic("the tensor written is found")
+    assert(read.size == big.size && (read.data + read.size - 1)$ == F32::0.5, "it reads back")
+    assert(asked < file_len + file_len / 2, "a model file must be read once, into the arena")
+    model.free()
+    assert(mem.heap_used_bytes() == heap_before, "freeing the arena frees the file it read")
+
+    bad_path: = "out/tmp/kspl_test_debug_bad.safetensors"
+    $bad: U8[64] = ::{}
+    bad[0] = 0xffU8 // a header length past the file's end
+    io.write_file(bad_path, U8[]::bad) catch panic("the bad file has to be writable under out/")
+    refusing: = Arena(4096)
+    $refused: = false
+    ai_file.load_safetensors(bad_path, refusing) catch
+        refused = true
+    refusing.free()
+    assert(refused, "a header length past the file's end is refused")
+    assert(mem.heap_used_bytes() == heap_before, "freeing the arena frees a refused file too")
+
+    verdict.pass("")
+// ==========================================
+// The range a file declares for itself (`data_offsets` and `shape`) is not trusted.
+// Caution: **Nothing goes wrong at the moment it returns.** It breaks only when the data is
+// touched, so removing one rejection still passes at the time.
+// ==========================================
+
+priv fn blob_of(header: U8[], payload_len: Sz, arena: Arena$@, payload: U8[] = ""): U8[] //<
+    //< Builds a whole safetensors byte sequence from a header and the data part
+    //< The data part is `payload` followed by `payload_len` zero bytes.
+    //< **Pad with spaces up to an 8-byte boundary** (as the writer does;
+    //< `Safetensors_writer.finish`).
+    defer $hdr: = Str()
+    hdr.s(header)
+    for (hdr.len + 8) % 8 != 0
+        hdr.s(" ")
+    $len_bytes: U8[8] = ::{}
+    len_slice: = U8$[]::len_bytes
+    len_slice.put_u64_le(0, U64::hdr.len)
+    blob: = arena.text()
+    blob.s(U8$[]::len_bytes).s(hdr.slice()).s(payload)
+    for _i in Range(payload_len)
+        blob.c(0U8)
+    return blob.take()
+
+priv fn refuses(what: U8[], header: U8[], payload_len: Sz, arena: Arena$@) //<
+    //< That the declared range is rejected
+    //< **Rejecting up front and rejecting later both count as rejected** (neither returns a view).
+    data: = blob_of(header, payload_len, arena)
+    st: = ai_st.Safetensors.load_from_bytes(data, arena) catch
+        return
+    $refused: = false
+    st.get_tensor<|F32|>("w", arena) catch
+        refused = true
+    assert(refused, what)
+
+fn test_safetensors_refuses_a_bad_range(arena: Arena$@)
+    verdict.start("[Safetensors] refusing a weight whose named range is wrong test...\n")
+    // First checks that **a correctly declared one gets through**. Without that, everything below
+    // would pass on "it always rejects" and prove nothing.
+    good: = "{\"w\":{\"dtype\":\"F32\",\"shape\":[2,3],\"data_offsets\":[0,24]}}"
+    ok_data: = blob_of(good, 24, arena)
+    ok: = ai_st.Safetensors.load_from_bytes(ok_data, arena) catch
+        panic("a correctly named weight has to be readable")
+    got: = ok.get_tensor<|F32|>("w", arena) catch
+        panic("a correctly named weight has to get through")
+    assert(got.size == 6, "a correctly named weight has to come out as 2x3, 6 elements")
+
+    // "The shape is wider than the declared range" is tested by
+    // `test_safetensors_refuses_a_mismatch` below; this one adds the broken ranges that one skips.
+    refuses("a named end outside the file has to be refused",
+        "{\"w\":{\"dtype\":\"F32\",\"shape\":[2,3],\"data_offsets\":[0,40]}}", 24, arena)
+    refuses("a negative start has to be refused",
+        "{\"w\":{\"dtype\":\"F32\",\"shape\":[2,3],\"data_offsets\":[-4,24]}}", 24, arena)
+    refuses("an end before the start has to be refused",
+        "{\"w\":{\"dtype\":\"F32\",\"shape\":[2,3],\"data_offsets\":[24,0]}}", 24, arena)
+    refuses("a negative dimension in the form has to be refused",
+        "{\"w\":{\"dtype\":\"F32\",\"shape\":[2,-3],\"data_offsets\":[0,24]}}", 24, arena)
+    // Caution: **Also reject a size whose product overflows.** Each dimension can pass alone
+    // while their product wraps and slips past the range check as a small number.
+    refuses("a form whose product wraps the digits has to be refused",
+        "{\"w\":{\"dtype\":\"F32\",\"shape\":[3000000000,3000000000],\"data_offsets\":[0,24]}}", 24,
+        arena)
+    refuses("an unknown dtype has to be refused",
+        "{\"w\":{\"dtype\":\"Q4_0\",\"shape\":[2,3],\"data_offsets\":[0,24]}}", 24, arena)
+    // The case where the header length is longer than the file. **Only this one is built
+    // differently** (the length's 8 bytes are written by hand).
+    defer $big_len: = Str()
+    $huge: U8[8] = ::{}
+    huge_slice: = U8$[]::huge
+    huge_slice.put_u64_le(0, 100000U64)
+    big_len.s(U8$[]::huge).s("{}")
+    $opened: = false
+    ai_st.Safetensors.load_from_bytes(arena.dup_str(big_len.slice()), arena) catch
+        opened = true
+    assert(opened, "a header length longer than the file has to be refused")
+
+    verdict
+        .pass("no view is returned whichever of the named range, the form or the dtype is broken.")
+fn test_safetensors_refuses_a_mismatch(arena: Arena$@) //<
+    //< Checks that the reader rejects a file whose shape or dtype does not match
+    //< The content is plain bytes, so a wrong load fails only in **some matmul much later**, with
+    //< no hint of which tensor is wrong.
+    verdict.start("[Safetensors] refusing a weight whose form or dtype does not fit test...\n")
+    path: = "out/tmp/kspl_test_debug_mismatch.safetensors"
+
+    src_shape: Sz[2] = ::{ 2, 3 }
+    src: = Tensor<|F32|>(Sz[]::src_shape, arena)
+    src.fill(F32::1.0)
+    $writer: = ai_st.Safetensors_writer()
+    writer.add("w", src)
+    ai_file.save_safetensors(writer@, path)
+        catch panic("save_safetensors should succeed for a writable out/ path")
+    loaded: = ai_file.load_safetensors(path, arena)
+        catch panic("load_safetensors should read back the file just written")
+
+    // A shape other than the expected one is rejected. **Do not modify `dst` when rejecting**
+    // (half-loaded is harder to trace than not loaded).
+    other_shape: Sz[2] = ::{ 3, 2 }
+    $dst: = Tensor<|F32|>(Sz[]::other_shape, arena)
+    dst.fill(F32::7.0)
+    $refused: = false
+    loaded.map_into("w", dst@, arena) catch
+        refused = true
+    assert(refused, "a tensor whose shape differs from the destination must be refused")
+    assert((dst.data + 0)$ == F32::7.0, "a refused mapping must leave the destination alone")
+
+    // The same shape gets through (so the rejection above is not "it always rejects").
+    $ok_dst: = Tensor<|F32|>(Sz[]::src_shape, arena)
+    loaded.map_into("w", ok_dst@, arena)
+        catch panic("map_into must accept a tensor whose shape matches the destination")
+    assert((ok_dst.data + 0)$ == F32::1.0, "an accepted mapping must point at the file's data")
+
+    // Reading it as an element type of another width is rejected.
+    // Caution: **Try it with a type narrower than the file's.** An F32 file read as F64 overruns
+    // the file. The range check catches that even with the dtype check removed, so the test would
+    // not fail. Safetensors_writer writes F32 only, so this one is built by hand.
+    blob: =
+        blob_of("{\"w\":{\"dtype\":\"F64\",\"shape\":[2],\"data_offsets\":[0,16]}}", 16, arena)
+    f64_file: = ai_st.Safetensors.load_from_bytes(blob, arena)
+        catch panic("the hand-built safetensors blob must parse")
+    $narrow: = false
+    f64_file.get_tensor<|F32|>("w", arena) catch
+        narrow = true
+    assert(narrow, "reading an F64 tensor as F32 must be refused")
+
+    // Reading it as an element type of the same width but another kind is rejected too: an I32
+    // tensor read as F32 gives tiny meaningless values (1, 2 and 3 read as about 1e-45).
+    ints: U32[3] = ::{ 1U32, 2U32, 3U32 }
+    ints_head: = ints[0]@
+    int_bytes: = U8[]::{ .ptr = U8@::ints_head, .len = 12 }
+    i32_blob: =
+        blob_of("{\"w\":{\"dtype\":\"I32\",\"shape\":[3],\"data_offsets\":[0,12]}}", 0, arena,
+        int_bytes)
+    i32_file: = ai_st.Safetensors.load_from_bytes(i32_blob, arena)
+        catch panic("the hand-built safetensors blob must parse")
+    $same_width: = false
+    i32_file.get_tensor<|F32|>("w", arena) catch e
+        switch e
+        case .dtype_mismatch(named)
+            same_width = named.equals("w")
+        default {}
+    assert(same_width, "reading an I32 tensor as F32 must be refused as dtype_mismatch")
+
+    // The header contradicts itself. **Do not take the size from `shape` alone** (the reason is at
+    // `ai_st.Safetensors.get_tensor`).
+    $neighbor: F32[4] = ::{ 1.0F32, 2.0F32, 99.0F32, 98.0F32 }
+    neighbor_head: = neighbor[0]@
+    neighbor_bytes: = U8[]::{ .ptr = U8$@::neighbor_head, .len = 16 }
+    bad_blob: =
+        blob_of("{\"a\":{\"dtype\":\"F32\",\"shape\":[4],\"data_offsets\":[0,8]},\"b\":{\"dtype\":\"F32\",\"shape\":[2],\"data_offsets\":[8,16]}}",
+        0, arena, neighbor_bytes)
+    inconsistent: = ai_st.Safetensors.load_from_bytes(bad_blob, arena)
+        catch panic("the hand-built safetensors blob must parse")
+    $refused_span: = false
+    inconsistent.get_tensor<|F32|>("a", arena) catch
+        refused_span = true
+    assert(refused_span, "a shape that claims more bytes than data_offsets must be refused")
+
+    verdict.pass("a differing form, a differing dtype and a range disagreement are all refused.")
+
+fn test_safetensors_escapes_names(arena: Arena$@) //<
+    //< That a `"` or a `\` in a tensor's name or in a metadata entry reads back as written
+    //< Written unescaped, either one made a header that the reader refused as invalid.
+    verdict.start("[Safetensors] a quote and a backslash in names and metadata round trip...")
+    shape: Sz[1] = ::{ 2 }
+    w: = Tensor<|F32|>(Sz[]::shape, arena)
+    w.fill(F32::1.5)
+    name: = "a\"b\\c"
+    $writer: = ai_st.Safetensors_writer()
+    writer.set_meta("k\"\\", "v\\\"")
+    writer.add(name, w)
+    defer $bytes: = writer.finish()
+    st: = ai_st.Safetensors.load_from_bytes(bytes.slice(), arena) catch
+        panic("a file with a quote and a backslash in its names has to be readable")
+    got: = st.get_tensor<|F32|>(name, arena) catch
+        panic("the tensor has to be found by its name as written")
+    assert(got.size == 2 && (got.data + 1)$ == F32::1.5, "the tensor keeps its values")
+    meta: = st.metadata().get("__metadata__").get("k\"\\").as_str().unwrap_or("")
+    assert(meta.equals("v\\\""), "the metadata entry reads back as written")
+    verdict.pass("")
+
+fn test_safetensors_reads_a_file_as_written(arena: Arena$@)
+    verdict.start("[Safetensors] reading a dimension and a misaligned weight as written...")
+    // **A dimension past 32 bits is refused**: read as I32, `4294967297` became 1, and the file was
+    // taken for a shape another reader refuses.
+    refuses("a dimension past 32 bits has to be refused",
+        "{\"w\":{\"dtype\":\"F32\",\"shape\":[4294967297],\"data_offsets\":[0,4]}}", 4, arena)
+
+    // **A weight at an address not a multiple of its width is copied**, not read in place, and
+    // keeps its value. The header need not pad the data, and a misaligned load faults on Cortex-M.
+    odd: =
+        blob_of("{\"w\":{\"dtype\":\"F32\",\"shape\":[1],\"data_offsets\":[1,5]}}", 5, arena)
+    defer $bytes: = Str()
+    bytes.s(odd)
+    held: = U8$[]::{ .ptr = bytes.ptr, .len = bytes.len }
+    held.put_u32_le(held.len - 4, 0x3F800000U32) // 1.0 in the last four bytes, at data offset 1
+    st: = ai_st.Safetensors.load_from_bytes(held, arena) catch
+        panic("a file with a misaligned weight has to be readable")
+    got: = st.get_tensor<|F32|>("w", arena) catch
+        panic("a misaligned weight has to be readable")
+    assert(Sz::got.data % sizeof(F32) == 0, "a misaligned weight is handed over aligned")
+    assert(got.size == 1 && got.data$ == F32::1.0, "the copied weight keeps its value")
+
+    verdict.pass("")
+
+fn test_empty_tensor_operations(arena: Arena$@)
+    verdict.start("[Tensor] empty dimensions give catchable shape errors...")
+    dims: Sz[2] = ::{ 1, 0 }
+    $x: = Tensor<|F32|>(Sz[]::dims, arena)
+    assert(x.size == 0, "empty tensor construction stays valid")
+    $caught: I32 = 0
+    _soft: = x.softmax() catch e
+        assert(e == .shape_mismatch, "softmax reports the shape")
+        caught += 1
+        fallback x
+    _rope: = x.apply_rope(0) catch e
+        assert(e == .shape_mismatch, "RoPE reports the shape")
+        caught += 1
+        fallback x
+    _norm: = x.rmsnorm(x, F32::0.00001) catch e
+        assert(e == .shape_mismatch, "rmsnorm reports the shape")
+        caught += 1
+        fallback x
+    empty_rows: Sz[2] = ::{ 0, 2 }
+    $rows: = Tensor<|F32|>(Sz[]::empty_rows, arena)
+    _rotated: = rows.apply_rope(0) catch e
+        assert(e == .shape_mismatch, "RoPE reports an empty sequence")
+        caught += 1
+        fallback rows
+    assert(caught == 4, "all empty reductions report errors")
+    verdict.pass("Empty reductions report shape errors without a panic.")
+
+fn test_tensor_exp_f32_is_close(arena: Arena$@) //<
+    //< `exp_f32` is within 2 units in the last place of e^x over [-87, 88], and holds its edges
+    verdict.start("[Tensor] exp_f32 is e^x within 2 units in the last place, from -87 to 88...")
+    $worst: F64 = 0.0
+    steps: Sz = 200000
+    for i in Range.from(0, steps + 1)
+        x: = F32::(-87.0 + 175.0 * F64::i / F64::steps)
+        want: = math.exp(x)
+        got: = F64::tensor.exp_f32(x)
+        // A unit in the last place of an F32 near `want` is at most `want × 2^-23`.
+        ulps: = math.abs(got - want) / (want * 1.1920928955078125e-7)
+        worst = math.max(worst, ulps)
+    assert(worst <= 2.0, "tensor: exp_f32 is further than 2 units in the last place from e^x")
+    assert(tensor.exp_f32(-1000.0) == tensor.exp_f32(-87.0), "tensor: exp_f32 below its range")
+    assert(tensor.exp_f32(1000.0) == tensor.exp_f32(88.0), "tensor: exp_f32 above its range")
+    assert(tensor.exp_f32(0.0) == 1.0, "tensor: exp_f32(0) is not 1")
+    verdict
+        .pass(arena.text().s("the largest error is \{worst:.2\} units in the last place").take())

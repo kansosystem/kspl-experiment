@@ -1,0 +1,496 @@
+//< Reads one outside input through one of std's readers, and **uses what it read**
+//< `make test-fuzz` runs its mutated inputs through this program.
+//< Caution: **Do not stop at reading.** Bugs appear where the data read is used (a header matched
+//< ignoring case, a query encoded back into text, a tree walked in depth).
+//< **The exit code is the only answer**: 0 "read and used", 1 "refused". **A round trip that
+//< breaks stops with `assert`**, counted as an announced stop. What a writer here wrote, or what
+//< the reader read, must read back the same.
+//< Usage: `read_prog <kind> <file>` (the kinds are the names that `read_one` below lists).
+import "std/argparse"
+import "std/chars"
+import "std/http" + { Headers }
+import "std/io"
+import "std/json"
+import "std/jsonrpc"
+import "std/list" { List }
+import "std/mem" { Arena, dealloc }
+import "std/regex" { Match, Regex }
+import "std/str" { Str }
+import "std/sys"
+import "std/url"
+
+// The value that the bytes read are mixed into.
+// Caution: **Do not just count the bytes**, or a mix-up in the characters does not show.
+priv $used: U64 = 0
+
+priv const MIX: U64 = 0x100000001B3U64 //< the multiplier
+    //< **It can wrap on overflow**; it is used only for mixing.
+
+priv fn use_bytes(bytes: U8[])
+    for b in bytes
+        used = (used ^ U64::b) * MIX
+
+priv fn use_len(len: Sz)
+    used = (used ^ U64::len) * MIX
+
+priv const SPLIT_AT: U8 = 0U8 //<
+    //< The byte that separates the regular expression's pattern from the text it is matched against
+
+// ---------------------------------------------------------
+// JSON
+// ---------------------------------------------------------
+
+priv fn read_json(src: U8[], arena: Arena$@): I32 //<
+    //< It turns the parsed tree back into text and then walks the arrays
+    //< **Turning the tree back into text and walking it are different code paths.**
+    doc: = json.parse(src, arena) catch
+        return 1
+    defer $out: = Str()
+    doc.val.dump(out@, 2)
+    use_bytes(out.slice())
+    walk_json(doc.val, arena)
+    json_round_trip(doc.val, 0, arena)
+    json_round_trip(doc.val, 2, arena)
+    return 0
+
+priv fn json_round_trip(value: json.Value, indent: Sz, arena: Arena$@) //<
+    //< Checks that the value, written out and read back, is equal, and is then written the same
+    //< `equals` holds a decimal to the same F64, bit for bit: the writer's shortest form must read
+    //< back as the number it was.
+    defer $once: = Str()
+    value.dump(once@, indent)
+    back: = json.parse(once.slice(), arena) catch
+        panic("json: what dump wrote does not parse back")
+    assert(back.val.equals(value), "json: the value read back is not the one written")
+    defer $twice: = Str()
+    back.val.dump(twice@, indent)
+    assert(twice.slice().equals(once.slice()), "json: the value read back is written otherwise")
+
+priv fn walk_json(value: json.Value, arena: Arena$@) //< it walks the elements of the arrays
+    //< `dump` already walks inside objects, so only the array path is taken here.
+    $items: = value.arr_list(arena)
+    for it in items.slice()
+        use_bytes(it.as_str().unwrap_or(""))
+        walk_json(it, arena)
+
+// ---------------------------------------------------------
+// URL
+// ---------------------------------------------------------
+
+priv fn read_url(src: U8[], arena: Arena$@): I32 //<
+    //< **There are two decoding functions** (one for a path, one for a form), so it calls both
+    //< They differ only in whether a `+` becomes a space.
+    raw: = url.decode_component(src, arena) catch
+        return 1
+    use_bytes(raw)
+    head: = url.parse_query(src, arena) catch
+        return 1
+    use_query(head, arena)
+    round: = url.decode_component(url.encode(raw, arena), arena) catch
+        panic("url: an encoded component does not decode")
+    assert(round.equals(raw), "url: an encoded component decodes to another")
+    query_round_trip(head, arena)
+    return 0
+
+priv fn query_round_trip(query: url.Query, arena: Arena$@) //<
+    //< Encodes every pair back into a query and checks that it parses to the same pairs, in order
+    again: = arena.text()
+    $sep: U8[] = ""
+    for p in query.each()
+        again.s(sep).s(url.encode(p.name, arena)).c('=').s(url.encode(p.value, arena))
+        sep = "&"
+    back: = url.parse_query(again.take(), arena) catch
+        panic("url: an encoded query does not parse")
+    $rest: = back.each()
+    for p in query.each()
+        switch rest.next()
+        case .some(b)
+            assert(b.name.equals(p.name) && b.value.equals(p.value),
+                "url: an encoded pair parses back as another")
+        case .none
+            panic("url: an encoded query parses back to fewer pairs")
+    assert(rest.next().is_none(), "url: an encoded query parses back to more pairs")
+
+priv fn use_query(query: url.Query, arena: Arena$@) //<
+    //< It walks the pairs and encodes the values back into text
+    //< Caution: **Go as far as the round trip**: reading alone never runs the digits the encoder
+    //< writes.
+    for p in query.each()
+        use_bytes(p.name)
+        use_bytes(p.value)
+        use_bytes(url.encode(p.value, arena))
+
+// ---------------------------------------------------------
+// Regular expressions
+// ---------------------------------------------------------
+
+priv fn read_regex(src: U8[], arena: Arena$@): I32 //<
+    //< **The input has two parts** (the pattern and the text), and both are mutated
+    //< Caution: **Do not split on a newline.** A file written in text mode on Windows gets `\r\n`,
+    //< which leaves an invisible `\r` at the end of the first part.
+    $pattern: = src
+    $text: U8[] = ""
+    if at: = src.find_char(SPLIT_AT)
+        pattern = src.sub(0, at)
+        text = src.sub_from(at + 1)
+    defer rx: = Regex.compile(pattern) catch
+        return 1
+    hit: = rx.is_match(text)
+    use_len(1 if hit else 0)
+    // **The search's work is held to its bound**: a way meeting another at the same state and byte
+    // is merged with it. A search that stepped back instead passes the bound on the patterns that
+    // hang one.
+    assert(rx.visits(text) <= rx.states * (text.len + 1), "regex: a search visits past its bound")
+    use_match(rx, hit, text, arena)
+    return 0
+
+priv fn use_match(rx: Regex$@, hit: Bool, text: U8[], arena: Arena$@) //<
+    //< It extracts the match and reads each group the pattern holds
+    //< **No match is a valid answer** (`find` gives none), and the three searches agree.
+    switch rx.find(text)
+    case .none
+        assert(!hit, "regex: is_match found what find does not")
+    case .some(one)
+        assert(hit, "regex: find found what is_match does not")
+        use_groups(one, rx, text, arena)
+
+priv fn use_groups(one: Match, rx: Regex@, text: U8[], arena: Arena$@) //<
+    //< It reads each group of the match `find` gave, and the matches `find_all` gives
+    use_len(one.start)
+    use_len(one.end)
+    for n in Range(one.group_count())
+        if got: = one.group(n + 1, text)
+            use_bytes(got)
+    $all: = rx.find_all(text, arena)
+    first: = all.get(0)
+    assert(first.start == one.start && first.end == one.end,
+        "regex: find_all's first match is not find's")
+    for m in all.slice()
+        use_bytes(text.sub(m.start, m.end - m.start))
+
+// ---------------------------------------------------------
+// HTTP
+// ---------------------------------------------------------
+priv fn read_http_request(src: U8[], arena: Arena$@): I32
+    req: = http.parse_request(src, http.DEFAULT_MAX_BODY_BYTES, arena) catch
+        return 1
+    use_bytes(req.method)
+    use_bytes(req.target)
+    use_bytes(req.version)
+    use_headers(req.headers)
+    use_bytes(req.body)
+    use_len(req.consumed)
+    // Caution: **Also parse the received target as a query**, since a real server parses what
+    // follows the `!` again.
+    if qm: = req.target.find_char('?')
+        head: = url.parse_query(req.target.sub_from(qm), arena) catch
+            return 0
+        use_query(head, arena)
+    return 0
+
+priv fn read_http_response(src: U8[], arena: Arena$@): I32
+    res: = http.parse_response(src, arena) catch
+        return 1
+    use_bytes(res.version)
+    use_len(res.status)
+    use_bytes(res.reason)
+    use_headers(res.headers)
+    use_bytes(res.body)
+    use_len(res.consumed)
+    defer $out: = Str()
+    // A head the reader takes can still be one the writer refuses (a 204 naming a length).
+    http.format_response(out@, res.status, res.headers, res.body) catch
+        return 0
+    response_reads_back(out.slice(), res.status, res.headers, res.body, arena)
+    return 0
+
+priv fn use_headers(head: Headers) //< it walks the headers and looks one up by name
+    //< Caution: **Go as far as the lookup**: names are matched ignoring case, so walking alone
+    //< leaves a path untested.
+    for h in head.each()
+        use_bytes(h.name)
+        use_bytes(h.value)
+    if v: = head.find("content-length")
+        use_bytes(v)
+    if v: = head.find("Connection")
+        use_bytes(v)
+
+// ---------------------------------------------------------
+// HTTP, written: what a writer here wrote, read back
+// ---------------------------------------------------------
+
+priv fn read_http_written(src: U8[], arena: Arena$@): I32 //<
+    //< Hands the fields to a writer, and checks that what it wrote reads back the same
+    //< **The fields are split at each 0 byte.** First come a status (three digits) or a method and
+    //< a target. Then header names and values follow in turn, and a body if one field is left over.
+    fields: = split_fields(src, arena)
+    if fields.len == 0
+        return 1
+    first: = fields.get(0)
+    is_response: =
+        first.len == 3 && first[0].is_digit() && first[1].is_digit() && first[2].is_digit()
+    $from: Sz = 1 if is_response else 2
+    if fields.len < from
+        return 1
+    $hb: = http.headers(arena)
+    for from + 1 < fields.len
+        hb = hb.add(fields.get(from), fields.get(from + 1))
+        from += 2
+    head: = hb.build()
+    body: = fields.get(from) if from < fields.len else ""
+    defer $out: = Str()
+    if is_response
+        status: =
+            (I32::first[0] - 48) * 100 + (I32::first[1] - 48) * 10 + (I32::first[2] - 48)
+        http.format_response(out@, status, head, body) catch
+            return 1
+        response_reads_back(out.slice(), status, head, body, arena)
+        return 0
+    http.format_request(out@, first, fields.get(1), head, body) catch
+        return 1
+    use_bytes(out.slice())
+    req: = http.parse_request(out.slice(), out.len, arena) catch
+        panic("http: a request the writer wrote is refused by the reader")
+    assert(req.method.equals(first) && req.target.equals(fields.get(1)) &&
+        req.body.equals(body) && req.consumed == out.len,
+        "http: a request the writer wrote reads back as another")
+    same_headers(req.headers, head, body.len, arena)
+    defer $again: = Str()
+    http.format_request(again@, req.method, req.target, req.headers, req.body) catch
+        panic("http: a request read back is refused by the writer")
+    assert(again.slice().equals(out.slice()), "http: a request read back is written otherwise")
+    return 0
+
+priv fn response_reads_back(written: U8[], status: I32, head: Headers, body: U8[], arena: Arena$@) //<
+    //< Checks that a response the writer wrote reads back as the status, headers and body given
+    use_bytes(written)
+    // **An interim answer is passed over** (std/http's module doc): alone it is not yet an
+    // answer, and the one after it is read.
+    if status >= 100 && status <= 199 && status != 101
+        $waits: = false
+        _alone: = http.parse_response(written, arena) catch e
+            switch e
+            case .incomplete
+                waits = true
+            default {}
+            fallback null
+        assert(waits, "http: an interim answer alone reads otherwise than as one still arriving")
+        defer $both: = Str()
+        both.s(written).s("HTTP/1.1 204 No Content\r\n\r\n")
+        after: = http.parse_response(both.slice(), arena) catch
+            panic("http: the answer after an interim one is refused by the reader")
+        assert(after.status == 204 && after.consumed == both.len,
+            "http: the answer after an interim one reads back as another")
+        return
+    res: = http.parse_response(written, arena) catch
+        panic("http: a response the writer wrote is refused by the reader")
+    assert(res.status == status && res.body.equals(body) && res.consumed == written.len,
+        "http: a response the writer wrote reads back as another")
+    // Only a status that can carry a body names its length.
+    names_length: = status >= 200 && status != 204 && status != 304
+    same_headers(res.headers, head, body.len if names_length else -1, arena)
+    defer $again: = Str()
+    http.format_response(again@, res.status, res.headers, res.body) catch
+        panic("http: a response read back is refused by the writer")
+    assert(again.slice().equals(written), "http: a response read back is written otherwise")
+
+priv fn same_headers(got: Headers, given: Headers, length: Sz, arena: Arena$@) //<
+    //< Checks that the headers read back are those given, then the length the writer added
+    //< `length` is -1 where the writer names none (the status allows no body).
+    $gs: = got.each()
+    for h in given.each()
+        $same: = false
+        if g: = gs.next()
+            same = g.name.equals(h.name) && g.value.equals(h.value)
+        assert(same, "http: a header the writer wrote reads back as another")
+    if length >= 0 && given.find("Content-Length").is_none()
+        $added: = false
+        if g: = gs.next()
+            added =
+                g.name.equals("Content-Length") &&
+                g.value.equals(arena.text().s("\{length\}").take())
+        assert(added, "http: the length the writer added reads back as another")
+    assert(gs.next().is_none(), "http: a header the writer never wrote reads back")
+
+// ---------------------------------------------------------
+// JSON-RPC framing
+// ---------------------------------------------------------
+
+priv struct Frames //< the frames cut out of a stream
+    bodies: List<|U8[]|> //< every body taken; reading goes on past a broken frame, as `read_msg`'s
+    clean: Sz //< how many came before the first broken frame
+    broken: Bool //< a frame was broken
+
+priv fn read_rpc(src: U8[], arena: Arena$@): I32 //<
+    //< Cuts the frames out of the bytes as they arrive whole, a byte at a time and in runs of seven
+    //< **Up to the first broken frame, where a read ends must not matter**: a pipe splits a message
+    //< anywhere. Each body taken is framed again and taken back the same, then read as JSON.
+    $whole: = frames_of(src, src.len + 1, arena)
+    for run in Sz[]::{ 1, 7 }
+        other: = frames_of(src, run, arena)
+        $same: = other.broken == whole.broken && other.clean == whole.clean
+        for i in Range(whole.clean)
+            same = same && other.bodies.get(i).equals(whole.bodies.get(i))
+        assert(same, "jsonrpc: the frames taken depend on where a read ends")
+    for body in whole.bodies.slice()
+        defer $again: = Str()
+        jsonrpc.frame_into(again@, body)
+        back: = jsonrpc.take_frame(again@, jsonrpc.MAX_BODY_BYTES, arena) catch
+            panic("jsonrpc: a body framed again is broken")
+        assert(back.unwrap_or("").equals(body) && again.len == 0,
+            "jsonrpc: a body framed again is taken back as another")
+        doc: = json.parse(body, arena) catch
+            continue
+        use_bytes(doc.val.get("method").as_str().unwrap_or(""))
+    return 0 if whole.bodies.len > 0 else 1
+
+priv fn frames_of(src: U8[], run: Sz, arena: Arena$@): Frames //<
+    //< The frames taken while the bytes arrive `run` at a time
+    defer $acc: = Str()
+    $got: = Frames::{ .bodies = List<|U8[]|>(arena), .clean = 0, .broken = false }
+    $at: Sz = 0
+    for
+        taken: = jsonrpc.take_frame(acc@, jsonrpc.MAX_BODY_BYTES, arena) catch
+            got.broken = true
+            continue
+        if body: = taken
+            got.bodies.push(body)
+            if !got.broken
+                got.clean += 1
+            continue
+        if at >= src.len
+            return got
+        n: = run if run < src.len - at else src.len - at
+        acc.s(src.sub(at, n))
+        at += n
+// ---------------------------------------------------------
+// A command line (`argparse`)
+// ---------------------------------------------------------
+
+priv struct Cli //< where the parser under test stores what it read
+    verbose: Bool
+    dry: Bool
+    count: I64
+    name: U8[]
+    defines: List<|U8[]|>$@
+    trailing: List<|U8[]|>$@
+
+priv fn cli_new(arena: Arena$@): Cli
+    return Cli::{ .verbose = false, .dry = false, .count = 0, .name = "",
+        .defines = List<|U8[]|>.create(arena), .trailing = List<|U8[]|>.create(arena) }
+
+priv fn cli_parser(cli: Cli$@, arena: Arena$@): argparse.Parser$@ //<
+    //< A parser with each kind of item: flags, values, a repeated one, commands and positionals
+    p: = argparse.Parser.create("prog", "a parser under test", arena)
+    p.positional("[file ...]")
+    p.flag("--verbose", cli.verbose@, "say more")
+    p.flag("--dry-run", cli.dry@, "change nothing")
+    p.int_opt("--count", cli.count@, "how many")
+    p.str_opt("--name", cli.name@, "what to call it")
+    p.str_list_opt("--define", cli.defines, "a name to define; repeats")
+    p.command_flag("--version", "print the version")
+    p.subcommand("fmt", "format the files")
+    p.subcommand_trailing("run", "run a script with its own arguments", cli.trailing)
+    return p
+
+priv const CLI_NAMES: U8[][5] = ::{ "--verbose", "--dry-run", "--count", "--name", "--define" }
+
+priv fn read_argv(src: U8[], arena: Arena$@): I32 //<
+    //< Parses the fields as a command line, then writes what it read back as one and parses that
+    //< **The fields are split at each 0 byte.** What the second parse reads must be what the
+    //< first read: the values, the items given, the command and the positionals.
+    $first: = cli_new(arena)
+    p: = cli_parser(first@, arena)
+    $args: = split_fields(src, arena)
+    p.parse_list(args@) catch e
+        use_bytes(arena.text().s("\{e\}").take())
+        return 1
+    defer $usage: = Str()
+    p.print_usage(usage@)
+    use_bytes(usage.slice())
+    $second: = cli_new(arena)
+    q: = cli_parser(second@, arena)
+    q.parse_list(argv_again(p, first@, arena)) catch e
+        panic(arena.text().s("argparse: what it read, written back, is refused: \{e\}").take())
+    $same: =
+        first.verbose == second.verbose && first.dry == second.dry &&
+        first.count == second.count && first.name.equals(second.name) &&
+        p.command.unwrap_or("").equals(q.command.unwrap_or("")) && same_list(p.rest, q.rest) &&
+        same_list(first.defines, second.defines) &&
+        same_list(first.trailing, second.trailing)
+    for n in CLI_NAMES
+        same = same && p.saw(n) == q.saw(n)
+    same = same && p.saw_empty("--define") == q.saw_empty("--define")
+    assert(same, "argparse: what it read, written back, reads as another")
+    return 0
+
+priv fn argv_again(parser: argparse.Parser$@, cli: Cli$@, arena: Arena$@): List<|U8[]|>$@ //<
+    //< What the parser read, written as a command line: the items, the command, `--`, the rest
+    out: = List<|U8[]|>.create(arena)
+    if parser.saw("--verbose")
+        out.push("--verbose")
+    if parser.saw("--dry-run")
+        out.push("--dry-run")
+    if parser.saw("--count")
+        out.push(arena.text().s("--count=\{cli.count\}").take())
+    if parser.saw("--name")
+        out.push(arena.text().s("--name=").s(cli.name).take())
+    for d in cli.defines.slice()
+        out.push(arena.text().s("--define=").s(d).take())
+    if cmd: = parser.command
+        out.push(cmd)
+    out.push("--")
+    out.push_all(parser.rest.slice())
+    out.push_all(cli.trailing.slice())
+    return out
+
+priv fn same_list(left: List<|U8[]|>@, right: List<|U8[]|>@): Bool
+    if left.len != right.len
+        return false
+    for i in Range(left.len)
+        if !left.get(i).equals(right.get(i))
+            return false
+    return true
+
+priv fn split_fields(src: U8[], arena: Arena$@): List<|U8[]|> //<
+    //< The input cut at each 0 byte; n zeros give n + 1 fields, and empty input none
+    if src.len == 0
+        return List<|U8[]|>(arena)
+    return src.split(0U8, arena)
+
+// ---------------------------------------------------------
+priv fn read_one(kind: U8[], src: U8[], arena: Arena$@): I32
+    if kind.equals("json")
+        return read_json(src, arena)
+    if kind.equals("url")
+        return read_url(src, arena)
+    if kind.equals("regex")
+        return read_regex(src, arena)
+    if kind.equals("http-req")
+        return read_http_request(src, arena)
+    if kind.equals("http-res")
+        return read_http_response(src, arena)
+    if kind.equals("http-write")
+        return read_http_written(src, arena)
+    if kind.equals("jsonrpc")
+        return read_rpc(src, arena)
+    if kind.equals("argv")
+        return read_argv(src, arena)
+    io.err().s("a kind I do not know: \{kind\}\n")
+    return 2
+
+fn main(): I32
+    args: = sys.args()
+    if args.len < 3
+        io.err().s("usage: read_prog <kind> <file> (the kinds are those `read_one` lists)\n")
+        return 2
+    src: = io.read_file(args[2], null) catch
+        io.err().s("cannot read: \{args[2]\}\n")
+        return 2
+    // The address sanitizer's leak check counts a buffer still held at the exit as a finding.
+    defer dealloc(Void$@::src.ptr)
+    defer arena: = Arena(8 * 1024 * 1024)
+    code: = read_one(args[1], src, arena)
+    // Caution: **Print the mixed value**, or the reading above could be optimized away entirely.
+    io.out().s("used=\{used\}\n")
+    return code

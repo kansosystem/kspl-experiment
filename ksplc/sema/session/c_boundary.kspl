@@ -1,0 +1,165 @@
+//< Rejects, during sema, what would break in the generated C
+//< It rejects two things, both **valid KSPL yet impossible to emit as C**.
+//< Caution: **Keep this check in sema.** In genc, the same source would be rejected for C yet pass
+//< for LLVM (the accepted names would depend on the backend).
+
+// ==========================================
+//   1. a type at the C boundary (a signature after `extern`, or a value passed into a C
+//      function's `...`) — a Kanso-specific layout cannot cross it. Such a layout is a Result, a
+//      slice, an array, a trait value or an enum with a payload.
+//   2. a name that is a C reserved word — when the name it is renamed to is already taken in the
+//      same scope
+// ==========================================
+import "ksplc/base/ast" { Ast_node }
+import "ksplc/base/c_name" as base_c_name
+import "ksplc/base/core" as base_core
+import "ksplc/sema/session/ctx" { Sema_ctx }
+import "ksplc/sema/type/env" as sema_type_env
+import "ksplc/sema/type/query" as sema_type_query
+import "std/chars" // testing and slicing single characters
+import "std/list" { List }
+import "std/map" { Map }
+import "std/str" { Str }
+
+priv const MAX_FFI_NESTING_DEPTH: Sz = 32 //<
+    //< The maximum depth to which check_ffi_safety_at walks a struct
+    //< A second safety limit besides the cycle detection through seen.
+
+impl Sema_ctx
+    fn check_ffi_safety(r: Self$@, type_id: I32, err_node: Ast_node$@) //<
+        //< Checks whether a type in an `extern` function's signature can cross the C boundary
+        //< The layouts listed in this file's header cannot; a plain struct, scalars and raw
+        //< pointers can.
+        //< Caution: Walk **inside** a struct too. Checking only the outermost level lets a wrapper
+        //< evade the check, as in `W { items: U8[] }`.
+        if err_node == null
+            return
+        defer $seen: = List<|I32|>(null)
+        r.check_ffi_safety_at(type_id, err_node, seen@, 0, true)
+
+    fn check_variadic_arg(r: Self$@, type_id: I32, arg_node: Ast_node$@) //<
+        //< Checks a value passed into a C function's `...`, as check_ffi_safety does a parameter
+        //< A slice gets its own message, since a string is the usual one and C wants a C string.
+        if !sema_type_env.is_unknown(type_id) &&
+            r.env.is_slice(r.env.get_real_type(type_id))
+            r.err(arg_node,
+                "a slice (T[]) cannot be passed into a C function's '...'. Its layout is \
+                    Kanso-specific, and C reads it as the type the format names. For a string, pass \
+                    a C string from 's.to_cstr()' (free it with 'dealloc'), or pass 'I32::s.len' \
+                    and 's.ptr' to a '%.*s'.")
+            return
+        r.check_ffi_safety(type_id, arg_node)
+
+    priv fn check_ffi_safety_at(r: Self$@, type_id: I32, err_node: Ast_node$@,
+        seen: List<|I32|>$@, depth: Sz, by_value: Bool) //<
+            //< check_ffi_safety for a type depth levels inside the signature's type
+            //< by_value tells a value a C call passes or returns itself (a parameter or a result,
+            //< a callback's among them) from a field inside one.
+        if sema_type_env.is_unknown(type_id) || depth >= MAX_FFI_NESTING_DEPTH
+            return
+        real_id: = r.env.get_real_type(type_id)
+        for id in seen
+            if id == real_id
+                return // stops at a self-reference (a struct recursive through a pointer)
+        seen.push(real_id)
+
+        // Caution: **Recognize a slice by its spelling.** `T[]` is a `Slice<|T|>` instance, which
+        // the type constructor cannot tell from a plain struct, so it would silently cross the
+        // boundary (is_slice in `../type/query.kspl`).
+        if r.env.is_slice(real_id)
+            r.err(err_node,
+                "slices (T[]) cannot cross C-FFI boundaries. Use raw pointers (T@) and pass length \
+                    separately.")
+            return
+        if r.env.is_result(real_id)
+            r.err(err_node,
+                "result types (T!E) cannot cross C-FFI boundaries. Their layout is Kanso-specific.")
+            return
+        switch r.env.get_info(real_id)
+        case .array
+            r.err(err_node,
+                "arrays (T[N]) cannot directly cross C-FFI boundaries. Use raw pointers (T@) \
+                    instead.")
+        case .trait_type
+            r.err(err_node,
+                "trait values cannot cross C-FFI boundaries. A trait value is a Kanso-specific \
+                    {object address, method table} pair. Pass a raw pointer (T@) to the concrete \
+                    type instead.")
+        case .enum_type(def)
+            // A plain integer enum is C's enum; one with a payload is a tagged union.
+            for variant in def.variants_list
+                if variant.payload_fields.len > 0
+                    r.err(err_node,
+                        "enums with payloads cannot cross C-FFI boundaries. A payload variant uses \
+                            a Kanso-specific tagged union. Use a payload-free enum, or pass the \
+                            fields separately.")
+                    return
+        case .struct_type(def)
+            // A plain struct passes as a C aggregate, but not by value at a signature on LLVM.
+            // genllvm lacks the per-target C ABI classification. See "Passing an aggregate is an
+            // explicit internal ABI" in ksplc/docs/DESIGN-backends.md.
+            if by_value && base_core.is_llvm_target()
+                r.err(err_node,
+                    "structs cannot be passed or returned by value across C-FFI boundaries on the \
+                        LLVM backend. genllvm does not implement the per-target C ABI \
+                        classification for by-value aggregates. Pass a pointer (T@) instead.")
+            for field in def.fields_list
+                r.check_ffi_safety_at(field.type_id, err_node, seen, depth + 1, false)
+        case .fn_type(sig)
+            // **A callback crosses too**: C calls it with C's layout, so its parameters and result
+            // meet the same rules as an `extern` function's own. Each is passed by value.
+            for param_id in sig.params
+                r.check_ffi_safety_at(param_id, err_node, seen, depth + 1, true)
+            r.check_ffi_safety_at(sig.ret_id, err_node, seen, depth + 1, true)
+        default {}
+    fn check_c_keyword_collision(r: Self$@, name: U8[], node: Ast_node$@): Bool //<
+        //< Whether a name C or the target's headers reserve clashes with its suffixed form in scope
+        //< Such a name **can be used**: the generated C attaches a suffix (needs_c_escape in
+        //< base/c_name.kspl). So only a clash with the suffixed name is rejected.
+        //< Caution: **Keep this check in sema** (the reason is at this file's header).
+        defer $partner: = c_name_partner(name)
+        if partner.slice().len == 0 || !r.symtab.has_in_current_scope(partner.slice())
+            return false
+        r.report_c_name_pair(node, name, partner.slice())
+        return true
+
+    fn check_c_keyword_collision_field(r: Self$@, name: U8[], node: Ast_node$@,
+        seen: Map<|U8[], Bool|>@): Bool //<
+            //< Whether a C reserved word and its suffixed form are both fields of the same struct
+            //< **Fields are not in the symbol table's scopes**, so check_c_keyword_collision does
+            //< not reach them; the same pair is looked up in `seen`.
+        defer $partner: = c_name_partner(name)
+        if partner.slice().len == 0 || !seen.get(partner.slice()).unwrap_or(false)
+            return false
+        r.report_c_name_pair(node, name, partner.slice())
+        return true
+
+    priv fn report_c_name_pair(r: Self$@, node: Ast_node$@, name: U8[], partner: U8[]) //<
+        //< Reports the clash of `name` and its partner, the reserved word named first
+        if name.needs_c_escape()
+            r.report_c_name_clash(node, name, partner)
+            return
+        r.report_c_name_clash(node, partner, name)
+
+    priv fn report_c_name_clash(r: Self$@, node: Ast_node$@, kw: U8[], safe: U8[]) //<
+        //< Reports that a C reserved word and its suffixed form clash
+        //< Caution: **Keep this diagnostic in this one place**, or one failure reads as two for a
+        //< local (declare_symbol) and a field.
+        r.clear_scratch()
+            .s("'\{kw\}' is a C keyword or macro on some target. The generated C uses '\{safe\}', \
+                but this scope already declares that name. Rename one of them.")
+        r.err(node, r.scratch.slice())
+
+priv fn c_name_partner(name: U8[]): Str //< the other name of `name`'s C pair, or empty
+    //< A reserved word's partner is its suffixed form; a suffixed name's is the word it renames.
+    //< Caution: **Check both declaration orders**, or a suffixed name written first passes. Only
+    //< c_safe_name decides the renamed-to name, so do not rebuild it here. **Do not build it in
+    //< r.scratch**: report_c_name_clash overwrites that scratch.
+    if name.needs_c_escape()
+        return name.c_safe_name()
+    $partner: = Str()
+    if name.ends_with(base_c_name.C_NAME_SUFFIX)
+        bare: = name.sub(0, name.len - base_c_name.C_NAME_SUFFIX.len)
+        if bare.needs_c_escape()
+            partner.s(bare)
+    return partner

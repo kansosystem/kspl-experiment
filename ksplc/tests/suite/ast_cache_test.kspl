@@ -1,0 +1,439 @@
+#!/usr/bin/env -S ksplc run
+//< The test that pins down that the normalised AST's disk cache is "faster and nothing more"
+//< ksplc caches the normalised AST per file and skips KSPEG's parse next time
+//< (`ksplc/parse/ast_cache.kspl`). **An artefact that differs with and without the cache would be
+//< a lie.** So it always compares "cold vs warm, byte for byte", and the hit and miss counts
+//< (`--stats`'s `[AST Cache]` line). Without them a cache that quietly stopped working goes
+//< unnoticed (the result is right, only slower).
+//< **This test uses a cache directory of its own** (`KSPLC_CACHE_DIR`).
+import "ksplc/tests/support/harness"
+import "ksplc/tests/support/lsp_client"
+import "std/bytes"
+import "std/chars"
+import "std/filepath"
+import "std/fs"
+import "std/io"
+import "std/json" { Json_builder }
+import "std/list" { List }
+import "std/math"
+import "std/mem" { Arena }
+import "std/str"
+import "std/strfmt" as _strfmt
+import "std/strnum"
+import "std/sys"
+import "std/verdict"
+
+priv const FIXTURE: U8[] = "tests/prog/ast_cache.kspl"
+priv const STATS_HEAD: U8[] = "[AST Cache] "
+
+priv const LSP_MS: I32 = 60000 //<
+    //< The wide wait: with nothing cached the language server reads the whole of std
+
+priv struct Counts //< `--stats`'s hits and misses
+    //< If it cannot be read, ok is false.
+    ok: Bool
+    hits: Sz
+    misses: Sz
+    stores: Sz
+
+priv struct Built //< the result of one generation
+    ok: Bool
+    gen: U8[]
+    counts: Counts
+    out: U8[]
+
+priv fn parse_counts(out: U8[], arena: Arena$@): Counts //<
+    //< It reads `[AST Cache] 3 hit / 4 miss / 4 stored`
+    bad: = Counts::{ .ok = false, .hits = 0, .misses = 0, .stores = 0 }
+    $line: U8[] = ""
+    for one in out.lines(arena)
+        shown: = one.trim_start() // `--stats` indents its lines
+        if shown.starts_with(STATS_HEAD)
+            line = shown.sub_from(STATS_HEAD.len)
+            break
+    $nums: = List<|I64|>(arena)
+    for word in line.split(' ', arena)
+        n: = word.to_i64() catch
+            continue
+        nums.push(n)
+    if nums.len < 3
+        return bad
+    return Counts::{ .ok = true, .hits = Sz::nums.get(0), .misses = Sz::nums.get(1),
+        .stores = Sz::nums.get(2) }
+
+priv fn build(dir: U8[], cache: U8[], stem: U8[], src: U8[], extra: U8[][], arena: Arena$@): Built //<
+    //< It builds src and returns the generated C's content and the hits and misses
+    gen: = filepath.join(dir, arena.text().s("\{stem\}.c").take(), arena)
+    $args: = List<|U8[]|>(arena)
+    args.push("--stats")
+    args.push_all(extra)
+    args.push(src)
+    args.push(gen)
+    sys.set_env("KSPLC_CACHE_DIR", cache) catch panic("KSPLC_CACHE_DIR could not be set")
+    r: = harness.ksplc(args.slice())
+    if !r.exited_with(0)
+        return Built::{ .ok = false, .gen = "",
+            .counts = Counts::{ .ok = false, .hits = 0, .misses = 0, .stores = 0 },
+            .out = r.out }
+    text: = io.read_file(gen, null) catch ""
+    return Built::{ .ok = true, .gen = text, .counts = parse_counts(r.out, arena), .out = r.out }
+
+priv const KEY_AT: Sz = 9 //<
+    //< Where the key's hexadecimal starts in an entry, behind the magic and the format's version
+    //< Those two are `MAGIC` and `FORMAT_VERSION` in `../../parse/ast_cache.kspl`.
+    //< **Written here so the second half fails the key check**, not both the version check.
+
+priv fn break_entries(cache: U8[], arena: Arena$@): Sz //<
+    //< It breaks every entry, writing each back to its own place
+    //< Caution: **Break all of them.** Break only some and, when those belong to another key
+    //< (another `--define`, another generation), everything hits and the check tests nothing.
+    files: = fs.walk_files(cache, fs.skip_none, arena) catch
+        return 0
+    $broken: Sz = 0
+    for f in files
+        path: = f
+        if !path.ends_with(".ksast")
+            continue
+        data: = io.read_file(path, null) catch
+            continue
+        text: = data
+        if broken % 2 == 0
+            // It fails the length check.
+            io.write_file(path, text.sub(0, math.min(text.len, 20))) catch
+                continue
+        else
+            // It fails the key check.
+            b: = arena.text()
+            b.s(text.sub(0, math.min(KEY_AT, text.len)))
+            for _i in Range(16)
+                b.c('0')
+            if text.len > KEY_AT + 16
+                b.s(text.sub_from(KEY_AT + 16))
+            io.write_file(path, b.take()) catch
+                continue
+        broken += 1
+    return broken
+
+priv const COUNTS_AT: Sz = KEY_AT + 64 //< where the four counts start, behind the key's 64 digits
+
+priv enum Damage //< how `damage_entries` breaks an entry whose key still matches
+    node_count //< the node count far past what an entry may hold
+    kind //< the first node's kind past this ksplc's kinds
+    text_id //< the first node's text past the string table
+    child_count //< the first node's children past the node count
+    extra_byte //< one byte left over after the entry's end
+
+priv fn body_at(text: U8[]): Sz //< where the first node starts: past the counts and the strings
+    $at: Sz = COUNTS_AT + 16
+    // An entry an earlier check cut short has no counts to read.
+    if at > text.len
+        return text.len
+    n_strs: = text.get_u32_le(COUNTS_AT + 8)
+    for $i: U32 = 0; i < n_strs; i += 1
+        if at + 4 > text.len
+            return text.len
+        at += 4 + Sz::text.get_u32_le(at)
+    return at
+
+priv fn damaged(text: U8[], damage: Damage, arena: Arena$@): U8[] //< the entry broken so
+    //< **The magic, the version and the key are kept**, so only the checks of what follows can
+    //< turn the entry away. Each damaged field is written as `FF FF FF 7F`.
+    $at: Sz = COUNTS_AT
+    switch damage
+    case .node_count
+        at = COUNTS_AT
+    case .kind
+        at = body_at(text)
+    case .text_id
+        at = body_at(text) + 12
+    case .child_count
+        at = body_at(text) + 16
+    case .extra_byte
+        return arena.text().s(text).c('x').take()
+    if at + 4 > text.len
+        return text
+    return arena.text().s(text.sub(0, at)).c(0xFFU8).c(0xFFU8).c(0xFFU8).c(0x7FU8)
+        .s(text.sub_from(at + 4)).take()
+
+priv fn damage_entries(cache: U8[], damage: Damage, arena: Arena$@): Sz //<
+    //< It damages every entry the same way, and how many it damaged
+    files: = fs.walk_files(cache, fs.skip_none, arena) catch
+        return 0
+    $count: Sz = 0
+    for path in files
+        if !path.ends_with(".ksast")
+            continue
+        text: = io.read_file(path, arena) catch
+            continue
+        broken: = damaged(text, damage, arena)
+        if broken.equals(text)
+            continue
+        io.write_file(path, broken) catch
+            continue
+        count += 1
+    return count
+
+priv fn damaged_entries_are_misses(work: U8[], cache: U8[], cold: Built@, arena: Arena$@) //<
+    //< An entry whose key matches but whose content is broken is a miss, never a wrong tree
+    //< **The key alone does not vouch for the rest**: a crash or a full disk can cut or garble an
+    //< entry after its key. Each count and each node read is checked against what was read.
+    names: = U8[][]::{ "a node count past the limit", "a node kind past this ksplc's kinds",
+        "a node text past the string table", "a child count past the node count",
+        "a byte left over at the end" }
+    damages: = Damage[]::{ .node_count, .kind, .text_id, .child_count, .extra_byte }
+    for i in Range(damages.len)
+        count: = damage_entries(cache, damages[i], arena)
+        got: =
+            build(work, cache, arena.text().s("ac_damaged_\{i\}").take(), FIXTURE, U8[][]::{},
+            arena)
+        verdict.check(arena.text().s("an entry with ").s(names[i])
+            .s(" is a miss, and the C is the same").take(),
+            count > 0 && got.ok && got.gen.equals(cold.gen) && got.counts.misses > 0 &&
+            got.counts.hits == 0,
+            arena.text().s("\{count\} damaged\n").s(got.out).take())
+
+priv fn failed_writes_leave_nothing(work: U8[], cold_stores: Sz, arena: Arena$@) //<
+    //< Entries whose write is cut short leave no temporary file behind
+    //< A file size limit of one or two KiB (`ulimit -f` counts blocks of 512 or 1024 bytes) cuts
+    //< the larger entries. With SIGXFSZ ignored, the write returns short instead of ending ksplc.
+    //< The output goes to `/dev/null`, which the limit does not reach.
+    name: = "an entry whose write fails leaves no temporary file"
+    if sys.is_windows()
+        verdict.skip_check(name, "a short write needs `ulimit -f`, which Windows does not have")
+        return
+    cache: = filepath.join(work, "cache_cut", arena)
+    sys.set_env("KSPLC_CACHE_DIR", cache) catch panic("KSPLC_CACHE_DIR could not be set")
+    r: = harness
+        .run(U8[][]::{ "/bin/sh", "-c", "ulimit -f 2 && trap '' XFSZ && exec \"$0\" \"$@\"",
+        harness.ksplc_exe(), arena.text().s("--std-dir=\{harness.std_dir()\}").take(), "--stats",
+        FIXTURE, "/dev/null" })
+    counts: = parse_counts(r.out, arena)
+    $left: Sz = 0
+    files: = fs.walk_files(cache, fs.skip_none, arena) catch
+        fallback List<|U8[]|>(arena)
+    for f in files
+        if f.find_str(".ksast.tmp").is_some()
+            left += 1
+    // The control: some writes were cut, or the check would pass having tested nothing.
+    verdict.check(name,
+        r.exited_with(0) && counts.ok && counts.stores < cold_stores && left == 0,
+        arena.text()
+        .s("stored \{counts.stores\} of \{cold_stores\}, temporary files left \{left\}\n")
+        .s(r.out).take())
+
+priv fn cfg_probe_line(src: U8[]): Sz //<
+    //< The line the dropped `cfg_probe` is on, counted from the `#cfg()` above it
+    //< **The number is not written here**; written twice, it drifts with nothing saying so.
+    if at: = src.find_str("#cfg(ac_cache_probe)")
+        $n: Sz = 0
+        for i in Range(at)
+            if src[i] == '\n'
+                n += 1
+        return n + 1
+    return 0
+
+priv fn cfg_reason(cache: U8[], arena: Arena$@): U8[] //<
+    //< What the editor answers at the range a `#cfg()` dropped, with `cache` as the cache directory
+    //< The reason is the normalization's other result, read by the editor
+    //< (`send_cfg_inactive_hover` in `../../lsp/hover.kspl`). **A hit that returns only the
+    //< declarations is exactly the lie this file rejects.**
+    sys.set_env("KSPLC_CACHE_DIR", cache) catch panic("KSPLC_CACHE_DIR could not be set")
+    src: = io.read_file(FIXTURE, null) catch
+        return ""
+    // The workspace is the package's top, where the suite runs (an empty path inherits it).
+    defer $c: =
+        lsp_client.start(harness.ksplc_exe(), U8[][]::{ .ptr = null, .len = 0 }, "", arena) catch
+            return ""
+    $b: = Json_builder(arena)
+    _init: = c.request("initialize", b.obj().build(), LSP_MS, arena) catch {}
+    // **The buffer is the file's own bytes.** The key covers the source's whole content, so one
+    // byte off makes it a miss and the check tests the parse twice.
+    lsp_client.open(c@, FIXTURE, src, arena)
+    got: = lsp_client.answer(c@, "textDocument/hover",
+        lsp_client.at_pos(FIXTURE, cfg_probe_line(src), 9, arena), LSP_MS, arena)
+    return lsp_client.hover_text(got)
+
+priv fn copy_of_ksplc(dir: U8[], arena: Arena$@): U8[] //<
+    //< A copy of the compiler under inspection in `dir`, under its own file name; empty on failure
+    //< The cache tells builds apart by the executable's real path, size and time. So **a copy
+    //< stands for another build**: the key differs, though the code is the same.
+    exe: = harness.ksplc_exe()
+    fs.mkdir_all(dir) catch
+        return ""
+    copy: = filepath.join(dir, filepath.get_file_name(exe), arena)
+    fs.copy_file(exe, copy) catch
+        return ""
+    return copy
+
+priv fn generations_through_path(work: U8[], arena: Arena$@): U8[] //<
+    //< Why two builds started by one bare name share cache entries; empty where they do not
+    //< Started through PATH, argv[0] is the bare name. **The working folder holds an entry by
+    //< that name**, as the repository holds `ksplc/`, so an identity read from argv[0] finds it
+    //< and gives both builds one key.
+    name: = filepath.get_file_name(harness.ksplc_exe())
+    fs.mkdir_all(filepath.join(work, name, arena)) catch {}
+    cache: = filepath.join(work, "cache_path", arena)
+    fixture: = filepath.absolute(FIXTURE, arena) catch
+        return "the fixture's path cannot be made absolute"
+    path: = sys.get_env("PATH").unwrap_or("")
+    sys.set_env("KSPLC_CACHE_DIR", cache) catch panic("KSPLC_CACHE_DIR could not be set")
+    $why: U8[] = ""
+    for build in U8[][]::{ "path_a", "path_b" }
+        bin: = copy_of_ksplc(filepath.join(work, build, arena), arena)
+        if bin.len == 0
+            why = "the compiler cannot be copied"
+            break
+        sys.set_env("PATH", filepath.get_dir_name(bin)) catch panic("PATH could not be set")
+        out_c: = filepath.join(work, arena.text().s(build).s(".c").take(), arena)
+        ran: = harness.run_in(U8[][]::{ name,
+            arena.text().s("--std-dir=\{harness.std_dir()\}").take(), fixture, out_c }, work)
+        if !ran.exited_with(0)
+            why = arena.text().s("the build in \{build\} fails\n").s(ran.out).take()
+            break
+    // An empty PATH would read as unset to a later case, so the old value goes back as it was.
+    if path.len > 0
+        sys.set_env("PATH", path) catch panic("PATH could not be set")
+    if why.len > 0
+        return why
+    gens: = fs.read_dir(filepath.join(cache, "ast", arena), arena) catch
+        return "the generations' place cannot be read"
+    if gens.len != 2
+        return arena.text().s("\{gens.len\} generations for two builds").take()
+    return ""
+
+fn main(): I32
+    arena: = harness.begin(256 * 1024 * 1024)
+    dir: = harness.sandbox("ast_cache")
+    work: = dir
+    // Caution: **Start from an empty cache.** With the last run's left behind, "it builds cold"
+    // measures the warm case. The working directory is new every run, so a cache under it is empty.
+    cache: = filepath.join(work, "cache", arena)
+    io.out().s("# the AST cache\n")
+
+    cold: = build(work, cache, "ac_cold", FIXTURE, U8[][]::{}, arena)
+    verdict.check("it builds cold (with no cache)", cold.ok, cold.out)
+    if !cold.ok
+        return harness.finish()
+    verdict.check("the hit and miss line comes out in --stats", cold.counts.ok, cold.out)
+    if !cold.counts.ok
+        return harness.finish()
+    verdict.check("cold, not one hits, and as many are written out as were read",
+        cold.counts.hits == 0 && cold.counts.stores > 0,
+        arena.text().s("hit=\{cold.counts.hits\} miss=\{cold.counts.misses\} ")
+        .s("stored=\{cold.counts.stores\}").take())
+
+    warm: = build(work, cache, "ac_warm", FIXTURE, U8[][]::{}, arena)
+    verdict.check("it builds warm (with a cache)", warm.ok, warm.out)
+    if !warm.ok
+        return harness.finish()
+    verdict.check("the generated C matches byte for byte cold and warm",
+        cold.gen.equals(warm.gen),
+        arena.text().s("cold \{cold.gen.len\} bytes / warm \{warm.gen.len\} bytes").take())
+    verdict.check("warm, as many hit as cold wrote out",
+        warm.counts.hits == cold.counts.stores,
+        arena.text().s("warm hit=\{warm.counts.hits\} / cold wrote out=\{cold.counts.stores\}")
+        .take())
+
+    failed_writes_leave_nothing(work, cold.counts.stores, arena)
+
+    // --- the reason a `#cfg()` gives comes through the cache as well ---
+    // The editor's reading of an entry, too, must be indistinguishable from a parse.
+    cold_reason: = cfg_reason(filepath.join(work, "cfg_cold", arena), arena)
+    verdict.check("with nothing cached, what a `#cfg()` dropped carries the reason",
+        cold_reason.find_str("not analyzed").is_some(), cold_reason)
+    warm_reason: = cfg_reason(cache, arena)
+    verdict.check("the same reason comes out where the tree came from the cache",
+        warm_reason.equals(cold_reason),
+        arena.text().s("cold '").s(cold_reason).s("' / warm '").s(warm_reason).s("'").take())
+
+    // --- changing only the content makes it rebuild ---
+    // Without this, the checks above pass on a cache that always hits (returns the old result).
+    // Caution: **Rewrite the file at the same path.** A copy under another name changes the file
+    // name in the key instead, so it passes even with the key blind to the content.
+    marker: = "io.out().s(\"ac="
+    src: = io.read_file(FIXTURE, null) catch
+        return harness.fatal("the fixture cannot be read")
+    verdict.check("the fixture has exactly one mark to rewrite", src.count_str(marker) == 1,
+        arena.text().s("\{src.count_str(marker)\} places").take())
+    // **The copy keeps the fixture's own extension**, which decides the notation.
+    same: = filepath.join(work, "ac_same.kspl", arena)
+    io.write_file(same, src) catch
+        return harness.fatal("the material cannot be copied")
+    before: = build(work, cache, "ac_same_before", same, U8[][]::{}, arena)
+    verdict.check("the version before rewriting builds", before.ok, before.out)
+    io.write_file(same, src.replace(marker, "io.out().s(\"AC=", arena)) catch
+        return harness.fatal("the material cannot be rewritten")
+    after: = build(work, cache, "ac_same_after", same, U8[][]::{}, arena)
+    verdict.check("the rewritten version builds", after.ok, after.out)
+    if before.ok && after.ok
+        verdict.check("change the content at the same path and the generated C changes too (no old \
+            AST)",
+            after.gen.find_str("AC=").is_some() && !before.gen.equals(after.gen), "")
+
+    // --- each `--define` flag gives a different result ---
+    // `#cfg()` works inside normalisation, so **the same source gives a different AST per flag
+    // set**. Without the flags in the key, a freestanding build picks up the hosted entry and fails
+    // to link.
+    plain: = build(work, cache, "ac_nodef", FIXTURE, U8[][]::{}, arena)
+    with_def: =
+        build(work, cache, "ac_withdef", FIXTURE, U8[][]::{ "--define=ac_cache_probe" }, arena)
+    verdict.check("it builds with --define too", with_def.ok, with_def.out)
+    if plain.ok && with_def.ok
+        verdict.check("with and without --define the generated C changes (the flags are in the key)",
+            !plain.gen.equals(with_def.gen),
+            arena.text().s("identical \{plain.gen.len\} bytes").take())
+
+    // --- a broken entry is silently discarded and the parse runs instead ---
+    broken_count: = break_entries(cache, arena)
+    verdict.check("the entries are placed as .ksast", broken_count > 0,
+        arena.text().s("\{broken_count\}").take())
+    if broken_count > 0
+        broken: = build(work, cache, "ac_broken", FIXTURE, U8[][]::{}, arena)
+        verdict.check("it builds even with a broken entry", broken.ok, broken.out)
+        verdict.check("the generated C does not change even when broken",
+            broken.gen.equals(cold.gen),
+            arena.text().s("broken version \{broken.gen.len\} bytes").take())
+        verdict.check("a broken entry is counted as a miss",
+            broken.counts.ok && broken.counts.misses > 0, broken.out)
+    damaged_entries_are_misses(work, cache, cold@, arena)
+
+    // --- the generations do not keep growing ---
+    // Rebuilding ksplc changes the key and wastes a generation at once, so generations over the cap
+    // are swept. The sweep touches only names of 16 hex digits, so the fake generations use them.
+    ast_dir: = filepath.join(cache, "ast", arena)
+    real: = fs.read_dir(ast_dir, arena) catch
+        return harness.fatal("the generations' place cannot be read")
+    verdict.check("a generation directory has come about", real.len >= 1,
+        arena.text().s("\{real.len\}").take())
+    for i in Range(12)
+        fake: = filepath.join(ast_dir,
+            arena.text().s("00000000000000\{i / 10\}\{i % 10\}").take(), arena)
+        fs.mkdir_all(fake) catch
+            continue
+        io.write_file(filepath.join(fake, "x.ksast", arena), "junk") catch {}
+    // It makes the real generation the newest (the sweep erases oldest first). There is no way to
+    // set a time directly, so writing a file inside advances the directory's.
+    for i in Range(real.len)
+        io.write_file(filepath.join(filepath.join(ast_dir, real.get(i), arena), "used", arena), "")
+            catch {}
+    gens_before: = fs.read_dir(ast_dir, arena) catch
+        return harness.fatal("the generations' place cannot be read")
+    // It makes a new generation: the sweep runs only then, not on a build in an existing one.
+    sys.set_env("KSPLC_CACHE_DIR", cache) catch panic("KSPLC_CACHE_DIR could not be set")
+    other: = harness
+        .run(U8[][]::{ copy_of_ksplc(filepath.join(work, "other", arena), arena),
+        arena.text().s("--std-dir=\{harness.std_dir()\}").take(), FIXTURE,
+        filepath.join(work, "ac_other.c", arena) })
+    gens_after: = fs.read_dir(ast_dir, arena) catch
+        return harness.fatal("the generations' place cannot be read")
+    verdict.check("making a new generation sweeps the old generations",
+        other.exited_with(0) && gens_after.len < gens_before.len,
+        arena.text().s("before the sweep \{gens_before.len\} -> after \{gens_after.len\} ")
+        .s("(code=\{other.code.unwrap_or(-1)\})\n").s(other.out).take())
+
+    // --- two builds started by one name through PATH keep their entries apart ---
+    // Shared, a fixed compiler would take the AST the old one made, and the fix would not show.
+    split: = generations_through_path(filepath.join(work, "through_path", arena), arena)
+    verdict.check("two builds started through PATH by one name get a generation each",
+        split.len == 0, split)
+    return harness.finish()

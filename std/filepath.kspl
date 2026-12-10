@@ -1,0 +1,502 @@
+//< Path text: taking a path apart and building one, without touching a file
+//< Each function reads or writes only the text, save `absolute`, which reads the working
+//< directory. `std/fs` holds the tree on disk; a path it opens is joined here. The rules are
+//< "Files and paths" in std/docs/DESIGN-system.md.
+//< It asks the C runtime for the OS and the working directory itself, not `std/sys`. So
+//< `sys.program_name` can take a name apart here, and the imports run one way.
+import "std/chars"
+import "std/list" { List }
+import "std/mem" + { Arena }
+import "std/str"
+
+// Declared as `std/sys.kspl` declares them.
+extern fn kspl_is_windows(): Bool
+#cfg(!freestanding)
+extern fn kspl_cwd(buf: U8$@, cap: Sz): Sz
+
+pub const MAX_PATH_LEN: Sz = 4095 //< the longest path passed to the OS; a longer one fails
+    //< The runtime copies a path into a fixed-length buffer.
+    //< Caution: **Never truncate a longer path and pass it on.** The caller would get **the result
+    //< of an operation on a different path** (a remove that deletes something else).
+
+// ==========================================
+// Taking a path apart, as text
+// ==========================================
+
+priv fn last_path_sep(path: U8[]): Sz? //< the position of the last separator in path, or none
+    for $i: = path.len; i > 0; i -= 1
+        if is_path_sep(path[i - 1])
+            return .some(i - 1)
+    return .none
+
+pub fn is_absolute(path: U8[]): Bool //< whether it starts from the root; on Windows `C:\` counts
+    //< Caution: **Check up to the separator after the drive.** On Windows `C:name` is relative to
+    //< **that drive's current working directory**, not the root. A copy that skips the separator
+    //< answers differently in just that case. On POSIX `C:\x` is a relative name.
+    //< A root that opens with a separator is from the root whatever follows (`\\server\share`).
+    //< On Windows `\w` is from the root of the working directory's drive; `absolute` adds it.
+    return is_absolute_on(path, kspl_is_windows())
+
+fn is_absolute_on(path: U8[], windows: Bool): Bool //< `is_absolute`, on Windows or on POSIX
+    //< Each path helper that answers apart on Windows takes the OS as a parameter. So a test checks
+    //< both answers on every OS, before any run on Windows.
+    n: = root_len_on(path, windows)
+    return n > 0 && (is_path_sep(path[0]) || is_path_sep(path[n - 1]))
+
+pub fn is_path_sep(byte: U8): Bool //<
+    //< a path separator, `/` or `\`, on every OS; std/fs splits by it
+    //< Caution: Check both `/` and `\`. A path from Windows can be mixed (MSYS2 rewrites a
+    //< `/tmp/...` it passes to a child process as `D:/a/_temp/...`).
+    return byte == '/' || byte == '\\'
+
+pub fn root_len(path: U8[]): Sz //< the length of the root a path starts from; 0 if it has none
+    //< A separator is one byte. **A drive is part of the root on Windows only**: `C:` is two and
+    //< `C:\` three there. On POSIX `C:\x` is a relative name whose first folder is `C:`.
+    //< On Windows a share is a root too, `\\server\share\`, and so is what follows `\\?\` or
+    //< `\\.\` (`\\?\C:\`, `\\?\UNC\server\share\`). A share needs its server's name: `\\` alone, or
+    //< a third separator, is the plain root `\`. std/fs measures the root by this too, so the two
+    //< cannot disagree.
+    return root_len_on(path, kspl_is_windows())
+
+pub fn root_len_on(path: U8[], windows: Bool): Sz //< `root_len`, on Windows or on POSIX
+    //< It takes the OS, so a test on any OS checks both answers.
+    if windows && path.len >= 3 && is_path_sep(path[0]) && is_path_sep(path[1]) &&
+        !is_path_sep(path[2])
+        return windows_long_root_len(path)
+    if path.len > 0 && is_path_sep(path[0])
+        return 1
+    if !windows
+        return 0
+    return drive_root_len(path)
+
+priv fn drive_root_len(path: U8[]): Sz //< `C:` is two and `C:\` three; 0 for no drive
+    if path.len < 2 || path[1] != ':'
+        return 0
+    return 3 if path.len >= 3 && is_path_sep(path[2]) else 2
+
+priv fn windows_long_root_len(path: U8[]): Sz //< the root of a path opening with two separators
+    //< Caution: **A share's root is its server and its share.** Cut at the first separator, every
+    //< path on `\\server\share` would read as directly under `\\`, and its parent as the server.
+    //< After `\\?\` the next name is the root's (`C:`, `Volume{...}`), save `UNC`, which a share
+    //< follows.
+    if path.len >= 4 && (path[2] == '?' || path[2] == '.') && is_path_sep(path[3])
+        rest: = path.sub_from(4)
+        if rest.len >= 4 && rest.sub(0, 3).equals_ignore_case("UNC") && is_path_sep(rest[3])
+            return 8 + share_root_len(path.sub_from(8))
+        return 4 + name_len(rest)
+    return 2 + share_root_len(path.sub_from(2))
+
+priv fn share_root_len(rest: U8[]): Sz //< `server\share\`'s length at the start of rest
+    server: = name_len(rest)
+    return server + name_len(rest.sub_from(server))
+
+priv fn name_len(rest: U8[]): Sz //< the first name's length in rest, with the separator after it
+    $i: Sz = 0
+    for i < rest.len && !is_path_sep(rest[i])
+        i += 1
+    return i + 1 if i < rest.len else i
+
+pub fn get_dir_name(path: U8[]): U8[] //<
+    //< the folder part; empty for a bare name, the root for the root
+    //< **A file directly under the root is in the root** (`/x` in `/`, on Windows `C:\x` in `C:\`
+    //< and `\\srv\sh\x` in `\\srv\sh\`). **The root is its own folder**: `/`, `C:\` and
+    //< `\\srv\sh\` give themselves. So a walk up ends where the answer stops changing. On Windows
+    //< `C:x` is in `C:`, drive C's working folder, since empty would name the process's.
+    return get_dir_name_on(path, kspl_is_windows())
+
+pub fn get_dir_name_on(path: U8[], windows: Bool): U8[] //< `get_dir_name`, on Windows or on POSIX
+    //< It takes the OS, so a test on any OS checks both answers.
+    if last_slash: = last_path_sep(path)
+        // Caution: **Do not return empty for the root or a file under it.** Empty means the
+        // current directory. So a search beside `/x` would search beside the working directory
+        // instead. A file there would pick up the settings of wherever the compiler was
+        // started.
+        top: = root_len_on(path, windows)
+        return path.sub(0, top if last_slash < top else last_slash)
+    // A root with no separator, a bare drive on Windows, holds the name: `C:x` is in `C:`.
+    return path.sub(0, root_len_on(path, windows))
+
+pub fn get_file_name(path: U8[]): U8[] //< the last segment, without the folder part
+    //< **It starts after the root as well**, so `get_dir_name` and it split a path between them:
+    //< on Windows `C:x` is `x` in `C:`, and a share, `\\srv\sh`, holds no name. On POSIX `C:x`
+    //< is a name.
+    return get_file_name_on(path, kspl_is_windows())
+
+fn get_file_name_on(path: U8[], windows: Bool): U8[] //< `get_file_name`, on Windows or on POSIX
+    //< It takes the OS, so a test on any OS checks both answers.
+    //< Caution: **Do not start at the last separator alone.** A file written beside `C:x` would
+    //< then be named `C:C:x...`, which Windows reads as a stream of a file named `C`.
+    $from: = root_len_on(path, windows)
+    if last_slash: = last_path_sep(path)
+        if last_slash >= from
+            from = last_slash + 1
+    return path.sub_from(from)
+
+priv fn ext_dot(path: U8[]): Sz? //<
+    //< The position of the extension's leading `.`, or none
+    //< **A filename's leading `.` is not an extension** (`.bashrc` has none). **Nor is a last
+    //< segment `..`**, which names the parent folder, as Python's and Rust's path functions say.
+    $name_at: Sz = 0
+    if last_slash: = last_path_sep(path)
+        name_at = last_slash + 1
+    if path.sub_from(name_at).equals("..")
+        return .none
+    if dot: = path.rfind_char('.')
+        if dot > name_at
+            return .some(dot)
+    return .none
+
+pub fn strip_last_ext(path: U8[]): U8[] //< the path without its last extension
+    //< **Joined with `last_ext`, it restores the original path** (`strip_last_ext(p) + last_ext(p)
+    //< == p`), so there is no "which side gets the dot" to remember.
+    //< Caution: Do not change only one of them.
+    if dot: = ext_dot(path)
+        return path.sub(0, dot)
+    return path
+
+pub fn last_ext(path: U8[]): U8[] //< the last extension with its dot, or empty if none
+    //< **The leading `.` is included.** For a double extension, call it again yourself
+    //< (`last_ext(strip_last_ext("a.tar.gz"))` gives `".tar"`). **Do not add a plural such as
+    //< `suffixes` in advance** (Principle 1 in `docs/DESIGN-principles.md`); adding one later only
+    //< joins paths.
+    if dot: = ext_dot(path)
+        return path.sub_from(dot)
+    return ""
+
+// ==========================================
+// Whether a path's text stays under a root
+// ==========================================
+
+pub enum Path_refusal //< why a path given from outside is refused (`fs.join_under`)
+    absolute //< it starts at a root: `/x`, `\x`, a drive (`C:x`) or a share (`\\server\x`)
+    climbs //< a `..` segment, or a `.` one, which names the folder it stands in
+    empty_segment //< `a//b`, or a `/` at either end
+    backslash //< a `\`: a separator on Windows, but a byte of a name on POSIX
+    control //< a NUL, another byte below a space, or DEL
+    colon //< a `:`, which starts a drive, or on Windows a stream (`x::$DATA` gives `x`)
+    trailing_dot_or_space //< a segment that ends in `.` or a space, which Windows drops
+    device //< a name Windows opens as a device at any level (`CON`, `NUL`, `COM1`, `LPT1.txt`)
+    short_name //< a name shaped like a Windows short name (`GIT~1` for `.git`)
+    wildcard //< `*`, `?`, `<`, `>`, `"` or `|`, which Windows reads as a pattern or refuses
+    link //< a link or a junction stands on the way, which could lead out of the root
+    hidden //< a name starts with a dot (`.git`, `.env`), and the caller keeps those back
+
+impl Path_refusal
+    pub fn text(r: Self): U8[] //<
+        //< the reason as a phrase, for a message that a person or a model reads
+        switch r
+        case .absolute
+            return "it starts at a root; give it relative to the folder"
+        case .climbs
+            return "a `..` or `.` step leaves or names the folder; give the path without one"
+        case .empty_segment
+            return "it has an empty step (`//`, or a `/` at an end)"
+        case .backslash
+            return "it holds a `\\`; separate the steps with `/`"
+        case .control
+            return "it holds a control character"
+        case .colon
+            return "it holds a `:`"
+        case .trailing_dot_or_space
+            return "a name ends in `.` or a space, which Windows drops"
+        case .device
+            return "a name is one Windows opens as a device (such as CON or COM1)"
+        case .short_name
+            return "a name has the form of a Windows short name (such as PROGRA~1 or A~1.TXT)"
+        case .wildcard
+            return "it holds a wildcard (`*`, `?`, `<`, `>`, `\"` or `|`)"
+        case .link
+            return "a link stands on the way, which could lead out of the folder"
+        case .hidden
+            return "a name starts with a dot, and such names are kept back"
+
+pub fn outside_path_refusal( //< why a relative path from outside is refused by its text alone
+    //< The text half of `fs.join_under`, **which is what a caller uses**: it adds the link check.
+    //< It refuses what `is_safe_relative` refuses, and also a `\`, an empty segment, a name
+    //< shaped like a short name and a wildcard, **on every OS**: one test on Linux then holds for
+    //< Windows. Why each is refused is "A path from outside goes through one door" in
+    //< `std/docs/DESIGN-system.md`.
+    path: U8[], //< the path from outside, `/` between its steps
+): Path_refusal? //< none where the text may be joined under a root
+    if path.len == 0
+        return .some(.empty_segment)
+    if is_path_sep(path[0]) ||
+        path.len >= 2 && path[1] == ':' &&
+        (path[0].is_upper() || path[0].is_lower())
+        return .some(.absolute)
+    if path.find_char('\\').is_some()
+        return .some(.backslash)
+    $start: Sz = 0
+    for start <= path.len
+        end: = segment_end(path, start)
+        if why: = outside_segment_refusal(path.sub(start, end - start))
+            return .some(why)
+        start = end + 1
+    return .none
+
+priv fn outside_segment_refusal(seg: U8[]): Path_refusal? //< one segment's part of the above
+    if seg.len == 0
+        return .some(.empty_segment)
+    if why: = segment_refusal(seg)
+        return .some(why)
+    for i in Range(seg.len)
+        c: = seg[i]
+        if c == '*' || c == '?' || c == '<' || c == '>' || c == '"' || c == '|'
+            return .some(.wildcard)
+    if is_short_name_shape(seg)
+        return .some(.short_name)
+    return .none
+
+fn is_short_name_shape(seg: U8[]): Bool //< whether a name has the shape of a Windows short name
+    //< That is 1 to 6 ASCII characters, a `~` and digits, 8 at most in all (`PROGRA~1`), then
+    //< perhaps a `.` and 1 to 3 ASCII characters (`A~1.TXT`). Only a name of that shape can open
+    //< another file by its short name. So `budget~2024.md` and `日本語~1.md` are ordinary names.
+    $dot: = seg.len
+    for i in Range(seg.len)
+        if seg[i] >= 0x80U8
+            return false
+        if seg[i] == '.' && dot == seg.len
+            dot = i
+    ext: = seg.len - dot - 1
+    if dot < seg.len &&
+        (ext < 1 || ext > 3 || seg.sub_from(dot + 1).find_char('.').is_some())
+        return false
+    if dot > 8
+        return false
+    $tilde: = dot
+    for tilde > 0 && seg[tilde - 1].is_digit()
+        tilde -= 1
+    return tilde < dot && tilde >= 2 && tilde <= 7 && seg[tilde - 1] == '~'
+
+pub fn is_safe_relative(path: U8[]): Bool //< whether the path's text alone cannot climb out
+    //< Caution: **This alone does not keep a path under the root**: a link inside it leads out.
+    //< It checks segment by segment (matching `..` as a substring would also refuse `..foo`). **A
+    //< path from outside goes through `fs.join_under`**, which refuses more forms; this rule is
+    //< for a path the program's user wrote, where a `\` may separate on Windows.
+    //< **Do not make the answer depend on `is_windows()`**, or a path that is safe on Linux
+    //< becomes a hole on Windows only.
+    if path.len == 0
+        return false
+    if is_path_sep(path[0])
+        return false
+    $start: Sz = 0
+    for start <= path.len
+        end: = segment_end(path, start)
+        // An empty segment is a repeated separator (`a//b`), which points at the same place.
+        if end > start && segment_refusal(path.sub(start, end - start)).is_some()
+            return false
+        start = end + 1
+    return true
+
+pub fn segment_end(path: U8[], from: Sz): Sz //< where the path's segment starting at `from` ends
+    //< The next separator at or after `from`, or the path's length; every walk over a path's
+    //< segments steps by this, so all of them split alike.
+    $i: = from
+    for i < path.len && !is_path_sep(path[i])
+        i += 1
+    return i
+
+priv fn is_dos_device(seg: U8[]): Bool //< whether it is a name Windows opens as a device
+    //< It is a device even with an extension, and case does not matter.
+    //< **It is a device at any level**: `www/CON` opens the console, and a read or write on an
+    //< unconnected `COM1` never returns, stalling a single-loop server.
+    //< Caution: **Windows trims spaces before the extension** (`CON .txt` is `CON`), and counts
+    //< `CONIN$`, `CONOUT$` and the superscript `COM¹²³` / `LPT¹²³` among the names too.
+    base: = seg.sub(0, seg.find_char('.').unwrap_or(seg.len)).trim_end()
+    if base.equals_ignore_case("con") || base.equals_ignore_case("prn") ||
+        base.equals_ignore_case("aux") || base.equals_ignore_case("nul") ||
+        base.equals_ignore_case("conin$") || base.equals_ignore_case("conout$")
+        return true
+    port: =
+        base.len >= 3 &&
+        (base.sub(0, 3).equals_ignore_case("com") ||
+        base.sub(0, 3).equals_ignore_case("lpt"))
+    if !port
+        return false
+    if base.len == 4 && base[3].is_digit()
+        return true
+    // ¹ ² ³ in UTF-8.
+    return base.len == 5 && base[3] == 0xC2U8 &&
+        (base[4] == 0xB9U8 || base[4] == 0xB2U8 || base[4] == 0xB3U8)
+
+priv fn segment_refusal(seg: U8[]): Path_refusal? //<
+    //< Why one segment, not empty, is unsafe as a name under the root; both rules above share it
+    //< Caution: **Do not let through a path the OS reinterprets.** Windows drops a trailing `.` and
+    //< space (`secret.key.` is `secret.key`), and a `:` starts an NTFS stream name
+    //< (`secret.key::$DATA` gives the contents).
+    if seg.equals("..") || seg.equals(".")
+        return .some(.climbs)
+    if seg[seg.len - 1] == '.' || seg[seg.len - 1] == ' '
+        return .some(.trailing_dot_or_space)
+    for i in Range(seg.len)
+        // A control character breaks the display of a log or terminal; `:` marks a drive or a
+        // stream.
+        if seg[i] < ' ' || seg[i] == 0x7FU8
+            return .some(.control)
+        if seg[i] == ':'
+            return .some(.colon)
+    if is_dos_device(seg)
+        return .some(.device)
+    return .none
+
+// ==========================================
+// Building a path
+// ==========================================
+
+pub fn join( //< a path with a segment appended (Python's `os.path.join`)
+    //< It writes `/` at the join, which Windows also accepts. Separators at the join are not
+    //< doubled. **After a bare root, `segment` follows it directly**: `/` and `etc` give `/etc`. On
+    //< Windows `C:` and `x` give `C:x`, which stays relative to that drive's working folder, as
+    //< Python, Go and Rust answer. To split a path, use `get_dir_name` / `get_file_name`.
+    head: U8[], //< the leading part
+    segment: U8[], //< the segment to append
+    arena: Arena$@, //< where the joined path goes; null means the heap, freed with `dealloc`
+): U8[] //< the joined path; if one side is empty, a copy of the other
+    return join_on(head, segment, kspl_is_windows(), arena)
+
+fn join_on(head: U8[], segment: U8[], windows: Bool, arena: Arena$@): U8[] //<
+    //< `join`, on Windows or on POSIX, so a test checks both answers on every OS
+    if head.len == 0
+        return arena.dup_str(segment)
+    if segment.len == 0
+        return arena.dup_str(head)
+    top: = root_len_on(head, windows)
+    left: = without_trailing_seps(head, windows)
+    right: = without_leading_seps(segment)
+    // A bare drive (`C:`) takes `segment` directly and stays drive-relative; a share (`\\srv\sh`)
+    // is from the root, so it takes a separator as any folder does.
+    if left.len == top && (is_path_sep(left[top - 1]) || !is_path_sep(left[0]))
+        return arena.text().s(left).s(right).take()
+    return arena.text().s(left).c('/').s(right).take()
+
+priv fn without_leading_seps(path: U8[]): U8[] //< the path with its leading separators cut
+    //< `join` puts this answer at the end of the path it builds.
+    $right: = path
+    for right.len > 0 && is_path_sep(right[0])
+        right = right.sub_from(1)
+    return right
+
+priv fn without_trailing_seps(path: U8[], windows: Bool): U8[] //<
+    //< the path with its trailing separators cut
+    //< Caution: **Cut no further than the root**, or `C:\` loses the separator that makes it
+    //< rooted. `join` trims the left side by this, so a path it built starts with this answer.
+    top: = root_len_on(path, windows)
+    $left: = path
+    for left.len > top && is_path_sep(left[left.len - 1])
+        left = left.sub(0, left.len - 1)
+    return left
+
+#cfg(!freestanding)
+pub fn absolute( //< the full path from the root: a relative path joined to the working directory
+    //< **Only the text is joined.** `..` and links stay. Folding `a/link/..` into `a` names a
+    //< different place when `link` points elsewhere (Rust's `std::path::absolute` keeps them
+    //< too). **On Windows each `\` becomes `/`**, as `join` writes, save in a `\\?\` path.
+    //< Caution: **Pass a path for a child through this** before starting it in another directory.
+    //< **On Windows a drive-relative path (`C:foo`) fails** (`drive_relative`): its cwd is unknown.
+    path: U8[], //< the path; empty and `.` both mean the working directory
+    arena: Arena$@, //< where the path goes; null means the heap, freed with `dealloc`
+): U8[]!Absolute_error //< the absolute path; fails if the working directory cannot be read
+    windows: = kspl_is_windows()
+    if is_absolute(path) && !on_current_drive(path, windows)
+        return forward_seps_on(path, windows, arena)
+    if root_len(path) > 0 && !on_current_drive(path, windows)
+        throw .drive_relative // a root that is not from the top: a drive with no separator
+    // As `sys.cwd`: the separator is the OS's own, and a path that does not fit gives 0.
+    $buf: U8[MAX_PATH_LEN + 1] = ::{}
+    room: = U8$[]::buf
+    n: = kspl_cwd(room.ptr, room.len)
+    if n == 0
+        throw .no_working_dir
+    return absolute_from(path, U8[]::{ .ptr = room.ptr, .len = n }, windows, arena)
+
+pub enum Absolute_error //< why `absolute` gave no path
+    drive_relative //< on Windows, a drive with no separator after it (`C:x`): its cwd is unknown
+    no_working_dir //< the OS gave no working directory with a root, or it is past `MAX_PATH_LEN`
+
+priv fn on_current_drive(path: U8[], windows: Bool): Bool //<
+    //< Whether it starts from the root of the working directory's drive: one separator, on Windows
+    //< **`absolute` adds that drive** (`\w` in `C:\kspl` is `C:/w`), as Windows opens it. Left
+    //< without one, `lies_under("C:\w", "\w\x")` answered no.
+    return windows && root_len_on(path, true) == 1
+
+fn absolute_from(path: U8[], here: U8[], windows: Bool, arena: Arena$@): U8[]!Absolute_error //<
+    //< `absolute` once the working directory `here` is known, on Windows or on POSIX
+    //< It takes both, so a test checks the Windows answer on every OS.
+    defer $work: = mem.scratch(null)
+    $whole: = here
+    if on_current_drive(path, windows)
+        top: = root_len_on(here, windows)
+        if top == 0
+            throw .no_working_dir
+        // `C:\` gives `C:`, and a share `\\srv\sh\` gives `\\srv\sh`; the path brings its own `\`.
+        drive: = here.sub(0, top - 1 if is_path_sep(here[top - 1]) else top)
+        whole = work.arena.text().s(drive).s(path).take()
+    else if path.len > 0 && !path.equals(".")
+        whole = join_on(here, path, windows, work.arena)
+    return forward_seps_on(whole, windows, arena)
+
+fn forward_seps_on(path: U8[], windows: Bool, arena: Arena$@): U8[] //<
+    //< A copy of the path, on Windows with each `\` as `/`, so one path holds one separator
+    //< **A share's root becomes `//srv/sh`**, which Windows reads as `\\srv\sh`. **A `\\?\` or
+    //< `\\.\` path stays as written**: Windows reads the rest of a `\\?\` path as it stands.
+    if !windows ||
+        (path.len >= 4 && is_path_sep(path[0]) && is_path_sep(path[1]) &&
+        (path[2] == '?' || path[2] == '.') && is_path_sep(path[3]))
+        return arena.dup_str(path)
+    b: = arena.text()
+    for byte in path
+        b.c('/' if byte == '\\' else byte)
+    return b.take()
+
+#cfg(!freestanding)
+pub fn lies_under( //< whether a path is the folder `root` or lies inside it, step by step
+    //< Both are made absolute; `.` and empty steps drop, `..` is taken back, `/` and `\` are alike
+    //< and ASCII case is ignored. A path that cannot be made absolute counts as inside.
+    //< Caution: **Do not compare the two texts instead.** `C:\w\a` and `C:\w/a` are one folder.
+    //< **A link is not followed** ("A path stays under the root by refusal, not comparison" in
+    //< `std/docs/DESIGN-system.md`), so a link that leads in is not found.
+    root: U8[], //< the folder
+    path: U8[], //< the path that may lie inside it
+): Bool
+    defer arena: = Arena(4096) // only a yes or no leaves, so the steps stay in here
+    full_root: = absolute(root, arena) catch
+        return true
+    full: = absolute(path, arena) catch
+        return true
+    return lies_under_on(full_root, full, kspl_is_windows(), arena)
+
+fn lies_under_on(root: U8[], path: U8[], windows: Bool, arena: Arena$@): Bool //<
+    //< `lies_under` for two absolute paths, on Windows or on POSIX, so a test checks both answers
+    top: = path_steps(root, windows, arena)
+    all: = path_steps(path, windows, arena)
+    if all.len < top.len
+        return false
+    for i in Range(top.len)
+        if !all.get(i).equals_ignore_case(top.get(i))
+            return false
+    return true
+
+priv fn path_steps(path: U8[], windows: Bool, arena: Arena$@): List<|U8[]|> //<
+    //< An absolute path's steps, from the top. The root (`/`, `C:\`) is the first step, with `\`
+    //< read as `/`, so two drives never match and `C:\` matches `C:/`.
+    //< Caution: **End the root step with one `/`.** A share's root ends with its separator or
+    //< without (`\\srv\sh\`, `\\srv\sh`); two spellings would make a file in the share outside it.
+    $out: = List<|U8[]|>(arena)
+    top: = root_len_on(path, windows)
+    root: = arena.text()
+    for i in Range(top)
+        root.c('/' if path[i] == '\\' else path[i])
+    if top > 0 && !is_path_sep(path[top - 1])
+        root.c('/')
+    out.push(root.take())
+    $at: Sz = top
+    for at < path.len
+        end: = segment_end(path, at)
+        piece: = path.sub(at, end - at)
+        if piece.equals("..")
+            if out.len > 1
+                out.pop()
+        else if piece.len > 0 && !piece.equals(".")
+            out.push(piece)
+        at = end + 1
+    return out

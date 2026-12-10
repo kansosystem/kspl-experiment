@@ -1,0 +1,261 @@
+//< The car's piloting policy: trained from written rules, written out as one safetensors file
+//< The car reads **the distance and the line** as raw readings, and the policy picks how to move.
+//< **This net learns from `rule_action` below.** The net is no smarter than the rules.
+//< **The safety timeouts are on the car's side.**
+//< **After `build()` this struct is read-only.**
+
+// ==========================================
+// The shape:
+//   [was it measurable, the normalized distance, left, centre, right]
+//     -> fc1 -> SiLU -> fc2 -> 10 logits
+// ==========================================
+import "ksai/examples/car_pilot/encoding"
+import "ksai/grad"
+import "ksai/nn"
+import "ksai/nn_grad"
+import "ksai/optim"
+import "ksai/safetensors" as st
+import "ksai/sampler"
+import "ksai/tensor" { Tensor }
+import "std/mem" + { Arena, dealloc }
+import "std/prng"
+import "std/str" { Str }
+import "std/strfmt"
+import "std/sys"
+
+const ACTION_COUNT: Sz = 10 //< how many manoeuvres can be picked
+priv const HIDDEN: Sz = 24
+
+const ACT_STOP: Sz = 0 //< a manoeuvre's number
+    //< It is also the logit's index.
+const ACT_FORWARD: Sz = 1
+const ACT_BACK: Sz = 2
+const ACT_STRAFE_LEFT: Sz = 3
+const ACT_STRAFE_RIGHT: Sz = 4
+const ACT_CREEP: Sz = 5
+const ACT_TRACK_LEFT: Sz = 6
+const ACT_TRACK_RIGHT: Sz = 7
+const ACT_TRACK_LEFT_HARD: Sz = 8
+const ACT_TRACK_RIGHT_HARD: Sz = 9
+
+struct Maneuver //< the instruction for one manoeuvre
+    //< lon/lat/rot go to the car's `motor.drive` unchanged; **positive = forward / right /
+    //< clockwise**.
+    name: U8[]
+    lon: I32
+    lat: I32
+    rot: I32
+
+// Caution: The order must match the `act_*` above (they are looked up by number).
+// **A line-following manoeuvre combines forward, sideways and rotation**; turning on the spot
+// stops forward motion while correcting, so the car zigzags instead of following. Only the ratio of
+// the three matters, and the sideways part can be added without reducing the rotation.
+const MANEUVERS: Maneuver[_] = ::{
+    ::{ .name = "stop", .lon = 0, .lat = 0, .rot = 0 },
+    ::{ .name = "forward", .lon = 60, .lat = 0, .rot = 0 },
+    ::{ .name = "back", .lon = -45, .lat = 0, .rot = 0 },
+    ::{ .name = "strafe_left", .lon = 0, .lat = -50, .rot = 0 },
+    ::{ .name = "strafe_right", .lon = 0, .lat = 50, .rot = 0 },
+    // Caution: **Keep it below the car's cap**, which scales by the largest component. At the cap
+    // it equals `forward`, and "go slowly once the line is lost" no longer happens.
+    ::{ .name = "creep", .lon = 18, .lat = 0, .rot = 0 },
+    ::{ .name = "track_left", .lon = 40, .lat = -15, .rot = -25 },
+    ::{ .name = "track_right", .lon = 40, .lat = 15, .rot = 25 },
+    ::{ .name = "track_left_hard", .lon = 10, .lat = -30, .rot = -50 },
+    ::{ .name = "track_right_hard", .lon = 10, .lat = 30, .rot = 50 },
+}
+
+struct Obs //< the observation arriving from the car
+    //< In `dist_mm`, **0 means "it could not be measured"** (the ultrasonic ECHO never went high),
+    //< not "close"; hence `valid` among the features.
+    dist_mm: I64
+    line: I64 //< left<<2 | centre<<1 | right. 1 = black
+
+// The rules' boundaries [mm].
+priv const BACK_MM: I64 = 150 // closer than this -> back off
+priv const AVOID_MM: I64 = 400 // closer than this -> dodge sideways
+priv const FAR_MM: I64 = 1000 //< the distance cap used for normalizing
+    //< Anything farther than this is treated as the same "far".
+
+priv const TRAIN_EPOCHS: Sz = 400 //< the training settings
+    //< The seeds are fixed, so one build of the trainer writes the same policy every run.
+priv const LEARNING_RATE: F64 = 0.08
+priv const WEIGHT_SEED: U64 = 4242U64
+priv const TRAIN_DIST_SEED: U64 = 31337U64 //< the seed for the random distances used in training
+    //< The line has only 8 patterns, all used; only the distance is random.
+const LINE_PATTERNS: Sz = 8 //< every value the three line sensors give
+priv const TRAIN_DISTS: Sz = 96
+
+priv const EVAL_STEP_MM: I64 = 5 //<
+    //< The step [mm] and the cap used when the agreement rate is measured
+    //< Caution: **Measure by stepping through the whole range, not by random draws.** The
+    //< disagreements lie within tens of mm of the boundaries, which random draws can miss entirely
+    //< and report "100%"; stepping always covers them, with no seed.
+priv const EVAL_MAX_MM: I64 = 3000
+
+struct Pilot
+    priv arena: Arena$@
+    priv mlp: nn.Mlp<|F32|>
+    params: Sz
+    samples: Sz //< how many observations training used
+    train_ms: I64
+    final_loss: F64
+    // The agreement rate with the rules (0.0-1.0), and how many observations were measured.
+    agreement: F64
+    checked: Sz
+
+fn rule_action(obs: Obs): Sz //< the rules the net learns from
+    //< **They are checked nearest first**: an obstacle takes priority over the line.
+    if obs.dist_mm <= 0I64
+        return ACT_STOP // the ultrasonic gives no answer; it does not drive without seeing ahead
+    if obs.dist_mm < BACK_MM
+        return ACT_BACK
+    if obs.dist_mm < AVOID_MM
+        // Dodges sideways (mecanum wheels need no turn), to the side with no line.
+        return ACT_STRAFE_LEFT if (obs.line & encoding.LINE_RIGHT) != 0I64 else ACT_STRAFE_RIGHT
+    left: = (obs.line & encoding.LINE_LEFT) != 0I64
+    mid: = (obs.line & encoding.LINE_MIDDLE) != 0I64
+    right: = (obs.line & encoding.LINE_RIGHT) != 0I64
+    if left && mid && right
+        return ACT_STOP // all three black = a junction or the end; it cannot tell which, so it stops
+    // The correction follows the drift: only an end sensor black means a large one, an end and the
+    // centre a small one.
+    // Caution: **Check the stronger case first.** From "left is black" alone, large cannot be told
+    // from small.
+    if left && !mid && !right
+        return ACT_TRACK_LEFT_HARD
+    if left && mid
+        return ACT_TRACK_LEFT
+    if right && !mid && !left
+        return ACT_TRACK_RIGHT_HARD
+    if right && mid
+        return ACT_TRACK_RIGHT
+    if mid
+        return ACT_FORWARD // only the centre black = it is on the line
+    // What remains: all three white, or only the two ends black. **Both mean "the line's position
+    // is unknown", not "on the line"**; at forward's speed it would drive blind. The observation
+    // has no history, so no direction to recover in can be chosen.
+    return ACT_CREEP
+
+priv fn features(obs: Obs, arena: Arena$@): Tensor<|F32|> //< an observation as the net's input
+    return encoding.features(obs.dist_mm, obs.line, FAR_MM, arena)
+
+priv fn sample_dist(rng: prng.Prng$@, index: Sz): I64 //< picks one distance for training
+    //< The distances always include 0 (not measurable); the rest are random in 0-3000mm.
+    //< Caution: Randomize only the distance; a random line might never show some of its 8 patterns.
+    if index == 0
+        return 0I64 // the not-measurable case; at least one must be included
+    return I64::(rng.next_f64() * F64::EVAL_MAX_MM) + 1I64
+
+priv fn measure_agreement(pilot: Pilot$@, compute: Arena$@, out_seen: Sz$@): F64 //<
+    //< Measures the share of points where the net agrees with the rules, from 0mm to eval_max_mm
+    //< It steps by eval_step_mm and puts the number of points measured into `out_seen`.
+    base: = compute.save()
+    $hit: Sz = 0
+    $seen: Sz = 0
+    for $dist: I64 = 0I64; dist <= EVAL_MAX_MM; dist += EVAL_STEP_MM
+        for l in Range(LINE_PATTERNS)
+            o: = Obs::{ .dist_mm = dist, .line = l }
+            if decide(pilot, o, compute) == rule_action(o)
+                hit += 1
+            seen += 1
+            compute.restore(base)
+    out_seen$ = seen
+    return F64::hit / F64::seen if seen > 0 else 0.0
+
+priv fn train(mlp: nn.Mlp<|F32|>$@, compute: Arena$@): F64 //< trains the net
+    //< It learns from `rule_action`, with cross-entropy loss.
+    base: = compute.save()
+    defer $sgd: = optim.Updater<|F32|>.sgd(LEARNING_RATE)
+    $last_loss: F64 = 0.0
+    for _epoch in Range(TRAIN_EPOCHS)
+        // The distances are the same every epoch (the generator is re-seeded), or a falling loss
+        // could come from an easier set rather than from training.
+        $rng: = prng.Prng(TRAIN_DIST_SEED)
+        $loss_sum: F64 = 0.0
+        $seen: Sz = 0
+        for d in Range(TRAIN_DISTS)
+            dist: = sample_dist(rng@, d)
+            for l in Range(LINE_PATTERNS)
+                o: = Obs::{ .dist_mm = dist, .line = l }
+                target: = I32::rule_action(o)
+                x: = features(o, compute)
+                $logits: = mlp.forward(x)
+                loss_sum += logits.cross_entropy_loss(target)
+                seen += 1
+                dy: = logits.grad_softmax_cross_entropy(target)
+                $g: nn_grad.Mlp_grads<|F32|> = ::{}
+                _dx: = mlp.backward_grads(x, dy, g@)
+                mlp.apply_grads(g@, sgd@)
+                // Caution: Rewind on every step, or the arena grows throughout the training.
+                compute.restore(base)
+        last_loss = loss_sum / F64::seen if seen > 0 else 0.0
+    return last_loss
+
+fn build(compute: Arena$@): Pilot$@ //< makes one steering policy
+    //< `compute` is working space, no longer used once this returns.
+    arena: = Arena(64 * 1024)
+    p: = mem.new(Pilot::{})
+    p.arena = arena
+    p.mlp = nn.Mlp<|F32|>(encoding.FEATURE_COUNT, HIDDEN, ACTION_COUNT, arena)
+    // Caution: Initialize them with uniform random values (the reason is at `Linear.init_uniform`
+    // in `lib/ksai/nn.kspl`).
+    $rng: = prng.Prng(WEIGHT_SEED)
+    p.mlp.init_uniform(rng@, 0.5)
+
+    t0: = sys.mono_us()
+    p.final_loss = train(p.mlp@, compute)
+    p.train_ms = (sys.mono_us() - t0) / 1000I64
+    p.params = encoding.FEATURE_COUNT * HIDDEN + HIDDEN + HIDDEN * ACTION_COUNT + ACTION_COUNT
+    p.samples = TRAIN_DISTS * LINE_PATTERNS
+    $checked: Sz = 0
+    p.agreement = measure_agreement(p, compute, checked@)
+    p.checked = checked
+    return p
+
+fn free(pilot: Pilot$@)
+    pilot.arena.free()
+    dealloc(Void$@::pilot)
+
+fn decide(pilot: Pilot$@, obs: Obs, compute: Arena$@): Sz //<
+    //< Picks a manoeuvre's number from an observation
+    //< `compute` is a working arena the caller rewinds.
+    x: = features(obs, compute)
+    logits: = pilot.mlp.forward(x)
+    return sampler.argmax(logits)
+
+priv fn maneuver_tensor(arena: Arena$@): Tensor<|F32|> //<
+    //< Copies the manoeuvre table into an [action_count, 3] tensor (one row is lon, lat, rot)
+    //< **The integers are stored as F32**, the only dtype that can be written here. F32 holds these
+    //< small integers exactly, and the reader converts them back.
+    shape: Sz[2] = ::{ ACTION_COUNT, encoding.DRIVE_FIELDS }
+    t: = Tensor<|F32|>(Sz[]::shape, arena)
+    for a in Range(ACTION_COUNT)
+        m: = MANEUVERS[a]
+        row: = a * encoding.DRIVE_FIELDS
+        t[row] = F32::m.lon
+        t[row + 1] = F32::m.lat
+        t[row + 2] = F32::m.rot
+    return t
+
+fn export(pilot: Pilot$@, arena: Arena$@): Str //<
+    //< Builds the whole steering policy the car reads, as one safetensors
+    //< Caution: **Make the file enough on its own to reproduce `decide` and the manoeuvres'
+    //< meaning.** With the weights alone, the reader must copy the features (`FAR_MM`) and the
+    //< table, and cannot notice when the trainer changes them.
+    $w: = st.Safetensors_writer()
+    w.add("fc1.weight", pilot.mlp.fc1.weights)
+    w.add("fc1.bias", pilot.mlp.fc1.bias)
+    w.add("fc2.weight", pilot.mlp.fc2.weights)
+    w.add("fc2.bias", pilot.mlp.fc2.bias)
+    w.add("maneuvers", maneuver_tensor(arena))
+    w.set_meta("kspl_pilot", encoding.FORMAT_VERSION)
+    defer $num: = Str()
+    w.set_meta("far_mm", num.s("\{FAR_MM\}").slice())
+    return w.finish()
+
+fn summary(pilot: Pilot@, out: Str$@) //< one line of the policy's figures
+    out
+        .s("pilot: \{pilot.params\} params, \{pilot.samples\} samples, trained in \
+            \{pilot.train_ms\} ms, loss \{pilot.final_loss:.4\}, agrees with the rules on \
+            \{pilot.agreement * 100.0:.2\}% of \{pilot.checked\} swept observations")

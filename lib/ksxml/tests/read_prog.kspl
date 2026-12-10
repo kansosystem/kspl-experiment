@@ -1,0 +1,133 @@
+//< Reads one XML document through ksxml to its end, as a program reading an Office part does
+//< `make test-fuzz` runs its damaged documents through this program.
+//< **The exit code is the only answer**: 0 where the document read to its end, 1 where it was
+//< refused. **A broken promise stops with `assert`**, counted as an announced stop: elements
+//< that do not pair, a depth past the cap, a value past its cap, or an error not given again.
+//< A document read whole is then built as a tree, which must hold the same elements and text.
+//< It is built again one child of the root at a time, each in an arena cleared before it.
+//< Usage: `read_prog xml <file>` (the one kind `tests/fuzz_main.kspl` names).
+import "ksxml/tree" + { Element }
+import "ksxml/xml" + { Xml_error }
+import "std/io"
+import "std/list"
+import "std/mem" { Arena, dealloc }
+import "std/strfmt" as _strfmt
+import "std/sys"
+
+// The value that what was read is mixed into.
+priv $used: U64 = 0
+
+priv const MIX: U64 = 0x100000001B3U64 //< the multiplier; it wraps on overflow, used only to mix
+
+priv fn use_bytes(data: U8[])
+    for b in data
+        used = (used ^ U64::b) * MIX
+
+priv fn refused(reader: xml.Reader$@, first: Xml_error): I32 //< checks what a refusal promises
+    p: = reader.position()
+    assert(p.line >= 1 && p.column >= 1, "ksxml: an error's position starts at 1:1")
+    $again: Xml_error? = .none
+    _ev: = reader.next() catch e
+        again = .some(e)
+    given: = again catch
+        panic("ksxml: a reader that failed reads on")
+    assert(given == first, "ksxml: a reader that failed gives another error")
+    return 1
+
+priv fn count(element: Element, depth: Sz): Sz //< it and every descendant, walked by `children`
+    assert(depth <= xml.DEFAULT_LIMITS.depth, "ksxml: a tree deeper than the cap")
+    use_bytes(element.name.local)
+    use_bytes(element.text())
+    for a in element.attributes()
+        use_bytes(a.value)
+    $n: Sz = 1
+    for c in element.children()
+        n += count(c, depth + 1)
+    return n
+
+priv fn check_tree(data: U8[], starts: Sz, text_bytes: Sz, arena: Arena$@) //<
+    //< Builds the tree of a document the reader read whole, and checks it holds the same
+    root: = tree.read(data, arena) catch
+        panic("ksxml: a document the reader read whole is refused as a tree")
+    assert(count(root, 1) == starts, "ksxml: a tree holds other elements than the reader gave")
+    assert(root.all_text().len == text_bytes, "ksxml: a tree holds other text than the reader gave")
+    $deep: Sz = 0
+    for _e in root.iter(root.name.uri, root.name.local)
+        .not_inside(root.name.uri, root.name.local)
+        deep += 1
+    assert(deep == 1, "ksxml: not_inside visits the inside of the root")
+    check_parts(data, starts, text_bytes, arena)
+
+priv fn check_parts(data: U8[], starts: Sz, text_bytes: Sz, arena: Arena$@) //<
+    //< Builds each child of the root as its own tree, in an arena cleared before each one
+    //< Under the address sanitizer, a tree that pointed into a cleared arena would stop here.
+    defer parts: = Arena(1 << 16)
+    $r: = xml.open(data, arena)
+    $elements: Sz = 1
+    $text: Sz = 0
+    for
+        ev: = r.next() catch
+            panic("ksxml: a document read whole is refused when read in parts")
+        if ev == xml.Event.done
+            break
+        if ev == xml.Event.text
+            text += r.text.len
+        if ev != xml.Event.start || r.depth() != 2
+            continue
+        parts.reset()
+        part: = tree.read_from(r@, parts) catch
+            panic("ksxml: a part of a document read whole is refused as a tree")
+        elements += count(part, 2)
+        text += part.all_text().len
+    assert(elements == starts, "ksxml: the parts hold other elements than the reader gave")
+    assert(text == text_bytes, "ksxml: the parts hold other text than the reader gave")
+
+priv fn read_xml(data: U8[], arena: Arena$@): I32 //< reads every event, and checks each promise
+    lim: = xml.DEFAULT_LIMITS
+    $r: = xml.open(data, arena)
+    $starts: Sz = 0
+    $ends: Sz = 0
+    $text_bytes: Sz = 0
+    for
+        ev: = r.next() catch e
+            return refused(r@, e)
+        if ev == xml.Event.done
+            break
+        if ev == xml.Event.start
+            starts += 1
+            assert(r.depth() >= 1 && r.depth() <= lim.depth, "ksxml: a depth past the cap")
+            assert(r.name.local.len > 0 && r.name.qname.len <= lim.name_bytes,
+                "ksxml: an empty name, or one past the cap")
+            assert(r.attributes().len <= lim.attributes, "ksxml: attributes past the cap")
+            use_bytes(r.name.uri)
+            use_bytes(r.name.local)
+            for a in r.attributes()
+                use_bytes(a.name.local)
+                use_bytes(a.value)
+        else if ev == xml.Event.end
+            ends += 1
+            assert(ends <= starts, "ksxml: more ends than starts")
+        else
+            assert(r.text.len <= lim.value_bytes, "ksxml: a text past the cap")
+            use_bytes(r.text)
+            text_bytes += r.text.len
+    assert(starts == ends && starts > 0, "ksxml: a document read whole whose elements do not pair")
+    assert(r.depth() == 0, "ksxml: elements left open at the end")
+    check_tree(data, starts, text_bytes, arena)
+    return 0
+
+fn main(): I32
+    args: = sys.args()
+    if args.len < 3 || !args[1].equals("xml")
+        io.err().s("usage: read_prog xml <file>\n")
+        return 2
+    data: = io.read_file(args[2], null) catch
+        io.err().s("cannot read: \{args[2]\}\n")
+        return 2
+    // The address sanitizer's leak check counts a buffer still held at the exit as a finding.
+    defer dealloc(Void$@::data.ptr)
+    defer arena: = Arena(16 * 1024 * 1024)
+    code: = read_xml(data, arena)
+    // Caution: **Print the mixed value**, or the reading above could be optimized away entirely.
+    io.out().s("used=\{used\}\n")
+    return code

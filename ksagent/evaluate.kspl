@@ -1,0 +1,266 @@
+//< Scoring a model on questions whose right answer is known: `ksagent eval`
+//< The questions file is Markdown or ksmd. Each `## Question` section's last line says
+//< where the answer stands: `Expect: <path> <from>-<to>`, or `Expect: none` when the files do not
+//< hold it. Each question runs the same loop as `ask` (`agent.run`).
+import "ksagent/agent"
+import "ksagent/answer" + { Answer, Lang }
+import "ksagent/progress" { Progress }
+import "std/chars"
+import "std/io"
+import "std/list" { List }
+import "std/mem" { Arena }
+import "std/str" { Str }
+import "std/strfmt" as _strfmt
+import "std/strnum"
+import "std/sys"
+
+priv const EXPECT: U8[] = "Expect:" //< what opens the last line of a question in the file
+priv const SHOWN_QUESTION_BYTES: Sz = 120 //< how much of a question its row shows
+
+struct Case //< one question and where its answer stands
+    question: U8[]
+    lang: Lang
+    path: U8[] //< the file the answer stands in; empty for `Expect: none`
+    from_line: I64
+    to_line: I64
+
+fn read_cases(text: U8[], arena: Arena$@): List<|Case|>!U8[] //<
+    //< The questions of a questions file, in order, or why one cannot be read
+    $out: = List<|Case|>(arena)
+    all: = questions_of(text, arena)
+    for i in Range(all.len)
+        s: = all.get(i)
+        body: = s.body
+        cut: = body.rfind_char('\n').unwrap_or(0)
+        last: = body.sub_from(cut).trim_spaces()
+        question: = body.sub(0, cut).trim_spaces()
+        if !last.starts_with(EXPECT) || question.len == 0
+            throw arena.text()
+                .s("question \{out.len + 1\} must end with a line `Expect: <path> <from>-<to>` or \
+                    `Expect: none`, below its text").take()
+        $c: = Case::{ .question = question, .lang = s.lang, .path = "", .from_line = 0I64,
+            .to_line = 0I64 }
+        if !read_expect(last.sub_from(EXPECT.len).trim_spaces(), c@)
+            throw arena.text().s("question \{out.len + 1\}: cannot read `").s(last)
+                .s("`; write `Expect: rules/leave.md 12-15` or `Expect: none`").take()
+        out.push(c)
+    if out.len == 0
+        throw "the file holds no `## Question` section"
+    return out
+
+priv struct Section //< one `## Question` or `## 質問` section of a questions file
+    lang: Lang //< the heading's language: `質問` is `ja`
+    body: U8[] //< its text, without its heading or edge spaces
+
+priv fn questions_of(text: U8[], arena: Arena$@): List<|Section|> //<
+    //< The file's question sections, in order; each ends at the next level 1 or 2 heading
+    //< **A heading inside a ``` fence or a `:::` block does not count**, so a sample question in a
+    //< code block asks nothing.
+    $out: = List<|Section|>(arena)
+    $fence: Sz = 0
+    $in_block: = false
+    $open: = false
+    $s: = Section::{ .lang = .en, .body = "" }
+    $body_at: Sz = 0
+    $at: Sz = 0
+    for at <= text.len
+        nl: = text.sub_from(at).find_char('\n').unwrap_or(text.len - at)
+        line: = text.sub(at, nl).trim_end()
+        heading: =
+            fence == 0 && !in_block &&
+            (line.starts_with("# ") || line.starts_with("## "))
+        if at == text.len || heading
+            if open
+                s.body = text.sub(body_at, at - body_at).trim_spaces()
+                out.push(s)
+            name: = line.sub_from(3).trim_spaces() if line.starts_with("## ") else ""
+            open = name.equals("Question") || name.equals("質問")
+            s.lang = .ja if name.equals("質問") else .en
+            body_at = text.len if at + nl + 1 > text.len else at + nl + 1
+        else if fence > 0
+            if line.len == fence && backticks(line) == fence
+                fence = 0
+        else if in_block
+            in_block = !line.equals(":::")
+        else if backticks(line) >= 3
+            fence = backticks(line)
+        else if line.starts_with(":::") && line.len > 3
+            in_block = true
+        if at == text.len
+            break
+        at = text.len if at + nl + 1 > text.len else at + nl + 1
+    return out
+
+priv fn backticks(line: U8[]): Sz //< how many backticks open the line
+    $n: Sz = 0
+    for n < line.len && line[n] == '`'
+        n += 1
+    return n
+
+priv fn read_expect(rest: U8[], test_case: Case$@): Bool //<
+    //< reads `<path> <from>-<to>` or `none` into `test_case`
+    if rest.equals("none")
+        return true
+    space: = rest.rfind_char(' ') catch
+        return false
+    range: = rest.sub_from(space + 1)
+    dash: = range.find_char('-') catch
+        return false
+    test_case.path = rest.sub(0, space).trim_spaces().strip_prefix("./")
+    test_case.from_line = range.sub(0, dash).to_i64() catch
+        return false
+    test_case.to_line = range.sub_from(dash + 1).to_i64() catch
+        return false
+    return test_case.path.len > 0 && test_case.from_line >= 1I64 &&
+        test_case.to_line >= test_case.from_line
+
+fn score(test_case: Case@, reply: Answer@, arena: Arena$@): U8[] //<
+    //< `pass`, or `fail:` and why: the row's result
+    //< A checked source passes when it names the expected file with lines that overlap the
+    //< expected range. For `Expect: none`, only the not-found answer passes.
+    switch reply.outcome
+    case .stopped
+        return "fail: stopped at a cap"
+    case .failed
+        return "fail: no answer from the model server"
+    case .not_found
+        return "pass" if test_case.path.len == 0 else "fail: said not found"
+    case .answered {}
+    if test_case.path.len == 0
+        return "fail: answered, but the files do not hold the answer"
+    if reply.sources.len == 0
+        return "fail: no checked source"
+    for i in Range(reply.sources.len)
+        s: = reply.sources.get(i)
+        if s.path.equals(test_case.path) && s.from_line <= test_case.to_line &&
+            s.to_line >= test_case.from_line
+            return "pass"
+    first: = reply.sources.get(0)
+    return arena.text().s("fail: cites ").s(first.path).c(' ')
+        .s("\{first.from_line\}-\{first.to_line\}").take()
+
+struct Row //< one question's line in the table
+    question: U8[]
+    expected: U8[]
+    result: U8[] //< `pass`, or `fail:` and why (`score`)
+    passed: Bool
+    unverified: Bool //< whether the answer had no checked source (`Answer.is_unverified`)
+    seconds: F64
+
+struct Totals //< the line under the table
+    passed: Sz
+    failed: Sz
+    unverified: Sz //< answers with no checked source
+    seconds: F64 //< the seconds of all questions together
+
+fn leaving_out(job: agent.Ask, questions: U8[], table: U8[], arena: Arena$@): agent.Ask //<
+    //< The job whose tools leave out the questions file and the table's file (`files.Folder`)
+    //< **Either may stand in the folder**, as in the command the README gives: a question is no
+    //< evidence, and a table of an earlier run holds the model's own answers. `table` is the path
+    //< `--out` names under the folder, or empty for none.
+    $left: = List<|U8[]|>(arena)
+    left.push(questions)
+    if table.len > 0
+        left.push(table)
+    $asking: = job
+    asking.folder.left_out = left.slice()
+    return asking
+
+fn run_all(job: agent.Ask, cases: List<|Case|>@, arena: Arena$@): List<|Row|> //<
+    //< Asks each question in turn and scores its answer
+    //< **Each question works in memory of its own**, and only its row stays: a long run would
+    //< otherwise keep every request it sent.
+    $rows: = List<|Row|>(arena)
+    for i in Range(cases.len)
+        c: = cases.get(i)
+        if job.trace
+            io.err().s("question \{i + 1\} of \{cases.len\}\n")
+        started: = sys.mono_us()
+        defer one: = Arena(256 * 1024)
+        none: = List<|answer.Turn|>(one)
+        defer $shown: = Progress(job.trace, c.lang, one)
+        a: = agent.run(job, c.question, none@, c.lang, shown@, one)
+        shown.ended("", false)
+        seconds: = F64::(sys.mono_us() - started) / 1000000.0
+        expected: =
+            ("none" if c.path.len == 0
+            else arena.text().s(c.path).s(" \{c.from_line\}-\{c.to_line\}").take())
+        result: = arena.dup_str(score(c@, a@, one))
+        rows
+            .push(Row::{ .question = c.question, .expected = expected, .result = result,
+            .passed = result.equals("pass"), .unverified = a.is_unverified(), .seconds = seconds })
+    return rows
+
+fn totals(rows: List<|Row|>@): Totals //< the counts under the table
+    $t: = Totals::{ .passed = 0, .failed = 0, .unverified = 0, .seconds = 0.0 }
+    for i in Range(rows.len)
+        r: = rows.get(i)
+        if r.passed
+            t.passed += 1
+        else
+            t.failed += 1
+        if r.unverified
+            t.unverified += 1
+        t.seconds += r.seconds
+    return t
+
+// ==========================================
+// The table, as Markdown or as ksmd
+// ==========================================
+
+fn markdown(rows: List<|Row|>@, arena: Arena$@): U8[] //< the table and its totals, as Markdown
+    out: = arena.text()
+    out.s("| # | Question | Expected | Result | Seconds |\n| --: | :-- | :-- | :-- | --: |\n")
+    for i in Range(rows.len)
+        r: = rows.get(i)
+        out.s("| \{i + 1\} | ")
+        md_cell(out, shown(r.question, arena))
+        out.s(" | ")
+        md_cell(out, r.expected)
+        out.s(" | ")
+        md_cell(out, r.result)
+        out.s(" | \{r.seconds:.1\} |\n")
+    out.c('\n').s(totals_line(totals(rows), rows.len, arena)).c('\n')
+    return out.take()
+
+fn write_table(rows: List<|Row|>@, out: Writer, arena: Arena$@) //<
+    //< Writes the Markdown table for a terminal, each control character made `�`
+    //< **A row can name a file the model cited**, and a file's name can hold an escape sequence
+    //< (`answer.write_shown`).
+    answer.write_shown(out, markdown(rows, arena))
+
+priv fn md_cell(out: Writer, text: U8[]) //< writes text into a Markdown cell: a `|` is escaped
+    for c in text
+        if c == '|'
+            out.c('\\')
+        out.c(c)
+
+fn ksmd(rows: List<|Row|>@, arena: Arena$@): U8[] //< the table and its totals, as a ksmd file
+    //< **ksmd's table holds quoted text and bare numbers**, so it is not the Markdown form.
+    out: = arena.text()
+    out.s("%ksmd 2\n\n# ksagent evaluation\n\n:::table name=\"eval\"\n")
+    out.s("| \"#\" | \"Question\" | \"Expected\" | \"Result\" | \"Seconds\" |\n")
+    for i in Range(rows.len)
+        r: = rows.get(i)
+        out.s("| \{i + 1\} | ").s(quoted(shown(r.question, arena), arena)).s(" | ")
+            .s(quoted(r.expected, arena)).s(" | ").s(quoted(r.result, arena))
+            .s(" | \{r.seconds:.1\} |\n")
+    out.s(":::\n\n").s(totals_line(totals(rows), rows.len, arena)).c('\n')
+    return out.take()
+
+priv fn quoted(text: U8[], arena: Arena$@): U8[] //< text as a JSON string, quotes included
+    defer $out: = Str()
+    out.c('"').escape_and_append(text).c('"')
+    return arena.dup_str(out.slice())
+
+priv fn shown(question: U8[], arena: Arena$@): U8[] //< a question on one line, cut if long
+    one: = answer.collapse_spaces(question, arena)
+    if one.len <= SHOWN_QUESTION_BYTES
+        return one
+    return arena.text().s(one.utf8_head(SHOWN_QUESTION_BYTES)).s("…").take()
+
+priv fn totals_line(totals: Totals, count: Sz, arena: Arena$@): U8[] //< the totals, as one sentence
+    average: = totals.seconds / F64::count if count > 0 else 0.0
+    return arena.text()
+        .s("Passed: \{totals.passed\}. Failed: \{totals.failed\}. Answers with no checked source: \
+            \{totals.unverified\}. Average: \{average:.1\} seconds per question.").take()

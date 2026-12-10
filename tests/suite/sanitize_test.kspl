@@ -1,0 +1,460 @@
+#!/usr/bin/env -S ksplc run
+//< The packages' own tests are clean under the memory and undefined-behaviour sanitizers
+//< **This sees what counting bytes cannot.** ksplc's ARC tests judge a balance by the bytes in use
+//< (`heap_used_bytes`). Some faults leave that count unchanged: a use after free, a binding left
+//< pointing at freed memory, an undefined operation in the generated C. The packages' tests
+//< (`PKG_TESTS`) are built through both backends with the sanitizers and run as their own `make
+//< test` runs them. Any report from any process fails the gate, leaks included, and nothing is
+//< suppressed.
+//< **Mandatory where `KANSO_REQUIRE_ASAN=1`** (`mk/test.mk` sets it on Linux, whose image holds the
+//< runtimes). Elsewhere a C compiler or a platform without them gives a `SKIP` line, never a silent
+//< pass.
+//< Its failure case: `tests/suite/sanitize_test.kspl#PLANTED`, faults written on purpose.
+import "ksplc/tests/support/harness" as ksplc_harness
+import "std/chars"
+import "std/filepath"
+import "std/fs"
+import "std/io"
+import "std/list" { List }
+import "std/mem" { Arena }
+import "std/str" // `arena.text()`
+import "std/subproc"
+import "std/verdict"
+import "tests/support/harness"
+import "tests/support/harness_sanitizer" + { Sample }
+
+// `-g` and the frame pointer keep a report's stack readable down to the `.kspl` line. A report
+// stops the program (`-fno-sanitize-recover`), so its exit code says so too. **`-O0`, as the build
+// is the cost**: ksplc's tests build in 3 s there and 12 s at `-O1`, and run in about a second
+// either way (measured). The sanitizers watch every access at `-O0`.
+priv const SAN_CFLAGS: U8[][_] = ::{ "-O0", "-g", "-fno-omit-frame-pointer",
+    "-fsanitize=address,undefined", "-fno-sanitize-recover=all" }
+
+// **What ksplc marks in the IR `--to=llvm` writes** (`--sanitize=`), without which clang's
+// `-fsanitize=address` passes over it. Not `undefined`: its checks are clang's front end's, which
+// IR does not pass through, so through LLVM they watch the runtime's C alone.
+priv const SAN_MARKS: U8[] = "address"
+
+// **LeakSanitizer is asked for by name.** Where the platform has none (macOS), the runtime refuses
+// to start. So the probe says `SKIP` and no leak passes unseen.
+priv const ASAN_OPTIONS: U8[] = "ASAN_OPTIONS=detect_leaks=1"
+
+// ==========================================
+// Reading a sanitizer's log
+// ==========================================
+
+priv const SUMMARY_HEAD: U8[] = "SUMMARY: " //<
+    //< the line that closes one report, of either sanitizer
+
+priv fn opens_report(line: U8[]): Bool //< whether the line opens one report
+    //< The address and leak sanitizers open with `==<pid>==ERROR: `, the undefined-behaviour one
+    //< with `<file>:<line>:<col>: runtime error: `.
+    return line.find_str("==ERROR: ").is_some() ||
+        line.find_str(": runtime error: ").is_some()
+
+priv fn reports_of(text: U8[], arena: Arena$@): List<|U8[]|> //<
+    //< One line per report in a sanitizer's log: its summary, or its first line where none came
+    //< **A report cut short still counts** (a process killed part way). **A pure function of one
+    //< text** (`REPORT_SAMPLES`).
+    $out: = List<|U8[]|>(arena)
+    $open: U8[] = ""
+    for line in text.lines(arena)
+        if opens_report(line)
+            if open.len > 0
+                out.push(open)
+            open = line
+        else if open.len > 0 && line.starts_with(SUMMARY_HEAD)
+            out.push(line.sub_from(SUMMARY_HEAD.len))
+            open = ""
+    if open.len > 0
+        out.push(open)
+    return out
+
+priv const REPORT_SAMPLES: Sample[_] = ::{
+    Sample::{ .text =
+        "==1==ERROR: AddressSanitizer: heap-use-after-free on address 0x1\n    #0 0x1 in f \
+            a.kspl:10:13\n\nSUMMARY: AddressSanitizer: heap-use-after-free a.kspl:10:13 in f\n",
+        .reports = 1 },
+    // Two leaks, one report.
+    Sample::{ .text =
+        "==1==ERROR: LeakSanitizer: detected memory leaks\n\nDirect leak of 4 byte(s)\n\nIndirect \
+            leak of 40 byte(s)\n\nSUMMARY: AddressSanitizer: 44 byte(s) leaked in 2 \
+            allocation(s).\n", .reports = 1 },
+    Sample::{ .text =
+        "a.kspl:6:8: runtime error: store to misaligned address\nSUMMARY: \
+            UndefinedBehaviorSanitizer: undefined-behavior a.kspl:6:8\n", .reports = 1 },
+    // A report cut off before its summary, and one after it.
+    Sample::{ .text =
+        "AddressSanitizer:DEADLYSIGNAL\n==1==ERROR: AddressSanitizer: SEGV\n==2==ERROR: \
+            LeakSanitizer: detected memory leaks\nSUMMARY: AddressSanitizer: 4 byte(s) leaked\n",
+        .reports = 2 },
+    Sample::{ .text = "", .reports = 0 },
+}
+
+priv fn reports_in(log_dir: U8[], arena: Arena$@): List<|U8[]|> //<
+    //< Every report the sanitizers logged under log_dir, each process's log a file of its own
+    return harness_sanitizer.reports_in(log_dir, "", reports_of, arena)
+
+// ==========================================
+// Running a sanitized program
+// ==========================================
+
+struct Sanitized //< one sanitized run: the check it reports to, where it runs, and what
+    name: U8[] //< the check
+    dir: U8[] //< the working directory
+    argv: U8[][] //< the program and its arguments
+    log_dir: U8[] //< the folder its processes' logs go to, one per run
+    env: U8[][] //< `NAME=value` pairs for this run alone
+
+priv fn sanitized_argv(run: Sanitized, arena: Arena$@): U8[][] //<
+    //< argv as a sanitized run starts it: its logs in its own folder, `env` set
+    //< **Each process writes its own log** (`asan.<pid>`, `ubsan.<pid>`), so a child the program
+    //< starts is heard too.
+    $out: = List<|U8[]|>(arena)
+    out.push("env")
+    out
+        .push(arena.text().s(ASAN_OPTIONS).s(":log_path=")
+        .s(filepath.join(run.log_dir, "asan", arena)).take())
+    out
+        .push(arena.text().s("UBSAN_OPTIONS=print_stacktrace=1:log_path=")
+        .s(filepath.join(run.log_dir, "ubsan", arena)).take())
+    out.push_all(run.env)
+    out.push_all(run.argv)
+    return out.slice()
+
+priv fn run_all(runs: List<|Sanitized|>@, work: U8[], arena: Arena$@): List<|verdict.Run_out|> //<
+    //< Runs every run side by side, each logging into a fresh folder of its own
+    $jobs: = List<|subproc.Job|>(arena)
+    for r in runs
+        fs.mkdir_all(r.log_dir) catch {}
+        jobs.push(subproc.Job::{ .argv = sanitized_argv(r, arena), .cwd = r.dir })
+    return verdict.run_children(jobs.slice(), filepath.join(work, "jobs", arena),
+        verdict.DEFAULT_TIMEOUT_MS, arena)
+
+// ==========================================
+// Proving it can fire: each fault written on purpose is reported as what it is
+// ==========================================
+
+struct Planted //< a program with one fault written on purpose, and what the report must say
+    what: U8[] //< the fault, in the check's words
+    source: U8[]
+    says: U8[] //< a piece of the report's summary that names the fault
+    llvm: Bool //< also through the LLVM backend, where its sanitizer sees this fault
+        //< **The address and leak sanitizers' faults are seen there** (`SAN_MARKS`); the
+        //< undefined-behaviour ones are not, as their checks are clang's front end's.
+    unmarked: Bool //< also through LLVM without `SAN_MARKS`, where it must go unseen
+        //< **This shows the marks are what watch the IR**: the fault is in KSPL code alone.
+
+// A second way to the memory, through a global. The compiler's own use-after-free check does not
+// follow it. Written through the local, the compiler refuses it.
+priv const USE_AFTER_FREE_SOURCE: U8[] =
+    """
+import "std/mem"
+
+priv $kept: I32$@ = null
+
+fn main(): I32
+    p: = mem.new(0)
+    p$ = 7
+    kept = p
+    mem.dealloc(Void$@::p)
+    return kept$
+"""
+
+// **Many lost, not one.** The last pointer can linger in a register or on the stack. The leak
+// check finds it there and counts the memory as still held (measured at `-O0`).
+priv const LEAK_SOURCE: U8[] =
+    """
+import "std/mem"
+
+fn main(): I32
+    $p: = mem.new(0)
+    for _i in Range(100)
+        p = mem.new(0)
+    p$ = 7
+    return p$ - 7
+"""
+
+// **Through a raw address, which nothing but the sanitizer watches**: an index would be stopped by
+// KSPL's own bounds check first.
+priv const OVERFLOW_SOURCE: U8[] =
+    """
+import "std/mem"
+
+fn main(): I32
+    p: = U8$@::mem.alloc(16)
+    (p + 15)$ = 7
+    r: = (p + 16)$
+    mem.dealloc(Void$@::p)
+    return I32::r
+"""
+
+priv const MISALIGNED_SOURCE: U8[] =
+    """
+import "std/mem"
+
+fn main(): I32
+    p: = U8$@::mem.alloc(16)
+    q: = I32$@::(p + 1)
+    q$ = 7
+    r: = q$ - 7
+    mem.dealloc(Void$@::p)
+    return r
+"""
+
+// **The arena hands the very same bytes out again**, so the old slice reads the new text. The heap
+// never saw them freed: the arena itself must give the chunk back for the read to be seen.
+priv const ARENA_RESET_SOURCE: U8[] =
+    """
+import "std/mem" { Arena }
+
+fn main(): I32
+    defer $a: = Arena(4096)
+    s: = a.dup_str("first")
+    a.reset()
+    _t: = a.dup_str("again")
+    return I32::s[0]
+"""
+
+// A buffer the caller owns is never given back, so here only the arena's marks can be seen: the
+// old slice reaches past what was handed out again.
+priv const ARENA_BUFFER_SOURCE: U8[] =
+    """
+import "std/mem" { Arena }
+
+fn main(): I32
+    $store: U8[256] = ::{}
+    $a: = Arena.from_buffer(Void$@::(U8$[]::store).ptr, 256)
+    mark: = a.save()
+    s: = a.dup_str("a slice before the restore")
+    a.restore(mark)
+    _t: = a.dup_str("new")
+    return I32::s[20]
+"""
+
+priv const PLANTED: Planted[_] = ::{
+    Planted::{ .what = "a use after free", .source = USE_AFTER_FREE_SOURCE,
+        .says = "heap-use-after-free", .llvm = true, .unmarked = false },
+    Planted::{ .what = "a read past the end of the heap", .source = OVERFLOW_SOURCE,
+        .says = "heap-buffer-overflow", .llvm = true, .unmarked = true },
+    Planted::{ .what = "a leak", .source = LEAK_SOURCE, .says = "leaked", .llvm = true,
+        .unmarked = false },
+    Planted::{ .what = "a misaligned store", .source = MISALIGNED_SOURCE,
+        .says = "undefined-behavior", .llvm = false, .unmarked = false },
+    Planted::{ .what = "a read through a slice kept across an arena's reset",
+        .source = ARENA_RESET_SOURCE, .says = "heap-use-after-free", .llvm = true,
+        .unmarked = false },
+    Planted::{ .what = "a read through a slice kept across a restore of an arena over a buffer",
+        .source = ARENA_BUFFER_SOURCE, .says = "use-after-poison", .llvm = true,
+        .unmarked = false },
+}
+
+priv fn backend_name(llvm: Bool): U8[] //< the backend, in a check's words
+    return "the LLVM backend" if llvm else "the C backend"
+
+priv fn check_fires(work: U8[], arena: Arena$@) //<
+    //< Each fault written on purpose is reported, through the same build and run as the tests
+    $runs: = List<|Sanitized|>(arena)
+    $wants: = List<|U8[]|>(arena)
+    for k in Range(PLANTED.len)
+        p: = PLANTED[k]
+        src: = filepath.join(work, arena.text().s("planted\{k\}.kspl").take(), arena)
+        io.write_file(src, p.source) catch
+            verdict.check(p.what, false, "cannot write it")
+            continue
+        // The C backend, the LLVM one marked, and the LLVM one unmarked.
+        for way in Range(3)
+            llvm: = way > 0
+            bare: = way == 2
+            if (llvm && !p.llvm) || (bare && !p.unmarked)
+                continue
+            name: = arena.text().s(p.what).s(" written on purpose, built through ")
+                .s(backend_name(llvm))
+                .s(" without --sanitize, is not reported" if bare else ", is reported as `")
+                .s("" if bare else p.says).s("" if bare else "`").take()
+            stem: = arena.text().s("planted\{k\}_\{way\}").take()
+            log_name: = arena.text().s(stem).s("_log").take()
+            b: = harness_sanitizer.build(work, src, filepath.join(work, stem, arena),
+                U8[][]::SAN_CFLAGS, llvm, "" if bare else SAN_MARKS, arena)
+            if b.exe.len == 0
+                verdict.check(name, false, b.why)
+                continue
+            runs
+                .push(Sanitized::{ .name = name, .dir = work,
+                .argv = harness_sanitizer.kept(U8[][]::{ b.exe }, arena),
+                .log_dir = filepath.join(work, log_name, arena), .env = U8[][]::{} })
+            wants.push("" if bare else p.says)
+    outs: = run_all(runs@, work, arena)
+    for i in Range(runs.len)
+        found: = reports_in(runs.get(i).log_dir, arena)
+        $named: = false
+        for r in found
+            named = named || r.find_str(wants.get(i)).is_some()
+        why: = arena.text().s("it ended with \{outs.get(i).code.unwrap_or(-1)\}; the reports:\n")
+        for r in found
+            why.s(r).c('\n')
+        // An unmarked build wants no report at all.
+        ok: =
+            (found.len == 0 if wants.get(i).len == 0
+            else named && !outs.get(i).exited_with(0))
+        verdict.check(runs.get(i).name, ok, why.take())
+
+// ==========================================
+// The packages' own tests, through both backends
+// ==========================================
+
+struct Pkg_tests //< a package's own tests, as its own `make test` runs them
+    pkg: U8[] //< its folder, from the root, which they run in
+    entry: U8[] //< the program, from the root
+    program: U8[] //< a program of the package that the tests start, from the root; empty for none
+        //< **It reads what comes from outside** (kssrv's server), so it is built the same way as
+        //< the tests and handed to them first. A child's reports go to the same logs.
+    ksplc: Bool //< whether they are handed the compiler, to start as a child, after program
+    work_folder: Bool //< whether they are handed a fresh folder to write in, last
+        //< One per build, as `make test` empties its own.
+    own_folder: Bool //< whether each run takes a fresh folder of its own rather than the package's
+        //< **For tests that write fixed names under the `out/tmp` they run beside.** Two builds
+        //< run side by side in one folder would write over each other's files.
+
+priv const PKG_TESTS: Pkg_tests[_] = ::{ //<
+    //< The packages whose tests are watched, each for what it reads or holds
+    //< The compiler, library and editor hold borrowed views of owned buffers; a stale one is seen
+    //< even where the freed bytes stay. kssrv, kscrypt, ksgui and ksos read the network,
+    //< ksagent office files, kszip any zip, ksxml any XML, ksai model files and ksdb its own pages;
+    //< kspeg is the engine every grammar runs on.
+    Pkg_tests::{ .pkg = "ksplc", .entry = "ksplc/tests/main.kspl", .program = "", .ksplc = false,
+        .work_folder = false, .own_folder = false },
+    Pkg_tests::{ .pkg = "std", .entry = "std/tests/main.kspl", .program = "", .ksplc = true,
+        .work_folder = false, .own_folder = true },
+    Pkg_tests::{ .pkg = "ksmd", .entry = "ksmd/tests/main.kspl", .program = "", .ksplc = false,
+        .work_folder = false, .own_folder = false },
+    Pkg_tests::{ .pkg = "ksmd", .entry = "ksmd/tests/server_main.kspl",
+        .program = "ksmd/port/server.kspl", .ksplc = false, .work_folder = true,
+        .own_folder = false },
+    Pkg_tests::{ .pkg = "ksagent", .entry = "ksagent/tests/main.kspl",
+        .program = "ksagent/main.kspl", .ksplc = false, .work_folder = true, .own_folder = false },
+    Pkg_tests::{ .pkg = "lib/ksdb", .entry = "lib/ksdb/tests/main.kspl", .program = "",
+        .ksplc = false, .work_folder = false, .own_folder = false },
+    Pkg_tests::{ .pkg = "lib/kssrv", .entry = "lib/kssrv/tests/main.kspl",
+        .program = "lib/kssrv/tests/server.kspl", .ksplc = false, .work_folder = true,
+        .own_folder = false },
+    Pkg_tests::{ .pkg = "lib/kssrv", .entry = "lib/kssrv/tests/units.kspl", .program = "",
+        .ksplc = false, .work_folder = false, .own_folder = false },
+    Pkg_tests::{ .pkg = "lib/kscrypt", .entry = "lib/kscrypt/tests/main.kspl", .program = "",
+        .ksplc = false, .work_folder = false, .own_folder = true },
+    Pkg_tests::{ .pkg = "lib/ksimage", .entry = "lib/ksimage/tests/main.kspl", .program = "",
+        .ksplc = false, .work_folder = false, .own_folder = false },
+    Pkg_tests::{ .pkg = "lib/kszip", .entry = "lib/kszip/tests/main.kspl", .program = "",
+        .ksplc = false, .work_folder = false, .own_folder = false },
+    Pkg_tests::{ .pkg = "lib/ksxml", .entry = "lib/ksxml/tests/main.kspl", .program = "",
+        .ksplc = false, .work_folder = false, .own_folder = false },
+    Pkg_tests::{ .pkg = "lib/ksgui", .entry = "lib/ksgui/tests/main.kspl", .program = "",
+        .ksplc = false, .work_folder = false, .own_folder = true },
+    Pkg_tests::{ .pkg = "lib/kspeg", .entry = "lib/kspeg/tests/main.kspl", .program = "",
+        .ksplc = false, .work_folder = false, .own_folder = false },
+    Pkg_tests::{ .pkg = "lib/ksai", .entry = "lib/ksai/tests/main.kspl", .program = "",
+        .ksplc = false, .work_folder = false, .own_folder = true },
+    Pkg_tests::{ .pkg = "lib/ksos", .entry = "lib/ksos/tests/main.kspl", .program = "",
+        .ksplc = true, .work_folder = true, .own_folder = false },
+}
+
+struct Pkg_build //< one package's tests through one backend, and where each built file is
+    tests: Pkg_tests
+    name: U8[] //< the check
+    stem: U8[] //< the name its files take in the work folder
+    at: Sz //< the index of its tests' order in `build_many`; the program's, if any, is next
+
+priv fn sanitize_pkg_tests(work: U8[], arena: Arena$@) //<
+    //< Each package's own tests (`make test` in its folder), built through each backend
+    //< **Every build runs side by side** (`build_many`), the programs the tests start among them.
+    $orders: = List<|harness_sanitizer.Order|>(arena)
+    $builds: = List<|Pkg_build|>(arena)
+    for t in PKG_TESTS
+        dir: = filepath.join(harness.root(), t.pkg, arena)
+        // **A package's second entry is named by its file**, so its builds and logs keep apart.
+        label: =
+            (t.pkg if t.entry.ends_with("/tests/main.kspl")
+            else t.entry.sub(0, t.entry.len - 5))
+        for llvm in Bool[]::{ false, true }
+            // One name per build in work's own folder: lib/ksdb is lib_ksdb.
+            stem: = arena.text().s(label.replace("/", "_", arena)).s("_llvm" if llvm else "_c")
+                .take()
+            builds
+                .push(Pkg_build::{ .tests = t, .stem = stem, .at = orders.len,
+                .name = arena.text().s(label).s("'s own tests, built through ")
+                .s(backend_name(llvm)).s(", run with nothing the sanitizers report").take() })
+            orders
+                .push(harness_sanitizer.Order::{ .dir = dir,
+                .entry = filepath.join(harness.root(), t.entry, arena),
+                .exe = filepath.join(work, stem, arena), .cflags = U8[][]::SAN_CFLAGS, .llvm = llvm,
+                .marks = SAN_MARKS })
+            if t.program.len > 0
+                program: = arena.text().s(stem).s("_program").take()
+                orders
+                    .push(harness_sanitizer.Order::{ .dir = dir,
+                    .entry = filepath.join(harness.root(), t.program, arena),
+                    .exe = filepath.join(work, program, arena), .cflags = U8[][]::SAN_CFLAGS,
+                    .llvm = llvm, .marks = SAN_MARKS })
+    built: = harness_sanitizer.build_many(orders.slice(), arena)
+    $runs: = List<|Sanitized|>(arena)
+    for p in builds
+        t: = p.tests
+        b: = built.get(p.at)
+        if b.exe.len == 0
+            verdict.check(p.name, false, b.why)
+            continue
+        $argv: = List<|U8[]|>(arena)
+        argv.push(b.exe)
+        if t.program.len > 0
+            program: = built.get(p.at + 1)
+            if program.exe.len == 0
+                verdict.check(p.name, false,
+                    arena.text().s("the program it starts, ").s(t.program).s(": ").s(program.why)
+                    .take())
+                continue
+            argv.push(program.exe)
+        if t.ksplc
+            argv.push(ksplc_harness.ksplc_exe())
+        if t.work_folder
+            folder: = arena.text().s(p.stem).s("_work").take()
+            argv.push(filepath.join(work, folder, arena))
+        $run_dir: = filepath.join(harness.root(), t.pkg, arena)
+        if t.own_folder
+            folder: = arena.text().s(p.stem).s("_run").take()
+            run_dir = filepath.join(work, folder, arena)
+            fs.mkdir_all(run_dir) catch {}
+        log_name: = arena.text().s(p.stem).s("_log").take()
+        runs
+            .push(Sanitized::{ .name = p.name, .dir = run_dir, .argv = argv.slice(),
+            .log_dir = filepath.join(work, log_name, arena),
+            .env = harness_sanitizer.pkg_env(arena) })
+    outs: = run_all(runs@, work, arena)
+    for i in Range(runs.len)
+        found: = reports_in(runs.get(i).log_dir, arena)
+        why: = arena.text()
+        for r in found
+            why.s(r).c('\n')
+        ended: = outs.get(i).exited_with(0)
+        if found.len > 0
+            why.s("the whole reports are in ").s(runs.get(i).log_dir)
+        else if !ended
+            why.s("it did not end with 0, and left no report:\n").s(outs.get(i).out)
+        verdict.check(runs.get(i).name, found.len == 0 && ended, why.take())
+
+fn main(): I32
+    arena: = harness.begin(16 * 1024 * 1024)
+    harness_sanitizer.check_reading_fires("a sanitizer's log is read as one finding a report",
+        Sample[]::REPORT_SAMPLES, reports_of, arena)
+    work: = harness.sandbox("sanitize")
+    said: = harness_sanitizer.runs_with(work, U8[][]::{ "-fsanitize=address,undefined" },
+        U8[][]::{ ASAN_OPTIONS }, arena)
+    if said.len > 0
+        lacks: = arena.text()
+            .s("the C compiler cannot build with the address and undefined-behaviour sanitizers \
+                here: ").s(said).take()
+        ksplc_harness.require_or_skip("the packages' own tests, sanitized", "KANSO_REQUIRE_ASAN",
+            lacks)
+        return ksplc_harness.finish()
+    check_fires(work, arena)
+    sanitize_pkg_tests(work, arena)
+    return ksplc_harness.finish()

@@ -1,0 +1,403 @@
+//< The simulator panel of an invented device, the valve bench: a window over a worker thread
+//< **The window shows the device's state, and decides nothing about it.** Each press sends the
+//< device one line of text. The device's answer comes back with its whole state, and the window
+//< is redrawn from that state: the picture of its screen, the two tables and the lamps.
+//< **The worker thread stands in for the connection.** It owns the `Device`, takes lines from a
+//< channel, and hands each answer over with `Window.post`. A program for a real device puts its
+//< socket where `serve` calls `Device.answer`. `ksgui/tests/bench_test.kspl` drives this panel
+//< with no browser. How to run it and what to press is `examples/bench/README.md`.
+//< **The second tab is a sketch of a screen for the device's counterpart**: it opens no socket.
+import "ksgui/clipboard" as _clipboard
+import "ksgui/dialog" as _dialog
+import "ksgui/examples/bench/device" + { Device }
+import "ksgui/gui" { Button, Label, Line_edit, Spin_box, Timer, Window }
+import "ksgui/image" { Image }
+import "ksgui/log" { Log }
+import "ksgui/menu" { Item }
+import "ksgui/split" as _split
+import "ksgui/table" { Table }
+import "ksgui/tabs" as _tabs
+import "ksgui/tint" { Tint }
+import "ksgui/toggle" { Toggle }
+import "std/channel" { Channel }
+import "std/io"
+import "std/str" { Str }
+import "std/strfmt" as _strfmt
+import "std/sys"
+import "std/thread" { Thread }
+import "std/time"
+
+embed "ksgui/examples/bench/icon.svg" as icon_svg //< the bench's own picture in the taskbar
+
+const POLL_MS: I64 = 1000 //< how often the panel asks the device for its state [ms]
+const BLINK_MS: I64 = 100 //< half of the fastest lamp's period [ms]
+priv const SLOW_BLINK: Sz = 5 //< how many `BLINK_MS` half of the slow lamp's period takes
+priv const KEPT_LINES: Sz = 2000 //< how many lines of traffic the log keeps
+priv const TEXT_ROOM: Sz = 64 //< the longest line the panel and the device exchange
+
+// The columns of the valves' table, and of the inputs' table.
+priv const NO: Sz = 0
+priv const MODE: Sz = 1
+priv const LAMP: Sz = 2
+priv const OPEN: Sz = 3
+priv const CLOSE: Sz = 4
+priv const STATE: Sz = 1
+
+priv struct Note //< a short text that crosses between the two threads, with no memory to free
+    text: U8[TEXT_ROOM]
+    len: Sz
+
+priv fn note(text: U8[]): Note //< the text as a `Note`, cut at `TEXT_ROOM`
+    $made: Note = ::{}
+    made.len = text.len if text.len < TEXT_ROOM else TEXT_ROOM
+    for i in Range(made.len)
+        made.text[i] = text[i]
+    return made
+
+priv struct Report //< what the device sends back: its answer, and its whole state after it
+    line: Note
+    state: Device
+
+struct Bench //< the window's parts and the panel's state, in one place
+    //< **Make it with `build`, then call `start` on the variable that stays**: the handlers keep
+    //< its address, so it must not move or end while the window runs.
+    priv win: Window$@
+    priv host: Line_edit
+    priv connect: Button
+    priv keep_log: Toggle
+    priv status: Label
+    priv screen: Image
+    priv keys: Button[KEY_NAMES.len]
+    priv valves: Table
+    priv inputs: Table
+    priv close_all: Button
+    priv filter: Line_edit
+    priv clear: Button
+    priv note: Label //< what the last copy or save came to
+    priv traffic: Log
+    priv port: Spin_box //< the counterpart's screen: its port, its switch and what it says
+    priv listen: Toggle
+    priv served: Label
+    priv server_log: Log
+    priv keep_item: Item //< the menu items that follow the panel's state
+    priv close_item: Item
+    priv poll: Timer
+    priv blink: Timer
+    priv connected: Bool
+    priv shown: Device //< the device's state as its last answer gave it
+    priv phase: Sz //< how many `BLINK_MS` the blink timer has counted
+    priv started_wall_s: I64 //<
+        //< the wall clock and the forward clock at `start`, for the log's times
+    priv started_us: I64
+    priv lines: Channel<|Note|> //< what the device is sent; closed to end the worker
+    priv reports: Channel<|Report|> //< what the device answered, taken on the window's thread
+    priv worker: Thread
+
+priv const KEY_NAMES: U8[][_] = ::{ "Up", "Left", "OK", "Right", "Down" } //< the keys, as shown
+priv const KEY_WORDS: U8[][_] = ::{ "UP", "LEFT", "OK", "RIGHT", "DOWN" } //<
+    //< and as the device reads them
+
+fn build(win: Window$@): Bench //< makes the panel's parts in the window's body
+    //< **Two tabs fill the window.** The first holds the device: its connection in a group,
+    //< then a splitter between the panel and the log. A second splitter in the panel stands
+    //< between the device's screen and its tables.
+    win.set_icon(icon_svg)
+    screens: = win.body().tabs("Screens").stretch()
+    body: = screens.tab("Device")
+    top: = body.group("Connection").row()
+    host: = top.line_edit("Host")
+    connect: = top.button("Connect").named("connect")
+    keep_log: = top.toggle("Log")
+    status: = top.label("Not connected").named("status").stretch()
+    halves: = body.split("Panel and log", .stacked, 60).stretch()
+    middle: = halves.first().split("Device and tables", .beside, 30).stretch()
+    left: = middle.first().group("Front panel")
+    screen: = left.image("Device screen", device.SCREEN_WIDTH, device.SCREEN_HEIGHT, .mono, 2)
+    // A grid of three columns holds the five keys as a cross; an empty label fills a corner.
+    pad: = left.grid(3)
+    $keys: Button[KEY_NAMES.len] = ::{}
+    $made: Sz = 0
+    for cell in Range(9)
+        if cell % 2 == 0 && cell != 4
+            pad.label("")
+            continue
+        keys[made] = pad.button(KEY_NAMES[made])
+        made += 1
+    // A group's name is its title, and each table's is its label: the groups take other names.
+    valve_box: = middle.second().group("Valves").named("valve group")
+    valves: = valve_box.table("Valves", U8[][]::{ "No", "Mode", "Lamp", "Open", "Close" })
+    close_all: = valve_box.row().button("Close all…")
+    inputs: = middle.second().group("Inputs").named("input group")
+        .table("Inputs", U8[][]::{ "Input", "State" })
+    tools: = halves.second().row()
+    filter: = tools.line_edit("Filter").stretch()
+    clear: = tools.button("Clear log")
+    note: = tools.label("").named("note")
+    traffic: = halves.second().log("Traffic").stretch()
+    other: = screens.tab("Counterpart")
+    server: = other.group("Server").row()
+    port: = server.spin_box("Port", 1I64, 65535I64)
+    listen: = server.toggle("Listen")
+    served: = server.label("Not listening").named("served").stretch()
+    server_log: = other.log("Server log").stretch()
+    port.set_value(9100I64)
+    host.set_text("192.0.2.1")
+    keep_log.set_pressed(true)
+    traffic.set_kept(KEPT_LINES)
+    screen.set_colours(0x10261cU32, 0x9be8b0U32)
+    return Bench::{ .win = win, .host = host, .connect = connect, .keep_log = keep_log,
+        .status = status, .screen = screen, .keys = keys, .valves = valves, .inputs = inputs,
+        .close_all = close_all, .filter = filter, .clear = clear, .note = note, .traffic = traffic,
+        .port = port, .listen = listen, .served = served, .server_log = server_log,
+        .connected = false, .shown = ::{}, .phase = 0, .started_wall_s = sys.wall_seconds(),
+        .started_us = sys.mono_us(), .lines = Channel<|Note|>(8, null)
+        catch panic("the bench's channel"),
+        .reports = Channel<|Report|>(8, null) catch panic("the bench's channel") }
+
+impl Bench
+    fn start(r: Self$@) //< fills the tables, sets the handlers and starts the worker
+        //< `r` must stay where it is from here on.
+        for v in Range(device.VALVES)
+            row: = r.valves.add_row()
+            defer $text: = Str()
+            r.valves.set_text(row, NO, text.s("\{v + 1\}").slice())
+            r.valves.set_dropdown(row, MODE, U8[][]::device.MODES)
+            r.valves.set_button(row, OPEN, "Open")
+            r.valves.set_button(row, CLOSE, "Close")
+        for k in Range(device.INPUTS)
+            row: = r.inputs.add_row()
+            r.inputs.set_text(row, NO, device.INPUT_NAMES[k])
+            r.inputs.set_button(row, STATE, "OFF")
+        r.connect.on_click(r, fn(bench) { bench.toggle_link() })
+        // One function serves the five keys, each given its own number.
+        for k in Range(r.keys.len)
+            r.keys[k].on_click_with(r, k, fn(bench, key) { bench.press_key(key) })
+        r.valves.on_press(r, fn(bench, row, column) { bench.press_valve(row, column) })
+        r.valves.on_choose(r, fn(bench, row, _column, index) { bench.choose_mode(row, index) })
+        r.inputs.on_press(r, fn(bench, row, _column) { bench.flip_input(row) })
+        r.filter.on_change(r, fn(bench, text) { bench.traffic.set_filter(text) })
+        r.clear.on_click(r, fn(bench) { bench.traffic.clear() })
+        r.close_all.on_click(r, fn(bench) { bench.ask_close_all() })
+        r.keep_log.on_change(r, fn(bench, pressed) { bench.keep_item.set_checked(pressed) })
+        r.listen.on_change(r, fn(bench, pressed) { bench.serve_counterpart(pressed) })
+        r.win.clipboard().on_done(r, fn(bench, copied) {
+            bench.note.set_text("Copied" if copied else "The browser refused the copy");
+        })
+        r.add_menus()
+        r.poll = r.win.timer(POLL_MS, r, fn(bench) { bench.send("POLL") })
+        r.blink = r.win.timer(BLINK_MS, r, fn(bench) { bench.tick() })
+        r.poll.stop()
+        r.blink.stop()
+        r.worker = Thread.spawn(serve, r) catch panic("the bench's worker")
+        r.redraw()
+
+    priv fn add_menus(r: Self$@) //< makes the menu bar, and the menus of the log and the screen
+        //< **A command has one function, whatever reaches it**: the bar, a part's own menu, or
+        //< a button.
+        bar: = r.win.menu_bar()
+        file: = bar.menu("File")
+        file.item("Save log…", r, fn(bench) { bench.ask_where_to_save() })
+        r.keep_item = file.item("Keep log", r, fn(bench) { bench.flip_keep_log() })
+        file.separator()
+        file.item("Quit", r, fn(bench) { bench.win.close() })
+        edit: = bar.menu("Edit")
+        edit.item("Copy screen", r, fn(bench) { bench.win.clipboard().copy_image(bench.screen) })
+        edit.item("Copy log", r, fn(bench) { bench.copy_log() })
+        edit.separator()
+        edit.item("Clear log", r, fn(bench) { bench.traffic.clear() })
+        r.close_item = bar.menu("Device").item("Close all valves…", r, fn(bench) {
+            bench.ask_close_all();
+        })
+        bar.menu("Help").item("About", r, fn(bench) { bench.say_about() })
+        r.keep_item.set_checked(r.keep_log.pressed())
+        own: = r.traffic.context_menu()
+        own.item("Copy log", r, fn(bench) { bench.copy_log() })
+        own.item("Save log…", r, fn(bench) { bench.ask_where_to_save() })
+        own.separator()
+        own.item("Clear log", r, fn(bench) { bench.traffic.clear() })
+        r.screen.context_menu().item("Copy screen", r, fn(bench) {
+            bench.win.clipboard().copy_image(bench.screen);
+        })
+
+    priv fn flip_keep_log(r: Self@) //< presses the Log toggle in or out, from the menu
+        r.keep_log.set_pressed(!r.keep_log.pressed())
+        r.keep_item.set_checked(r.keep_log.pressed())
+
+    priv fn ask_close_all(r: Self$@) //< asks before it closes every valve
+        //< **The answer comes to the function later.** The last button changes nothing, and
+        //< Escape answers with it.
+        r.win.dialog()
+            .ask("Close all valves?", "Every valve that is not locked starts to close.",
+            U8[][]::{ "Close all", "Cancel" }, r, fn(bench, button) {
+                if button == 0 {
+                    bench.send("CLOSE ALL");
+                }
+            })
+
+    priv fn say_about(r: Self$@) //< says what this program is; its one button needs no answer
+        r.win.dialog()
+            .ask("About the valve bench",
+            "An example of ksgui: the simulator panel of an invented device.\nThe device is a \
+                worker thread, and the counterpart's screen opens no socket.", U8[][]::{ "OK" }, r,
+            fn(_bench, _button) {})
+
+    priv fn copy_log(r: Self$@) //< puts every kept line of the log on the clipboard
+        defer $text: = Str()
+        for i in Range(r.traffic.count())
+            text.s(r.traffic.line(i)).c('\n')
+        r.win.clipboard().copy_text(text.slice())
+
+    priv fn ask_where_to_save(r: Self$@) //< asks for a file, then writes the log there
+        r.win.dialog().save_file("Save the log", "bench.log", r, fn(bench, path) {
+            if given: = path {
+                bench.save_log(given);
+            }
+        })
+
+    priv fn save_log(r: Self@, path: U8[]) //<
+        //< writes every kept line to a file, and says how it went
+        defer $text: = Str()
+        for i in Range(r.traffic.count())
+            text.s(r.traffic.line(i)).c('\n')
+        defer $said: = Str()
+        io.write_file(path, text.slice()) catch _e
+            r.note.set_text(said.s("Could not write ").s(path).slice())
+            return
+        r.note
+            .set_text(said.s("Saved \{r.traffic.count()\} lines to ").s(path).slice())
+
+    priv fn serve_counterpart(r: Self@, on: Bool) //< the sketch of the counterpart's screen
+        //< **It opens no socket.** A program for a real counterpart starts its server here.
+        defer $text: = Str()
+        r.port.set_enabled(!on)
+        if !on
+            r.served.set_text("Not listening")
+            r.server_log.append("stop")
+            return
+        r.served.set_text(text.s("Listening on port \{r.port.value()\}").slice())
+        text.clear()
+        r.server_log.append(text.s("listen \{r.port.value()\}").slice())
+
+    fn stop(r: Self$@) //< ends the worker and frees the channels; call it before the window goes
+        r.lines.close()
+        r.worker.free()
+        r.lines.free()
+        r.reports.free()
+
+    priv fn toggle_link(r: Self$@) //< connects, or disconnects, and shows which
+        r.connected = !r.connected
+        r.connect.set_text("Disconnect" if r.connected else "Connect")
+        r.host.set_enabled(!r.connected)
+        defer $text: = Str()
+        if r.connected
+            r.status.set_text(text.s("Connected to \{r.host.text()\}").slice())
+            r.poll.start()
+            r.blink.start()
+            r.send("POLL")
+        else
+            r.status.set_text("Not connected")
+            r.poll.stop()
+            r.blink.stop()
+        r.redraw()
+
+    priv fn send(r: Self@, line: U8[]) //< sends the device one line, and logs it
+        //< **The answer comes later, through `take_report`**; nothing here waits for it.
+        r.log_line("tx ", line)
+        r.lines.send(note(line)) catch _refused
+            return
+
+    priv fn press_key(r: Self@, key: Sz) //< sends one of the bench's own five keys
+        defer $line: = Str()
+        r.send(line.s("KEY ").s(KEY_WORDS[key]).slice())
+
+    priv fn press_valve(r: Self@, row: Sz, column: Sz) //< sends a valve's Open or Close
+        defer $line: = Str()
+        r.send(line.s("OPEN" if column == OPEN else "CLOSE").s(" \{row\}").slice())
+
+    priv fn choose_mode(r: Self@, row: Sz, index: Sz) //< sends the mode chosen for a valve
+        defer $line: = Str()
+        r.send(line.s("MODE \{row\} \{index\}").slice())
+
+    priv fn flip_input(r: Self@, row: Sz) //< sends an input's other state
+        defer $line: = Str()
+        r
+            .send(line.s("INPUT \{row\} ").s("OFF" if r.shown.inputs[row] else "ON").slice())
+
+    priv fn take_report(r: Self$@) //< shows the device's answer; runs on the window's thread
+        report: = r.reports.receive_for(0) catch _end
+            return
+        r.log_line("rx ", (U8[]::report.line.text).sub(0, report.line.len))
+        r.shown = report.state
+        r.redraw()
+
+    priv fn log_line(r: Self@, way: U8[], line: U8[]) //< adds a line of traffic, with its time
+        if !r.keep_log.pressed()
+            return
+        now_ms: = r.started_wall_s * 1000I64 + (sys.mono_us() - r.started_us) / 1000I64
+        defer $text: = Str()
+        if at: = time.civil_local(now_ms / 1000I64)
+            text.s("\{at.hour:02\}:\{at.minute:02\}:\{at.second:02\}.\{now_ms % 1000I64:03\} ")
+        r.traffic.append(text.s(way).s(line).slice())
+
+    priv fn tick(r: Self$@) //< moves the blink on, and shows the lamps that blink
+        r.phase += 1
+        for v in Range(device.VALVES)
+            if r.shown.motion[v] != .closed && r.shown.motion[v] != .open
+                r.show_lamp(v)
+
+    priv fn show_lamp(r: Self@, valve: Sz) //< shows a valve's lamp as its state and the blink say
+        //< **The glyph changes with the colour**, so the lamp reads without colour too. A moving
+        //< valve blinks once a second, and a fault five times a second.
+        $lit: = true
+        $tint: Tint = .green
+        switch r.shown.motion[valve]
+        case .closed
+            lit = false
+        case .open
+            lit = true
+        case .opening, .closing
+            tint = .yellow
+            lit = r.phase / SLOW_BLINK % 2 == 0
+        case .fault
+            tint = .red
+            lit = r.phase % 2 == 0
+        r.valves.set_text(valve, LAMP, "●" if lit else "○")
+        r.valves.set_tint(valve, LAMP, tint if lit else .muted)
+
+    priv fn redraw(r: Self@) //< shows the device's state in every part
+        //< **A cell set to what it shows sends nothing**, so drawing everything costs what changed.
+        for v in Range(device.VALVES)
+            r.valves.set_index(v, MODE, r.shown.mode[v])
+            r.show_lamp(v)
+            r.valves.set_enabled(v, MODE, r.connected)
+            r.valves.set_enabled(v, OPEN, r.connected && r.shown.mode[v] != 2)
+            r.valves.set_enabled(v, CLOSE, r.connected && r.shown.mode[v] != 2)
+        for k in Range(device.INPUTS)
+            r.inputs.set_text(k, STATE, "ON" if r.shown.inputs[k] else "OFF")
+            r.inputs.set_tint(k, STATE, .blue if r.shown.inputs[k] else .muted)
+            r.inputs.set_enabled(k, STATE, r.connected)
+        for k in Range(r.keys.len)
+            r.keys[k].set_enabled(r.connected)
+        r.close_all.set_enabled(r.connected)
+        r.close_item.set_enabled(r.connected)
+        $pixels: U8[device.SCREEN_WIDTH / 8*device.SCREEN_HEIGHT] = ::{}
+        if r.connected
+            r.shown.draw(U8$[]::pixels)
+        r.screen.set_pixels(U8[]::pixels)
+
+priv fn serve(bench: Bench$@): Void$@ //< the worker: the device, answering each line until they end
+    //< **It touches no part.** It reads a line, lets the device answer, writes the answer and
+    //< the state into a channel, and posts. When `post` answers false the window has ended, and
+    //< so does the worker.
+    $bench_device: Device = ::{}
+    for
+        line: = bench.lines.receive() catch _end
+            break
+        defer $answer: = Str()
+        bench_device.answer((U8[]::line.text).sub(0, line.len), answer@)
+        bench.reports
+            .send(Report::{ .line = note(answer.slice()), .state = bench_device }) catch _refused
+                break
+        if !bench.win.post(bench, fn(panel) { panel.take_report() })
+            break
+    return Void$@::bench

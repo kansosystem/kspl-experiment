@@ -1,0 +1,207 @@
+#!/usr/bin/env -S ksplc run
+//< Stage 0 / ②: the evaluation harness for FIM (fill-in-the-middle) completion
+//< For each file in val.jsonl, it hides single lines and has the model fill each. It runs
+//< prefix+completion+suffix through ksplc. It measures the compile-pass rate and the exact-match
+//< rate. The main measure is **the compile-pass rate**, not a judgement.
+
+// ==========================================
+// Usage:
+//   ./out/eval_fim.exe --model=oracle   # the upper bound (the right answer inserted): 100%
+//   ./out/eval_fim.exe --model=empty    # the lower bound (nothing inserted): 0% by construction
+//   ./out/eval_fim.exe --model=native   # lib/ksai/examples/code_complete, K candidates per hole
+// ==========================================
+import "ksai/examples/code_complete/ksplc_oracle" as oracle
+import "std/argparse"
+import "std/chars"
+import "std/filepath"
+import "std/fs"
+import "std/io"
+import "std/json" { Json_builder }
+import "std/list" { List }
+import "std/mem" { Arena }
+import "std/str" + { Str }
+import "std/strfmt"
+import "std/subproc"
+import "std/sys"
+
+priv const HOLES_PER_FILE: Sz = 8 // the most holes taken from one file
+priv const STRIDE: Sz = 3 // every third line that holds text is tried as a hole
+priv const STEM: U8[] = "_eval_tmp"
+priv const WORK_DIR: U8[] = "out/tmp" //< the holes handed to the model, and its answers
+priv const CODER_WAIT_MS: I32 = 3600000 // the cap on one run of the model over every hole
+
+priv struct Hole
+    prefix: U8[]
+    middle: U8[]
+    suffix: U8[]
+
+priv fn holes_of(code: U8[], arena: Arena$@): List<|Hole|> //<
+    //< The holes taken from one file: single non-blank lines, **each one needed for the compile**
+    //< Caution: **Keep only a hole whose removal breaks the compile.** A comment or a blank line
+    //< still compiles when removed. So the empty completion would pass it, and the rate could not
+    //< tell a model from nothing. Use `split('\n')`, not `lines` (the reason is at `fim_examples`
+    //< in `make_fim.kspl`).
+    lines: = arena.create(code.split('\n', arena))
+    $out: = List<|Hole|>(arena)
+    $seen: Sz = 0
+    for $i: Sz = 1; i + 1 < lines.len && out.len < HOLES_PER_FILE; i += 1
+        if lines[i].trim_spaces().len == 0
+            continue
+        seen += 1
+        if seen % STRIDE != 0
+            continue
+        prefix: = arena.text().s("\n".join(lines.sub(0, i), arena)).c('\n').take()
+        suffix: = arena.text().c('\n').s("\n".join(lines.sub_from(i + 1), arena)).take()
+        if oracle.compiles(arena.text().s(prefix).s(suffix).take(), STEM, arena)
+            continue
+        out.push(Hole::{ .prefix = prefix, .middle = lines[i], .suffix = suffix })
+    return out
+
+priv fn native_answers(holes: List<|Hole|>@, coder: U8[], weights: U8[], samples: U8[],
+    arena: Arena$@): List<|List<|U8[]|>|> //<
+        //< Every hole's candidates from `code_complete complete`, **run as its own process**
+        //< The model stays out of this tool. The holes go out as one file. The answers come back
+        //< as another, one line each, in the same order.
+    $b: = Json_builder(arena)
+    defer $text: = Str()
+    for h in holes
+        b.obj().set("prefix", b.str_val(h.prefix)).set("suffix", b.str_val(h.suffix)).build()
+            .dump(text@)
+        text.c('\n')
+    holes_path: = filepath.join(WORK_DIR, "eval_fim_holes.jsonl", arena)
+    answers_path: = filepath.join(WORK_DIR, "eval_fim_answers.jsonl", arena)
+    fs.mkdir_all(WORK_DIR) catch e
+        io.err().s("[error] cannot make \{WORK_DIR\}: \{e\}\n")
+        sys.exit(1)
+    io.write_file(holes_path, text.slice()) catch
+        io.err().s("[error] cannot write \{holes_path\}\n")
+        sys.exit(1)
+    argv: = U8[][]::{ coder, "complete",
+        arena.text().s("--vocab=")
+        .s(filepath.join(oracle.TOKENIZER_DIR, oracle.VOCAB_FILE, arena)).take(),
+        arena.text().s("--merges=")
+        .s(filepath.join(oracle.TOKENIZER_DIR, oracle.MERGES_FILE, arena)).take(),
+        arena.text().s("--weights=").s(weights).take(),
+        arena.text().s("--in=").s(holes_path).take(),
+        arena.text().s("--out=").s(answers_path).take(),
+        arena.text().s("--samples=").s(samples).take() }
+    r: = subproc.run_capture(argv, "", CODER_WAIT_MS, 1024 * 1024, arena) catch
+        io.err().s("[error] \{coder\} could not be started\n")
+        sys.exit(1)
+    if !r.exited_with(0)
+        io.err().s("[error] \{coder\} did not answer\n\{r.stderr_data\}")
+        sys.exit(1)
+    recs: = oracle.load_jsonl(answers_path, arena) catch
+        io.err().s("[error] cannot read \{answers_path\}\n")
+        sys.exit(1)
+    if recs.len != holes.len
+        io.err().s("[error] \{holes.len\} holes went out, \{recs.len\} answers came back\n")
+        sys.exit(1)
+    $out: = List<|List<|U8[]|>|>(arena)
+    for rec in recs
+        $one: = List<|U8[]|>(arena)
+        for c in rec.get("candidates").arr_list(arena)
+            one.push(c.as_str().unwrap_or(""))
+        out.push(one)
+    return out
+
+priv fn first_passing(hole: Hole, cands: List<|U8[]|>@, arena: Arena$@): Sz //<
+    //< The position of the first candidate the compiler accepts, or `cands.len` if none does
+    //< An empty candidate or a repeat is not compiled. The file without the hole is known to fail.
+    //< A repeat can only give the same answer.
+    for i in Range(cands.len)
+        c: = cands[i]
+        if c.trim_spaces().len == 0
+            continue
+        $again: = false
+        for j in Range(i)
+            if cands[j].equals(c)
+                again = true
+        if again
+            continue
+        if oracle.compiles(arena.text().s(hole.prefix).s(c).s(hole.suffix).take(), STEM, arena)
+            return i
+    return cands.len
+
+priv fn pct(part: Sz, total: Sz): F64 //< `part` out of `total`, as a percentage
+    return 100.0 * F64::part / F64::total
+
+fn main() //< measures the completion's compile-pass and exact-match rates
+    began: = sys.mono_us()
+    defer arena: = Arena(512 * 1024 * 1024)
+    $model: U8[] = "oracle"
+    $coder: U8[] = "out/code_complete.exe"
+    $weights: U8[] = "data/code_complete.safetensors"
+    $samples: U8[] = "4"
+    p: = argparse.Parser
+        .create(sys.program_name(), "measure the compile-pass rate of FIM completion over val.jsonl",
+        arena)
+    p.str_opt("--model", model@, "the model scored (oracle / empty / native)")
+    p.str_opt("--coder", coder@, "native: the code_complete executable (out/code_complete.exe)")
+    p.str_opt("--weights", weights@, "native: the weights (data/code_complete.safetensors)")
+    p.str_opt("--samples", samples@, "native: candidates per hole, the greedy one first (4)")
+    $ksplc: U8[] = ""
+    p.str_opt("--ksplc", ksplc@, oracle.ksplc_option())
+    p.parse_or_exit()
+    oracle.use_ksplc(ksplc)
+    if !model.equals("oracle") && !model.equals("empty") && !model.equals("native")
+        io.err().s("--model must be oracle, empty or native\n")
+        sys.exit(2)
+
+    defer $val_path: = Str()
+    val_path.s(oracle.CORPUS_DIR).s("/val.jsonl")
+    recs: = oracle.load_jsonl(val_path.slice(), arena) catch
+        io.err().s("[error] cannot read \{val_path.slice()\} (run build_corpus first)\n")
+        sys.exit(1)
+
+    // Only a file that compiles cleanly on its own gives holes (for a fair comparison).
+    $holes: = List<|Hole|>(arena)
+    $files: Sz = 0
+    $skipped: Sz = 0
+    for rec in recs
+        code: = rec.get("code").as_str().unwrap_or("")
+        if !oracle.compiles(code, STEM, arena)
+            skipped += 1
+            continue
+        files += 1
+        for h in holes_of(code, arena)
+            holes.push(h)
+
+    $answers: = List<|List<|U8[]|>|>(arena)
+    if model.equals("native")
+        answers = native_answers(holes@, coder, weights, samples, arena)
+    else
+        for h in holes
+            $one: = List<|U8[]|>(arena)
+            one.push(h.middle if model.equals("oracle") else "")
+            answers.push(one)
+
+    $first: Sz = 0
+    $any: Sz = 0
+    $exact: Sz = 0
+    $most: Sz = 0
+    for i in Range(holes.len)
+        h: = holes[i]
+        $cands: = answers[i]
+        if cands.len > most
+            most = cands.len
+        at: = first_passing(h, cands@, arena)
+        if at == 0
+            first += 1
+        if at < cands.len
+            any += 1
+        if cands.len > 0 && cands[0].trim_spaces().equals(h.middle.trim_spaces())
+            exact += 1
+
+    total: = holes.len
+    io.out().s("model=\{model\}  holes=\{total\} from \{files\} files  (skipped=\{skipped\}: ")
+        .s("they do not compile alone)\n")
+    if total > 0
+        io.out().s("  pass@1       : \{first\}/\{total\} = \{pct(first, total):.1\}%  ")
+            .s("(holes the first candidate fills so the file compiles)\n")
+        io.out().s("  pass@\{most\}       : \{any\}/\{total\} = \{pct(any, total):.1\}%  ")
+            .s("(holes any of \{most\} candidates fills so, the compiler choosing)\n")
+        io.out().s("  exact-match@1: \{exact\}/\{total\} = \{pct(exact, total):.1\}%  ")
+            .s("(holes the first candidate fills with the very line removed)\n")
+    took: = F64::(sys.mono_us() - began) / 1.0e6
+    io.out().s("evaluated in \{took:.1\} s = \{(took / 60.0):.1\} min\n")

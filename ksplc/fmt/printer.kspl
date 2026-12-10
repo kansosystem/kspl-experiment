@@ -1,0 +1,993 @@
+//< The printer: it walks the tree and writes each token out
+//< It moves forward through the original text only, never back.
+//<
+//< **This file decides, token by token, where a line breaks and how far it is indented.** What
+//< stands between two tokens (comments, blank lines) belongs to `trivia.kspl`. The checks
+//< that read no printer state (a space, a wrap) belong to `space.kspl`. `text.kspl` is the entry.
+import "ksplc/base/ast" { Ast_node }
+import "ksplc/base/ast_doc" { is_continuation_line }
+import "ksplc/base/ast_place" as _base_ast_place // `has_literal_child`
+import "ksplc/base/lines" { line_start }
+import "ksplc/fmt/comment" as fmt_comment
+import "ksplc/fmt/kinds" as fmt_kinds
+import "ksplc/fmt/measure" as fmt_measure
+import "ksplc/fmt/source" as fmt_source
+import "ksplc/fmt/space" { Fmt_flags, calc_spacing_requirement, check_line_wrap, join_string_lines,
+    string_piece_end }
+import "ksplc/fmt/style" { Config }
+import "ksplc/fmt/trivia" as fmt_trivia
+import "ksplc/parse/line_cont" { breaks_off_a_value, ends_in_catch, joins_next,
+    takes_value_on_its_line }
+import "std/chars"
+import "std/list" { List }
+import "std/mem" { Arena }
+import "std/str" { Str }
+
+fn init()
+    fmt_kinds.rules.init()
+
+struct Outer_layout //<
+    //< The layout fields of a `Formatter` as the node around the one being written left them
+    //< **They are saved together and given back at two points**: the columns and the held line
+    //< breaks at a block's `}` (`close_block_layout`), the head once every child is written
+    //< (`leave_children`). One left out would carry a child's layout into the nodes after it.
+    block_head_col: Sz //< the column the node's own body block is set from
+    head_wanted: Bool
+    head_col: Sz
+    level_extra: Sz //< given back at a block's `}`
+    suppress_nl_depth: Sz //< given back at a block's `}`; a block's `{` moves it on
+
+struct Formatter
+    out: Str
+    config: Config
+    indent_level: Sz
+    level_extra: Sz //<
+        //< The columns added to every line of the level now open, beyond its steps
+        //< **A block's body goes one step in from the line that holds its heading's first
+        //< token.** Where that line is a wrapped one (a closure broken below its `=`), the steps
+        //< alone would put the body at that line's column.
+    block_head_col: Sz //<
+        //< The column of the line holding the first token of the node a body block belongs to
+        //< The node sets it right before writing the block (`format_children`), or -1.
+    head_wanted: Bool //< whether the node being written has written no token yet
+    head_col: Sz //<
+        //< The column of the line holding the first token of the node being written, or -1
+        //< `set_last_text` sets it on that token. `format_children` keeps it for each node.
+    current_col: Sz
+    src: U8[]
+    last_offset: Sz
+    last_char: U8
+    folded_space: Bool //<
+        //< Whether a line end folded into the line waits to become a space before the next token
+        //< **It becomes one only where the spacing rule gives one** (`calc_spacing_requirement`),
+        //< as a space in the source would. Written at once, it stayed where the rule gives none
+        //< (`U8` and `[]` on two lines came out `U8 []`), and a second pass took it out.
+    last_text: Str
+    code_end: Sz //<
+        //< How far into `out` the code on the line being written reaches
+        //< `out` can end in a trailing comment, and `line_continues` in `../parse/line_cont.kspl`
+        //< needs the code alone. Only `set_last_text` moves it.
+    suppress_nl_depth: Sz
+    pending_seg_len: Sz //<
+        //< the width of the unit the next token starts: `.m(args)`, `catch <value>`
+    pending_dot_break_ok: Bool //<
+        //< Whether the `.` of pending_seg_len's chain may be a wrapping point
+        //< It may in a true chain, and in a call with no `,` to break at instead.
+    link_next: Bool //<
+        //< Whether the next token opens a link that continues the line above: a chain's `.`, or
+        //< `catch <value>`
+        //< **The reader joins such a line to the one above**, past comment lines and blank lines
+        //< (`joins_next` in `../parse/line_cont.kspl`). So the comments before it and the link
+        //< itself keep the wrapping indent (`carries_on`).
+    stmt_start: Bool //<
+        //< Whether the next token starts a statement or a declaration, so a line ends before it
+        //< A string sets it apart from one that continues an expression (`format_string_token`).
+    from_layout: Bool //<
+        //< Whether the source read was the indentation notation (`.kspl`)
+        //< In that notation `../parse/layout.kspl` inserts every `{` `}` `;`, and
+        //< `pull_trailing_comment` uses this to recognize an inserted mark.
+    paren_depth: Sz //<
+        //< The depth of the round and square brackets
+        //< Caution: **Do not remove braces inside a bracket.** A newline there does not become a
+        //< level, so removing them cannot be undone (the continuation rules in
+        //< `../parse/layout.kspl`).
+    open_brackets: Sz //<
+        //< How many brackets the written code holds open: `(` `[` `{` `::{` `<|`
+        //< **Every one the reader counts** (`scan_phys` in `../parse/layout.kspl`), braces
+        //< included: inside any of them a newline joins the line, so a break there needs no mark
+        //< (`reader_joins`). Only written tokens count; a block's left-out braces are none.
+    paren_indent_level: Sz //<
+        //< The indent level held when the outermost bracket opened
+        //< **A newline inside a bracket keeps the wrapping indent only while this is unchanged.** A
+        //< block opened inside (a closure body) indents by its level, and the wrapping indent on
+        //< top pushes it one step too far.
+    line_indent: Sz //<
+        //< The column the line now being written starts at
+        //< A trailing comment reads it to find where its line began.
+    line_wrapped: Bool //<
+        //< Whether the line now being written opened as a wrapping continuation
+        //< **The level can change after the line opens** (a declaration opening a block), so
+        //< `line_indent` cannot tell. The code that moves a long trailing `//<` to the next line
+        //< reads it: it may do so only on a line that opens the declaration.
+    summary_cont_col: Sz //<
+        //< Where a `//<` continuing the open run is written
+        //< It is one step in from the line that opened the run. **`summary_run_open` says whether a
+        //< run is open** — 0 is a real column (a run opened at the top level), so it cannot mean
+        //< "none".
+    summary_run_open: Bool
+    summary_said: Bool //<
+        //< Whether the `//<` lines written last, one after another, include one with text
+        //< **The next such line with text is then not the summary**, so it may be cut
+        //< (`write_own_comment` in `trivia.kspl`).
+    summary_last: Bool //<
+        //< Whether the line written last is a run's summary: its first `//<` with text
+        //< An empty `//<` right below it is dropped (`drops_after_summary` in `trivia.kspl`).
+    flags: Fmt_flags
+    ternary_depth: Sz //<
+        //< The bracket depth at which the conditional value now being watched opened, or -1
+        //< **Only a value standing outside every bracket is watched.** Inside one a line may break
+        //< anywhere, so a split there needs nothing more.
+    ternary_broke: Bool //< whether a line broke inside that value, at its own depth
+    block_on_one_line: Bool //<
+        //< Whether the block written last stands on one line (`{}`)
+        //< **A `switch`'s next arm reads it.** The arm follows a `}` that closes a line of its own.
+        //< After a block on one line, it starts a line instead.
+    paren_spans: List<|Sz|> //<
+        //< The start and end of each conditional value split outside every bracket, in pairs
+        //< **The formatter only rearranges the tokens it was given.** So the parentheses such a
+        //< value needs go into the text, and it is formatted again (`with_parens` below), as the
+        //< imports' reordering does.
+    postfix_mark_next: Bool //< whether the next token is a postfix `!` (set by its parent node)
+    lit_body_next: Bool //< whether the block written next is a function literal's body
+    bare_stmt_end: Bool //<
+        //< Whether a statement's `;` is left out: inside a function literal's body kept on its line
+    too_deep: Bool //<
+        //< Set when format_internal's recursion goes past max_fmt_depth below
+        //< **The caller checks it before writing back (--in-place)**, or the source file is
+        //< overwritten with output cut off partway.
+
+priv const MAX_FMT_DEPTH: Sz = 2000 //<
+    //< The depth format_internal stops at
+    //< It is a safety valve that needs no grammar or parser change. format_internal recurses once
+    //< per tree level, and max_parse_depth (lib/kspeg/rule.kspl) already bounds the trees that
+    //< reach it.
+
+priv struct Brace_shape //< how a node's braces are laid out
+    is_block: Bool //< they open a block, its body one statement a line
+    is_brace_container: Bool //< they hold a value or an empty or one-line block
+    force_multiline: Bool //< their contents break onto lines of their own
+
+priv struct Body_scan //< the children of a node, counted in one pass
+    //< `body_count` is the number of real members **after** the opening brace. The braces'
+    //< positions let `has_comment_in` look in the original for a comment inside. **A compound
+    //< literal's sigil counts as the opening brace** (`::{`).
+    content_count: Sz
+    body_count: Sz
+    body_inner: Ast_node$@
+    open_brace_off: Sz
+    close_brace_off: Sz
+
+priv fn brace_span_ok(body: Body_scan): Bool //<
+    //< Whether the braces scanned really enclose a range (both found, and in order)
+    return body.open_brace_off > 0 && body.close_brace_off > body.open_brace_off
+
+priv fn scan_body(node: Ast_node@): Body_scan
+    $out: = Body_scan::{ .content_count = 0, .body_count = 0, .body_inner = null,
+        .open_brace_off = 0, .close_brace_off = 0 }
+    $seen_open_brace: = false
+    for ch in node.children
+        if ch.is_literal("{") || ch.text.is_compound_sigil()
+            seen_open_brace = true
+            out.open_brace_off = ch.loc.offset
+        if ch.is_literal("}")
+            out.close_brace_off = ch.loc.offset
+        if ch.kind_id != .k_literal && ch.kind_id != .k_empty && ch.kind_id != .k_underscore
+            out.content_count += 1
+            if seen_open_brace
+                out.body_count += 1
+                if out.body_inner == null
+                    out.body_inner = ch
+    return out
+
+// ---------------------------------------------------------
+// Formatter Implementation
+// ---------------------------------------------------------
+
+impl Formatter
+    fn new(config: Config, src: U8[], from_layout: Bool): Formatter
+        return Formatter::{ .out = Str(), .config = config, .indent_level = 0, .level_extra = 0,
+            .block_head_col = -1, .head_wanted = false, .head_col = -1, .current_col = 0,
+            .src = src, .last_offset = 0, .last_char = '\n', .last_text = Str(), .code_end = 0,
+            .suppress_nl_depth = 0, .pending_seg_len = 0, .pending_dot_break_ok = false,
+            .link_next = false, .stmt_start = false, .too_deep = false, .postfix_mark_next = false,
+            .lit_body_next = false, .bare_stmt_end = false, .from_layout = from_layout,
+            .paren_depth = 0, .open_brackets = 0, .paren_indent_level = 0, .line_indent = 0,
+            .line_wrapped = false, .summary_cont_col = 0, .summary_run_open = false,
+            .summary_said = false, .summary_last = false, .ternary_depth = -1,
+            .ternary_broke = false, .block_on_one_line = false,
+            .paren_spans = List<|Sz|>(null),
+            .flags = Fmt_flags::{
+            .is_line_start = true,
+            .wrap_indent = false,
+            .last_was_unary_minus = false,
+            .force_next_nl = false,
+            .last_was_no_space = false,
+            .in_type_expr = false,
+            .last_was_postfix_mark = false,
+        } }
+
+    priv fn in_continuation(r: Self$@): Bool //<
+        //< Whether the line being written carries on, so its wrapping indent is kept
+        //< Caution: **Keep the wrapping indent where the line carries on.** Dropping it puts the
+        //< next token at column 0, where the indentation notation starts a new declaration (for
+        //< example, a value that starts below its `=`).
+        //< A line carries on in three cases: inside a bracket, after a mark that breaks a value
+        //< off (`breaks_off_a_value` in `../parse/line_cont.kspl`), and before a link of a chain
+        //< (`link_next`).
+        return r.carries_on(r.comment_follows_code())
+
+    fn carries_on(r: Self$@, comment_between: Bool): Bool //<
+        //< in_continuation's answer, where `comment_between` says a comment follows the last code
+        //< The caller about to write a comment passes true: the comment and the code after it take
+        //< the wrapping indent alike (`write_pre_comment_sep` in `trivia.kspl`).
+        if r.paren_depth > 0 && r.indent_level == r.paren_indent_level
+            return true
+        // **Only where a comment follows the code**, on its line or on lines of its own below. A
+        // line the formatter broke itself, or one broken between a level's items (`::{ … }`'s),
+        // already takes its indent from that level. True there would push every such item one
+        // step further in.
+        line: = r.out.slice()
+        if r.code_end > line.len || !comment_between
+            return false
+        if r.link_next
+            return true
+        // Read the line's code, not its last token: whether a `:` marks a label or a heading
+        // depends on what stands before it on the line.
+        b: = line_start(line, r.code_end)
+        return breaks_off_a_value(line.sub(b, r.code_end - b).trim_spaces())
+
+    priv fn comment_follows_code(r: Self$@): Bool //<
+        //< Whether a comment was written after the last code, on its line or on a line below
+        line: = r.out.slice()
+        if r.code_end > line.len
+            return false
+        return line.sub_from(r.code_end).find_str("//").is_some()
+
+    fn write_nl(r: Self$@)
+        r.folded_space = false
+        r.flags.wrap_indent = r.in_continuation()
+        if !r.flags.is_line_start
+            if r.ternary_depth >= 0 && r.paren_depth == r.ternary_depth
+                r.ternary_broke = true
+            for r.out.len > 0 && (r.out.ptr + r.out.len - 1)$ == ' '
+                r.out.len -= 1
+                r.current_col -= 1
+            r.out.c('\n')
+            r.flags.is_line_start = true
+            r.current_col = 0
+            r.last_char = '\n'
+
+    priv fn skip_token(r: Self$@, node: Ast_node$@) //<
+        //< It advances the position without writing, for a mark the notation leaves out
+        //< Caution: **Advance the position** — otherwise the code that collects comments later
+        //< (`catch_up_trivia`) counts again from before that mark.
+        // **A left-out `{` still opens the block** for the blank line after it, which touches the
+        // block's edge and is dropped (`blank_groups_nothing` in `trivia.kspl`).
+        if node.is_literal("{")
+            r.last_char = '{'
+        r.seek_to(node.loc.offset + node.text.len)
+
+    fn seek_to(r: Self$@, at: Sz) //< it moves the reading position forward, never back
+        //< `pull_trailing_comment` writes a comment before the token it follows, and a plain
+        //< assignment would move the position back so that comment is written twice.
+        if at > r.last_offset
+            r.last_offset = at
+
+    fn write_space(r: Self$@)
+        if !r.flags.is_line_start && r.last_char != ' ' && r.last_char != '\n'
+            r.out.c(' ')
+            r.current_col += 1
+            r.last_char = ' '
+    fn end_with_one_nl(r: Self$@) //< it closes the output with exactly one newline
+        //< **This is the one place that decides how the file ends.** Line-based tools expect each
+        //< line to end with a newline (`wc -l` counts one line fewer without it).
+        for r.out.len > 0 && (r.out.ptr + r.out.len - 1)$ == '\n'
+            r.out.len -= 1
+        r.out.c('\n')
+    priv fn write_folded_space(r: Self$@, require_space: Bool) //<
+        //< It writes the space a folded line end left waiting, where the next token takes one
+        //< The wait is `folded_space`. Without a space, it is dropped.
+        if r.folded_space && require_space && !r.flags.is_line_start
+            r.write_space()
+        r.folded_space = false
+
+    priv fn calc_will_break(r: Self$@, last_txt: U8[], text: U8[], require_space: Bool,
+        text_len: Sz, dot_break_ok: Bool): Bool //<
+            //< The wrapping decision shared by write_token and format_internal (a string token)
+        if r.flags.is_line_start || takes_value_on_its_line(last_txt)
+            return false
+        space_len: Sz = 1 if require_space else 0
+        return check_line_wrap(last_txt, text, require_space, r.current_col, space_len, text_len,
+            r.config.column_limit, dot_break_ok, r.ends_open_catch()) && r.reader_joins(text)
+
+    priv fn reader_joins(r: Self$@, text: U8[]): Bool //<
+        //< Whether the indentation reader joins a line broken before `text` back into this one
+        //< **The printer breaks only where the reader asks the same question** (`joins_next` in
+        //< `../parse/line_cont.kspl`). Elsewhere the line runs past the width: broken after `fn`
+        //< or `switch`, the next line would read as a statement of its own.
+        if r.open_brackets > 0
+            return true
+        line: = r.out.slice()
+        if r.code_end > line.len
+            return false
+        b: = line_start(line, r.code_end)
+        return joins_next(line.sub(b, r.code_end - b).trim_spaces(), text)
+
+    priv fn ends_open_catch(r: Self$@): Bool //<
+        //< Whether what stands on this line so far ends in `catch` or `catch <name>`
+        //< It reads the output back with the reader's own check (`ends_in_catch` in
+        //< `../parse/line_cont.kspl`): the last token alone does not show the pair. It skips only
+        //< blanks, so it never reads the line above.
+        return ends_in_catch(r.out.slice())
+
+    priv fn set_last_text(r: Self$@, content: U8[]) //<
+        //< It replaces last_text with content and moves `code_end` to the output's end
+        r.last_text.free()
+        r.last_text = Str()
+        r.last_text.s(content)
+        r.code_end = r.out.len
+        if r.head_wanted
+            r.head_col = r.line_indent
+            r.head_wanted = false
+
+    fn indent_for(r: Self@, text: U8[]): Sz //<
+        //< The column a line opening with `text` is written at
+        //< **A `//<` continuing the run above it goes one step in from the line that opened the
+        //< run.** So it reads as part of that declaration rather than as a block beside it. After
+        //< an opener ending in `{` that is the body's own indent, so the shape holds with or
+        //< without contents.
+        if r.summary_run_open && is_continuation_line(text, 0)
+            return r.summary_cont_col
+        $spaces: = r.indent_level * r.config.indent_width + r.level_extra
+        if r.flags.wrap_indent
+            spaces += r.config.indent_width
+        return spaces
+
+    priv fn track_summary_run(r: Self$@, text: U8[], at_line_start: Bool) //<
+        //< It tracks the open `//<` run as lines are written
+        //< A run opens on a trailing `//<` and closes on anything else written: the
+        //< contiguous run `../base/ast_doc.kspl` reads (a lone continuation, `[W0209]`, opens
+        //< none).
+        if !is_continuation_line(text, 0)
+            r.summary_run_open = false
+            r.summary_said = false
+            r.summary_last = false
+            return
+        if !at_line_start
+            r.summary_cont_col = r.line_indent + r.config.indent_width
+            r.summary_run_open = true
+            r.summary_said = false
+        said: = text.sub_from(3).trim_spaces().len > 0
+        r.summary_last = said && !r.summary_said
+        r.summary_said = r.summary_said || said
+
+    priv fn write_indent_at(r: Self$@, col: Sz) //<
+        //< It writes an indent of `col` spaces on a line just started
+        //< It is `write_raw`'s line start, for the one caller that sets the column itself.
+        for _i in Range(col)
+            r.out.c(' ')
+        r.flags.is_line_start = false
+        r.current_col = col
+        r.line_indent = col
+        r.line_wrapped = true
+        r.last_char = ' '
+
+    priv fn write_carried_string(r: Self$@, text: U8[]) //<
+        //< It writes a joined literal, carrying it onto the next line where it does not fit
+        //< The `\` after each piece stands for no byte. A carried piece is indented one step
+        //< from the opening line, as a `//<` run is ("Escape sequences" in
+        //< `../../docs/SPEC-programming-language.md`).
+        //< Caution: **Measure each piece from the column it starts at.** Measured from the first, a
+        //< continuation comes out short by that indent and formatting never reaches a fixed point.
+        open_col: = r.indent_for(text) if r.flags.is_line_start else r.line_indent
+        cont_col: = open_col + r.config.indent_width
+        $from: Sz = 0
+        for from < text.len
+            col: = open_col if from == 0 && r.flags.is_line_start else r.current_col
+            end: = string_piece_end(text, from, r.config.column_limit - col)
+            if end >= text.len || end <= from
+                r.write_raw(text.sub_from(from))
+                return
+            r.write_raw(text.sub(from, end - from))
+            r.write_raw("\\")
+            r.write_nl()
+            r.write_indent_at(cont_col)
+            from = end
+
+    fn write_raw(r: Self$@, text: U8[])
+        if text.len == 0
+            return
+
+        at_line_start: = r.flags.is_line_start
+        if at_line_start
+            spaces: = r.indent_for(text)
+            for _i in Range(spaces)
+                r.out.c(' ')
+            r.flags.is_line_start = false
+            r.current_col = spaces
+            r.line_indent = spaces
+            r.line_wrapped = r.flags.wrap_indent
+        r.track_summary_run(text, at_line_start)
+
+        r.out.s(text)
+        r.current_col += fmt_comment.disp_width(text) // columns, not bytes: CJK takes two
+        r.last_char = (text.ptr + text.len - 1)$
+
+    fn write_token(r: Self$@, node: Ast_node$@, no_space_mode: Bool)
+        if node.text.len == 0 || node.kind_id == .k_empty || node.kind_id == .k_underscore
+            return
+
+        $text: = node.text
+        $advance_len: = text.len
+        kind: = node.kind_id
+        is_postfix_mark: = r.postfix_mark_next && kind == .k_literal
+        r.postfix_mark_next = false
+        if kind == .k_assign_op || (kind == .k_literal && node.text.equals("assign_op"))
+            op_len: = node.get_assign_op_len(r.src)
+            offset: = fmt_source.skip_space_from(r.src, node.loc.offset)
+            text = U8[]::{ .ptr = r.src.ptr + offset, .len = op_len }
+            advance_len = (offset - node.loc.offset) + op_len
+        else if kind == .k_char
+            span: = node.get_string_span(r.src)
+            text = U8[]::{ .ptr = r.src.ptr + node.loc.offset, .len = span }
+            advance_len = span
+        else
+            text = text.trim_spaces()
+            if text.len == 0
+                r.seek_to(node.loc.offset + advance_len)
+                return
+
+        last_txt: = r.last_text.slice()
+        // Caution: **Join `}` and `else` on one line only where nothing stands between them.** A
+        // comment in between would move onto the `}` line. Its later lines would break off at a
+        // level of their own. The `else` cannot follow on that line anyway.
+        force_no_nl: =
+            last_txt.equals("}") && follows_a_block(text) &&
+            !fmt_source.has_comment_in(r.src, r.last_offset, node.loc.offset)
+        r.catch_up_trivia(node.loc.offset, force_no_nl)
+        r.link_next = false
+        r.stmt_start = false
+        r.start_forced_line(text)
+
+        if text.equals(";") || text.equals("{") || text.equals("}") || text.equals("]") ||
+            text.equals(")")
+            r.flags.wrap_indent = false
+
+        $require_space: = calc_spacing_requirement(last_txt, text, r.flags, no_space_mode)
+        r.write_folded_space(require_space)
+        // A `-` is unary where the preceding token is **a place where an expression begins**.
+        // Caution: Do not list the preceding tokens one by one. A missed one is taken as binary and
+        // printed `::{ - 1` / `else - 2`; the existing predicates keep up as brackets and keywords
+        // are added.
+        r.flags.last_was_unary_minus =
+            text.equals("-") &&
+            (last_txt.is_opening_bracket() || last_txt.is_space_required_keyword() ||
+            (last_txt.is_op() && !r.flags.last_was_postfix_mark) || last_txt.equals(",") ||
+            last_txt.equals(";"))
+        // On a chain's `.`, wrapping is decided by the width of the whole .m(args) that follows
+        // (pending_seg_len, set by format_internal). Measured per token, a segment looks too short,
+        // especially with a string argument.
+        $text_len: = text.len
+        $dot_break_ok: = false
+        if text.equals(".") && r.pending_seg_len > 0
+            text_len = r.pending_seg_len
+            dot_break_ok = r.pending_dot_break_ok
+        else if text.equals("catch") && r.pending_seg_len > 0
+            text_len = r.pending_seg_len
+        r.pending_seg_len = 0
+        r.pending_dot_break_ok = false
+
+        will_break: = r.calc_will_break(last_txt, text, require_space, text_len, dot_break_ok)
+
+        if will_break
+            r.write_nl()
+            // Caution: **An arm or an `else` after a `}` is not a continuation.** Indented one
+            // step, `else` after `if c {}` reads as a statement of the block above and the file
+            // no longer parses.
+            r.flags.wrap_indent = !(last_txt.equals("}") && is_arm_or_else(text))
+            require_space = false
+        else if require_space && !r.flags.is_line_start
+            r.write_space()
+
+        r.write_raw(text)
+        if text.is_opening_bracket()
+            r.open_brackets += 1
+        else if text.is_closing_bracket() && r.open_brackets > 0
+            r.open_brackets -= 1
+        r.seek_to(node.loc.offset + advance_len)
+        r.set_last_text(text)
+        r.flags.last_was_no_space = no_space_mode
+        r.flags.last_was_postfix_mark = is_postfix_mark
+
+    fn format(r: Self$@, node: Ast_node$@)
+        r.format_internal(node, false, 0)
+
+    priv fn break_before_choice(r: Self$@, node: Ast_node$@, i: Sz) //<
+        //< It breaks before a conditional value's `if` / `else` (`i`) whose choice does not fit
+        //< A choice runs from the keyword through the value after it. For an `else` that opens
+        //< a chain's next choice (`else b if d`), it runs through that choice's condition too. So a
+        //< chain breaks between its choices and never between an `if` and its condition.
+        if r.flags.is_line_start
+            return
+        next: = node.get_child(i + 1)
+        $seg: =
+            node.get_child(i).calc_text_len(r.src) + 1 + next.calc_text_len(r.src)
+        if node.get_child(i).is_keyword("else") && next.is_choice()
+            seg =
+                4 + 1 + next.get_child(0).calc_text_len(r.src) + 4 + next.get_child(2)
+                .calc_text_len(r.src)
+        if r.current_col + 1 + seg <= r.config.column_limit
+            return
+        r.write_nl()
+        r.flags.wrap_indent = true
+
+    priv fn writes_bare(r: Self$@, block: Ast_node$@, depth: Sz): Bool //<
+        //< It writes a one-statement `defer` bare (`defer buf.free()`), and returns whether it did
+        //< It does so where the block holds one expression statement and no comment.
+        //<
+        //< **One spelling for one cleanup.** The grammar accepts the statement bare or in a block
+        //< (`stmt_defer` in `../kspl.kspeg`), so the formatter chooses for the one-statement case.
+        body: = scan_body(block)
+        if body.body_count != 1 || !body.body_inner.is_expr_statement() || !brace_span_ok(body) ||
+            fmt_source.has_comment_in(r.src, body.open_brace_off, body.close_brace_off)
+            return false
+        r.seek_to(body.open_brace_off + 1)
+        r.format_internal(body.body_inner, false, depth + 1)
+        r.seek_to(body.close_brace_off + 1)
+        return true
+
+    priv fn wrap_before_next_element(r: Self$@, node: Ast_node$@, i: Sz, is_comma: Bool,
+        is_assign: Bool) //<
+            //< It breaks the line early where the next element does not fit on it
+            //< It runs right after writing a separator (`,` / `=` / a logical operator / a return
+            //< value's `:`). `i` is the position of that separator.
+            //< Caution: **Do not wrap where the right side of an `=` is block-like or a dot
+            //< chain.** Those break on their own, so a break before them leaves the `=` alone at a
+            //< line's end.
+        next_len: =
+            (node.calc_next_element_len(i + 1, r.src) if is_comma
+            else node.get_child(i + 1).calc_text_len(r.src))
+        if r.current_col + 1 + next_len <= r.config.column_limit || r.flags.is_line_start
+            return
+        if is_assign
+            peek_ch: = node.get_child(i + 1)
+            if peek_ch.is_block_like() || peek_ch.has_dot_chain(r.src)
+                return
+        // Caution: **Do not break before a line comment the author put on this line.** The break
+        // moves it down. Then a `//<` no longer sits on the line it describes, and it is not read
+        // as its documentation (`decl_summary` in `../base/ast_doc.kspl`). In the indentation
+        // notation it separates the heading from its value, and the file no longer parses.
+        if fmt_source.has_comment_in(r.src, r.last_offset, node.get_child(i + 1).loc.offset)
+            return
+        r.write_nl()
+        r.flags.wrap_indent = true
+
+    priv fn format_choice(r: Self$@, node: Ast_node$@, no_space_mode: Bool, depth: Sz) //<
+        //< It writes a conditional value (`a if c else b`), noting where it must be bracketed
+        //< **A conditional value split outside every bracket is put in parentheses.** A line
+        //< starting with its `if` or `else` cannot be told apart from a statement's heading,
+        //< and a newline inside a bracket never starts one (`../parse/layout.kspl`). The split
+        //< is read from what this pass wrote, not guessed.
+        r.ternary_depth = 0
+        r.ternary_broke = false
+        r.format_internal(node, no_space_mode, depth + 1)
+        if r.ternary_broke
+            r.paren_spans.push(fmt_source.skip_space_from(r.src, node.loc.offset))
+            r.paren_spans.push(node.source_end(r.src))
+        r.ternary_depth = -1
+
+    priv fn start_forced_line(r: Self$@, text: U8[]) //<
+        //< It starts the line a statement's end asked for, before the token `text`
+        //< Caution: **Every leaf calls this, a string that starts a statement too.** Such a string
+        //< once joined the line above, and the text no longer parsed.
+        if r.flags.force_next_nl
+            // **An `else` or a `case` after a block is not joined to it either.** The `}` is not
+            // written, so joining would put it on the preceding block's last statement.
+            if !text.equals(";") && !text.equals(",")
+                if !r.flags.is_line_start
+                    r.write_nl()
+                // **Inside a bracket the indent is kept** (the reason is at
+                // `Formatter.in_continuation`).
+                r.flags.wrap_indent = r.in_continuation()
+            r.flags.force_next_nl = false
+
+    priv fn format_string_token(r: Self$@, node: Ast_node@, no_space_mode: Bool) //<
+        //< It writes a string literal, joined and carried onto the next line where it does not fit
+        //< A whole string (its \{...\} interpolations included) is one token. So its leading space
+        //< and its wrapping are decided by calc_spacing_requirement / check_line_wrap, as for the
+        //< other leaves.
+        // Caution: **Keep the line break where a comment stands before the string.** Pulled up, a
+        // comment on a line of its own moves onto the line above. After a `//<` there, it would
+        // join the summary's text.
+        starts: = r.stmt_start && r.flags.force_next_nl // it begins a statement on a line of its own
+        r.stmt_start = false
+        r.catch_up_trivia(node.loc.offset,
+            !starts &&
+            !fmt_source.has_comment_in(r.src, r.last_offset, node.loc.offset))
+        if starts
+            r.start_forced_line("\"")
+        span: = node.get_string_span(r.src)
+        raw_text: = U8[]::{ .ptr = r.src.ptr + node.loc.offset, .len = span }
+        // A literal is laid out from its joined spelling. So its place on the line decides where it
+        // breaks, and formatting twice gives the same result.
+        defer $joined: = Str()
+        carry: = join_string_lines(raw_text, joined@)
+        text: = joined.slice() if carry else raw_text
+        last_txt: = r.last_text.slice()
+        require_space: = calc_spacing_requirement(last_txt, text, r.flags, no_space_mode)
+        r.write_folded_space(require_space)
+        will_break: = r.calc_will_break(last_txt, text, require_space, text.len, false)
+        if will_break
+            r.write_nl()
+            r.flags.wrap_indent = true
+        else if require_space && !r.flags.is_line_start
+            r.write_space()
+        if carry
+            r.write_carried_string(text)
+        else
+            r.write_raw(text)
+        r.seek_to(node.loc.offset + span)
+        r.set_last_text("\"")
+
+    priv fn brace_shape(r: Self@, node: Ast_node$@, body: Body_scan, is_block_kind: Bool):
+        Brace_shape //<
+            //< Whether a node's braces open a block, stay a container on one line, or must break
+            //< **Only an empty block folds onto one line**, as `{}`.
+            //< Caution: **It requires no comment inside.** If folded, only the comment's first line
+            //< moves onto the `{` line. The rest splits across the brace (and loses a level of
+            //< indentation). The split shape is **idempotent**, so the tree's round trip does not
+            //< catch it.
+        kind_id: = node.kind_id
+        has_inner_comment: = fmt_source.has_comment_in(r.src, body.open_brace_off,
+            body.close_brace_off)
+        $shape: = Brace_shape::{ .is_block = is_block_kind, .is_brace_container = false,
+            .force_multiline = is_block_kind }
+        if is_block_kind
+            if body.body_count == 0 && !has_inner_comment
+                shape = Brace_shape::{ .is_block = false, .is_brace_container = true,
+                    .force_multiline = false }
+        else if fmt_kinds.rules.is_brace_container(kind_id)
+            shape.is_brace_container = true
+        if (!fmt_kinds.rules.is_list(kind_id) && !shape.is_brace_container) ||
+            shape.force_multiline
+            return shape
+        // A trailing comma says "keep it multi-line": it is not folded even where it fits (as
+        // rustfmt does).
+        if body.content_count > 0 && node.has_trailing_comma()
+            shape.force_multiline = true
+        // **A comment inside a brace container forces it multi-line too**, as a block's body does
+        // (`has_inner_comment` above). **Braces only, not brackets**: on a call's argument list it
+        // would break a method chain, moving each link's `)` to the start of the next line
+        // (`b.obj(` / `).set(…`).
+        if shape.is_brace_container && brace_span_ok(body) && has_inner_comment
+            shape.force_multiline = true
+        return shape
+
+    priv fn body_fits_line(r: Self@, body: Body_scan): Bool //<
+        //< Whether a function literal's body is written on the literal's line
+        //< It is where the body is one statement inside a bracket, with no block, comment or
+        //< line break of its own, and the line stays within the width with what follows its `}`.
+        //< **That tail is read from the source's line**: it follows the `}` in both layouts, so
+        //< a body already on one line does not move.
+        if r.open_brackets == 0 || body.body_count != 1 || !brace_span_ok(body) ||
+            fmt_source.has_comment_in(r.src, body.open_brace_off, body.close_brace_off) ||
+            body.body_inner.breaks_lines()
+            return false
+        end_mark: Sz = 1 if body.body_inner.has_literal_child(";") else 0
+        width: = body.body_inner.printed_width(r.src) - end_mark
+        tail: = fmt_source.kept_after(r.src, body.close_brace_off + 1)
+        return r.current_col + width + 5 + tail.len <= r.config.column_limit
+
+    priv fn format_internal(r: Self$@, node: Ast_node$@, no_space_mode: Bool, depth: Sz)
+        if node == null
+            return
+        if depth >= MAX_FMT_DEPTH
+            r.too_deep = true
+            return
+        if node.is_choice() && r.paren_depth == 0 && r.ternary_depth < 0
+            r.format_choice(node, no_space_mode, depth)
+            return
+        if node.kind_id == .k_string_interp || node.kind_id == .k_string
+            r.format_string_token(node, no_space_mode)
+            return
+
+        kind_id: = node.kind_id
+        len: = node.children.len
+        // **A file with no declaration is a root with no children, not a token.** Taken for one,
+        // it wrote its rule's name, `program`. Its comments come from the last trivia, written
+        // after the walk (`format_text` in `text.kspl`).
+        if kind_id == .k_program && len == 0
+            return
+        my_no_space: =
+            no_space_mode || kind_id == .k_type_args || kind_id == .k_type_gen_params ||
+            kind_id == .k_type_postfix
+
+        was_in_type_expr: = r.flags.in_type_expr
+        if kind_id == .k_type_expr
+            r.flags.in_type_expr = true
+
+        body: = scan_body(node)
+        is_extern: = kind_id == .k_top_level_item && node.has_literal_child("{")
+        $shape: = r.brace_shape(node, body, fmt_kinds.rules.is_block(kind_id) || is_extern)
+        // **A function literal's one-statement body stays on its line where it fits**, as an
+        // empty block does: `xs.where(fn(x; n: I32) { return x > n })`.
+        on_one_line: = kind_id == .k_stmt_block && r.lit_body_next && r.body_fits_line(body)
+        r.lit_body_next = false
+        if on_one_line
+            shape = Brace_shape::{ .is_block = false, .is_brace_container = true,
+                .force_multiline = false }
+        my_list_suppress: = fmt_kinds.rules.is_list(kind_id) && !shape.force_multiline
+        if my_list_suppress
+            r.suppress_nl_depth += 1
+
+        if fmt_kinds.rules.is_stmt_or_decl(kind_id)
+            r.stmt_start = true
+        if len == 0 || kind_id == .k_identifier || kind_id == .k_keyword || kind_id == .k_literal ||
+            kind_id == .k_primitive_type || kind_id == .k_char || kind_id == .k_integer ||
+            kind_id == .k_float || kind_id == .k_bool || kind_id == .k_null
+            r.write_token(node, my_no_space)
+            return
+
+        was_bare: = r.bare_stmt_end
+        r.bare_stmt_end = on_one_line || (was_bare && kind_id != .k_stmt_block)
+        r.format_children(node, body, shape, my_no_space, depth)
+        r.bare_stmt_end = was_bare
+
+        if kind_id == .k_stmt_block
+            r.block_on_one_line = !shape.is_block
+        if my_list_suppress && r.suppress_nl_depth > 0
+            r.suppress_nl_depth -= 1
+
+        if fmt_kinds.rules.is_stmt_or_decl(kind_id) && r.suppress_nl_depth == 0
+            r.flags.force_next_nl = true
+
+        r.flags.in_type_expr = was_in_type_expr
+
+    priv fn format_children(r: Self$@, node: Ast_node$@, body: Body_scan, shape: Brace_shape,
+        my_no_space: Bool, depth: Sz) //<
+            //< It writes a node's children in order, with the line breaks and levels between them
+        kind_id: = node.kind_id
+        len: = node.children.len
+        is_block: = shape.is_block
+        is_brace_container: = shape.is_brace_container
+        force_multiline: = shape.force_multiline
+        $my_brace_suppress: = is_brace_container && !force_multiline
+        $first_arm: = true
+        $outer: = r.enter_children()
+
+        for i in Range(len)
+            child: = node.get_child(i)
+            // A `!` under a postfix node is a postfix mark (`f()!`, `T!E`), not a prefix "not".
+            r.postfix_mark_next =
+                (kind_id == .k_expr_postfix || kind_id == .k_type_postfix) &&
+                child.kind_id == .k_literal && child.text.equals("!")
+            if kind_id == .k_stmt_switch &&
+                (child.is_keyword("case") || child.is_keyword("default"))
+                r.start_arm(child, first_arm)
+                first_arm = false
+            c_text: = child.text
+            is_close_brace: = c_text.is_closing_bracket()
+            is_open_brace: = c_text.is_opening_bracket()
+            is_block_close: = child.is_literal("}")
+            is_block_open: = child.is_literal("{")
+            is_semi: = child.is_literal(";")
+            // A `;` ends a statement, except where it splits a header. It splits a loop's three
+            // parts, and a closure signature's parameters from its captures (`fn(x: I32; n: I32)`,
+            // even with no capture after it). Those get a space, never a newline.
+            ends_stmt: = is_semi && kind_id != .k_stmt_for && kind_id != .k_expr_fn_lit_sig
+            is_comma: = child.is_literal(",")
+            is_assign: = child.kind_id == .k_assign_op || child.is_literal("=")
+            is_logical: = child.is_literal("&&") || child.is_literal("||")
+            // The `:` before a type_fn_sig's return type. A param's own `:` sits in its param_list,
+            // a separate node. As with is_assign, it checks ahead whether the whole return type
+            // fits. So no wrap lands inside it ("Void" fitting and "Void!Sema_error" not).
+            is_ret_colon: = kind_id == .k_type_fn_sig && child.is_literal(":")
+
+            if (is_brace_container && force_multiline && is_close_brace) ||
+                (is_block && is_block_close)
+                r.close_level(child, body.open_brace_off)
+
+            if kind_id == .k_expr_ternary &&
+                (child.is_keyword("if") || child.is_keyword("else"))
+                r.break_before_choice(node, i)
+            if kind_id == .k_stmt_defer && child.kind_id == .k_stmt_block &&
+                r.writes_bare(child, depth)
+                continue
+            if is_comma || is_assign || is_logical || is_ret_colon
+                r.format_internal(child, my_no_space, depth + 1)
+                if is_comma && force_multiline && kind_id != .k_stmt_switch
+                    r.flags.force_next_nl = true
+                else if i + 1 < len
+                    r.wrap_before_next_element(node, i, is_comma, is_assign)
+                continue
+            r.measure_segment(node, i, child)
+
+            // **One attribute per line.** Joined (`#noinline #cfg(x)`), they cannot be read one at
+            // a time, and adding one changes the whole line in a diff.
+            if kind_id == .k_attribute_list && i > 0 && child.kind_id == .k_attribute &&
+                r.suppress_nl_depth == 0
+                r.flags.force_next_nl = true
+            // A block's braces and a statement's terminator are not written (the heading of
+            // `ksplc/kspl.kspeg`), **except inside a written bracket of any kind** (the caution at
+            // `paren_depth`). A struct literal's `::{` counts as one (`open_brackets`): a closure
+            // body inside it, written on several lines because of a comment, keeps its braces.
+            hide: =
+                r.open_brackets == 0 && r.suppress_nl_depth == 0 &&
+                ((is_block && body.body_count > 0 && (is_block_open || is_block_close)) ||
+                ends_stmt)
+            if hide || (ends_stmt && r.bare_stmt_end)
+                // Caution: **Write the trivia before skipping.** A comment right before the hidden
+                // mark is the author's. Skipping the token alone moves the reading position
+                // past it, so it is silently lost.
+                r.catch_up_trivia(child.loc.offset, false)
+                r.skip_token(child)
+            else
+                if child.kind_id == .k_stmt_block
+                    r.block_head_col = r.head_col if r.head_col >= 0 else r.line_indent
+                    r.lit_body_next = kind_id == .k_expr_fn_lit
+                r.format_internal(child, my_no_space, depth + 1)
+            r.count_bracket(child)
+            // **The `}` lines up with the heading's line**, so the columns the block added drop
+            // only once it is written.
+            if is_block && is_block_close
+                r.close_block_layout(outer)
+            if my_brace_suppress && is_close_brace
+                if r.suppress_nl_depth > 0
+                    r.suppress_nl_depth -= 1
+                my_brace_suppress = false
+            if my_brace_suppress && is_open_brace
+                r.suppress_nl_depth += 1
+
+            // Caution: **An attribute goes on the line before the declaration, not onto it.**
+            // Joined (`#cfg(x) pub fn f()`), a search from the line's head (`grep '^pub fn'`)
+            // misses it.
+            if child.kind_id == .k_attribute_list && r.suppress_nl_depth == 0
+                r.flags.force_next_nl = true
+
+            if (is_brace_container && force_multiline && is_open_brace) ||
+                (is_block && is_block_open)
+                r.flags.force_next_nl = true
+                if is_block && is_block_open
+                    r
+                        .extend_level(outer.block_head_col if kind_id == .k_stmt_block
+                        else r.head_col)
+                    // **A block's body is laid out as at a statement's level, also inside a call's
+                    // brackets** (a closure's body): each statement on a line of its own, and each
+                    // arm of a `switch` starting one. The list around it holds its breaks back
+                    // again once the `}` is written.
+                    outer.suppress_nl_depth = r.suppress_nl_depth
+                    r.suppress_nl_depth = 0
+                r.indent_level += 1
+
+            if ends_stmt
+                if r.suppress_nl_depth > 0
+                    r.write_space()
+                else
+                    r.flags.force_next_nl = true
+            else if is_semi
+                r.write_space()
+        r.leave_children(outer)
+
+    priv fn enter_children(r: Self$@): Outer_layout //<
+        //< It saves the layout the node outside left, and starts the children's own
+        //< Where this node's block opens, the line holding its first token sets the body's column.
+        //< A body block takes that line from the node it belongs to.
+        outer: = Outer_layout::{ .block_head_col = r.block_head_col, .head_wanted = r.head_wanted,
+            .head_col = r.head_col, .level_extra = r.level_extra,
+            .suppress_nl_depth = r.suppress_nl_depth }
+        r.block_head_col = -1
+        r.head_wanted = true
+        r.head_col = -1
+        return outer
+
+    priv fn close_block_layout(r: Self$@, outer: Outer_layout) //<
+        //< It gives back the columns and the held line breaks a block added, at its `}`
+        r.level_extra = outer.level_extra
+        r.suppress_nl_depth = outer.suppress_nl_depth
+
+    priv fn leave_children(r: Self$@, outer: Outer_layout) //<
+        //< It gives back the head the node outside was looking for, once every child is written
+        //< Where the node outside had written no token yet, this node's first token is its first
+        //< too, so the column found stays.
+        if !(outer.head_wanted && r.head_col >= 0)
+            r.head_wanted = outer.head_wanted
+            r.head_col = outer.head_col
+
+    priv fn extend_level(r: Self$@, head_col: Sz) //<
+        //< It adds to `level_extra` what puts the block opening now one step in from `head_col`
+        //< A heading on a line of its level adds nothing.
+        base: = r.indent_level * r.config.indent_width + r.level_extra
+        if head_col > base
+            r.level_extra += head_col - base
+
+    priv fn start_arm(r: Self$@, arm: Ast_node@, is_first: Bool) //<
+        //< It starts a `switch` arm's line, at the `switch`'s column
+        //< **Each arm starts a line**, after any comment before it. The first is below the
+        //< `switch`. One after an arm on one line (`case .a {}`) is below it. Only a `}` closing a
+        //< line of its own takes the next arm (`} case .b {`). The indentation notation writes none
+        //< (`force_next_nl`). Caution: **Never one level in.** The `switch` opens no block ("No
+        //< lines are added, and `switch` gets no block" in `../../docs/DESIGN-notation.md`). There
+        //< an arm reads as the block's statement.
+        if (is_first || r.block_on_one_line) && r.suppress_nl_depth == 0
+            r.catch_up_trivia(arm.loc.offset, false)
+            r.write_nl()
+            r.flags.wrap_indent = false
+
+    priv fn close_level(r: Self$@, close: Ast_node@, open_brace_off: Sz) //<
+        //< It lowers the level at a block's or a multi-line container's closing bracket
+        //< Caution: **Write the inner trivia before lowering the level.** A comment right before a
+        //< `}` belongs to the block, so written after the level drops it lines up one level too
+        //< shallow. In an empty block this is its only chance to be written at all.
+        r.catch_up_trivia(close.loc.offset, false)
+        r.pull_trailing_comment(open_brace_off, close.loc.offset)
+        if r.indent_level > 0
+            r.indent_level -= 1
+        r.flags.force_next_nl = true
+
+    priv fn measure_segment(r: Self$@, node: Ast_node$@, i: Sz, child: Ast_node$@) //<
+        //< It measures, before child is written, the run that wraps as a unit from it
+        kind_id: = node.kind_id
+        // On a chain (x.y.m(...)) the width of the next .m(args) goes to pending_seg_len.
+        if kind_id == .k_expr_postfix && i >= 1 && child.src_starts_with_dot(r.src)
+            r.pending_seg_len = node.calc_chain_segment_len(i, r.src)
+            r.pending_dot_break_ok =
+                node.has_multi_dot_chain(r.src) || !node.chain_segment_has_comma(i, r.src)
+            r.link_next = true
+        // **`catch <value>` is measured whole on its `catch`**: a line cannot end in `catch`
+        // (`check_line_wrap`), so the break goes before it. A block goes below on its own.
+        if kind_id == .k_expr_catch && child.is_keyword("catch") &&
+            node.find_child(.k_stmt_block) == null
+            r.pending_seg_len = node.printed_width(r.src)
+            r.link_next = true
+
+    priv fn count_bracket(r: Self$@, child: Ast_node$@) //<
+        //< It tracks the bracket depth past a written `(` `[` `)` or `]`
+        if child.is_literal("(") || child.is_literal("[")
+            if r.paren_depth == 0
+                r.paren_indent_level = r.indent_level
+            r.paren_depth += 1
+        else if child.is_literal(")") || child.is_literal("]")
+            if r.paren_depth > 0
+                r.paren_depth -= 1
+
+priv fn follows_a_block(text: U8[]): Bool //<
+    //< Whether the word may follow a block's `}` on that line: an arm, an `else`, or a `catch`
+    return is_arm_or_else(text) || text.equals("catch")
+
+priv fn is_arm_or_else(text: U8[]): Bool //<
+    //< Whether the word is a `switch` arm's head or an `else`, which line up with the heading above
+    //< **A `catch` is not one**: after a block it continues the line (`lead_cont_words` in
+    //< `../parse/layout.kspl`), so a break before it takes a continuation's indent.
+    return text.equals("case") || text.equals("default") || text.equals("else")
+
+fn with_parens(src: U8[], spans: List<|Sz|>@, arena: Arena$@): U8[] //<
+    //< The text with `(` and `)` put around each span `paren_spans` collected
+    //< Caution: **The caller must parse again**, for the reason given at `reorder` in
+    //< `import.kspl`.
+    out: = arena.text()
+    $at: Sz = 0
+    for $k: Sz = 0; k + 1 < spans.len; k += 2
+        from: = spans.get(k)
+        to: = spans.get(k + 1)
+        out.s(src.sub(at, from - at)).s("(").s(src.sub(from, to - from)).s(")")
+        at = to
+    out.s(src.sub_from(at))
+    return out.take()
+
+// It owns memory and releases it with `free()` (why it must conform: `Manual_free` in
+// std/lang.kspl).
+impl Formatter: Manual_free
+    fn free(r: Self$@)
+        r.out.free()
+        r.last_text.free()
+        r.paren_spans.free()

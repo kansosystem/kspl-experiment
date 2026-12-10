@@ -1,0 +1,798 @@
+//< Reading a command line as the program declared it: flags, values, and `--help`
+//< **Each declared item takes a pointer to the caller's own variable as its destination**, written
+//< with `$`. So the default is that variable's initial value, and there is no table to look a value
+//< up in by name.
+//< Caution: **Anything starting with `-` that no declaration knows is an error.** Otherwise a path
+//< containing a space arrives as word-split fragments, and the failure shows up far from them. A
+//< value follows `=` (`--out=a.txt`), or is the next argument (`--out a.txt`) where that does not
+//< start with `-`. **After a lone `--`, every argument is positional**, so a file named `-x` can
+//< still be named (`rm -- -x`).
+//< The design and its costs are in "An argument's destination is declared, and unknown ones
+//< are errors" and the section after it, in `std/docs/DESIGN-system.md`.
+import "std/chars"
+import "std/io"
+import "std/list" { List }
+import "std/mem" + { Arena, Own_arena }
+import "std/strnum" // `to_i64`
+import "std/sys"
+
+pub enum Argument_error //< why the arguments could not be read as declared
+    help_requested //< `--help` was given; not a failure, but parsing does not continue either
+    unknown_option(name: U8[]) //< a `--name` no declaration knows
+    missing_value(name: U8[]) //< an item that takes a value has none: no `=value`, no word after it
+    dash_value(name: U8[], word: U8[]) //<
+        //< The word after an item that takes a value starts with `-`, so it is not taken as the value
+        //< In `--root --show`, `--show` is more likely a forgotten value than a folder's name. The
+        //< message names the `=` form with that word, for the case it is the value.
+    bad_value(name: U8[]) //< the value cannot be read as a number
+    missing_required(name: U8[]) //< an item that cannot be omitted was omitted
+    unexpected_value(name: U8[]) //< a flag carried `=value`
+    multiple_commands(name: U8[]) //< two commands were named at once
+    unexpected_arg(name: U8[]) //< a positional argument was given to a CLI that takes none
+    unknown_command(name: U8[]) //<
+        //< A word stood where only a command can, and no command has that name
+        //< Only a CLI whose commands take the positional arguments (`command_positional`) knows
+        //< the word is no file's name. The usage after it lists the commands.
+    before_command(name: U8[], command: U8[]) //<
+        //< A positional argument stood before a command that takes one target and passes on the rest
+        //< `ksplc b.kspl run x.kspl` would otherwise run `b.kspl` with `x.kspl` as its argument.
+    repeated(name: U8[]) //< an item taking one value was given twice; the second would replace it
+    not_for_command(name: U8[], command: U8[], commands: U8[]) //<
+        //< An option was given with a command it does not take effect on
+        //< `command` is the one chosen (empty where none is). `commands` are those the option takes
+        //< effect on, separated by spaces, as `only_for` declared them.
+
+priv enum Kind //< an item's kind and its destination
+    //< The destination is **held in the payload**, so the switch, not a `Void$@` cast per kind,
+    //< guarantees that kind and destination agree.
+    str_val(out: U8[]$@)
+    int_val(out: I64$@)
+    flag(out: Bool$@)
+    str_list(out: List<|U8[]|>$@) //<
+        //< An item given repeatedly; each value is pushed in order
+    command //<
+        //< A command selected by an option's name (`--version`); it is stored in Parser.command
+
+priv struct Opt
+    name: U8[] //< the name as typed (`--define`)
+    help: U8[]
+    kind: Kind
+    required: Bool
+    seen: Bool
+    seen_empty: Bool //< it was given at least once with nothing after its `=`
+    scope: U8[] //< the commands it takes effect on, separated by spaces; empty: every command
+
+priv struct Opt_hit //< the option an argument names, and the value it carries
+    opt: Opt$@
+    name: U8[] //< the name as matched: the whole argument, or the part before `=`
+    val: U8[] //< what follows the `=`; empty without one
+    has_val: Bool //< whether the argument carried an `=`
+
+priv struct Cmd //< a command selected by a positional argument's name (`fmt` / `run`)
+    name: U8[]
+    help: U8[]
+    trailing: List<|U8[]|>$@ //<
+        //< Where the rest after this command's target goes, or null
+        //< When this is not null, **nothing after this command's first positional argument is
+        //< interpreted** (in `ksplc run script.kspl --verbose`, the `--verbose` belongs to the
+        //< script).
+    hidden: Bool //< left out of the usage: a command another program calls, never a person
+    is_default: Bool //< chosen when no command is named; its name is never typed
+    form: U8[] //< what follows its name in its usage line (`<input.kspl>...`); empty: nothing
+    takes_positional: Bool //< whether it takes positional arguments (`command_positional`)
+
+priv fn store_value(opt: Opt@, val: U8[], again: Bool): Void!Argument_error //<
+    //< Interprets the value by opt's kind and stores it in the destination
+    //< Caution: **Refuse an item of one value given `again`.** Kept, the later value silently wins,
+    //< so a word added to the end of a command line undoes one before it (`--out=a --out=b`).
+    switch opt.kind
+    case .str_val(out)
+        if again
+            throw .repeated(opt.name)
+        out$ = val
+    case .int_val(out)
+        if again
+            throw .repeated(opt.name)
+        out$ = val.to_i64() catch
+            throw .bad_value(opt.name)
+    case .str_list(out)
+        out.push(val)
+    default
+        // A flag or command takes no value; parse_list refuses `=value` earlier, but it is not
+        // ignored.
+        throw .unexpected_value(opt.name)
+
+priv fn stop(asked: U8[], name: U8[], why: U8[], file: U8[], line: Sz) //<
+    //< Stops the program over a declaration the program itself got wrong
+    $m: = Panic_msg()
+    m.s("Parser.").s(asked).s(": '").s(name).s("' ").s(why)
+    panic(m.slice(), file, line)
+
+priv fn word_end(words: U8[], start: Sz): Sz //< where the word at start ends: a space or the end
+    $end: = start
+    for end < words.len && words[end] != ' '
+        end += 1
+    return end
+
+priv fn has_word(words: U8[], word: U8[]): Bool //< whether word is one whole word of words
+    //< Caution: **Never match a part of a word**: `run` would match `emit-runtime`.
+    if word.len == 0
+        return false
+    $start: Sz = 0
+    for start < words.len
+        end: = word_end(words, start)
+        if words.sub(start, end - start).equals(word)
+            return true
+        start = end + 1
+    return false
+
+priv const HELP_COLUMN: Sz = 26 //< the column where the description starts
+    //< Each byte counts as one display column (ASCII).
+
+priv fn suffix_of(option: Opt@): U8[] //<
+    //< what follows an option's name in the usage: its value's kind
+    //< Only ASCII before the column (see `HELP_COLUMN`).
+    switch option.kind
+    case .int_val
+        return "=<int>"
+    case .str_val, .str_list
+        return "=<str>" // a list's description says that it repeats
+    default
+        return "" // a flag and a command take no value
+
+priv fn help_name(out: Writer, name: U8[], suffix: U8[])
+    out.s("  ").s(name).s(suffix)
+    for $i: Sz = 2 + name.len + suffix.len; i < HELP_COLUMN; i += 1
+        out.c(' ')
+    out.c(' ') // a name past the column still gets one space
+
+pub struct Parser //< the declarations, and where the parsed values go
+    pub prog: U8[] //< the program's name, used in the usage and in every error
+    pub about: U8[] //< one line saying what the program is, shown above the options
+    pub help_text: U8[] //< what the usage says of `--help`; set it to write it in another language
+    priv opts: List<|Opt|>$@
+    priv cmds: List<|Cmd|>$@
+    pub rest: List<|U8[]|>$@ //< the positional arguments, in the order they appeared
+        //< Neither an option nor a command name. Unless `positional` declared them, each is an
+        //< error.
+    priv positional_help: U8[] //<
+        //< The usage name declared by `positional`. Empty: the CLI takes no positional argument
+    priv takes_positional: Bool
+    pub command: U8[]? //< the chosen command, or none
+        //< Where no command is named, it is the one `default_command` declared, or none.
+    pub help_for: U8[]? //< the command named before `--help`, whose usage alone was asked for
+    priv own: Own_arena //< the arena it lives in, when `create` was given null
+
+impl Parser
+    pub fn create( //< a parser with nothing declared yet
+        //< With `null`, `defer p.free()` frees it and all it holds.
+        prog: U8[], //< the program's name, used in the usage and in every error
+        about: U8[], //< one line saying what the program is
+        arena: Arena$@, //< where the declarations go; null means an arena of its own and a `free()`
+    ): Parser$@
+        defer $work: = mem.scratch(arena)
+        at: = work.arena
+        opts: = List<|Opt|>.create(at)
+        cmds: = List<|Cmd|>.create(at)
+        rest: = List<|U8[]|>.create(at)
+        p: = Parser::{ .prog = prog, .about = about, .help_text = "show this usage", .opts = opts,
+            .cmds = cmds, .rest = rest, .positional_help = "", .takes_positional = false,
+            .command = .none, .help_for = .none, .own = work.keep() }
+        return at.create(p)
+
+    pub fn positional( //< declares that this CLI takes positional arguments
+        //< **A positional argument given to a CLI that declares none is an error**, for the same
+        //< reason as an unknown `--name`. A path's word-split fragments arrive **as positional
+        //< arguments**, and dropping them silently hides the cause.
+        r: Self$@,
+        usage: U8[], //< how the `Usage:` line writes them (`<input.kspl> [output]`); kept as a copy
+    )
+        r.takes_positional = true
+        r.positional_help = r.opts.arena.dup_str(usage)
+
+    priv fn add(r: Self$@, name: U8[], help: U8[], kind: Kind, required: Bool)
+        r.opts
+            .push(Opt::{
+            .name = name,
+            .help = help,
+            .kind = kind,
+            .required = required,
+            .seen = false,
+            .seen_empty = false,
+            .scope = "",
+        })
+
+    pub fn subcommand( //< a command chosen by name (`ksplc fmt`); the choice is stored in `command`
+        r: Self$@,
+        name: U8[], //< the command's name as typed
+        help: U8[], //< the one line shown beside it in the usage
+    )
+        r.add_cmd(name, help, null, false, false)
+
+    pub fn subcommand_hidden( //< a command chosen by name that the usage does not list
+        //< For a mode only another program starts (a language server's worker). Listed, it reads
+        //< as something a person can type; left undeclared, its name would be read as an input.
+        r: Self$@,
+        name: U8[], //< the command's name as typed
+    )
+        r.add_cmd(name, "", null, true, false)
+
+    pub fn subcommand_trailing( //< a command taking one target and an uninterpreted rest
+        //< Its own options go before the target, as with `python x.py --foo`.
+        r: Self$@,
+        name: U8[], //< the command's name as typed
+        help: U8[], //< the one line shown beside it in the usage
+        trailing: List<|U8[]|>$@, //< the rest; never read as options, even if it looks like them
+    )
+        r.add_cmd(name, help, trailing, false, false)
+
+    pub fn default_command( //< the command chosen when no command is named (`ksplc a.kspl a.c`)
+        //< **Its name is never typed**: one way to ask for it, not two. The name stands in the
+        //< usage, in `command` after parsing, and in `only_for`.
+        //< Caution: **A second default stops the program**; one of the two would never be chosen.
+        r: Self$@,
+        name: U8[], //< the command's name, as `command` holds it
+        file: U8[] = caller_file, //< where it was called, for the stop
+        line: Sz = caller_line, //< where it was called, for the stop
+    )
+        if _d: = r.find_default()
+            stop("default_command", name, "is a second default command", file, line)
+        r.add_cmd(name, "", null, false, true)
+
+    priv fn add_cmd(r: Self$@, name: U8[], help: U8[], trailing: List<|U8[]|>$@, hidden: Bool,
+        is_default: Bool)
+        r.cmds
+            .push(Cmd::{
+            .name = name,
+            .help = help,
+            .trailing = trailing,
+            .hidden = hidden,
+            .is_default = is_default,
+            .form = "",
+            .takes_positional = false,
+        })
+
+    pub fn command_form( //< what follows a command's name in its usage line
+        //< Once any command has a form, or a default is declared, the usage opens with one line per
+        //< command. `print_command_usage` writes one of them. A name declared nowhere stops the
+        //< program, as at `saw`.
+        r: Self$@,
+        name: U8[], //< the command's declared name
+        form: U8[], //< its arguments as the line writes them (`[options...] <input.kspl>...`)
+        file: U8[] = caller_file, //< where it was called, for the stop
+        line: Sz = caller_line, //< where it was called, for the stop
+    )
+        c: = r.declared_cmd(name, "command_form", file, line)
+        c.form = form
+
+    pub fn command_positional( //< declares that one command takes positional arguments
+        //< **Only that command takes them**, as `tool btn OK` does and `tool live` does not. Where
+        //< every command that takes any declares them so, and no `positional` is declared, a word
+        //< in the command's place that names no command is `unknown_command`, not a file's name.
+        //< `usage` becomes the command's form in the usage, as `command_form` sets it.
+        r: Self$@,
+        name: U8[], //< the command's declared name, the default's included
+        usage: U8[], //< how its usage line writes them (`<button>`); kept as a copy
+        file: U8[] = caller_file, //< where it was called, for the stop
+        line: Sz = caller_line, //< where it was called, for the stop
+    )
+        c: = r.declared_cmd(name, "command_positional", file, line)
+        c.takes_positional = true
+        c.form = r.opts.arena.dup_str(usage)
+
+    pub fn only_for( //< limits an option to the commands it takes effect on
+        //< **Given with any other command, parsing refuses it** (`not_for_command`). Accepted, it
+        //< would do nothing. Without this call, an option takes effect on every command.
+        //< Caution: **Declare the commands first.** A name that is no declared option or command
+        //< stops the program, as at `saw`. So does a second call for one option.
+        r: Self$@,
+        name: U8[], //< the option's declared name
+        commands: U8[], //< the commands' names, separated by spaces (`"compile lint"`)
+        file: U8[] = caller_file, //< where it was called, for the stop
+        line: Sz = caller_line, //< where it was called, for the stop
+    )
+        o: = r.declared(name, "only_for", file, line)
+        if o.scope.len > 0
+            stop("only_for", name, "is limited twice", file, line)
+        if commands.len == 0
+            stop("only_for", name, "is limited to no command", file, line)
+        $start: Sz = 0
+        for start < commands.len
+            end: = word_end(commands, start)
+            r.declared_cmd(commands.sub(start, end - start), "only_for", file, line)
+            start = end + 1
+        o.scope = commands
+
+    pub fn command_flag( //< a command chosen by an option's name (`--version`); takes no value
+        //< Not a flag, so the commands stay **mutually exclusive** (`prog fmt --version` is
+        //< refused).
+        //< Caution: **Add a mode as an option only where one is enough.** As they multiply, the
+        //< name no longer says which is a subcommand and which is an option.
+        r: Self$@,
+        name: U8[], //< the name as typed
+        help: U8[], //< the one line shown beside it in the usage
+    )
+        r.add(name, help, .command, false)
+
+    pub fn str_opt( //< a string, written as `--name=<value>` or `--name <value>`
+        r: Self$@,
+        name: U8[], //< the name as typed
+        out: U8[]$@, //< where the value goes; its current value is the default
+        help: U8[], //< the one line shown beside it in the usage
+    )
+        r.add(name, help, .str_val(out), false)
+
+    pub fn str_required( //< a string that cannot be omitted; omitting it gives `missing_required`
+        r: Self$@,
+        name: U8[], //< the name as typed
+        out: U8[]$@, //< where the value goes
+        help: U8[], //< the one line shown beside it in the usage
+    )
+        r.add(name, help, .str_val(out), true)
+
+    pub fn int_opt( //< an integer; a value that cannot be read gives `bad_value`
+        r: Self$@,
+        name: U8[], //< the name as typed
+        out: I64$@, //< where the value goes; its current value is the default
+        help: U8[], //< the one line shown beside it in the usage
+    )
+        r.add(name, help, .int_val(out), false)
+
+    pub fn flag( //< a switch taking no value (Python's `action="store_true"`)
+        r: Self$@,
+        name: U8[], //< the name as typed
+        out: Bool$@, //< set to true when the name is given
+        help: U8[], //< the one line shown beside it in the usage
+    )
+        r.add(name, help, .flag(out), false)
+
+    pub fn str_list_opt( //< a string that can be given any number of times
+        //< Each value is kept, in order. `str_opt` refuses a second `--define=b` as `repeated`.
+        r: Self$@,
+        name: U8[], //< the name as typed
+        out: List<|U8[]|>$@, //< where each value is pushed, in the order given
+        help: U8[], //< the one line shown beside it in the usage
+    )
+        r.add(name, help, .str_list(out), false)
+
+    pub fn append_names( //< pushes every declared name, in declaration order
+        //< For a caller that walks the items (with `saw`).
+        //< Caution: **Do not let the caller copy the list of names.** A copy silently drifts when a
+        //< declaration is added.
+        r: Self@,
+        out: List<|U8[]|>$@, //< where the names are pushed
+    )
+        for o in r.opts
+            out.push(o.name)
+
+    pub fn saw( //< whether that item was given at all, whatever its value
+        //< It tells "not given" from "given empty" (`--out=`), which the value alone cannot.
+        //< Caution: **A name declared nowhere stops the program**: answered false, a misspelt name
+        //< reads as an item never given.
+        r: Self$@,
+        name: U8[], //< the declared name
+        file: U8[] = caller_file, //< where it was called, for the stop
+        line: Sz = caller_line, //< where it was called, for the stop
+    ): Bool
+        return r.declared(name, "saw", file, line).seen
+
+    pub fn saw_empty( //< whether that item was given an empty value (`--out=`, `--out ""`)
+        //< An empty value is a value, so parsing takes it; a caller none of whose items means
+        //< anything by one refuses it through here. A name declared nowhere stops the program, as
+        //< at `saw`.
+        r: Self$@,
+        name: U8[], //< the declared name
+        file: U8[] = caller_file, //< where it was called, for the stop
+        line: Sz = caller_line, //< where it was called, for the stop
+    ): Bool
+        return r.declared(name, "saw_empty", file, line).seen_empty
+
+    priv fn declared(r: Self$@, name: U8[], asked: U8[], file: U8[], line: Sz): Opt$@ //<
+        //< The item declared under name; stops the program where none is
+        o: = r.find(name).unwrap_or(null)
+        if o == null
+            stop(asked, name, "is declared nowhere", file, line)
+        return o
+
+    priv fn declared_cmd(r: Self$@, name: U8[], asked: U8[], file: U8[], line: Sz): Cmd$@ //<
+        //< The command declared under name, the default included; stops the program where none is
+        c: = r.find_any_cmd(name).unwrap_or(null)
+        if c == null
+            stop(asked, name, "is no declared command", file, line)
+        return c
+
+    priv fn find(r: Self$@, name: U8[]): Opt$@? //< looks an item up by its declared name
+        for i in Range(r.opts.len)
+            o: = r.opts.at(i)
+            if o.name.equals(name)
+                return .some(o)
+        return .none
+
+    priv fn find_any_cmd(r: Self$@, name: U8[]): Cmd$@? //< a command by its name, the default too
+        for i in Range(r.cmds.len)
+            c: = r.cmds.at(i)
+            if c.name.equals(name)
+                return .some(c)
+        return .none
+
+    priv fn find_cmd(r: Self$@, name: U8[]): Cmd$@? //< looks a typed command up by its name
+        //< The default command is never typed, so a word spelling its name is no command.
+        for i in Range(r.cmds.len)
+            c: = r.cmds.at(i)
+            if !c.is_default && c.name.equals(name)
+                return .some(c)
+        return .none
+
+    priv fn find_default(r: Self$@): Cmd$@? //< the command `default_command` declared, if any
+        for i in Range(r.cmds.len)
+            c: = r.cmds.at(i)
+            if c.is_default
+                return .some(c)
+        return .none
+
+    priv fn option_named(r: Self$@, arg: U8[]): Opt_hit!Argument_error //<
+        //< The option an argument names, matched in two steps
+        //< 1. the whole argument (`--in-place`); 2. split at the first `=` (`--lint=CODE=level`).
+        if o: = r.find(arg)
+            return Opt_hit::{ .opt = o, .name = arg, .val = "", .has_val = false }
+        if eq: = arg.find_char('=')
+            name: = arg.sub(0, eq)
+            if o: = r.find(name)
+                return Opt_hit::{ .opt = o, .name = name, .val = arg.sub_from(eq + 1),
+                    .has_val = true }
+        // Reports **the argument as given**, so the user finds what they typed.
+        throw .unknown_option(arg)
+
+    priv fn chosen_takes_positional(r: Self$@): Bool //<
+        //< Whether the command chosen so far, or else the default, takes positional arguments
+        $c: Cmd$@? = .none
+        if name: = r.command
+            c = r.find_any_cmd(name)
+        else
+            c = r.find_default()
+        if got: = c
+            return got.takes_positional
+        return false
+
+    priv fn lists_commands(r: Self$@): Bool //< whether the usage lists a command to type
+        for i in Range(r.cmds.len)
+            c: = r.cmds.at(i)
+            if !c.hidden && !c.is_default
+                return true
+        return false
+
+    priv fn set_command(r: Self$@, name: U8[]): Void!Argument_error //< selects a command
+        //< A second one throws multiple_commands.
+        if r.command.is_some()
+            throw .multiple_commands(name)
+        r.command = .some(name)
+
+    pub fn parse( //< reads the process's own arguments, skipping the program name at the start
+        //< The list it reads them into is work in the parser's own arena. `parse_list` reads
+        //< arguments from elsewhere.
+        r: Self$@,
+    ): Void!Argument_error
+        a: = sys.args()
+        $argv: = List<|U8[]|>(r.opts.arena)
+        defer argv.free() // the values are views into `a`, so the list is only work
+        for i in Range.from(1, a.len)
+            argv.push(a[i])
+        return r.parse_list(argv@)
+
+    pub fn parse_list( //< reads an argument list into the declared destinations
+        //< Also for arguments from elsewhere, such as a configuration file or a test.
+        r: Self$@,
+        argv: List<|U8[]|>@, //< the arguments, **without** the program's own name
+    ): Void!Argument_error
+        // subcommand_trailing's rest, pushed once its target has arrived.
+        $trail: List<|U8[]|>$@ = null
+        // The target came after the command's name. `rest` alone cannot tell: a positional given
+        // before the name is refused, but it would fill `rest` too.
+        $target_seen: = false
+        $operands_only: = false // after `--`
+        $named: = false // a command was chosen by its name
+        $at: Sz = 0
+        for at < argv.len
+            arg: = argv.get(at)
+            at += 1
+            // Caution: Make this check before every other one: after the target, not even `--help`
+            // can be interpreted (it would take the script's own).
+            if target_seen
+                trail.push(arg)
+                continue
+            if !operands_only && arg.equals("--")
+                operands_only = true
+                continue
+            if !operands_only && arg.equals("--help")
+                if named
+                    r.help_for = r.command
+                throw .help_requested
+            // A misspelling with a single `-` (`-out=X`) is refused too, not passed on to rest. A
+            // lone `-` is positional and means "standard input". After `--`, not even a command's
+            // name is read as one.
+            if operands_only || !arg.starts_with("-") || arg.equals("-")
+                // **After a command's name, a name is an operand where one is due**: `ksplc run
+                // fmt` runs a script named `fmt`, and `ksplc fmt lint` formats a file named
+                // `lint`. Where none is due, a second name is still refused as a second command.
+                current: = r.chosen_takes_positional()
+                operand_due: = named && (trail != null || r.takes_positional || current)
+                if !operands_only && !operand_due
+                    if c: = r.find_cmd(arg)
+                        if c.trailing != null && r.rest.len > 0
+                            throw .before_command(r.rest.get(0), c.name)
+                        r.set_command(c.name)!
+                        named = true
+                        if c.trailing != null
+                            trail = c.trailing
+                        continue
+                // subcommand_trailing's target is accepted whether declared or not (trail takes the
+                // rest).
+                if !r.takes_positional && trail == null && !current
+                    // **A word in a command's place is a misspelt command** where none is named
+                    // and nothing else takes it: `tool strat` for `tool start`.
+                    if !named && !operands_only && r.lists_commands()
+                        throw .unknown_command(arg)
+                    throw .unexpected_arg(arg)
+                r.rest.push(arg)
+                target_seen = trail != null
+                continue
+            hit: = r.option_named(arg)!
+            o: = hit.opt
+            name: = hit.name
+            $val: = hit.val
+            has_val: = hit.has_val
+            again: = o.seen
+            o.seen = true
+            switch o.kind
+            case .flag(out)
+                if has_val
+                    throw .unexpected_value(name)
+                out$ = true
+            case .command
+                if has_val
+                    throw .unexpected_value(name)
+                r.set_command(o.name)!
+            default
+                // **Without `=`, the value is the next argument, unless that starts with `-`.**
+                // So nothing guesses whether `--show` in `--root --show` is a value or an item.
+                if !has_val
+                    if at >= argv.len || argv.get(at).equals("--")
+                        throw .missing_value(name)
+                    if argv.get(at).starts_with("-")
+                        throw .dash_value(name, argv.get(at))
+                    val = argv.get(at)
+                    at += 1
+                o.seen_empty = o.seen_empty || val.len == 0
+                store_value(o, val, again)!
+        if r.command.is_none()
+            if d: = r.find_default()
+                r.command = .some(d.name)
+        // Caution: **Check the scope only once the whole line is read.** An option may stand
+        // before the command's name (`ksplc --std-dir=x info std-dir`).
+        chosen: = r.command.unwrap_or("")
+        for i in Range(r.opts.len)
+            o: = r.opts.at(i)
+            applies: = o.scope.len == 0 || has_word(o.scope, chosen)
+            if o.seen && !applies
+                throw .not_for_command(o.name, chosen, o.scope)
+            // Required only where it takes effect: elsewhere it is refused, so it cannot be given.
+            if o.required && !o.seen && applies
+                throw .missing_required(o.name)
+
+    pub fn print_usage( //< writes the whole usage
+        r: Self$@,
+        out: Writer, //< `io.out()` when asked for (`--help`), `io.err()` after a refusal
+    )
+        if r.lists_forms()
+            r.print_forms(out)
+        else
+            out.s("Usage: ").s(r.prog)
+            if r.cmds.len > 0
+                out.s(" [command]")
+            out.s(" [options]")
+            if r.positional_help.len > 0
+                out.s(" ").s(r.positional_help)
+            out.s("\n")
+        if r.about.len > 0
+            out.s("\n").s(r.about).s("\n")
+        r.print_options(out)
+
+    priv fn lists_forms(r: Self$@): Bool //< whether the usage opens with one line per command
+        for i in Range(r.cmds.len)
+            c: = r.cmds.at(i)
+            if c.is_default || c.form.len > 0
+                return true
+        return false
+
+    priv fn print_forms(r: Self$@, out: Writer) //< one usage line per command the usage lists
+        $first: = true
+        for i in Range(r.cmds.len)
+            c: = r.cmds.at(i)
+            if c.hidden
+                continue
+            out.s("usage: " if first else "       ")
+            first = false
+            r.print_form(c, out)
+            if c.is_default
+                out.s("          ").s(c.name).s(" (the default subcommand)")
+            out.c('\n')
+
+    priv fn print_form(r: Self@, cmd: Cmd@, out: Writer) //< a command's line after `usage: `
+        out.s(r.prog)
+        if !cmd.is_default
+            out.c(' ').s(cmd.name)
+        if cmd.form.len > 0
+            out.c(' ').s(cmd.form)
+
+    pub fn print_command_usage( //< writes one command's usage line, for refusing its arguments
+        //< The line is `usage: prog name form`, with the form `command_form` gave. A name declared
+        //< nowhere stops the program, as at `saw`.
+        r: Self$@,
+        name: U8[], //< the command's declared name, the default's included
+        out: Writer, //< `io.err()` after a refusal
+        file: U8[] = caller_file, //< where it was called, for the stop
+        line: Sz = caller_line, //< where it was called, for the stop
+    )
+        c: = r.declared_cmd(name, "print_command_usage", file, line)
+        out.s("usage: ")
+        r.print_form(c, out)
+        out.c('\n')
+
+    pub fn print_command_help( //< writes one command's usage: its line, its help, its options
+        //< For `tool live --help` (`help_for`). The options are those that take effect on it.
+        //< A name declared nowhere stops the program, as at `saw`.
+        r: Self$@,
+        name: U8[], //< the command's declared name, the default's included
+        out: Writer, //< `io.out()`, as `--help` was asked for
+        file: U8[] = caller_file, //< where it was called, for the stop
+        line: Sz = caller_line, //< where it was called, for the stop
+    )
+        c: = r.declared_cmd(name, "print_command_help", file, line)
+        out.s("usage: ")
+        r.print_form(c, out)
+        out.c('\n')
+        if c.help.len > 0
+            out.s("\n").s(c.help).s("\n")
+        out.s("\nOptions:\n")
+        for i in Range(r.opts.len)
+            o: = r.opts.at(i)
+            switch o.kind
+            case .command
+                continue // a command of its own, which goes with no subcommand
+            default {}
+            if o.scope.len > 0 && !has_word(o.scope, c.name)
+                continue
+            help_name(out, o.name, suffix_of(o))
+            out.s(o.help)
+            if o.required
+                out.s(" (required)")
+            out.c('\n')
+        help_name(out, "--help", "")
+        out.s(r.help_text).c('\n')
+
+    priv fn print_scopes(r: Self$@, out: Writer) //< the options each command takes, a line each
+        //< Written only where some option is limited (`only_for`). Otherwise every option takes
+        //< effect everywhere, and the list would say nothing.
+        $limited: = false
+        for i in Range(r.opts.len)
+            limited = limited || r.opts.at(i).scope.len > 0
+        if !limited
+            return
+        out
+            .s("\nThe options that take effect per subcommand (an option not here is an error on \
+                that subcommand):\n")
+        for i in Range(r.cmds.len)
+            c: = r.cmds.at(i)
+            if c.hidden
+                continue
+            out.s("  ").s(c.name).c(':')
+            for j in Range(r.opts.len)
+                o: = r.opts.at(j)
+                if o.scope.len > 0 && has_word(o.scope, c.name)
+                    out.c(' ').s(o.name)
+            out.c('\n')
+        out.s("  on every subcommand: --help")
+        for i in Range(r.opts.len)
+            o: = r.opts.at(i)
+            switch o.kind
+            case .command {} // a command of its own, which goes with no subcommand
+            default
+                if o.scope.len == 0
+                    out.c(' ').s(o.name)
+        out.c('\n')
+
+    pub fn print_options( //< writes only the commands and options, with no heading
+        //< For a CLI that appends **the list built from the declarations** after its own text; a
+        //< copied list goes stale. Where an option is limited (`only_for`), the options each
+        //< command takes come first.
+        r: Self$@,
+        out: Writer, //< where its usage goes, as `print_usage` takes it
+    )
+        r.print_scopes(out)
+        $heading: = false
+        for i in Range(r.cmds.len)
+            c: = r.cmds.at(i)
+            if c.hidden || c.is_default
+                continue
+            if !heading
+                out.s("\nCommands:\n")
+                heading = true
+            help_name(out, c.name, " <target> [args...]" if c.trailing != null else "")
+            out.s(c.help).c('\n')
+        out.s("\nOptions:\n")
+        for i in Range(r.opts.len)
+            o: = r.opts.at(i)
+            help_name(out, o.name, suffix_of(o))
+            out.s(o.help)
+            if o.required
+                out.s(" (required)")
+            out.c('\n')
+        help_name(out, "--help", "")
+        out.s(r.help_text).c('\n')
+
+    pub fn parse_or_exit( //< reads the arguments, or prints why and ends the process
+        //< **It returns only on success.** `--help` prints the usage on standard output and exits
+        //< 0. An error prints the reason and the usage on standard error and exits 2. So a caller
+        //< reading the output never takes a refusal for it.
+        r: Self$@,
+    )
+        r.parse() catch e
+            switch e
+            case .help_requested
+                if name: = r.help_for
+                    r.print_command_help(name, io.out())
+                else
+                    r.print_usage(io.out())
+                sys.exit(0)
+            default
+                io.err().s("\{r.prog\}: \{e\}\n")
+                r.print_usage(io.err())
+                sys.exit(2)
+
+impl Parser: Manual_free //< `free()` lets go the arena a parser made with null lives in
+    pub fn free(r: Self$@) //< lets go the parser and all it holds, when `create` was given null
+        //< Made in the caller's arena, it frees nothing: that arena does. The values it stored stay
+        //< where the caller's variables hold them.
+        $own: = r.own
+        own.free()
+
+impl Argument_error: Formattable //< so a failure can be written straight into a message
+    pub fn fmt(r: Self, out: Writer): Writer //< writes the reason for a person to read
+        //< Interpolation expands into a chain of calls on a Writer ("The expansion specification
+        //< for string interpolation" in docs/SPEC-programming-language.md). Returning a `U8[]`
+        //< would leave the caller managing a temporary buffer's lifetime.
+        switch r
+        case .help_requested
+            return out.s("help requested")
+        case .unknown_option(n)
+            return out.s("unknown option '").s(n).s("'")
+        case .missing_value(n)
+            return out.s("option '").s(n).s("' needs a value, written as '").s(n)
+                .s(" <value>' or '").s(n).s("=<value>'")
+        case .dash_value(n, w)
+            return out.s("option '").s(n).s("' needs a value. '").s(w)
+                .s("' starts with '-', so it is not taken as one; if it is the value, write '").s(n)
+                .s("=").s(w).s("'")
+        case .bad_value(n)
+            return out.s("option '").s(n).s("' got a value that is not a number")
+        case .missing_required(n)
+            return out.s("option '").s(n).s("' is required")
+        case .unexpected_value(n)
+            return out.s("option '").s(n).s("' is a flag and takes no value")
+        case .multiple_commands(n)
+            return out.s("cannot combine '").s(n).s("' with another command")
+        case .unexpected_arg(n)
+            return out.s("unexpected argument '").s(n).s("'")
+        case .unknown_command(n)
+            return out.s("unknown command '").s(n).s("'")
+        case .before_command(n, c)
+            return out.s("'").s(n).s("' stands before '").s(c).s("'. '").s(c)
+                .s("' takes the argument after it and passes on the rest, so write '").s(c).s(" ")
+                .s(n).s("'")
+        case .repeated(n)
+            return out.s("option '").s(n).s("' takes one value and is given more than once")
+        case .not_for_command(n, c, cs)
+            if c.len == 0
+                return out.s("option '").s(n).s("' takes effect only with a subcommand: ").s(cs)
+            return out.s("option '").s(n).s("' does not take effect on the subcommand '").s(c)
+                .s("'. It takes effect on: ").s(cs)

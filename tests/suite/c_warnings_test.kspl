@@ -1,0 +1,495 @@
+#!/usr/bin/env -S ksplc run
+//< Checks that the generated C is warning-free under a C compiler's `-Wall` and strict ISO C99
+//< Nobody reads the generated C, so warnings pile up unnoticed. Held at zero, the check fails the
+//< moment one is added. Bare-metal C is also built as a compiler without GNU C would build it.
+//< Caution: **Do not bring existing C files into the scope.** Only the C that ksplc writes is
+//< checked, under `-fsyntax-only` (no linking).
+//< **Both families are mandatory where `KANSO_REQUIRE_BOTH_CC=1`** (`mk/test.mk` sets it on Linux,
+//< whose image holds gcc and clang). Elsewhere a missing one gives a `SKIP` line, never a silent
+//< pass.
+//< Its failure case: `tests/suite/c_warnings_test.kspl#WARNED_C`, C each compiler must warn about.
+import "ksplc/tests/support/harness" as ksplc_harness
+import "ksplc/tests/support/harness_build"
+import "std/chars"
+import "std/filepath"
+import "std/io"
+import "std/list" { List }
+import "std/mem" { Arena }
+import "std/str"
+import "std/strfmt" as _strfmt
+import "std/verdict"
+import "tests/support/harness"
+
+priv const CANDIDATES: U8[][_] = ::{ "clang", "gcc", "cc" } //<
+    //< The compilers the generated C is put through
+    //< Caution: **Do not check with one alone.** Each warns about code the other is silent on
+    //< (gcc: an arithmetic or comparison operand of a bit operation); one installed alone decides.
+
+priv const FAMILIES: U8[][_] = ::{ "clang", "gcc" } //< the families both of which must be found
+
+// **Do not leave `-O2` out.** -Wstrict-aliasing is inactive without optimisation, and it catches
+// wrong answers. The warnings themselves are `harness_build.WARN_CFLAGS`, which the random
+// equivalence suite builds with too.
+priv const LEVEL_CFLAGS: U8[][_] = ::{ "-O2", "-fsyntax-only" }
+
+priv const WARNED_C: U8[] = "int kspl_planted(void) { int unused; return 0; }\n" //<
+    //< C each compiler warns about under `WARN_CFLAGS` at `-O2`: the check's own failure case
+    //< **A warning that is never read would pass every generated file**, so this one must be.
+
+priv const GNU_C: U8[] = "int kspl_planted(void) __attribute__((unused));\n" //<
+    //< C the build without GNU C must refuse: the check's own failure case
+
+priv const GNU_WORDS: U8[] =
+    "__attribute__ __asm__ asm __builtin_unreachable __builtin_frame_address __builtin_expect \
+        __atomic_fetch_add __atomic_compare_exchange_n __atomic_load_n __atomic_store_n __thread \
+        __typeof__ typeof __extension__ __declspec" //<
+            //< The GNU C words the runtime and genc write, each refused once the headers are read
+            //< A compiler without GNU C refuses them. Outside the runtime's `KSPL_GNU_C` guard,
+            //< they show only here: gcc and clang take them even under `-pedantic`.
+
+priv const NO_GNU_CFLAGS: U8[][_] = ::{ "-std=c99", "-pedantic-errors", "-Wall", "-Werror",
+    "-ffreestanding", "-DKSPL_NO_GNU", "-fsyntax-only" } //<
+        //< The build as a compiler without GNU C: strict C99, every diagnostic an error
+        //< `KSPL_NO_GNU` takes the runtime's plain C99 path, and `no_gnu_unit` poisons each GNU
+        //< word, so one written outside the runtime's macros fails. **Without `KSPL_UNUSED`,
+        //< `-Wall` finds an unused helper or local** (clang's -Wunused-function finds a helper).
+
+priv const NO_GNU_GCC_CFLAGS: U8[][_] = ::{ "-Wjump-misses-init", "-Wunused-variable",
+    "-Wunused-but-set-variable" } //<
+        //< gcc's further warnings in that build; clang knows no `-Wjump-misses-init`
+        //< A jump past an initialization is valid C, but a compiler such as CC-RX warns of it.
+
+priv const JUMPED_C: U8[] =
+    "int kspl_planted(int n) {\n  if (n) goto out;\n  int x = n;\n  return x;\nout:\n  return \
+        0;\n}\n" //<
+            //< C whose `goto` passes an initialization: the failure case of `-Wjump-misses-init`
+
+priv const UNUSED_HELPER_C: U8[] = "static inline int kspl_planted(void) { return 0; }\n" //<
+    //< A static inline function nothing calls: the failure case of clang's -Wunused-function
+
+priv const QUALIFIED_CAST: U8[] = "x = (const U8)y; z = (U8* const)p;\n" //<
+    //< Two casts whose own type carries a qualifier: the failure case of `qualified_casts`
+
+priv const PLAIN_CASTS: U8[] = "a = (const Arr_2){ .data = { 1 } }; b = (const U8*)p;\n" //<
+    //< A compound literal and a pointee's qualifier, which `qualified_casts` must let through
+
+priv const OS_ONLY: U8[][_] = ::{ "kspl_net_", "kspl_tcp_", "kspl_udp_", "kspl_thread_" } //<
+    //< The runtime's OS functions that no bare-metal port has, which bare-metal C may only declare
+
+priv struct Target //< the inputs that produce the generated C
+    //< Caution: **Compile freestanding with `-ffreestanding`.** Without it the compiler treats
+    //< libc's functions as built-ins and reports what the real build does not (a redeclaration of
+    //< malloc/memcpy).
+    slot: U8[]
+    src: U8[]
+    ksplc_flags: U8[][]
+    cc_flags: U8[][]
+
+priv const FREESTANDING_KSPLC: U8[][_] = ::{ "--freestanding" } //<
+    //< The ksplc options for the freestanding target
+    //< Caution: **Keep the list of options in a const.** A `U8[][]::{ ... }` built in a function
+    //< and put in a struct points at the stack frame. That frame is gone after the return, with no
+    //< diagnostic ("Which pointers into a frame are stopped from leaving it" in
+    //< `docs/DESIGN-programming-language.md`). It breaks far away, as a garbled argv length.
+priv const FREESTANDING_CC: U8[][_] = ::{ "-ffreestanding" }
+
+priv fn targets(arena: Arena$@): List<|Target|> //<
+    //< The sources whose generated C is checked, each with its own flags
+    //< Caution: **Do not remove any of these rows**; each alone shows one class of warning.
+    //< `kscrypt`, `ksimage` and `kszip` hold the bindings `make debug` leaves out, `freestanding`
+    //< genc's own extern declarations, `equiv` the code both backends accept.
+    // An empty row is a descriptor (a length-0 array cannot be written) pointing at nothing.
+    none: = U8[][]::{ .ptr = null, .len = 0 }
+    $out: = List<|Target|>(arena)
+    out
+        .push(Target::{ .slot = "ksplc", .src = "ksplc/main.kspl", .ksplc_flags = none,
+        .cc_flags = none })
+    out
+        .push(Target::{ .slot = "tests_debug", .src = "tests/debug/main.kspl", .ksplc_flags = none,
+        .cc_flags = none })
+    out
+        .push(Target::{ .slot = "freestanding",
+        .src = "lib/ksos/demo/cortex_m/cortex_m_ai_train_probe.kspl",
+        .ksplc_flags = U8[][]::FREESTANDING_KSPLC, .cc_flags = U8[][]::FREESTANDING_CC })
+    out
+        .push(Target::{ .slot = "freestanding_http", .src = "tests/freestanding/http_parse.kspl",
+        .ksplc_flags = U8[][]::FREESTANDING_KSPLC, .cc_flags = U8[][]::FREESTANDING_CC })
+    out
+        .push(Target::{ .slot = "kscrypt", .src = "lib/kscrypt/tests/main.kspl",
+        .ksplc_flags = none, .cc_flags = none })
+    out
+        .push(Target::{ .slot = "ksimage", .src = "lib/ksimage/tests/main.kspl",
+        .ksplc_flags = none, .cc_flags = none })
+    out
+        .push(Target::{ .slot = "kszip", .src = "lib/kszip/tests/main.kspl", .ksplc_flags = none,
+        .cc_flags = none })
+    out
+        .push(Target::{ .slot = "equiv", .src = "ksplc/tests/prog/equiv.kspl", .ksplc_flags = none,
+        .cc_flags = none })
+    return out
+
+priv struct Cc //< one usable C compiler
+    name: U8[] //< what it is started by
+    family: U8[] //< one of `FAMILIES`
+    id: U8[] //< its identity: target, version and family
+
+priv fn identify(name: U8[], arena: Arena$@): Cc? //< that compiler, where it starts
+    //< The same compiler gives the same identity. **Not by the name it reports** (`--version`'s
+    //< first line): gcc prints the name it was called by, and macOS's `gcc` is clang.
+    triple: = ksplc_harness.run(U8[][]::{ name, "-dumpmachine" })
+    if !triple.exited_with(0)
+        return .none
+    version: = ksplc_harness.run(U8[][]::{ name, "-dumpversion" })
+    banner: = ksplc_harness.run(U8[][]::{ name, "--version" })
+    family: = "clang" if banner.out.find_str("clang").is_some() else "gcc"
+    id: = arena.text().s("\{triple.out.trim_spaces()\}|\{version.out.trim_spaces()\}|\{family\}")
+        .take()
+    return .some(Cc::{ .name = name, .family = family, .id = id })
+
+priv fn compilers(arena: Arena$@): List<|Cc|> //<
+    //< Returns the usable compilers, keeping one of each identity
+    //< Caution: **Drop the duplicates.** `cc` is usually a symlink to clang/gcc, and running it
+    //< twice only doubles the failing lines. Whether it starts is tested by starting it (PATH is
+    //< not read).
+    $found: = List<|Cc|>(arena)
+    for name in CANDIDATES
+        switch identify(name, arena)
+        case .none
+            continue
+        case .some(cc)
+            if !found.any(fn(known; cc) { return known.id.equals(cc.id) })
+                found.push(cc)
+    return found
+
+priv fn check_families(ccs: List<|Cc|>@, arena: Arena$@) //<
+    //< Says which family no compiler found belongs to: a failure where both are required
+    //< The `SKIP` reason is the one `tools/ci_gates.kspl` expects on a platform holding one alone.
+    for fam in FAMILIES
+        if ccs.any(fn(cc; fam) { return cc.family.equals(fam) })
+            continue
+        name: = arena.text().s("the generated C under \{fam\}").take()
+        why: = arena.text().s("only one of the two C compilers is installed (no \{fam\} starts)")
+            .take()
+        ksplc_harness.require_or_skip(name, "KANSO_REQUIRE_BOTH_CC", why)
+
+priv fn warning_lines(out: U8[], arena: Arena$@): List<|U8[]|> //<
+    //< Collects only the warning lines
+    lines: = out.lines(arena)
+    return lines.where(fn(ln; ) { return ln.find_str(": warning:").is_some() }).to_list(arena)
+
+priv fn builtin_slice(gen: U8[]): U8[] //<
+    //< The first name of the built-in slice type in the generated C (`kspl_I32_Slice`), or empty
+    //< **A slice is `std/lang`'s `Slice<|$T|>`** (`Slice_I32`). Only the runtime's own
+    //< byte slice keeps a built-in name (`U8_Slice`). **One built-in constructor added back to the
+    //< type table brings the second form back**, and nothing else fails. So the check looks for the
+    //< name here, in C that every gate generates. **A type the source declares is not one**: a
+    //< file's own `struct Slice` ends in `_Slice` too, and its definition follows a `#line`.
+    $i: Sz = 0
+    for i < gen.len
+        switch gen.sub_from(i).find_str("_Slice")
+        case .none
+            return ""
+        case .some(at)
+            end: = i + at + 6
+            i = end
+            if end < gen.len && (gen[end].is_alnum() || gen[end] == '_')
+                continue
+            $from: Sz = end - 6
+            for from > 0 && (gen[from - 1].is_alnum() || gen[from - 1] == '_')
+                from -= 1
+            name: = gen.sub(from, end - from)
+            if !name.ends_with("U8_Slice") && !declared_in_source(gen, name)
+                return name
+    return ""
+
+priv fn declared_in_source(gen: U8[], name: U8[]): Bool //<
+    //< Whether the generated C defines the struct name right after a `#line` naming its source
+    //< The `#line` ends with the source's quoted name (`#line 5 "a.kspl"`), so the text is matched
+    //< whole, with no line cut out.
+    defer $b: = str.Str()
+    return gen.find_str(b.s(".kspl\"\nstruct ").s(name).s(" {").slice()).is_some()
+
+priv fn no_gnu_unit(dir: U8[], c_name: U8[], arena: Arena$@): U8[] //<
+    //< The C file `c_name` in `dir`, with the prefix that poisons `GNU_WORDS` written beside it
+    //< The prefix reads the headers the generated C includes alone under `--freestanding`. A macro
+    //< defined in them before the poison keeps its GNU words; what the C writes itself does not.
+    //< **The prefix goes in by `-include`** (`build_no_gnu`), so the C stays the main file:
+    //< clang warns of an unused static function only there.
+    path: = filepath.join(dir, NO_GNU_PREFIX, arena)
+    // **A word a compiler predefines as a macro is undefined first**: MinGW defines `__declspec`,
+    // and GCC refuses to poison a macro that exists.
+    t: = arena.text().s("#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n")
+        .s("#include <stdarg.h>\n")
+    for word in GNU_WORDS.split(' ', arena)
+        if word.len > 0
+            t.s("#ifdef ").s(word).s("\n#undef ").s(word).s("\n#endif\n")
+    io.write_file(path, t.s("#pragma GCC poison ").s(GNU_WORDS).s("\n").take()) catch
+        verdict.check("the prefix without GNU C can be written", false, path)
+    return filepath.join(dir, c_name, arena)
+
+priv const NO_GNU_PREFIX: U8[] = "no_gnu_prefix.h" //< the prefix's name, in the sandbox
+
+priv fn build_no_gnu(cc: Cc, unit: U8[], arena: Arena$@, port_header: U8[] = ""): verdict.Run_out //<
+    //< That compiler building the unit as one without GNU C would
+    //< `port_header`, where given, goes in first, as a port's own definitions would.
+    $argv: = List<|U8[]|>(arena)
+    argv.push(cc.name)
+    argv.push_all(U8[][]::NO_GNU_CFLAGS)
+    if cc.family.equals("gcc")
+        argv.push_all(U8[][]::NO_GNU_GCC_CFLAGS)
+    if port_header.len > 0
+        argv.push("-include")
+        argv.push(port_header)
+    argv.push("-include")
+    argv.push(filepath.join(filepath.get_dir_name(unit), NO_GNU_PREFIX, arena))
+    argv.push(unit)
+    return ksplc_harness.run(argv.slice())
+
+priv fn qualified_casts(gen: U8[], arena: Arena$@): U8[] //<
+    //< The lines that cast to a type carrying a qualifier itself, or empty
+    //< `(const T)` with no `*`, or `(… const)`, not followed by a compound literal's `{`. Such a
+    //< qualifier means nothing, and CC-RX warns of each (`cast` in `ksplc/gen/c/ctx.kspl`).
+    found: = arena.text()
+    for ln in gen.lines(arena)
+        $close: Sz = 0
+        for close < ln.len
+            if ln[close] == ')' && (close + 1 >= ln.len || ln[close + 1] != '{')
+                open: = ln.sub(0, close).rfind_char('(').unwrap_or(close)
+                if open < close && names_a_cast(ln, open, close)
+                    inside: = ln.sub(open + 1, close - open - 1)
+                    if (inside.starts_with("const ") && inside.find_char('*').is_none()) ||
+                        inside.ends_with(" const")
+                        found.s(ln).c('\n')
+                        break
+            close += 1
+    return found.take()
+
+priv fn names_a_cast(ln: U8[], open: Sz, close: Sz): Bool //<
+    //< Whether `(` … `)` holds a type alone and stands where a cast stands
+    //< A call's or `sizeof`'s parentheses follow a name, and an expression holds other bytes.
+    //< **Genc writes the operand right after a cast's `)`**; a parameter list ends in `;` or `{`.
+    if open > 0 && ln[open - 1].is_alnum()
+        return false
+    if close + 1 >= ln.len ||
+        !(ln[close + 1].is_alnum() || ln[close + 1] == '(' || ln[close + 1] == '-' ||
+        ln[close + 1] == '&' || ln[close + 1] == '*')
+        return false
+    for ch in ln.sub(open + 1, close - open - 1)
+        if !ch.is_alnum() && ch != ' ' && ch != '*'
+            return false
+    return true
+
+priv fn os_calls(gen: U8[], arena: Arena$@): U8[] //<
+    //< The lines of bare-metal C that name an `OS_ONLY` function beyond declaring it, or empty
+    found: = arena.text()
+    for ln in gen.lines(arena)
+        if ln.starts_with("extern ") && ln.ends_with(");")
+            continue
+        for name in OS_ONLY
+            if ln.find_str(name).is_some()
+                found.s(ln).c('\n')
+                break
+    return found.take()
+
+priv fn check_planted_no_gnu(ccs: List<|Cc|>@, dir: U8[], arena: Arena$@) //<
+    //< The failure cases of the build without GNU C's further warnings, each where it is read
+    //< gcc alone reads `-Wjump-misses-init`, and clang alone warns of an unused static inline.
+    jump: = filepath.join(dir, "planted_jump.c", arena)
+    helper: = filepath.join(dir, "planted_helper.c", arena)
+    io.write_file(jump, JUMPED_C) catch
+        verdict.check("a jump past an initialization can be written", false, jump)
+    io.write_file(helper, UNUSED_HELPER_C) catch
+        verdict.check("an unused helper can be written", false, helper)
+    for cc in ccs
+        is_gcc: = cc.family.equals("gcc")
+        name: = "planted_jump.c" if is_gcc else "planted_helper.c"
+        what: = "a jump past an initialization" if is_gcc else "an unused static inline function"
+        out: = build_no_gnu(cc, no_gnu_unit(dir, name, arena), arena)
+        verdict.check(arena.text().s("\{cc.name\} refuses \{what\} built without GNU C").take(),
+            !out.exited_with(0), out.out)
+
+priv const SECTION_KINDS: U8[][_] = ::{ "P", "C", "D", "B" } //<
+    //< The kind letters `SECTION_SRC` must bring out, each in the section `.sec_<letter>`
+
+priv const SECTION_SRC: U8[] =
+    "#section(\".sec_P\") #noinline\nfn in_p(x: I32): I32\n    return x + \
+        1\n\n#section(\".sec_C\")\nconst IN_C: I32[2] = ::{ 1, 2 }\n\n#section(\".sec_D\")\n$in_d: \
+        I32 = 7\n\n#section(\".sec_B\")\n$in_b: I32[2] = ::{}\n\nextern fn probe_sections(): \
+        I32\n    in_d += in_p(IN_C[0]) + in_b[0]\n    return 0\n" //<
+            //< A function, a constant, data with a value and data left zero, each with `#section`
+
+priv const SECTION_PORT_H: U8[] =
+    "#define KSPL_KIND_sec_P_P 1\n#define KSPL_KIND_sec_C_C 1\n#define KSPL_KIND_sec_D_D 1\n#define \
+        KSPL_KIND_sec_B_B 1\n#define KSPL_KIND_noinit_panic_B 1\n#define KSPL_SECTION_OPEN(kind, \
+        name, ident, sym) _Pragma(\"GCC diagnostic push\") typedef char \
+        kspl_kind_##ident[KSPL_KIND_##ident##_##kind]; typedef char kspl_name_##ident[sizeof(name) \
+        == sizeof(\".\" #ident) ? 1 : -1]; typedef char kspl_sym_##ident[sizeof(&sym)];\n#define \
+        KSPL_SECTION_CLOSE() _Pragma(\"GCC diagnostic pop\")\n" //<
+            //< A port's pair, as the C compiler can check it: an unknown kind letter for a name,
+            //< a string that is not the identifier's, or an undeclared symbol fails the build
+
+priv const WRONG_KIND_C: U8[] =
+    "int x;\nKSPL_SECTION_OPEN(D, \".sec_B\", sec_B, x)\nKSPL_SECTION_CLOSE()\n" //<
+        //< A pair with the wrong kind letter: the failure case of `SECTION_PORT_H`
+
+priv const UNCLOSED_C: U8[] =
+    "KSPL_SECTION_OPEN(D, \".sec_D\", sec_D, d)\n#line 1 \"a.kspl\"\nKSPL_SECTION(\".sec_D\") I32 d \
+        = 7;\nI32 e;\nKSPL_SECTION_CLOSE()\n" //<
+            //< A definition whose close comes late: the failure case of `section_faults`
+
+priv const CLOSED_C: U8[] =
+    "KSPL_SECTION_OPEN(D, \".sec_D\", sec_D, d)\n#line 1 \"a.kspl\"\nKSPL_SECTION(\".sec_D\") I32 d \
+        = 7;\nKSPL_SECTION_CLOSE()\nI32 e;\n" //<
+            //< The same definition closed right after it, which `section_faults` lets through
+
+priv fn section_faults(gen: U8[], kinds: U8[][], arena: Arena$@): U8[] //<
+    //< What is wrong with the pair around each `.sec_<kind>` definition, or empty
+    //< The open stands right before the definition, with only `#line` between. The close
+    //< follows the definition's own `;`, or its body's `}`.
+    found: = arena.text()
+    lines: = gen.lines(arena)
+    for kind in kinds
+        open: = arena.text().s("KSPL_SECTION_OPEN(\{kind\}, \".sec_\{kind\}\", sec_\{kind\}, ")
+            .take()
+        $at: Sz = 0
+        for at < lines.len && !lines.get(at).starts_with(open)
+            at += 1
+        if at == lines.len
+            found.s("no line starts with \{open\}\n")
+            continue
+        $decl: = at + 1
+        for decl < lines.len && lines.get(decl).starts_with("#line ")
+            decl += 1
+        attr: = arena.text().s("KSPL_SECTION(\".sec_\{kind\}\")").take()
+        if decl == lines.len || lines.get(decl).find_str(attr).is_none()
+            found.s("\{open\} is not right before its definition\n")
+            continue
+        // A function's body runs to the first line that is `}` alone.
+        $end: = decl
+        if !lines.get(decl).ends_with(";")
+            for end < lines.len && !lines.get(end).equals("}")
+                end += 1
+        if end + 1 >= lines.len || !lines.get(end + 1).equals("KSPL_SECTION_CLOSE()")
+            found.s("\{open\} has no close right after its definition\n")
+    return found.take()
+
+priv fn check_section_pair(ccs: List<|Cc|>@, dir: U8[], arena: Arena$@) //<
+    //< The pair genc writes around a `#section` definition, for a compiler without GNU C
+    //< Built for RX, whose compiler places by pragma: once with the pair empty, once as a port
+    //< defines it.
+    verdict.check("the search for a definition left outside its pair can fire",
+        section_faults(UNCLOSED_C, U8[][]::{ "D" }, arena).len > 0 &&
+        section_faults(CLOSED_C, U8[][]::{ "D" }, arena).len == 0,
+        section_faults(CLOSED_C, U8[][]::{ "D" }, arena))
+    src: = filepath.join(dir, "section_pair.kspl", arena)
+    gen: = filepath.join(dir, "section_pair.c", arena)
+    port_h: = filepath.join(dir, "section_port.h", arena)
+    wrong: = filepath.join(dir, "section_wrong_kind.c", arena)
+    io.write_file(src, SECTION_SRC) catch
+        verdict.check("a program with '#section' can be written", false, src)
+    io.write_file(port_h, SECTION_PORT_H) catch
+        verdict.check("a port's section pair can be written", false, port_h)
+    io.write_file(wrong, WRONG_KIND_C) catch
+        verdict.check("a pair with a wrong kind can be written", false, wrong)
+    r: = ksplc_harness
+        .ksplc(U8[][]::{ "--freestanding", "--machine=rx-none-elf", src, gen })
+    if !r.exited_with(0)
+        verdict.check("a program with '#section' can be generated for RX", false, r.out)
+        return
+    faults: =
+        section_faults(io.read_file(gen, null) catch "", U8[][]::SECTION_KINDS, arena)
+    verdict.check("each '#section' definition stands between its open and its close",
+        faults.len == 0, faults)
+    for cc in ccs
+        empty: = build_no_gnu(cc, no_gnu_unit(dir, "section_pair.c", arena), arena)
+        verdict.check(arena.text().s("\{cc.name\} builds '#section' with the pair left empty")
+            .take(), empty.exited_with(0), empty.out)
+        ported: =
+            build_no_gnu(cc, no_gnu_unit(dir, "section_pair.c", arena), arena, port_h)
+        verdict.check(arena.text().s("\{cc.name\} builds '#section' with a port's pair").take(),
+            ported.exited_with(0), ported.out)
+        bad: =
+            build_no_gnu(cc, no_gnu_unit(dir, "section_wrong_kind.c", arena), arena, port_h)
+        verdict.check(arena.text().s("\{cc.name\} refuses a pair with a wrong kind letter").take(),
+            !bad.exited_with(0), bad.out)
+
+fn main(): I32
+    arena: = harness.begin(64 * 1024 * 1024)
+    ccs: = compilers(arena)
+    if ccs.len == 0
+        return ksplc_harness.fatal("no C compiler that can put the generated C through is found")
+    check_families(ccs@, arena)
+    dir: = harness.sandbox("c_warnings")
+    verdict.check("the search for a built-in slice type can fire",
+        builtin_slice("a kspl_I32_Slice b").equals("kspl_I32_Slice") &&
+        builtin_slice("kspl_U8_Slice Slice_I32 std_list_List_Slice_I32 Const_U8_Slice").len == 0 &&
+        builtin_slice("x\n#line 5 \"a.kspl\"\nstruct a_Slice {\n").len == 0, "")
+    planted: = filepath.join(dir, "planted.c", arena)
+    io.write_file(planted, WARNED_C) catch
+        verdict.check("C written to warn can be written", false, planted)
+    for cc in ccs
+        $argv: = List<|U8[]|>(arena)
+        argv.push(cc.name)
+        argv.push_all(U8[][]::harness_build.WARN_CFLAGS)
+        argv.push_all(U8[][]::LEVEL_CFLAGS)
+        argv.push(planted)
+        out: = ksplc_harness.run(argv.slice())
+        verdict.check(arena.text().s("\{cc.name\} warns about C written to warn").take(),
+            warning_lines(out.out, arena).len > 0, out.out)
+    planted_gnu: = filepath.join(dir, "planted_gnu.c", arena)
+    io.write_file(planted_gnu, GNU_C) catch
+        verdict.check("C written in GNU C can be written", false, planted_gnu)
+    for cc in ccs
+        out: = build_no_gnu(cc, no_gnu_unit(dir, "planted_gnu.c", arena), arena)
+        verdict.check(arena.text().s("\{cc.name\} refuses GNU C built without it").take(),
+            !out.exited_with(0), out.out)
+        unused: = build_no_gnu(cc, no_gnu_unit(dir, "planted.c", arena), arena)
+        verdict.check(arena.text().s("\{cc.name\} refuses an unused local built without GNU C")
+            .take(), !unused.exited_with(0), unused.out)
+    check_planted_no_gnu(ccs@, dir, arena)
+    check_section_pair(ccs@, dir, arena)
+    verdict.check("the search for a cast to a qualified type can fire",
+        qualified_casts(QUALIFIED_CAST, arena).len > 0 &&
+        qualified_casts(PLAIN_CASTS, arena).len == 0, qualified_casts(PLAIN_CASTS, arena))
+    io.out().s("# warnings in the generated C\n")
+    for t in targets(arena)
+        gen: = filepath.join(dir, arena.text().s("\{t.slot\}.c").take(), arena)
+        $args: = List<|U8[]|>(arena)
+        args.push_all(t.ksplc_flags)
+        args.push(t.src)
+        args.push(gen)
+        r: = ksplc_harness.ksplc(args.slice())
+        if !r.exited_with(0)
+            verdict.check(arena.text().s("\{t.slot\}: it can be generated").take(), false, r.out)
+            continue
+        text: = io.read_file(gen, null) catch ""
+        stray: = builtin_slice(text)
+        verdict.check(arena.text().s("\{t.slot\}: no built-in slice type but the bytes'").take(),
+            stray.len == 0, stray)
+        casts: = qualified_casts(text, arena)
+        verdict.check(arena.text().s("\{t.slot\}: no cast to a type with its own qualifier").take(),
+            casts.len == 0, casts)
+        for cc in ccs
+            name: = arena.text().s("\{t.slot\}: \{cc.name\} is warning-free").take()
+            // No `-I` is needed: ksplc embeds the runtime headers that the generated C `#include`s.
+            $argv: = List<|U8[]|>(arena)
+            argv.push(cc.name)
+            argv.push_all(U8[][]::harness_build.WARN_CFLAGS)
+            argv.push_all(U8[][]::LEVEL_CFLAGS)
+            argv.push_all(t.cc_flags)
+            argv.push(gen)
+            out: = ksplc_harness.run(argv.slice())
+            warns: = warning_lines(out.out, arena)
+            verdict.check(name, out.exited_with(0) && warns.len == 0,
+                arena.text().s("\{warns.len\} found\n").s(out.out).take())
+            if t.cc_flags.len > 0
+                bare: =
+                    build_no_gnu(cc,
+                    no_gnu_unit(dir, arena.text().s("\{t.slot\}.c").take(), arena), arena)
+                verdict.check(arena.text().s("\{t.slot\}: \{cc.name\} builds it without GNU C")
+                    .take(), bare.exited_with(0), bare.out)
+        if t.cc_flags.len > 0
+            calls: = os_calls(io.read_file(gen, null) catch "", arena)
+            verdict.check(arena.text().s("\{t.slot\}: no OS function of std/net or std/thread")
+                .take(), calls.len == 0, calls)
+    return ksplc_harness.finish()

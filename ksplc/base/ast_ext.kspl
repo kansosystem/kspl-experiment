@@ -1,0 +1,760 @@
+//< The safe accessors of `Ast_node`: each returns one named child, so no reader counts indexes
+//< **Which child of the normalized layout is which is known here and nowhere else** (beside
+//< `ast_place.kspl` and `ast_spell.kspl` for their own questions). So a change to the grammar is
+//< met in one file. The marks a synthesized node carries (`IF_BIND_MARK`, `made_by_compiler`,
+//< `is_left_by_break`) and the reading of attributes stand here too.
+import "ksplc/base/ast" { Ast_node, Loc }
+import "ksplc/base/ast_kinds" as base_ast_kinds
+import "std/chars" // the one-character tests and cuts
+import "std/list" { List }
+
+// unwrap_top_level / get_decl_type_node / get_fn_params are tree-walking primitives, like the
+// find_child family in ksplc/base/ast.kspl. Code everywhere uses them. They promise to return
+// null.
+##lint(H0701 = off)
+
+const IF_BIND_MARK: U8[] = "stmt_switch_if_bind" //<
+    //< The mark on a `switch` synthesized to unwrap an `Option`
+    //< Caution: **Keep it apart from an ordinary switch's "stmt_switch", with one mark per kind of
+    //< synthesis.** A diagnostic names what the user wrote, and one shared mark would say
+    //< `if <name>: = <expr>` on a `for x in` line.
+const FOR_IN_MARK: U8[] = "stmt_switch_for_in"
+
+const PROPAGATED_ERROR: I32 = 1 //<
+    //< `ival` on a throw made by lowering `!`; both backends extend its trace
+
+const BUILDS_IN_PLACE: I32 = 1 //<
+    //< `ival` on an assignment Lower made to fill a place nothing else sees yet
+    //< Its target is a field of a new local or of the returned value. So a call returning through
+    //< a pointer gets the target's address, with no temporary (`in_place_kind` in
+    //< `../sema/body/large_value.kspl`).
+
+priv const COMPILER_MADE: I32 = 1 //<
+    //< The mark in `ival` on a declaration the compiler made rather than one the user wrote
+    //< `made_by_compiler` below reads it.
+
+priv const DEFER_DECLARED: I32 = 1 //<
+    //< The mark in `ival` on a local declared with `defer` in front (`defer $b: = X`)
+    //< `mark_defer_declared` sets it, `is_defer_declared` reads it.
+
+priv const FOR_IN_SUBJECT: I32 = 2 //<
+    //< The mark in `ival` on the local that holds a `for … in`'s subject
+    //< `mark_for_in_subject` sets it, `is_for_in_subject` reads it. It differs from
+    //< `DEFER_DECLARED`, which marks the same kind of node.
+
+priv const SUGAR_MADE: I32 = 1 //<
+    //< The mark in `ival` on a type path a sugar postfix folded into (`I32?`, `U8[]`)
+    //< `mark_sugar_made` sets it, `is_sugar_made` reads it.
+
+priv const LEFT_BY_BREAK: I32 = 1 //<
+    //< The mark in `ival` on a `for` / `if` / `switch` / labelled block that a `break` leaves
+    //< `mark_left_by_break` sets it, `is_left_by_break` reads it.
+    //< Caution: **Here 0 is not the safe value**: a missing mark reads a loop as endless. So a
+    //< `break` that sema builds (the `Iter` shape of `for x in`) is inferred like a written one.
+
+priv const LIBRARY_FILE_SUFFIXES: U8[][6] = ::{ ".a", ".so", ".dylib", ".tbd", ".lib", ".dll" } //<
+    //< The endings that turn a library's name into a file name
+    //< The linker adds the one its platform wants (`-lopenblas` finds `libopenblas.so`, `.a`,
+    //< `.dylib` or `openblas.lib`), so a name that ends in one names a file that does not exist.
+
+priv fn is_library_name(text: U8[]): Bool //< whether it names a library as `-l` takes one
+    //< Caution: **A name, never a flag or a path.** It reaches a build script's shell as one word
+    //< (`$(cat prog.libs)`), so only letters, digits and `_ + . -`. `:` asks GNU ld for a file
+    //< (`-l:libx.so`) and `/` `\` name a folder; where to look is left to the environment.
+    if text.len == 0 || !text[0].is_alnum()
+        return false
+    for ch in text
+        if !(ch.is_alnum() || ch == '+' || ch == '.' || ch == '-')
+            return false
+    for suffix in LIBRARY_FILE_SUFFIXES
+        if text.ends_with(suffix)
+            return false
+    return true
+
+priv fn is_section_name(text: U8[]): Bool //< whether it names a linker section as written
+    //< Caution: **Only letters, digits, `_` and `.`.** The name reaches the C, the LLVM IR and the
+    //< assembler's `.section` line as written, each with quoting of its own. A `"`, a `\`, a `??/`
+    //< (a trigraph under `-std=c99`) or a `;` would end it early. What follows would then become
+    //< code that the source never declared.
+    if text.len == 0
+        return false
+    for ch in text
+        if !(ch.is_alnum() || ch == '.')
+            return false
+    return true
+
+struct Param_cursor //< a cursor that returns the parameters one at a time
+    //< Caution: **Do not copy this walk elsewhere.** A `k_param_list`'s children include the
+    //< `Literal`s `(` `,` `)`. Use `for p in Param_cursor(list, false)`; `skip_receiver` skips
+    //< a method's receiver.
+    list: Ast_node$@
+    at: Sz
+
+impl Param_cursor
+    fn new(list: Ast_node$@, skip_receiver: Bool): Param_cursor
+        $cur: = Param_cursor::{ .list = list, .at = 0 }
+        if skip_receiver
+            cur.next()
+        return cur
+
+impl Param_cursor: Iter<|Ast_node$@|>
+    fn count(list: Ast_node$@): Sz //< how many formal parameters the list holds
+        $n: Sz = 0
+        for _p in Param_cursor(list, false)
+            n += 1
+        return n
+
+    fn next(r: Self$@): Ast_node$@? //< the next `k_fn_param`
+        //< `.none` when there are no more.
+        for r.list != null && r.at < r.list.children.len
+            p_node: = r.list.get_child(r.at)
+            r.at += 1
+            if p_node.kind_id == .k_fn_param
+                return .some(p_node)
+        return .none
+
+struct Type_arg_cursor //< a cursor that returns a `<|…|>`'s written arguments one at a time
+    //< Caution: **Do not copy this walk elsewhere.** A `k_type_args`' children include the `<|`,
+    //< each `,` and the `|>`. Use `for arg in Type_arg_cursor(args)`.
+    args: Ast_node@
+    at: Sz
+
+impl Type_arg_cursor
+    fn new(args: Ast_node@): Type_arg_cursor
+        return Type_arg_cursor::{ .args = args, .at = 0 }
+
+impl Type_arg_cursor: Iter<|Ast_node$@|>
+    fn next(r: Self$@): Ast_node$@? //< the next argument; `.none` when there are no more
+        for r.args != null && r.at < r.args.children.len
+            arg: = r.args.children.get(r.at)
+            r.at += 1
+            if arg.kind_id != .k_literal && arg.kind_id != .k_keyword && arg.kind_id != .k_empty
+                return .some(arg)
+        return .none
+
+impl Ast_node
+    fn made_by_compiler(r: Ast_node$@): Bool //<
+        //< Whether it is a declaration or member name the compiler made, which the user never wrote
+        //< Examples are the per-enum `variant_name` and the constant array `variants()` returns
+        //< (`../parse/load.kspl`).
+        //<
+        //< Caution: **An editor's walk by position skips it** (colours, hover, go-to, references).
+        //< It sits at the position of what it was made for. Treated as written, it doubles that
+        //< name or lands on unrelated text.
+        return r != null && r.ival == COMPILER_MADE &&
+            (r.can_be_made() ||
+            (r.kind_id == .k_identifier && r.def_node != null && r.def_node.is_fn_decl()))
+
+    fn mark_implicit_name(r: Ast_node$@) //< a member selected by syntax, absent from source text
+        //< Type calls select `new`. A field index also uses `ival`; readers check `def_node`.
+        r.ice_assert(r.kind_id == .k_identifier, "only an identifier can be an implicit name")
+        r.ival = COMPILER_MADE
+
+    fn is_implicit_name(r: Ast_node$@): Bool //< a member selected by syntax, resolved or not
+        return r != null && r.kind_id == .k_identifier && r.ival == COMPILER_MADE
+
+    fn place_as_made(r: Ast_node$@, origin: Loc) //<
+        //< It moves a declaration the compiler made to `origin`, marking it and its methods
+        //< **Every node points at what it was made for.** Parsed from a string, its positions are
+        //< the string's. Read in the file, they land on unrelated text (a diagnostic or a jump
+        //< into the file's first lines). Only declarations get the mark; `ival` means other things
+        //< on other kinds.
+        if r == null
+            return
+        r.loc = origin
+        if r.can_be_made()
+            r.ival = COMPILER_MADE
+        for child in r.children
+            child.place_as_made(origin)
+
+    priv fn can_be_made(r: Ast_node$@): Bool //<
+        //< Whether it is of a kind the compiler makes
+        //< That is an `impl`, a function, a constant, or the `defer b.free()` that a declaration
+        //< with `defer` in front stands for.
+        k: = r.kind_id
+        return k == .k_decl_impl || k == .k_decl_fn || k == .k_decl_const || k == .k_stmt_defer
+
+    fn mark_defer_declared(r: Ast_node$@) //<
+        //< Records that this local was declared with `defer` in front
+        //< The one writer is the desugaring (`../parse/desugar.kspl`); sema refuses to hand the
+        //< value over (`../sema/body/defer_decl.kspl`).
+        if r != null && r.kind_id == .k_decl_var
+            r.ival = DEFER_DECLARED
+
+    fn is_defer_declared(r: Ast_node$@): Bool //< whether this local was declared with `defer`
+        return r != null && r.kind_id == .k_decl_var && r.ival == DEFER_DECLARED
+
+    fn mark_for_in_subject(r: Ast_node$@) //<
+        //< Records that this local holds a `for … in`'s subject
+        //< The one writer is the desugaring (`../parse/desugar.kspl`); sema decides there whether
+        //< the local copies the subject or points at it (`../sema/body/for_in.kspl`).
+        if r != null && r.kind_id == .k_decl_var
+            r.ival = FOR_IN_SUBJECT
+
+    fn is_for_in_subject(r: Ast_node$@): Bool //< whether this local holds a `for … in`'s subject
+        return r != null && r.kind_id == .k_decl_var && r.ival == FOR_IN_SUBJECT
+
+    fn mark_sugar_made(r: Ast_node$@) //<
+        //< Records that a sugar postfix wrote this type path
+        //< The one writer is `fold_sugar_postfixes` in `../parse/desugar_slice.kspl`.
+        if r != null && r.kind_id == .k_type_path
+            r.ival = SUGAR_MADE
+
+    fn is_sugar_made(r: Ast_node$@): Bool //<
+        //< Whether a sugar postfix wrote this type path, rather than the source spelling it out
+        //< `check_spelled_out_sugar` reads it: an `Option<|I32|>` the source spells out is refused,
+        //< the one `I32?` folds into is not. `read_written_type` reads it to name `std/lang`'s
+        //< generic, whatever the file declares under that name.
+        return r != null && r.kind_id == .k_type_path && r.ival == SUGAR_MADE
+
+    fn mark_left_by_break(r: Ast_node$@) //<
+        //< Records that a `break` leaves this statement, as sema resolved the `break`'s target
+        //< **Only sema's resolution sets it** (`infer_stmt_break_continue` in
+        //< `../sema/body/stmt.kspl`). Sema decides there once which construct an unlabelled `break`
+        //< leaves, through any `switch` or `if` between. The flow checks read the answer.
+        if r != null
+            r.ival = LEFT_BY_BREAK
+
+    fn is_left_by_break(r: Ast_node$@): Bool //<
+        //< Whether a `break` leaves this statement, so control can continue after it
+        //< It is true whatever the inside does: `blk: { if c { break blk; } return 1; }` can still
+        //< end.
+        return r != null && r.ival == LEFT_BY_BREAK &&
+            (r.kind_id == .k_stmt_for || r.kind_id == .k_stmt_if || r.kind_id == .k_stmt_switch ||
+            r.kind_id == .k_stmt_labeled_block)
+
+    fn build_option_switch(subject: Ast_node$@, bind: Ast_node$@, some_block: Ast_node$@,
+        none_block: Ast_node$@, label_slot: Ast_node$@, mark: U8[], loc: Loc): Ast_node$@ //<
+            //< Builds `switch subject case .some(name) { some_block } case .none { none_block }`
+            //< Caution: **Build it in the normalized shape.** It is built after normalization, so
+            //< the `.` stays a child and the bindings are a flat list without `identifier_list`.
+            //< **Fill the label's slot**: left out, the children shift by one and the compiler
+            //< crashes.
+            //< **`bind` is the name as written, not a copy**, so it keeps its own position: built
+            //< at the statement's, the editor found nothing on `v` in `if v: = opt`.
+        some_pat: = Ast_node(.k_case_pattern, "case_pattern", loc)
+            .add_child(Ast_node(.k_literal, ".", loc))
+            .add_child(Ast_node.build_ident("some", 0, loc)).add_child(bind)
+        none_pat: = Ast_node(.k_case_pattern, "case_pattern", loc)
+            .add_child(Ast_node(.k_literal, ".", loc))
+            .add_child(Ast_node.build_ident("none", 0, loc))
+        return Ast_node(.k_stmt_switch, mark, loc)
+            .add_child(label_slot if label_slot != null else Ast_node.build_empty(loc))
+            .add_child(subject).add_child(Ast_node(.k_keyword, "case", loc)).add_child(some_pat)
+            .add_child(some_block).add_child(Ast_node(.k_keyword, "case", loc)).add_child(none_pat)
+            .add_child(none_block)
+
+    fn synthesized_option_spelling(r: Ast_node@): U8[] //<
+        //< The construct the user wrote, from a synthesized `switch`'s mark
+        //< Empty where it is not synthesized.
+        //< **A diagnostic's wording is decided here.** Add each new mark here too, or that
+        //< synthesis silently accepts "a subject that is not an Option"
+        //< (`../sema/body/switch.kspl`).
+        if r.text.equals(IF_BIND_MARK)
+            return "if <name>: = <expr>"
+        if r.text.equals(FOR_IN_MARK)
+            return "for <name> in <expr>"
+        return ""
+
+    fn attribute_name(r: Ast_node$@): U8[] //< the attribute's name without the `#`
+        //< **Empty where there is none.** **`Attribute_prefix` holds the name as one token** with
+        //< the `#` (a rule whose name starts with a capital); no child holds the name alone.
+        if r == null
+            return ""
+        prefix: = r.find_child(.k_attribute_prefix)
+        if prefix == null || prefix.text.len <= 1
+            return ""
+        return prefix.text.sub_from(1)
+
+    fn is_attribute_named(r: Ast_node$@, attr_name: U8[]): Bool //<
+        //< Whether an `attribute` node has the given name
+        if r == null || r.kind_id != .k_attribute
+            return false
+        return r.attribute_name().equals(attr_name)
+
+    fn get_attribute(r: Ast_node$@, attr_name: U8[]): Ast_node$@?
+        if r == null
+            return .none
+        $attr_list: = r.find_child(.k_attribute_list)
+        if attr_list == null
+            proto: = r.find_child(.k_decl_fn_proto)
+            if proto != null
+                attr_list = proto.find_child(.k_attribute_list)
+
+        if attr_list != null
+            for attr in attr_list.children
+                if attr.is_attribute_named(attr_name)
+                    return .some(attr)
+        return .none
+    fn has_attribute(r: Ast_node$@, attr_name: U8[]): Bool
+        return r.get_attribute(attr_name).is_some()
+    fn has_mut_binding_marker(r: Ast_node@): Bool //< whether a binding is mutable
+        //< Unmarked is immutable ("The two axes of mutability" in
+        //< docs/SPEC-programming-language.md). So it looks for a `$` before the identifier: one
+        //< level down on a local variable (`k_decl_var_item`), directly on a parameter.
+        for c in r.children
+            if c.kind_id == .k_identifier
+                return false
+            if c.is_literal("$")
+                return true
+            if c.kind_id == .k_decl_var_item
+                return c.has_mut_binding_marker()
+        return false
+
+    fn get_param_default(r: Self$@): Ast_node$@ //<
+        //< A parameter's default value (the `2` of `b: I32 = 2`)
+        //< null where there is none.
+        //< Caution: **Read it as the child after the `=`.** A closure's parameter can have no type,
+        //< so the position alone does not decide it. `is_trivia_node` in `parse/normalize.kspl`
+        //< keeps it.
+        $after_eq: = false
+        for ch in r.children
+            if after_eq
+                return ch
+            if ch.is_literal("=")
+                after_eq = true
+        return null
+
+    fn get_var_decl_id(r: Self$@): Ast_node$@
+        return r.safe_get_child(2)
+    fn get_var_decl_type_node(r: Self$@): Ast_node$@
+        return r.safe_get_child(3)
+    fn get_var_decl_expr(r: Self$@): Ast_node$@
+        return r.safe_get_child(4)
+
+    fn get_if_label(r: Self$@): Ast_node$@
+        return r.get_non_empty_child(0)
+    fn get_if_cond(r: Self$@): Ast_node$@
+        return r.safe_get_child(1)
+    fn get_if_then_block(r: Self$@): Ast_node$@
+        return r.safe_get_child(2)
+    fn get_if_else_block(r: Self$@): Ast_node$@
+        return r.get_non_empty_child(3)
+
+    fn get_loop_label(r: Self$@): Ast_node$@
+        return r.get_non_empty_child(0)
+    fn get_for_init(r: Self$@): Ast_node$@
+        return r.safe_get_child(1)
+    fn get_loop_cond(r: Self$@): Ast_node$@
+        return r.safe_get_child(2)
+    fn get_for_step(r: Self$@): Ast_node$@
+        return r.safe_get_child(3)
+    fn get_loop_block(r: Self$@): Ast_node$@
+        return r.safe_get_child(4)
+
+    fn get_binary_left(r: Self$@): Ast_node$@
+        return r.safe_get_child(0)
+    fn get_binary_op(r: Self$@): Ast_node$@
+        return r.safe_get_child(1)
+    fn get_binary_right(r: Self$@): Ast_node$@
+        return r.safe_get_child(2)
+
+    fn get_unary_op(r: Self$@): Ast_node$@
+        return r.safe_get_child(0)
+    fn get_unary_target(r: Self$@): Ast_node$@
+        return r.safe_get_child(1)
+
+    fn cfg_flag_name(r: Self$@, is_neg: Bool$@): U8[] //<
+        //< It extracts the flag name from a `#cfg(...)` node's argument
+        //< Any negation (`!`) is written into is_neg.
+        //<
+        //< Caution: **Do not read a name out of any other shape.** Taking the first identifier
+        //< makes `cfg(all(a, b))` the flag `all`, and the declaration **disappears silently**, with
+        //< no hint of the AND the writer meant.
+        is_neg$ = false
+        $arg: = r.sole_argument()
+        if arg != null && arg.kind_id == .k_expr_unary
+            op: = arg.get_unary_op()
+            if op == null || !op.text.equals("!")
+                return ""
+            is_neg$ = true
+            arg = arg.get_unary_target()
+        // A lone identifier is an expr_path with one child; `m.flag` has more and is rejected here.
+        if arg == null || arg.kind_id != .k_expr_path || arg.children.len != 1
+            return ""
+        id: = arg.get_child(0)
+        return id.text if id != null && id.kind_id == .k_identifier else ""
+
+    fn link_name(r: Self$@): U8[] //<
+        //< The library one argument of `##link(...)` names, without the quotes
+        //< **Empty unless it is one plain string holding a name** (not `"-lopenblas"`, a path, a
+        //< file, an identifier); `check_link_directive` in `ksplc/sema/decl/attrs.kspl` rejects it.
+        name: = r.string_value()
+        return name if is_library_name(name) else ""
+
+    fn compile_path(r: Self$@): U8[] //<
+        //< The path one argument of `##compile(...)` names, without the quotes
+        //< **Empty unless it is one plain string**; `refused_compile` in
+        //< `ksplc/base/package.kspl` judges the path itself.
+        return r.string_value()
+
+    fn section_name(r: Self$@): U8[] //<
+        //< The section a `#section("...")` node's argument names, without the quotes
+        //< **Empty unless the argument is one plain string holding a section name** (the rule is
+        //< `is_section_name`). `check_section_attribute` in `ksplc/sema/decl/attrs.kspl` rejects
+        //< an empty one, so the backends write only a name that passed.
+        name: = r.sole_string_argument()
+        return name if is_section_name(name) else ""
+
+    priv fn sole_string_argument(r: Self$@): U8[] //<
+        //< An attribute's only argument without its quotes; empty unless it is one plain string
+        return r.sole_argument().string_value()
+
+    priv fn string_value(r: Self$@): U8[] //< a plain string's text without its quotes, else empty
+        if r == null || r.kind_id != .k_string || r.text.len < 2 || r.text[0] != '"'
+            return ""
+        return r.text.sub(1, r.text.len - 2)
+
+    priv fn sole_argument(r: Self$@): Ast_node$@ //<
+        //< An attribute's only argument; null where it has none, or two or more
+        //< Caution: **Do not count the separator tokens.** Before normalization the `(` `)` `,` are
+        //< Literal children; both parse and sema call it, so it answers the same in either shape.
+        if r == null
+            return null
+        $arg: Ast_node$@ = null
+        for $i: = 1; i < r.children.len; i += 1
+            c: = r.get_child(i)
+            if c == null || c.kind_id == .k_literal
+                continue
+            if arg != null
+                return null // there are two arguments or more (`cfg(a, b)` and the like)
+            arg = c
+        return arg
+
+    fn get_assign_left(r: Self$@): Ast_node$@
+        return r.safe_get_child(0)
+    fn get_assign_op(r: Self$@): Ast_node$@
+        return r.safe_get_child(1)
+    fn get_assign_right(r: Self$@): Ast_node$@
+        return r.safe_get_child(2)
+
+    fn get_postfix_receiver(r: Self$@): Ast_node$@
+        return r.safe_get_child(0)
+    fn get_postfix_op(r: Self$@): Ast_node$@
+        return r.safe_get_child(1) if r.kind_id == .k_expr_postfix else null
+    fn postfix_op_text(r: Self$@): U8[] //<
+        //< the postfix operator's text, or the node's own without one
+        op_node: = r.get_postfix_op()
+        return op_node.text if op_node != null else r.text
+    fn get_postfix_member(r: Self$@): Ast_node$@
+        return r.safe_get_child(1) if r.kind_id == .k_method_access else r.safe_get_child(2)
+
+    fn get_return_expr(r: Self$@): Ast_node$@
+        return r.safe_get_child(1)
+    fn get_throw_expr(r: Self$@): Ast_node$@
+        return r.safe_get_child(1)
+    fn get_fallback_expr(r: Self$@): Ast_node$@
+        return r.safe_get_child(1)
+    fn get_import_path(r: Self$@): Ast_node$@
+        return r.find_child(.k_string)
+    fn get_decl_import_selector_list(r: Self$@): Ast_node$@
+        return r.find_child(.k_decl_import_selector_list)
+    fn has_import_plus(r: Self$@): Bool //< whether the `+` of `import "p" + { A };` was written
+        //< **With it, the alias comes in too**; without, only the selected names ("Which names an
+        //< import brings in" in `../../docs/SPEC-programming-language.md`).
+        return r.find_child(.k_decl_import_plus) != null
+
+    fn get_import_alias(r: Self$@): U8[] //<
+        //< `import "p" as m;`'s `m` (empty where it was not written)
+        //< Caution: **Do not return the default alias.** [I0310] asks here whether an `as` was
+        //< written. **Do not find it by position**: a `#cfg(...)` on the import shifts it by one.
+        got: = r.find_child(.k_identifier)
+        return "" if got == null else got.text
+    fn get_selector_name(r: Self$@): Ast_node$@ //<
+        //< The symbol name of a decl_import_selector (`A`)
+        //< It is the leading Identifier, always present.
+        return r.safe_get_child(0)
+    fn get_embed_path(r: Self$@): Ast_node$@
+        return r.find_child(.k_string)
+    fn get_embed_id(r: Self$@): Ast_node$@
+        return r.find_child(.k_identifier)
+    fn get_goto_label(r: Self$@): Ast_node$@
+        return r.find_child(.k_identifier)
+
+    fn get_jump_label(r: Self$@): Ast_node$@
+        c: = r.safe_get_child(1)
+        return c if c != null && c.kind_id == .k_identifier else null
+
+    fn get_primary_inner_expr(r: Self$@): Ast_node$@
+        return r.safe_get_child(1) if r.has_parentheses() else r.safe_get_child(0)
+
+    fn has_parentheses(r: Self$@): Bool
+        return r.children.len >= 3 && r.get_child(0).is_literal("(")
+    fn is_fn_decl(r: Self$@): Bool //< whether it declares a function (with or without a body)
+        return r != null && (r.kind_id == .k_decl_fn || r.kind_id == .k_decl_fn_proto)
+    fn get_switch_cond(r: Self$@): Ast_node$@
+        return r.safe_get_child(1)
+    fn get_arm_block(r: Self$@): Ast_node$@ //< a lowered `switch` arm's block, its last child
+        return r.last_child()
+    fn get_sizeof_target(r: Self$@): Ast_node$@
+        return r.safe_get_child(1)
+    fn get_offsetof_type(r: Self$@): Ast_node$@ //< the `T` of `offsetof(T, f)`
+        //< The same position as `get_sizeof_target`'s, but a separate accessor: that one accepts
+        //< `sizeof(<expression>)` too.
+        return r.safe_get_child(1)
+    fn get_offsetof_field(r: Self$@): Ast_node$@ //< the `f` of `offsetof(T, f)`
+        //< The child after the type; the `k_expr_unary` branch in `parse/normalize_stmt.kspl`
+        //< drops the marks.
+        return r.safe_get_child(2)
+    fn get_implicit_enum_variant(r: Self$@): Ast_node$@
+        return r.safe_get_child(0)
+    fn get_enum_variant_tag(r: Self$@): Ast_node$@ //<
+        //< the tag written after a variant's `=`, or null
+        //< It can be any constant expression. Normalizing puts it after the name and the payload,
+        //< and the attributes after it.
+        $past_name: = false
+        for ch in r.children
+            if !past_name
+                past_name = ch.kind_id == .k_identifier
+            else if ch.kind_id != .k_enum_payload && ch.kind_id != .k_attribute_list
+                return ch
+        return null
+    fn get_enum_field_name_node(r: Self$@): Ast_node$@
+        n: = r.safe_get_child(0)
+        return n if n != null && n.kind_id == .k_identifier else null
+    fn get_enum_field_type_node(r: Self$@): Ast_node$@
+        return r.safe_get_child(1)
+    fn get_type_args(r: Self$@): Ast_node$@
+        return r.find_child(.k_type_args)
+    fn get_implicit_enum_args(r: Self$@): Ast_node$@
+        return r.safe_get_child(1)
+    fn get_labeled_block_label(r: Self$@): Ast_node$@
+        return r.safe_get_child(0)
+    fn get_labeled_block_inner(r: Self$@): Ast_node$@
+        return r.safe_get_child(1)
+    fn get_catch_chain_expr(r: Self$@): Ast_node$@
+        return r.safe_get_child(0)
+    fn get_catch_chain_catch(r: Self$@): Ast_node$@
+        return r.safe_get_child(1)
+    fn get_upcast_inner(r: Self$@): Ast_node$@
+        return r.safe_get_child(0)
+    fn get_result_wrap_inner(r: Self$@): Ast_node$@
+        return r.safe_get_child(0)
+    fn get_ternary_cond(r: Self$@): Ast_node$@
+        return r.safe_get_child(0)
+    fn get_ternary_true(r: Self$@): Ast_node$@
+        return r.safe_get_child(1)
+    fn get_ternary_false(r: Self$@): Ast_node$@
+        return r.safe_get_child(2)
+    fn get_struct_literal_type(r: Self$@): Ast_node$@
+        return r.safe_get_child(0)
+
+    fn get_defer_decl(r: Self$@): Ast_node$@? //<
+        //< The declaration of `defer $b: = X`, before the desugaring splits it off
+        //< `.none` for a `defer` that holds a statement or a block.
+        d: = r.safe_get_child(1)
+        if r.kind_id == .k_stmt_defer && d != null && d.kind_id == .k_decl_var
+            return .some(d)
+        return .none
+
+    fn get_defer_block(r: Self$@): Ast_node$@? //<
+        //< A `defer { ... }`'s body block (stmt_defer's children are the keyword and stmt_block)
+        for c in r.children
+            if c.kind_id != .k_keyword
+                return .some(c)
+        return .none
+
+    fn get_switch_label(r: Self$@): Ast_node$@
+        return r.get_non_empty_child(0)
+
+    fn get_field_init_name(r: Self$@): Ast_node$@?
+        if r.children.len > 1
+            first: = r.get_child(0)
+            if first.is_literal(".")
+                return .some(r.get_child(1))
+        return .none
+
+    fn get_field_init_index(r: Self$@): Ast_node$@?
+        $has_eq: = false
+        for c in r.children
+            if c.is_literal("=")
+                has_eq = true
+                break
+        if has_eq
+            first: = r.get_child(0)
+            if !first.is_literal(".") && first.kind_id != .k_identifier
+                return .some(first)
+        return .none
+
+    fn get_field_init_expr(r: Self$@): Ast_node$@
+        return r.last_child() if r.children.len > 0 else null
+
+    fn unwrap_top_level(r: Self$@): Ast_node$@
+        if r == null
+            return null
+        $current: = r
+        for current.kind_id == .k_top_level_item || current.kind_id == .k_decl_top
+            $found: = false
+            for tc in current.children
+                if tc.kind_id != .k_keyword && tc.kind_id != .k_literal &&
+                    tc.kind_id != .k_attribute && tc.kind_id != .k_attribute_list
+                    current = tc
+                    found = true
+                    break
+            if !found
+                break
+        return current
+    fn gen_param_id_node(r: Self$@): Ast_node$@? //<
+        //< The identifier node of a `type_gen_params` child that stands for one type argument
+        //< Caution: **Decide what counts as one type argument here and nowhere else.** Three places
+        //< use it: the counting (check_written_generic_arity in sema/decl/mono.kspl), the binding,
+        //< and a closure's synthesis (parse/desugar.kspl). If each decided it, the count could
+        //< disagree with the binding.
+        if r == null
+            return .none
+        if r.kind_id == .k_identifier
+            return .some(r)
+        if r.kind_id == .k_type_gen_param
+            id_node: = r.find_child(.k_identifier)
+            if id_node != null
+                return .some(id_node)
+        return .none
+
+    fn gen_param_name(r: Self$@): U8[] //< one type parameter's name
+        //< Empty where there is none.
+        //< Caution: **Read the name only through this** (built on `gen_param_id_node`); a copy
+        //< elsewhere is left behind when `k_type_gen_param`'s shape changes.
+        id_node: = r.gen_param_id_node() catch
+            return ""
+        return id_node.text
+
+    fn gen_param_at(r: Self$@, pos: Sz): Ast_node$@ //<
+        //< The type parameter at pos of a `type_gen_params`, counted as gen_param_id_node counts
+        //< null past the last one, or where r is null.
+        if r == null
+            return null
+        $n: Sz = 0
+        for p in r.children
+            if _id: = p.gen_param_id_node()
+                if n == pos
+                    return p
+                n += 1
+        return null
+
+    fn bare_written_name(r: Self$@): U8[] //<
+        //< A name written alone (`N`, not `m.N` or `N + 1`), else empty
+        //< A generic's argument wraps it in a type's nodes (`Buf<|N|>`), an array's length does
+        //< not.
+        if r == null
+            return ""
+        k: = r.kind_id
+        if k == .k_identifier
+            return r.text
+        if (k == .k_expr_path || k == .k_type_path || k == .k_generic_path) &&
+            r.children.len == 1 && r.get_child(0).kind_id == .k_identifier
+            return r.get_child(0).text
+        if k == .k_type_arg || k == .k_type_expr || k == .k_type_atom
+            if r.children.len == 1
+                return r.get_child(0).bare_written_name()
+            if r.children.len == 0
+                return r.text
+        return ""
+
+    fn get_decl_type_node(r: Self$@): Ast_node$@
+        if r == null
+            return null
+        $type_node: = r.find_child(.k_type_expr)
+        if type_node == null
+            type_node = r.find_child(.k_type_path)
+        if type_node == null
+            sig: = r.find_child(.k_type_fn_sig)
+            if sig != null
+                type_node = sig.find_child(.k_type_expr)
+        return type_node
+
+    fn param_type_id(r: Self$@): I32 //< a parameter's type
+        //< Its annotation's, else the one inferred onto the k_fn_param itself.
+        type_node: = r.get_decl_type_node()
+        return type_node.type_id if type_node != null else r.type_id
+
+    fn get_impl_trait_node(r: Self$@): Ast_node$@?
+        if r == null
+            return .none
+        target_node: = r.get_decl_type_node()
+        if target_node == null
+            return .none
+        $found_target: = false
+        for c_node in r.children
+            if c_node == target_node
+                found_target = true
+            else if found_target
+                if c_node.kind_id == .k_expr_path || c_node.kind_id == .k_type_path ||
+                    c_node.kind_id == .k_identifier
+                    return .some(c_node)
+                if c_node.kind_id == .k_decl_fn
+                    break
+        return .none
+
+    fn get_fn_params(r: Self$@): Ast_node$@
+        if r == null
+            return null
+        sig: = r.find_child(.k_type_fn_sig)
+        if sig != null
+            return sig.find_child(.k_param_list)
+        return r.find_child(.k_param_list)
+
+    fn bare_type_path(r: Self$@): Ast_node$@? //<
+        //< The path of a type written bare (`Arena`, `mem.Arena`, `List<|I32|>`, `io`)
+        //< A mark after it (`Arena@`, `U8[]`) or a primitive gives no such path.
+        if r == null || r.kind_id != .k_type_expr || r.children.len != 1
+            return .none
+        atom: = r.get_child(0)
+        if atom.kind_id != .k_type_atom || atom.children.len != 1 ||
+            atom.get_child(0).kind_id != .k_expr_path ||
+            atom.get_child(0).children.len == 0
+            return .none
+        return .some(atom.get_child(0))
+
+    fn get_type_fn_sig(r: Self$@): Ast_node$@?
+        if r == null
+            return .none
+        if r.kind_id == .k_type_fn_sig
+            return .some(r)
+        $sig: = r.find_child(.k_type_fn_sig)
+        if sig != null
+            return .some(sig)
+        if r.children.len > 0
+            atom: = r.get_child(0)
+            if atom != null && atom.kind_id == .k_type_atom
+                sig = atom.find_child(.k_type_fn_sig)
+                if sig != null
+                    return .some(sig)
+        return .none
+    fn push_or_default(r: Self@, list: List<|Ast_node$@|>$@, node: Ast_node$@,
+        def_kind: base_ast_kinds.Ast_kind, def_text: U8[])
+        list.push(node if node != null else Ast_node(def_kind, def_text, r.loc))
+
+    fn push_or_empty(r: Self@, list: List<|Ast_node$@|>$@, node: Ast_node$@)
+        r.push_or_default(list, node, .k_empty, "")
+
+    fn get_arg_at(r: Self$@, index: Sz): Ast_node$@?
+        if r == null
+            return .none
+        $count: Sz = 0
+        for ch in r.children
+            if !ch.is_literal(",")
+                if count == index
+                    return .some(ch)
+                count += 1
+        return .none
+
+    fn gen_param_variance_mask(r: Self$@): I32 //<
+        //< The bits at the positions of a generic's mutable type parameters (`struct Box<|$T|>`)
+        //< **Only those positions are special**; the rest stay immutable. The mark is the Literal
+        //< before the identifier (as in `has_mut_binding_marker`).
+        if r == null
+            return 0
+        params: = r.find_child(.k_type_gen_params)
+        if params == null
+            return 0
+        $mask: I32 = 0
+        $pos: I32 = 0
+        for p in params.children
+            if p.kind_id != .k_type_gen_param
+                continue
+            if pos >= 32
+                break
+            if p.has_mut_binding_marker()
+                mask = mask | (1 << pos)
+            pos += 1
+        return mask

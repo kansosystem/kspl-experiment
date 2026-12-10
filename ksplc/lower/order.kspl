@@ -1,0 +1,346 @@
+//< Fixes the order in which an expression's operands run, where C would leave it open
+//< C evaluates a call's arguments, an operator's two sides, a compound literal's fields and an
+//< assignment's two sides in an order of its own choosing. gcc takes a call's arguments from the
+//< right, clang from the left. KSPL evaluates them left to right, but an assignment's value before
+//< its place ("Evaluation order" in docs/SPEC-programming-language.md). So an operand that a later
+//< operand could disturb is moved into a temporary ahead of the statement.
+//< It also places the retain that an operand taken with a count owes, so a later operand's `!`
+//< never leaves that count behind. See "The rules for implementing ARC" in
+//< ksplc/docs/DESIGN-lower.md.
+import "ksplc/base/ast" { Ast_node }
+import "ksplc/base/ast_ext" as base_ast_ext
+import "ksplc/base/ast_place" as base_ast_place
+import "ksplc/base/core" as _base_core // the operator classes (`is_div_op` ...)
+import "ksplc/base/diag" as base_diag
+import "ksplc/lower/arc" { Arc_take }
+import "ksplc/lower/arc" as lower_arc
+import "ksplc/lower/ctx" { Lowering_ctx }
+import "ksplc/lower/root" as lower_root
+import "ksplc/sema/decl/access" as _sema_decl_access // `address_is_readonly`
+import "ksplc/sema/type/query" as sema_type_query
+import "ksplc/sema/type/scope" { Sema_symbol }
+import "std/list" { List }
+
+priv const MAX_ORDER_DEPTH: Sz = 200 //<
+    //< How deep the classifying walk goes before it gives the cautious answer (`acts`)
+    //< Past it an operand is only moved into a temporary when it need not be, which changes nothing
+    //< but the generated code's length.
+
+enum Order_class: I32 //< what running an operand earlier or later than written could change
+    fixed = 0 //< nothing: a literal, a constant, an immutable binding, a fixed address
+    reads = 1 //< what it reads: memory a call could write
+    acts = 2 //< what happens: a call, a check that can stop the program, or work Lower hoists
+
+impl Order_class
+    fn max(r: Self, other: Order_class): Order_class //< the later of the two in the order above
+        return r if I32::r >= I32::other else other
+
+struct Operand_slot //< one operand, named by its parent and its position there
+    parent: Ast_node$@
+    idx: Sz
+    by_address: Bool //< whether it is a place the consumer reads through its address
+    writes: Bool //< whether it is the place a plain `=` writes, which is never read
+    takes: Bool //< whether the consumer takes it as a managed value with a count of its own
+    take: Arc_take //< the retain that count owes, decided before anything is lowered
+    fresh: Bool //< whether it brings that count itself (a new value), decided with take
+    retained: Bool //< whether the retain is already placed (at its move)
+    live_name: U8[] //< the flag of the temporary holding it across later operands; else empty
+
+struct Operand_order //< the operands of one expression, in the order the source writes them
+    slots: List<|Operand_slot|>
+    finished: Bool //< whether finish ran, which an operand taken with a count needs
+
+impl Operand_order: Manual_free
+    fn free(r: Self$@)
+        for s in r.slots
+            base_diag.ice_assert(r.finished || !s.takes,
+                "Operand_order: an operand taken with a count was never finished, so its retain is \
+                    lost")
+        r.slots.free()
+
+impl Operand_order
+    fn new(): Operand_order
+        return Operand_order::{ .slots = List<|Operand_slot|>(null), .finished = false }
+
+    fn add(r: Self$@, parent: Ast_node$@, idx: Sz, by_address: Bool)
+        if parent != null && idx < parent.children.len
+            r.slots
+                .push(Operand_slot::{ .parent = parent, .idx = idx, .by_address = by_address,
+                .writes = false, .takes = false,
+                .take = Arc_take::{ .src = null, .once_lowered = false }, .fresh = false,
+                .retained = false, .live_name = "" })
+
+    fn add_target(r: Self$@, parent: Ast_node$@, idx: Sz) //<
+        //< The place a plain `=` writes, added after its value: only its address matters
+        //< A name, or a field of one, is then `fixed` whatever its type. As the last operand, it
+        //< never moves. A compound assignment's place is read too, so it is added with `add`.
+        before: = r.slots.len
+        r.add(parent, idx, true)
+        if r.slots.len == before
+            return
+        $s: = r.slots.get(before)
+        s.writes = true
+        r.slots.set(before, s)
+
+    fn add_value(r: Self$@, parent: Ast_node$@, idx: Sz, takes: Bool, lctx: Lowering_ctx$@) //<
+        //< An operand passed by value; `takes` where the consumer takes it with a count of its own
+        //< What that count owes is decided now, before any operand is lowered (Arc_take).
+        before: = r.slots.len
+        r.add(parent, idx, false)
+        if !takes || r.slots.len == before
+            return
+        $s: = r.slots.get(r.slots.len - 1)
+        node: = parent.get_child(idx)
+        s.takes = true
+        s.take = Arc_take.decide(node, lctx)
+        s.fresh = node.is_arc_fresh(lctx)
+        r.slots.set(r.slots.len - 1, s)
+
+    fn apply(r: Self$@, lctx: Lowering_ctx$@) //<
+        //< It moves into a temporary each operand that C could run on the wrong side of another
+        //< That is an operand that is not `fixed` with a later one that acts, or an acting one with
+        //< a later one not `fixed`. It is lowered as it moves, so the statements it hoists keep
+        //< their place in the order. The caller lowers the rest later, where they stand.
+        //< A later acting operand can leave behind an operand taken with a count. Such an operand
+        //< is held in a flagged temporary (arc_hold_until_taken). A new value moves for it even
+        //< where `fixed`.
+        if !lctx.in_fn_body || r.slots.len < 2
+            return
+        defer $classes: = List<|Order_class|>(null)
+        for s in r.slots
+            cls: = s.operand_class(lctx)
+            classes.push(.reads if s.takes && s.fresh && cls == .fixed else cls)
+        defer $moves: = List<|Bool|>(null)
+        defer $holds: = List<|Bool|>(null)
+        $acts_after: = false
+        $varies_after: = false
+        for $i: = r.slots.len; i > 0; i -= 1
+            cls: = classes.get(i - 1)
+            moves.push(cls != .fixed && (acts_after || (cls == .acts && varies_after)))
+            holds.push(acts_after)
+            acts_after = acts_after || cls == .acts
+            varies_after = varies_after || cls != .fixed
+        for i in Range(r.slots.len)
+            if !moves.get(r.slots.len - 1 - i)
+                continue
+            $s: = r.slots.get(i)
+            node: = s.parent.get_child(s.idx)
+            if s.takes && holds.get(r.slots.len - 1 - i) && lctx.can_own_temporaries()
+                node.lower(lctx)
+                held: = lower_arc.arc_hold_until_taken(node, s.take, lctx)
+                s.parent.set_child(s.idx, held.tmp)
+                s.retained = true
+                s.live_name = held.live_name
+                r.slots.set(i, s)
+                continue
+            moved: =
+                (node.hoist_address(lctx) if s.reads_address(lctx)
+                else node.hoist_complex_expr(lctx, true))
+            s.parent.set_child(s.idx, moved)
+
+    fn finish(r: Self$@, lctx: Lowering_ctx$@) //<
+        //< Once the consumer's operands are lowered: the retains still owed, and the held counts
+        //< A retain of an operand not moved goes here, after every operand that could leave. Such
+        //< an operand is `fixed` or nothing after it acts, so nothing between disturbs it. A held
+        //< count is now the consumer's, so no exit releases it any more.
+        r.finished = true
+        for s in r.slots
+            if !s.takes
+                continue
+            node: = s.parent.get_child(s.idx)
+            if !s.retained
+                s.take.retain(node, lctx)
+            if s.live_name.len > 0
+                lower_arc.arc_taken(s.live_name, lctx, node.loc)
+
+impl Operand_slot
+    priv fn reads_address(r: Self, lctx: Lowering_ctx$@): Bool //<
+        //< Whether the operand is a place its consumer reaches through its address
+        //< Then only the address is fixed early; what lies there is read when the consumer runs.
+        node: = r.parent.get_child(r.idx)
+        return r.by_address && lctx.sema.env.is_place_expr(node) &&
+            !lctx.sema.env.is_pointer(node.type_id)
+
+    priv fn operand_class(r: Self, lctx: Lowering_ctx$@): Order_class
+        node: = r.parent.get_child(r.idx)
+        if (r.writes || r.reads_address(lctx)) && node.has_fixed_address(lctx, 0)
+            return .fixed
+        return node.order_class(lctx, 0)
+
+impl Ast_node
+    priv fn order_class(r: Self$@, lctx: Lowering_ctx$@, depth: Sz): Order_class //<
+        //< What running this expression at another point of its statement could change
+        //< Caution: **Count everything Lower moves into statements as `acts`** (`&&`, a
+        //< conditional, `catch`, `!`, a user operator): it already runs ahead of the expression
+        //< around it.
+        if r == null
+            return .fixed
+        if depth >= MAX_ORDER_DEPTH
+            return .acts
+        switch r.kind_id
+        case .k_integer, .k_float, .k_bool, .k_char, .k_string, .k_null, .k_literal, .k_keyword,
+            .k_empty, .k_type_expr, .k_type_path, .k_generic_path, .k_expr_sizeof, .k_expr_offsetof,
+            .k_enum_init, .k_implicit_enum
+            return .fixed
+        case .k_identifier, .k_expr_path
+            return r.binding_order_class()
+        case .k_method_access, .k_generic_method, .k_enum_init_call, .k_expr_catch_chain,
+            .k_expr_catch, .k_expr_ternary, .k_expr_fn_lit, .k_string_interp
+            return .acts
+        case .k_expr
+            op: = r.safe_get_child(1)
+            if r.def_node.is_fn_decl() || op == null || op.text.equals("&&") ||
+                op.text.equals("||")
+                return .acts
+            // A divisor or a shift amount is checked at run time unless translation already did.
+            checked: = op.text.is_div_op() || op.text.is_shift_op()
+            if checked && !r.safe_get_child(2).is_translation_constant(depth + 1)
+                return .acts
+        case .k_expr_unary, .k_expr_cast
+            if r.def_node.is_fn_decl()
+                return .acts
+        case .k_expr_postfix
+            return r.postfix_order_class(lctx, depth)
+        default {}
+        if r.children.len == 0
+            return .reads
+        $cls: = Order_class.fixed
+        for child in r.children
+            cls = cls.max(child.order_class(lctx, depth + 1))
+        return cls
+
+    priv fn postfix_order_class(r: Self$@, lctx: Lowering_ctx$@, depth: Sz): Order_class
+        op: = r.get_postfix_op()
+        recv: = r.get_postfix_receiver()
+        op_text: = op.text if op != null else ""
+        // A call, a `!` and a subscript (its bounds check stops the program) act.
+        if op_text.equals("(") || op_text.equals("!") || op_text.equals("[") ||
+            r.def_node.is_fn_decl()
+            return .acts
+        if op_text.equals("@")
+            if recv.has_fixed_address(lctx, depth + 1)
+                return .fixed
+            return recv.order_class(lctx, depth + 1)
+        inner: = recv.order_class(lctx, depth + 1)
+        // Through a pointer, the memory read is one a call can write, whatever the pointer's
+        // binding.
+        if op_text.equals("$") ||
+            (op_text.equals(".") && lctx.sema.env.is_pointer(recv.type_id))
+            return inner.max(.reads)
+        return inner
+
+    priv fn is_translation_constant(r: Self$@, depth: Sz): Bool //<
+        //< Whether translation knows the value (and has refused a zero divisor or a wide shift)
+        if r == null || depth >= MAX_ORDER_DEPTH
+            return false
+        switch r.kind_id
+        case .k_integer, .k_char, .k_expr_sizeof, .k_expr_offsetof
+            return true
+        case .k_identifier, .k_expr_path
+            d: = r.def_node
+            return d != null && d.kind_id == .k_decl_const
+        case .k_expr_primary
+            return r.get_primary_inner_expr().is_translation_constant(depth + 1)
+        case .k_expr_postfix
+            op: = r.get_postfix_op()
+            return op != null && op.text.equals("::") &&
+                r.get_postfix_receiver().is_translation_constant(depth + 1)
+        default
+            return false
+
+    priv fn binding_order_class(r: Self$@): Order_class //<
+        //< A name: `fixed` for a constant, a function, a variant or an immutable binding
+        d: = r.def_node
+        if d == null || d.sym_ptr == null
+            return .reads
+        sym: = Sema_symbol$@::d.sym_ptr
+        switch sym.kind
+        case .variable
+            return .reads if sym.flags.is_mut else .fixed
+        default
+            return .fixed
+
+    fn names_variable(r: Self$@): Bool //<
+        //< whether the name is a variable's (a callee held as a value)
+        d: = r.def_node
+        if d == null || d.sym_ptr == null
+            return false
+        sym: = Sema_symbol$@::d.sym_ptr
+        switch sym.kind
+        case .variable
+            return true
+        default
+            return false
+
+    priv fn has_fixed_address(r: Self$@, lctx: Lowering_ctx$@, depth: Sz): Bool //<
+        //< Whether the place's address is the same wherever in the statement it is taken
+        //< A name, and a field of a place with a fixed address reached without a pointer.
+        if r == null || depth >= MAX_ORDER_DEPTH
+            return false
+        if r.is_path_or_ident()
+            return true
+        if r.kind_id == .k_expr_primary
+            return r.get_primary_inner_expr().has_fixed_address(lctx, depth + 1)
+        if r.kind_id == .k_expr_postfix
+            op: = r.get_postfix_op()
+            recv: = r.get_postfix_receiver()
+            if op != null && op.text.equals(".") &&
+                !lctx.sema.env.is_pointer(recv.type_id)
+                return recv.has_fixed_address(lctx, depth + 1)
+        return false
+
+    priv fn hoist_address(r: Self$@, lctx: Lowering_ctx$@): Ast_node$@ //<
+        //< It takes the place's address into a temporary and returns `<temporary>$` in its stead
+        //< The place is still read or written where it stands; only the address is fixed earlier.
+        //< The pointer is read-only where `place@` is (`address_is_readonly`): the place `r.a` of
+        //< an `r: Self@` is `const` in C, and a temporary without it would drop the `const`.
+        if r.needs_holder(lctx)
+            return r.hoist_holder(lctx)
+        loc: = r.loc
+        env: = lctx.sema.env
+        pointee_id: =
+            env.make_const(r.type_id) if lctx.sema.address_is_readonly(r) else r.type_id
+        addr: = Ast_node(.k_expr_postfix, "@", loc).with_type(env.make_ptr(pointee_id)).add_child(r)
+            .add_child(Ast_node(.k_literal, "@", loc))
+        tmp: = addr.hoist_complex_expr(lctx, true)
+        return Ast_node(.k_expr_postfix, "$", loc).with_type(r.type_id).add_child(tmp)
+            .add_child(Ast_node(.k_literal, "$", loc))
+
+    priv fn needs_holder(r: Self@, lctx: Lowering_ctx@): Bool //<
+        //< Whether no pointer of the place's own type can hold its address
+        //< A fixed-length array has none: `a@` is its first element's address, and no `T[N]@`
+        //< exists.
+        return lctx.sema.env.is_array(r.type_id)
+
+    priv fn hoist_holder(r: Self$@, lctx: Lowering_ctx$@): Ast_node$@ //<
+        //< hoist_address for a place that `needs_holder`: the place holding it is fixed instead
+        //< That is the struct, slice or pointer it lies in: its address, or the pointer's value.
+        //< The steps from there are `.` and `[]`. An index among them moves by value, so it runs
+        //< in order too, and its bounds check runs where the place is used.
+        defer $chain: = List<|Ast_node$@|>(null)
+        $holder: = r
+        for _i in Range(MAX_ORDER_DEPTH)
+            if holder == null || holder.is_path_or_ident() || !holder.needs_holder(lctx)
+                break
+            chain.push(holder)
+            holder =
+                (holder.get_primary_inner_expr() if holder.kind_id == .k_expr_primary
+                else holder.get_postfix_receiver())
+        if holder == null || chain.len == 0
+            r.ice_panic("Lower ICE: a place no pointer can hold has no holder to fix")
+        // A name that holds the place itself has a fixed address; a pointer's value is copied.
+        if !holder.is_path_or_ident() || lctx.sema.env.is_pointer(holder.type_id)
+            last: = chain.get(chain.len - 1)
+            holder_at: =
+                1 if last.kind_id == .k_expr_primary && last.has_parentheses() else 0
+            last.set_child(holder_at,
+                (holder.hoist_address(lctx)
+                if lctx.sema.env.is_place_expr(holder) &&
+                !lctx.sema.env.is_pointer(holder.type_id)
+                else holder.hoist_complex_expr(lctx, true)))
+        for $i: = chain.len; i > 0; i -= 1
+            step: = chain.get(i - 1)
+            if step.kind_id == .k_expr_postfix && step.postfix_op_text().equals("[") &&
+                step.get_child(2).order_class(lctx, 0) != .fixed
+                step.set_child(2, step.get_child(2).hoist_complex_expr(lctx, true))
+        return r

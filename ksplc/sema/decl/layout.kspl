@@ -1,0 +1,441 @@
+//< Computes a type's memory layout (size, alignment and field offsets)
+//< Methods added to `Sema_ctx` in `sema/session/ctx.kspl`; results are cached in its
+//< `Layout_state` (`sema/session/state.kspl`).
+//< **The layout is C's**: each field at its type's alignment, the struct padded to its largest.
+//< A disagreement with the C compiler would silently shift the offsets KSPL assumes, so each
+//< folded number is checked against it (`record_folded`).
+//< Caution: **Code that uses these methods must import this file** (`sema/session/ctx` alone does
+//< not add them to Ctx).
+import "ksplc/base/ast" as base_ast + { Ast_node }
+import "ksplc/base/ast_ext" as base_ast_ext
+import "ksplc/base/core" as base_core
+import "ksplc/base/diag" as base_diag
+import "ksplc/base/target" as base_target
+import "ksplc/sema/decl/registry" as sema_decl_registry
+import "ksplc/sema/session/ctx" { Sema_ctx, Sema_error }
+import "ksplc/sema/session/state" as sema_session_state
+import "ksplc/sema/type/def" as sema_type_def
+import "ksplc/sema/type/display" as sema_type_display
+import "ksplc/sema/type/env" as sema_type_env
+import "ksplc/sema/type/query" as sema_type_query
+import "std/list" { List }
+import "std/map" { Map }
+import "std/math"
+import "std/str" { Str }
+
+priv const MAX_TYPE_LAYOUT_DEPTH: Sz = 1000 //<
+    //< calc_type_layout's safety limit, on the reasoning of max_nesting_depth in std/json.kspl
+
+priv struct Fields_walk //< `walk_fields`' answer
+    //< `stopped`: `stop_at` was reached, and `size` is that field's offset.
+    size: Sz
+    align: Sz
+    stopped: Bool
+
+priv struct Enum_parts //< `enum_parts`' answer: a tagged enumeration's layout, piece by piece
+    tag: sema_session_state.Type_layout
+    payload_offset: Sz
+    payload: sema_session_state.Type_layout //< the largest payload's size and the widest alignment
+
+priv fn align_to(offset: Sz, align: Sz): Sz //< rounds offset up to a multiple of align
+    rem: = offset % align
+    return (offset + (align - rem)) if rem > 0 else offset
+
+impl Sema_ctx
+    priv fn report_infinite_size(r: Self$@, type_id: I32) //<
+        //< The one place an infinite size is reported
+        //< Caution: Keep the wording and the position in this one place; per-caller copies drift.
+        if r.has_error()
+            return
+        name: = r.env.display(type_id)
+        r.clear_scratch()
+            .s("recursive data structure with infinite size detected. This field embeds '\{name\}' \
+                by value, which contains the field again. Hold it through a pointer ('@') or a \
+                slice to break the cycle")
+        r.err(r.layout.field, r.scratch.slice())
+
+    priv fn reset_layout_memo(r: Self$@) //< recreates the cache of measured layouts
+        //< Caution: the memo is arena-allocated, but its entries array is on the heap (a Map made
+        //< with a null arena). Free it first, or every reset leaks.
+        r.layout.memo.free()
+        r.layout.memo = base_core.arena
+            .create(Map<|I32, sema_session_state.Type_layout|>.new_with_cap(64, null))
+
+    fn check_type_layouts(r: Self$@, root_file: Ast_node@) //<
+        //< Checks that sizes are finite, to get calc_type_layout's diagnostics
+        //< **Every declared struct / enum**, for holding itself by value
+        //< (`check_infinite_size_types`), and **the top-level variables' and constants' types**,
+        //< for an over-deep chain too.
+        //< Caution: **Call it inside Sema**, before Lower and code generation: later, the
+        //< diagnostic appears after a broken `.c` is written, and `ksplc lint` never runs it at
+        //< all.
+        base_diag.ice_assert(root_file != null,
+            "check_type_layouts: called before the files are read")
+        r.check_infinite_size_types()
+        for top_node in root_file.children
+            child: = top_node.unwrap_top_level()
+            if child.kind_id == .k_decl_var || child.kind_id == .k_decl_const
+                t_node: = child.get_decl_type_node()
+                t_id: = t_node.type_id if t_node != null else child.type_id
+                if t_id != 0
+                    // Points the diagnostic at this declaration; measuring a field replaces it.
+                    r.layout.field = t_node if t_node != null else child
+                    r.type_layout(t_id)
+                    r.layout.field = null
+
+    fn check_infinite_size_types(r: Self$@) //<
+        //< Checks, for **every** declared struct / enum, whether it holds itself as a value
+        //< Caution: **Measure every type, needed or not.** Otherwise a type used only in a local or
+        //< a field gets C's incomplete-type error instead of KSPL's diagnostic. See "Failing fast
+        //< through an exception or an ICE" in ksplc/docs/DESIGN-compiler.md. **Call it before
+        //< Lower**, or a cyclic type drives ARC insertion and mangling into their own depth limits,
+        //< which report no position.
+        if r.suppress_errors
+            return
+        // This sweep does not emit the depth-limit diagnostic (see calc_type_layout).
+        // Caution: **Keep the measured layouts for the whole check** (the only place that resets
+        // them). Reset per type, a deep embedding chain is measured quadratically.
+        r.reset_layout_memo()
+        r.layout.scanning_all = true
+        defer $resolving: = List<|I32|>(null)
+        count: = r.env.id_to_type.len
+        for id in Range.from(1, count)
+            $is_aggregate: = false
+            switch r.env.get_info(I32::id)
+            case .struct_type
+                is_aggregate = true
+            case .enum_type
+                is_aggregate = true
+            default {}
+            if is_aggregate
+                r.layout.field = null
+                resolving.clear()
+                r.calc_type_layout(I32::id, resolving@)
+                // Stop at the first: every type on the ring would report the same cycle.
+                if r.has_error()
+                    break
+        r.layout.field = null
+        r.layout.scanning_all = false
+
+    fn ensure_type_registry(r: Self$@, type_id: I32, err_node: base_ast.Ast_node$@):
+        Void!Sema_error //<
+            //< Before a layout is measured, **fills in the structs / enums it contains**
+            //< It fills in only those not yet filled.
+            //< The field list is complete only after Pass 3 of `sema/decl/collect.kspl`.
+            //< Caution: **The `sizeof` path must go through here** (eval_sizeof in
+            //< `sema/decl/eval.kspl`). It does not walk past a pointer or a slice: the pointee
+            //< does not affect the size, and a linked list would never end.
+        defer $seen: = List<|I32|>(null)
+        r.ensure_type_registry_walk(type_id, seen@, err_node)!
+
+    priv fn ensure_type_registry_walk(r: Self$@, type_id: I32, seen: List<|I32|>$@,
+        err_node: base_ast.Ast_node$@): Void!Sema_error
+        real_id: = r.env.get_clean_real_type(type_id)
+        for seen_id in seen
+            if seen_id == real_id
+                return
+        seen.push(real_id)
+        switch r.env.get_info(real_id)
+        case .struct_type(def)
+            r.fill_registry(real_id, def.pending_decl, err_node)!
+            for field in def.fields_list
+                r.ensure_type_registry_walk(field.type_id, seen, err_node)!
+        case .enum_type(def)
+            r.fill_registry(real_id, def.pending_decl, err_node)!
+            for variant in def.variants_list
+                for field in variant.payload_fields
+                    r.ensure_type_registry_walk(field.type_id, seen, err_node)!
+        case .array(base_id, _size)
+            r.ensure_type_registry_walk(base_id, seen, err_node)!
+        default {}
+
+    fn fill_enum_for_fold(r: Self$@, type_id: I32, err_node: base_ast.Ast_node$@): Bool!Sema_error //<
+        //< Fills in an enum's variants for a fold before Pass 3; false while they are being filled
+        //< A tag, a `const` or an array length can name a variant of an enum declared later.
+        //< Caution: **Do not suppress the enum's own errors.** The fill runs once, so a fold
+        //< that suppresses its own reports would lose them for good.
+        switch r.env.get_info(type_id)
+        case .enum_type(def)
+            if def.pending_decl == null
+                return !r.registry_is_filling(type_id)
+            prev_sup: = r.suppress_errors
+            r.suppress_errors = false
+            defer r.suppress_errors = prev_sup
+            r.fill_registry(type_id, def.pending_decl, err_node)!
+        default {}
+        return true
+
+    priv fn fill_registry(r: Self$@, type_id: I32, decl: base_ast.Ast_node$@,
+        err_node: base_ast.Ast_node$@): Void!Sema_error //<
+            //< Fills in one declaration, recording a cycle where filling it needs its own size
+            //< report_registry_cycle reports the cycle.
+            //< Caution: **Save the current file and type.** This interrupts another declaration,
+            //< and `build_*_registry` reads the file in `make_fqn` and overwrites
+            //< `fn_ctx.impl_name`.
+        if decl == null
+            // **Already being filled** means the size depends on itself.
+            // Do not report here; throw (the reason is at Resolving_state.registry_cycle_at).
+            // Returning 0 would make the caller silently accept it as an array of size 1.
+            if r.registry_is_filling(type_id)
+                if r.resolving.registry_cycle_at == null
+                    r.resolving.registry_cycle_at = err_node
+                throw .not_constant
+            return
+        old_file: = r.file_name
+        old_impl: = r.fn_ctx.impl_name
+        if decl.loc.file().len > 0
+            r.set_current_file(decl.loc.file())
+        build_res: = decl.build_type_registry(r)
+        r.set_current_file(old_file)
+        r.fn_ctx.impl_name = old_impl
+        build_res!
+
+    priv fn registry_is_filling(r: Self@, type_id: I32): Bool
+        for filling_id in r.resolving.registries
+            if filling_id == type_id
+                return true
+        return false
+
+    fn report_registry_cycle(r: Self$@) //<
+        //< Reports the accumulated "`sizeof` whose size depends on itself" errors
+        //< Caution: Call it once, where diagnostics are kept (end of run in
+        //< sema/decl/collect.kspl).
+        if r.resolving.registry_cycle_at == null
+            return
+        r.err(r.resolving.registry_cycle_at,
+            "'sizeof' here needs the size of a type whose own declaration is still being resolved. \
+                The sizes depend on each other. Break the cycle by holding one side through a \
+                pointer ('@') or by writing the size directly")
+        r.resolving.registry_cycle_at = null
+
+    priv fn calc_fields_layout(r: Self$@, fields: List<|sema_type_def.Struct_field$@|>$@,
+        resolving: List<|I32|>$@): sema_session_state.Type_layout //<
+            //< Computes a field list's offsets from the start
+            //< It serves a struct and an enum variant's payload.
+            //< Caution: **Set `Layout_state.field` to the field before measuring.** A cycle's
+            //< diagnostic points there. Without it, the diagnostic points at the start of the file.
+            //< See "A diagnostic points at 'the position the user wrote'" in
+            //< ksplc/docs/DESIGN-diagnostics.md.
+        walk: = r.walk_fields(fields, resolving, "")
+        return sema_session_state.Type_layout::{ .size = walk.size, .align = walk.align }
+
+    priv fn walk_fields(r: Self$@, fields: List<|sema_type_def.Struct_field$@|>@,
+        resolving: List<|I32|>$@, stop_at: U8[]): Fields_walk //<
+            //< Walks a field list in layout order, the single ordering sizeof and offsetof share
+            //< With a name in `stop_at` it stops at that field, `size` being its offset
+            //< (`offsetof`).
+            //< Caution: **Do not make a second copy of the ordering.** `sizeof` and `offsetof`
+            //< would drift apart with no diagnostic.
+        $offset: Sz = 0
+        $align: Sz = 1
+        for field in fields
+            outer_field: = r.layout.field
+            r.layout.field = field.node
+            fs: = r.calc_type_layout(field.type_id, resolving)
+            r.layout.field = outer_field
+            align = math.max(fs.align, align)
+            offset = align_to(offset, fs.align)
+            // Caution: **Check after rounding up**, or the `b` of `struct { a: U8; b: I64; }` is 1
+            // rather than 8 (only `--to=llvm` and the folding silently differ; C uses
+            // `offsetof`).
+            if stop_at.len > 0 && field.name.equals(stop_at)
+                return Fields_walk::{ .size = offset, .align = align, .stopped = true }
+            offset += fs.size
+        return Fields_walk::{ .size = offset, .align = align, .stopped = false }
+
+    fn enum_payload_offset(r: Self$@, type_id: I32): Sz //<
+        //< Where a tagged enumeration's payload starts
+        //< **C cannot be asked here.** The payload is an anonymous union in C with no name to point
+        //< at, so ksplc's layout is the canonical source (as for `sizeof`).
+        real_id: = r.env.get_clean_real_type(type_id)
+        if enum_def: = r.env.get_enum_def(r.env.base_type_name(real_id))
+            if enum_def.is_scalar()
+                return 0
+            defer $resolving: = List<|I32|>(null)
+            return r.enum_parts(enum_def, resolving@).payload_offset
+        return 0
+
+    priv fn enum_parts(r: Self$@, enum_def: sema_type_def.Enum_def@, resolving: List<|I32|>$@):
+        Enum_parts //<
+            //< A tagged enumeration's tag, and where and how large the payloads' union is
+            //< Caution: **Place the payload only here.** calc_type_layout and enum_payload_offset
+            //< read it, and a second placement would let the size and the offset disagree.
+        tag: = r.calc_type_layout(enum_def.base_type_id, resolving)
+        $payload: = sema_session_state.Type_layout::{ .size = 0, .align = 1 }
+        for v in enum_def.variants_list
+            p_lay: = r.calc_fields_layout(v.payload_fields, resolving)
+            payload.size = math.max(p_lay.size, payload.size)
+            payload.align = math.max(p_lay.align, payload.align)
+        return Enum_parts::{ .tag = tag,
+            .payload_offset = align_to(tag.size, payload.align), .payload = payload }
+
+    fn payload_field_offset(r: Self$@, v_def: sema_type_def.Enum_variant@, field_name: U8[]): Sz //<
+        //< Where a variant's payload field lies, counted from the payload's start
+        //< The same walk as a struct's `offsetof` (`walk_fields`), over the variant's fields.
+        defer $resolving: = List<|I32|>(null)
+        return r.walk_fields(v_def.payload_fields, resolving@, field_name).size
+
+    // `offsetof(T, f)`'s answer. **Offsets come from this one place** (`walk_fields`); padding
+    // counts, so a second walk adding sizes would answer otherwise.
+    fn field_offset_of(r: Self$@, type_id: I32, field_name: U8[], err_node: base_ast.Ast_node$@):
+        Sz!Sema_error
+        r.ensure_type_registry(type_id, err_node)!
+        real_id: = r.env.get_clean_real_type(type_id)
+        clean_name: = r.env.base_type_name(real_id)
+        // Caution: Use `display_str`'s name in the diagnostic; `clean_name` is internal and not in
+        // the user's source.
+        shown: = r.env.display(type_id)
+        defer $resolving: = List<|I32|>(null)
+        if struct_def: = r.env.get_struct_def(clean_name)
+            walk: = r.walk_fields(struct_def.fields_list, resolving@, field_name)
+            if !walk.stopped
+                r.clear_scratch()
+                    .s("'offsetof' names a field that '\{shown\}' does not have: '\{field_name\}'")
+                r.err(err_node, r.scratch.slice())
+                throw .invalid_argument
+            return walk.size
+        r.clear_scratch()
+            .s("'offsetof' needs a struct type, but '\{shown\}' is not one. Only a struct has named \
+                fields at fixed offsets")
+        r.err(err_node, r.scratch.slice())
+        throw .invalid_argument
+
+    fn record_folded(r: Self$@, type_id: I32, measure: sema_session_state.Layout_measure, value: Sz,
+        at: Ast_node$@) //<
+            //< Records a layout number that goes into the output folded, for C to check
+            //< **Every reader of a folded layout number calls it** (`sizeof`, `offsetof`,
+            //< a slice cast's element sizes). A type C cannot spell
+            //< (an unbound type parameter, `Void`) is left out: no number of it reaches the C.
+        real_id: = r.env.get_clean_real_type(type_id)
+        if at == null || !r.c_can_measure(real_id, 0)
+            return
+        defer $key: = Str()
+        key.s("\{real_id\}")
+        switch measure
+        case .size
+            key.s(" size")
+        case .field_offset(f)
+            key.s(" field ").s(f)
+        if r.layout.folded_keys.get(key.slice()).unwrap_or(false)
+            return
+        r.layout.folded_keys.set(base_core.arena.dup_str(key.slice()), true)
+        r.layout.folded
+            .push(sema_session_state.Folded_layout::{ .type_id = real_id, .measure = measure,
+            .value = value, .at = at })
+
+    priv fn c_can_measure(r: Self$@, type_id: I32, depth: Sz): Bool //<
+        //< Whether the type is one the generated C names, so `sizeof` can be asked of it there
+        if depth >= MAX_TYPE_LAYOUT_DEPTH || sema_type_env.is_unknown(type_id) ||
+            sema_type_env.is_void(type_id)
+            return false
+        switch r.env.get_info(type_id)
+        case .pointer(b)
+            return sema_type_env.is_void(b) || r.c_can_measure(b, depth + 1)
+        case .const_of(b)
+            return sema_type_env.is_void(b) || r.c_can_measure(b, depth + 1)
+        case .alias_type(b)
+            return r.c_can_measure(b, depth + 1)
+        case .array(b, n)
+            return n > 0 && r.c_can_measure(b, depth + 1)
+        case .named
+            return sema_type_env.is_builtin(type_id)
+        default
+            return true
+
+    fn type_layout(r: Self$@, type_id: I32): sema_session_state.Type_layout //<
+        //< The size and alignment of the type type_id, measured afresh
+        //< The entry point for code that needs one size; it holds the cycle list calc_type_layout
+        //< walks.
+        defer $resolving: = List<|I32|>(null)
+        return r.calc_type_layout(type_id, resolving@)
+
+    priv fn named_type_layout(r: Self$@, real_id: I32, resolving: List<|I32|>$@):
+        sema_session_state.Type_layout //<
+            //< The layout of a scalar, a struct, an enum or a function pointer
+        machine: = base_target.current()
+        if sema_type_env.is_builtin(real_id)
+            // A scalar (Void and `Void@` are handled by the caller) is aligned to its own width,
+            // but for `I64` / `U64` / `F64`, which a machine may align to less (`wide_align`).
+            width: = Sz::(r.env.get_primitive_bit_size(real_id) / 8)
+            is_sz: = real_id == I32::sema_type_env.Builtin_type_id.size_type
+            return ::{ .size = width,
+                .align = machine.wide_align if width == 8 && !is_sz else width }
+        clean_name: = r.env.base_type_name(real_id)
+        if struct_def: = r.env.get_struct_def(clean_name)
+            fields_lay: = r.calc_fields_layout(struct_def.fields_list, resolving)
+            return ::{ .size = align_to(fields_lay.size, fields_lay.align),
+                .align = fields_lay.align }
+        if enum_def: = r.env.get_enum_def(clean_name)
+            if enum_def.is_scalar()
+                return r.calc_type_layout(enum_def.base_type_id, resolving)
+            parts: = r.enum_parts(enum_def, resolving)
+            align: =
+                (parts.payload.align if parts.payload.align > parts.tag.align
+                else parts.tag.align)
+            return ::{ .size = align_to(parts.payload_offset + parts.payload.size, align),
+                .align = align }
+        // A function pointer is a kind of its own (is_fn_ptr in sema/type/query.kspl). If missed,
+        // it measures the default 4 rather than the machine's width.
+        width: = machine.fn_pointer_bytes if r.env.is_fn_ptr(real_id) else 4
+        return ::{ .size = width, .align = width }
+
+    priv fn calc_type_layout(r: Self$@, type_id: I32, resolving: List<|I32|>$@):
+        sema_session_state.Type_layout //<
+            //< The size and alignment of the type type_id
+            //< resolving detects cycles only; a long non-cycling embedding chain could exhaust the
+            //< native stack, hence max_type_layout_depth.
+            //< Caution: **Do not reset the memo during the sweep** (the reason is at
+            //< check_infinite_size_types).
+        if resolving.len == 0 && !r.layout.scanning_all
+            r.reset_layout_memo()
+        // Strip immutability first, or `U8[4]`'s element is an unknown type at the default size,
+        // and a local array is silently left half uninitialized.
+        real_id: = r.env.get_clean_real_type(type_id)
+        $res: = sema_session_state.Type_layout::{ .size = 0, .align = 1 }
+
+        if sema_type_env.is_unknown(real_id) || sema_type_env.is_void(real_id)
+            return res
+
+        if memo_hit: = r.layout.memo.get(real_id)
+            return memo_hit
+
+        for seen_id in resolving
+            if seen_id == real_id
+                r.report_infinite_size(real_id)
+                return res
+        if resolving.len >= MAX_TYPE_LAYOUT_DEPTH
+            // A too-deep **non-cycling** chain is rejected by the code that needed the size. From
+            // the sweep, the later limits (max_arc_emit_depth in lower/arc.kspl) would never be
+            // reached.
+            if !r.layout.scanning_all && !r.has_error()
+                r.err(r.layout.field,
+                    "type definition nesting too deep (possible unbounded recursive type chain)")
+            return res
+        resolving.push(real_id)
+
+        info: = r.env.get_info(real_id)
+        machine: = base_target.current()
+
+        switch info
+        case .pointer
+            res.align = machine.pointer_bytes
+            res.size = machine.pointer_bytes
+        case .trait_type
+            // A trait value is two pointers: the object and its vtable.
+            res.align = machine.pointer_bytes
+            res.size = 2 * machine.pointer_bytes
+        case .array(b, size)
+            if size == -1
+                if !r.has_error()
+                    r.err(r.layout.field,
+                        "inferred array size '[_]' used in a context where its size cannot be \
+                            determined")
+            else
+                inner_lay: = r.calc_type_layout(b, resolving)
+                res.align = inner_lay.align
+                res.size = inner_lay.size * size
+        default
+            res = r.named_type_layout(real_id, resolving)
+        resolving.truncate(resolving.len - 1)
+        r.layout.memo.set(real_id, res)
+        return res

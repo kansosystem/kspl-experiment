@@ -1,0 +1,147 @@
+//< Picks one token ID from a model's logits during generation
+//< There are two ways. `argmax` is deterministic and gives the same token every time. The
+//< probabilistic `sample` is nucleus sampling by temperature, top-k and top-p. They are
+//< free functions rather than methods on `Tensor<|T|>`, to keep type inference from getting
+//< confused.
+import "ksai/tensor" { Tensor }
+import "std/math"
+import "std/mem" { Arena }
+import "std/prng"
+
+pub fn argmax<|T|>( //< the highest-scoring token, the same one every time
+    //< Caution: **Also reject a shape whose last dimension is 0.** A size of 0 is legitimate for an
+    //< empty tensor (`Tensor.new` in `lib/ksai/tensor.kspl`), and checking only the number of
+    //< dimensions lets `(logits.data + offset)$` read a region with no elements. No range check
+    //< catches a raw dereference, and it does not crash: it returns **a plausible token ID**, 0.
+    logits: Tensor<|T|>, //< the model's scores; the last row is read, and it must not be empty
+): I32 //< the token ID; on a tie, the lowest one
+    assert(logits.shape.len >= 1, "logits must be at least 1D")
+    n: = logits.shape[logits.shape.len - 1]
+    assert(n > 0, "argmax: logits' final dimension is 0 (there is no candidate to pick)")
+    offset: = logits.size - n
+
+    $max_val: = (logits.data + offset)$
+    $max_idx: I32 = 0
+
+    for $i: Sz = 1; i < n; i += 1
+        val: = (logits.data + offset + i)$
+        if val > max_val
+            max_val = val
+            max_idx = I32::i
+    return max_idx
+pub struct Sample_config //< how adventurous the sampling is, and which candidates it can pick
+    pub temperature: F64 //< how far it strays; 1.0 follows the model, 0 or below means `argmax`
+    pub top_k: Sz //< at most this many top-scoring candidates; 0 means no limit
+    pub top_p: F64 //< only candidates within this cumulative probability; 1.0 means no limit
+
+impl Sample_config
+    pub fn greedy(): Sample_config //< the settings under which `sample` behaves like `argmax`
+        return Sample_config::{ .temperature = 0.0, .top_k = 0, .top_p = 1.0 }
+priv fn ahead(probs: F64$@, candidate: Sz, other: Sz): Bool //<
+    //< whether `candidate` ranks before `other`
+    //< Caution: **Break a tie by the lower ID.** The order has to be total. Otherwise which of two
+    //< equal candidates survives a top-k cut depends on the algorithm. A seed then stops giving
+    //< the same run.
+    return (probs + candidate)$ > (probs + other)$ ||
+        ((probs + candidate)$ == (probs + other)$ && candidate < other)
+
+priv fn sift_down(idx: Sz$@, probs: F64$@, from: Sz, len: Sz) //< restores the heap below `from`
+    //< The heap keeps its last-ranked candidate at the root, so a better one can replace it.
+    $at: = from
+    for
+        $worst: = at
+        left: = 2 * at + 1
+        if left < len && ahead(probs, (idx + worst)$, (idx + left)$)
+            worst = left
+        if left + 1 < len && ahead(probs, (idx + worst)$, (idx + left + 1)$)
+            worst = left + 1
+        if worst == at
+            return
+        held: = (idx + at)$
+        (idx + at)$ = (idx + worst)$
+        (idx + worst)$ = held
+        at = worst
+
+priv fn rank_top(idx: Sz$@, probs: F64$@, count: Sz, top: Sz) //<
+    //< Puts the `top` best of `count` candidates first in `idx`, in rank order, the rest unsorted
+    //< A heap of `top` keeps the best seen so far, so it takes O(`count` log `top`). A vocabulary
+    //< of over 100,000 with a top-k of 40 is one pass. With `top == count` it is a heapsort,
+    //< O(`count` log `count`).
+    for $i: = top / 2 - 1; i >= 0; i -= 1
+        sift_down(idx, probs, i, top)
+    for i in Range(count - top)
+        cand: = (idx + top + i)$
+        if ahead(probs, cand, idx$)
+            (idx + top + i)$ = idx$
+            idx$ = cand
+            sift_down(idx, probs, 0, top)
+    for $end: = top - 1; end > 0; end -= 1
+        held: = idx$
+        idx$ = (idx + end)$
+        (idx + end)$ = held
+        sift_down(idx, probs, 0, end)
+
+pub fn sample<|T|>( //< one token chosen at random, weighted by the model's scores
+    logits: Tensor<|T|>, //< the model's scores; the last row is read, and it must not be empty
+    cfg: Sample_config, //< how adventurous the choice is
+    rng: prng.Prng$@, //< the source of randomness; the same seed gives the same run
+    arena: Arena$@, //< the arena for the working probabilities and ordering
+): I32 //< the token ID; with a temperature of 0 or below, `argmax`'s pick
+    assert(logits.shape.len >= 1, "logits must be at least 1D")
+    n: = logits.shape[logits.shape.len - 1]
+    // 0 is rejected for the same reason as in argmax: `max_logit` below would read no elements.
+    assert(n > 0, "sample: logits' final dimension is 0 (there is no candidate to pick)")
+    offset: = logits.size - n
+    // At a temperature of 0 or below it reduces to the greedy method (argmax)
+    if cfg.temperature <= 0.0
+        return argmax(logits)
+
+    probs: = F64$@::arena.alloc(n * sizeof(F64))
+    idx: = Sz$@::arena.alloc(n * sizeof(Sz))
+    // 1. The largest scaled value (for a numerically stable softmax)
+    $max_logit: = ((logits.data + offset)$) / cfg.temperature
+    for $i: Sz = 1; i < n; i += 1
+        v: = ((logits.data + offset + i)$) / cfg.temperature
+        if v > max_logit
+            max_logit = v
+    // A temperature just above 0 can make a scaled score infinite. Softmax would then take
+    // inf - inf, a NaN, and no candidate would ever be picked by the walk below. Such a
+    // temperature is greedy in all but name, so it takes the limit softmax has as it nears 0.
+    if !(max_logit - max_logit == 0.0)
+        return argmax(logits)
+    // 2. Turns it into a probability distribution by softmax
+    $sum_exp: = 0.0
+    for i in Range(n)
+        v: = ((logits.data + offset + i)$) / cfg.temperature
+        e: = math.exp(v - max_logit)
+        (probs + i)$ = e
+        (idx + i)$ = i
+        sum_exp += e
+    for i in Range(n)
+        (probs + i)$ = (probs + i)$ / sum_exp
+    // 3. The top-k / top-p filter (sorted by descending probability only where that is needed)
+    $keep: = n
+    if cfg.top_k > 0 || cfg.top_p < 1.0
+        if cfg.top_k > 0 && cfg.top_k < keep
+            keep = cfg.top_k
+        rank_top(idx, probs, n, keep)
+        if cfg.top_p < 1.0
+            $cum: = 0.0
+            $p_keep: Sz = 1
+            for i in Range(keep)
+                cum += (probs + (idx + i)$)$
+                p_keep = i + 1
+                if cum >= cfg.top_p
+                    break
+            keep = p_keep
+    // 4. A cumulative walk, normalized by the kept candidates' total probability
+    $total: = 0.0
+    for i in Range(keep)
+        total += (probs + (idx + i)$)$
+    u: = rng.next_f64() * total
+    $acc: = 0.0
+    for i in Range(keep)
+        acc += (probs + (idx + i)$)$
+        if acc >= u
+            return I32::(idx + i)$
+    return I32::(idx + (keep - 1))$ // guards against a floating-point remainder

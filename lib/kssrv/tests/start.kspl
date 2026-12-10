@@ -1,0 +1,212 @@
+//< Starts kssrv, waits until it can answer, and keeps its output
+//< **This file knows no HTTP.** It handles only the child process, its logs and the check that it
+//< came up, for `kssrv/tests/main.kspl`.
+import "std/chars"
+import "std/filepath"
+import "std/io"
+import "std/list" { List }
+import "std/mem" { Arena }
+import "std/str"
+import "std/strfmt" as _strfmt
+import "std/strnum" // `to_i64`, for the port in the ready line
+import "std/subproc"
+import "std/sys"
+import "std/verdict"
+
+struct Started //< the result of waiting for the startup
+    child: subproc.Child?
+    port: I32 //< the port its ready line names, once it is up
+    why: U8[]
+
+priv const FREE_PORT: U8[] = "0" //< the port asked for: the system chooses a free one
+    //< **No run names a port of its own.** A fixed port clashes with any other run on the same
+    //< machine, such as a second worktree, and that run fails with `bind_failed`.
+
+priv const READY_LINE: U8[] = "kssrv: I: listening on" //<
+    //< The line kssrv prints once it is listening
+    //< **The `I:` is the logger's level column**: `std/log`'s separator splits the tag, the level
+    //< and the text (`log_new` in `kssrv/server.kspl`). With it in here, the wait fails if the line
+    //< format ever changes, instead of the line silently going unseen. The line goes on with
+    //< `<host>:<port>, root=<root>`, and the port in it is the one the system chose.
+priv const READY_TIMEOUT_US: I64 = 300000000I64 //<
+    //< The cap on waiting until it is ready (microseconds)
+    //< kssrv is ready at once, but a loaded machine or a sanitizer build can start it slowly.
+priv const READY_POLL_MS: I32 = 50
+
+fn start_server(exe: U8[], root: U8[], out_log: U8[], err_log: U8[], flags: U8[][],
+    arena: Arena$@): Started //<
+        //< Starts kssrv on a free port and waits **until it can answer**; the result names the port
+        //< Caution: **Wait for the line that names the port.** The system chooses the port, so
+        //< only that line tells which one to connect to.
+        //< **Keep the output**: without it, a failed startup leaves no reason.
+    return start_command(U8[][]::{ exe }, root, out_log, err_log, flags, arena)
+
+fn start_command( //< starts kssrv as `start_server` does, through a program that runs it
+    command: U8[][], //< the words before the port: kssrv, or a program such as Valgrind and kssrv
+    root: U8[],
+    out_log: U8[],
+    err_log: U8[],
+    flags: U8[][],
+    arena: Arena$@,
+): Started
+    // Caution: **Take the options as a list** (some are two words, such as `--page <file>`).
+    $argv: = List<|U8[]|>(arena)
+    for word in command
+        argv.push(word)
+    argv.push(FREE_PORT)
+    argv.push(root)
+    for f in flags
+        argv.push(f)
+    $child: = subproc.spawn_redirect(argv.slice(), "", out_log, err_log) catch
+        return Started::{ .child = .none, .why = "it could not be started" }
+    defer scratch: = Arena(1024 * 1024)
+    deadline: = sys.mono_us() + READY_TIMEOUT_US
+    for sys.mono_us() < deadline
+        mark: = scratch.save()
+        if !child.alive()
+            why: = arena.text().s("it ended before starting")
+            if code: = child.wait()
+                why.s(" (exit code \{code\})")
+            // **The server's own error goes on this first line**: a run's summary keeps only the
+            // line that names the failure, so a reason on a later line is lost there.
+            said: = read_log(out_log, err_log, arena)
+            if error: = first_error(said, arena)
+                why.s(": ").s(error)
+            return Started::{ .child = .none, .why = why.s("\n").s(said).take() }
+        if line: = ready_line(read_log(out_log, err_log, scratch))
+            if pt: = port_of(line)
+                return Started::{ .child = .some(child), .port = pt, .why = "ok" }
+            child.kill()
+            return Started::{ .child = .none,
+                .why = arena.text().s("its ready line names no port: ").s(line).take() }
+        scratch.restore(mark)
+        sys.sleep_ms(READY_POLL_MS)
+    child.kill()
+    return Started::{ .child = .none,
+        .why = arena.text().s("the wait ran out with '\{READY_LINE\}' never put out\n")
+        .s(read_log(out_log, err_log, arena)).take() }
+
+pub struct Running //< a kssrv that came up, and the two logs that say why a check on it failed
+    child: subproc.Child //< the server; `stop` ends it
+    pub port: I32 //< the port it listens on, which the system chose
+    pub out_log: U8[] //< its standard output
+    err_log: U8[] //< its standard error
+
+pub fn bring_up( //< starts kssrv with its logs under `dir`, and checks that it came up
+    exe: U8[], //< the server
+    root: U8[], //< the folder it serves
+    dir: U8[], //< where the logs go, as `<name>.out` and `<name>.err`
+    name: U8[], //< the logs' name, one per run
+    flags: U8[][], //< the options after the root
+    what: U8[], //< the check that it came up, as the line names it
+    arena: Arena$@, //< where the paths and the text go
+): Running? //< the server, or none once the check has failed
+    out_log: = filepath.join(dir, arena.text().s(name).s(".out").take(), arena)
+    err_log: = filepath.join(dir, arena.text().s(name).s(".err").take(), arena)
+    started: = start_server(exe, root, out_log, err_log, flags, arena)
+    if !verdict.check(what, started.child.is_some(), started.why)
+        return .none
+    if c: = started.child
+        return .some(Running::{ .child = c, .port = started.port, .out_log = out_log,
+            .err_log = err_log })
+    return .none
+
+pub fn refused( //< checks that kssrv does not start with `flags`, and says `why`
+    name: U8[], //< the check, as its line names it
+    exe: U8[],
+    root: U8[],
+    dir: U8[], //< where its logs go
+    flags: U8[][],
+    why: U8[], //< a piece of the error line it must print
+    arena: Arena$@,
+)
+    out_log: = filepath.join(dir, "refused.out", arena)
+    err_log: = filepath.join(dir, "refused.err", arena)
+    started: = start_server(exe, root, out_log, err_log, flags, arena)
+    if c: = started.child
+        $up: = c
+        up.kill()
+        verdict.check(name, false, "it started")
+        return
+    verdict.check(name, started.why.find_str(why).is_some(), started.why)
+
+impl Running
+    pub fn log(r: Self@, arena: Arena$@): U8[] //< the ends of its two logs (`read_log`)
+        return read_log(r.out_log, r.err_log, arena)
+
+    pub fn failed(r: Self$@, what: U8[], why: U8[], arena: Arena$@) //<
+        //< Fails the check `what` with the reason, whether the server still runs, and the ends of
+        //< the logs
+        //< Caution: **Do not let a failure end with its reason alone**: where it stopped and what
+        //< the server said would be lost.
+        //< **Say whether the server still runs.** A connect that fails reads the same whether the
+        //< server ended or still listens, and its log ends the same way in both cases.
+        verdict.check(what, false,
+            arena.text().s(why).c('\n').s(r.state(arena)).c('\n').s(r.log(arena)).take())
+
+    fn state(r: Self$@, arena: Arena$@): U8[] //< whether the server still runs, or its exit code
+        if r.child.alive()
+            return "the server is still running"
+        if code: = r.child.wait()
+            return arena.text().s("the server has ended (exit code \{code\})").take()
+        return "the server has ended"
+
+    pub fn stop(r: Self$@) //< kills the server
+        r.child.kill()
+priv const TOKEN_LINE: U8[] = "#t=" //< the marker before the token in the output
+    //< Caution: **Keep it matching kssrv's output** (`kssrv/server.kspl`): the token is the URL's
+    //< fragment, from `#t=` to the line's end.
+
+pub fn token_from(out_log: U8[], arena: Arena$@): U8[] //< extracts the token from the output
+    //< Empty if there is none.
+    //< Caution: **Do not read only the end.** Other lines follow the token, so taking the log's
+    //< tail drops it.
+    text: = io.read_file(out_log, arena) catch
+        return ""
+    // `lines` drops the `\r` at a line's end, which a child's output on Windows has.
+    for line in text.lines(arena)
+        if at: = line.find_str(TOKEN_LINE)
+            return line.sub_from(at + TOKEN_LINE.len)
+    return ""
+
+priv fn ready_line(said: U8[]): U8[]? //<
+    //< the rest of the ready line after `READY_LINE`, once the whole line is out
+    //< **Wait for the line's end**: the port read from a line still being written could be cut.
+    if at: = said.find_str(READY_LINE)
+        rest: = said.sub_from(at + READY_LINE.len)
+        if end: = rest.find_char('\n')
+            return .some(rest.sub(0, end).trim_spaces())
+    return .none
+
+priv fn port_of(line: U8[]): I32? //< the port in `<host>:<port>, root=<root>`, or none
+    if comma: = line.find_char(',')
+        addr: = line.sub(0, comma)
+        if colon: = addr.rfind_char(':')
+            n: = addr.sub_from(colon + 1).to_i64() catch
+                return .none
+            if n > 0I64 && n <= 65535I64
+                return .some(I32::n)
+    return .none
+
+priv const LOG_TAIL: Sz = 2000 //< how much of the log's end goes into the error message
+
+fn read_log(out_log: U8[], err_log: U8[], arena: Arena$@): U8[] //<
+    //< Returns the end of the standard output log, then the end of the standard error log
+    //< **The two go to separate files.** Sent to the same file, each writes from its own position
+    //< and overwrites the other.
+    return arena.text().s(tail_of(out_log, arena)).s(tail_of(err_log, arena)).take()
+
+priv const ERROR_MARK: U8[] = ": E: " //< what opens the text of a line kssrv logs as an error
+
+fn first_error(said: U8[], arena: Arena$@): U8[]? //<
+    //< the first line of the server's output that is an error
+    //< The mark is the logger's level column, as in `READY_LINE`.
+    for ln in said.lines(arena)
+        if ln.find_str(ERROR_MARK).is_some()
+            return .some(ln.trim_spaces())
+    return .none
+
+priv fn tail_of(path: U8[], arena: Arena$@): U8[]
+    text: = io.read_file(path, arena) catch
+        return ""
+    return text if text.len <= LOG_TAIL else text.sub_from(text.len - LOG_TAIL)

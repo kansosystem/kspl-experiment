@@ -1,0 +1,421 @@
+//< The entry point of LLVM IR generation
+//< `run`, the counterpart of genc's gen/c/root.kspl, builds the whole LLVM module in output order.
+//< **The IR holds only the language's core.** Only the C runtime has the bodies of the `kspl_*`
+//< functions that touch the OS. The IR `declare`s them and links against `ksplc emit-runtime`'s
+//< output ("The backends (Genc / Genllvm) and the runtime ABI" in ksplc/docs/DESIGN-backends.md).
+import "ksplc/base/ast" { Ast_node }
+import "ksplc/base/ast_ext" as base_ast_ext
+import "ksplc/base/ast_spell" as base_ast_spell
+import "ksplc/base/core" as base_core
+import "ksplc/base/literal" as base_literal
+import "ksplc/base/target" as base_target
+import "ksplc/gen/entry" as gen_entry
+import "ksplc/gen/llvm/ctx" as gen_llvm_ctx + { Genllvm_ctx }
+import "ksplc/gen/llvm/decl" as gen_llvm_decl
+import "ksplc/gen/llvm/types" as gen_llvm_types
+import "ksplc/gen/runtime" as gen_runtime
+import "ksplc/lower/prune" as lower_prune
+import "ksplc/sema/type/env" as sema_type_env
+import "ksplc/sema/type/query" as sema_type_query
+import "ksplc/sema/type/scope" { Sema_symbol }
+import "std/chars"
+import "std/str" { Str }
+fn run(root: Ast_node$@, cg: Genllvm_ctx$@, file_name: U8[]) //< runs the LLVM backend's phases
+    //< The counterpart of genc's emit_file_node; it reads in output order (types -> globals ->
+    //< functions -> runtime -> the arrays global slices point at -> strings).
+    if root == null
+        return
+    cg.s("; ==========================================\n")
+    cg.s("; Kanso LLVM IR Generator\n")
+    cg.s("; ==========================================\n")
+    cg.s("source_filename = \"").s(file_name).s("\"\n")
+    // The machine's triple, so an LLVM tool reading the IR builds for the machine sizes were laid
+    // out for. No `target datalayout`: LLVM derives it from the triple. Clang replaces a module's
+    // own without a word, so a copy here would be a second statement that nothing reads.
+    cg.s("target triple = \"").s(base_target.current().llvm_triple).s("\"\n\n")
+    gen_llvm_types.emit_slice_base_types(cg)
+    emit_type_decls(root, cg)
+    emit_globals(root, cg)
+    emit_fn_defs(root, cg)
+    // The failure route lives in the C runtime's common half (`runtime/core.c`), on bare metal too.
+    cg.s("declare void @kspl_trace_start(ptr, ptr, i32)\n")
+    cg.s("declare void @kspl_trace_record(ptr, ptr, i32)\n")
+    emit_saturating_casts(cg)
+    emit_runtime_and_main(cg)
+    // Before the strings: an array's elements can add string literals to the pool.
+    gen_llvm_decl.emit_llvm_const_arrays(cg)
+    emit_string_pool(cg)
+    cg.s("; End of LLVM IR\n")
+
+priv fn emit_saturating_casts(cg: Genllvm_ctx$@) //<
+    //< The intrinsics a cast from floating point to an integer calls (emit_llvm_float_to_int)
+    for f in Range(2)
+        src_word: = "f32" if f == 0 else "f64"
+        for sign in Range(2)
+            letter: = "s" if sign == 0 else "u"
+            for $bits: = 8; bits <= 64; bits *= 2
+                cg.s("declare i\{bits\} @llvm.fpto\{letter\}i.sat.i\{bits\}.\{src_word\}(")
+                cg.s("float" if f == 0 else "double").s(")\n")
+
+priv fn emit_type_decls(root: Ast_node@, cg: Genllvm_ctx$@)
+    for raw in root.children
+        child: = raw.unwrap_top_level()
+        if child.is_emittable()
+            child.emit_llvm_type_decl(cg)
+    cg.s("\n")
+
+priv fn emit_globals(root: Ast_node$@, cg: Genllvm_ctx$@)
+    mark_defined_c_names(root, cg)
+    // Every embed first: a global's initializer that names one writes its byte count, which is
+    // known once the file is read.
+    for raw in root.children
+        child: = raw.unwrap_top_level()
+        if child.is_emittable() && child.kind_id == .k_decl_embed
+            child.emit_llvm_embed_decl(cg)
+    for raw in root.children
+        child: = raw.unwrap_top_level()
+        if !child.is_emittable()
+            continue
+        if child.kind_id == .k_decl_extern
+            child.emit_llvm_extern_decl(cg)
+        else if child.kind_id == .k_decl_var || child.kind_id == .k_decl_const
+            child.emit_llvm_global_var(cg)
+    cg.s("\n")
+
+priv fn mark_defined_c_names(root: Ast_node@, cg: Genllvm_ctx$@) //<
+    //< Enters every function and variable this module defines under its own C name as declared
+    //< An `extern` declaration can name what the program itself defines, as a host stand-in for a
+    //< port's C does. Its `define` (or `global`) serves as the declaration; a `declare` (or an
+    //< `external global`) beside it is a redefinition to LLVM, though C allows both.
+    for raw in root.children
+        child: = raw.unwrap_top_level()
+        if !child.is_emittable() || child.sym_ptr == null
+            continue
+        defines: =
+            (child.kind_id == .k_decl_fn && child.find_child(.k_stmt_block) != null) ||
+            child.kind_id == .k_decl_var
+        if defines && (Sema_symbol$@::child.sym_ptr).uses_verbatim_c_name()
+            cg.extern_declared.set(child.get_decl_id_text(), 1)
+
+priv fn emit_fn_defs(root: Ast_node@, cg: Genllvm_ctx$@)
+    for raw in root.children
+        child: = raw.unwrap_top_level()
+        if !child.is_emittable()
+            continue
+        if child.kind_id == .k_decl_fn
+            child.emit_llvm_fn_def(cg)
+        else if child.kind_id == .k_decl_impl
+            for m in child.children
+                if m.kind_id == .k_decl_fn && m.is_emittable()
+                    m.emit_llvm_fn_def(cg)
+
+priv fn emit_runtime_decls(cg: Genllvm_ctx$@, abi_sym: U8[]) //<
+    //< The declarations the IR itself holds in hosted's preamble
+    //< **No `kspl_*` bodies go here.** Everything that touches the OS is in the C runtime
+    //< (`ksplc emit-runtime`'s output). The `declare`s come from `std/`'s `extern`
+    //< (gen/llvm/decl.kspl), which skips what is emitted here (`is_preamble_fn` in `ctx.kspl`).
+    for f in gen_llvm_ctx.PREAMBLE_FNS
+        if f.ret.len > 0
+            cg.s("declare ").s(f.ret).s(" @").s(f.name).s("(").s(f.params).s(")\n")
+    for call in gen_entry.STARTUP_CALLS
+        cg.s("declare void @").s(call).s("()\n")
+    cg.s("declare void @llvm.memset.p0.i64(ptr, i8, i64, i1 immarg)\n")
+    // The version symbol, whose definition is write_unit's in gen/runtime.kspl (`main` calls it).
+    cg.s("declare void @").s(abi_sym).s("()\n\n")
+
+priv fn emit_runtime_check_fns(cg: Genllvm_ctx$@) //< the run-time checks
+    //< Checks stay in IR so LLVM can optimize them; hosted.c owns failure reporting for both
+    //< backends, including flushing output before aborting. The bounds check is one unsigned
+    //< comparison, as `kspl_bounds_check` in the C runtime says why.
+    emit_by_hand(cg,
+        """
+
+define i64 @kspl_bounds_check(i64 %idx, i64 %len, ptr %file, i32 %line) {
+entry:
+    %cmp = icmp uge i64 %idx, %len
+    br i1 %cmp, label %panic, label %ok
+panic:
+    call void @kspl_bounds_fail(i64 %idx, i64 %len, ptr %file, i32 %line)
+    unreachable
+ok:
+    ret i64 %idx
+}
+
+; Signed division and remainder.
+; Caution: **Do not put them out as plain sdiv / srem.** Divide a type's
+; minimum value by -1 and the answer does not fit the type, and LLVM makes that poison. The
+; specification defines the answer as mod 2^N, so `a / -1` is -a wrapped (= a) and `a % -1` is 0.
+; Paired with genc's kspl_sdiv / kspl_smod.
+define i64 @kspl_sdiv(i64 %a, i64 %b, ptr %file, i32 %line) {
+entry:
+    %safe = call i64 @kspl_div_check(i64 %b, ptr %file, i32 %line)
+    %is_neg1 = icmp eq i64 %safe, -1
+    br i1 %is_neg1, label %negate, label %divide
+negate:
+    %neg = sub i64 0, %a
+    ret i64 %neg
+divide:
+    %q = sdiv i64 %a, %safe
+    ret i64 %q
+}
+
+define i64 @kspl_smod(i64 %a, i64 %b, ptr %file, i32 %line) {
+entry:
+    %safe = call i64 @kspl_div_check(i64 %b, ptr %file, i32 %line)
+    %is_neg1 = icmp eq i64 %safe, -1
+    br i1 %is_neg1, label %zero, label %remainder
+zero:
+    ret i64 0
+remainder:
+    %m = srem i64 %a, %safe
+    ret i64 %m
+}
+
+; The pair at 32 bits, for i32 and narrower: an i64 division is a software call on a 32-bit core.
+; Paired with genc's kspl_sdiv32 / kspl_smod32.
+define i32 @kspl_sdiv32(i32 %a, i32 %b, ptr %file, i32 %line) {
+entry:
+    %wide = sext i32 %b to i64
+    %safe = call i64 @kspl_div_check(i64 %wide, ptr %file, i32 %line)
+    %is_neg1 = icmp eq i32 %b, -1
+    br i1 %is_neg1, label %negate, label %divide
+negate:
+    %neg = sub i32 0, %a
+    ret i32 %neg
+divide:
+    %q = sdiv i32 %a, %b
+    ret i32 %q
+}
+
+define i32 @kspl_smod32(i32 %a, i32 %b, ptr %file, i32 %line) {
+entry:
+    %wide = sext i32 %b to i64
+    %safe = call i64 @kspl_div_check(i64 %wide, ptr %file, i32 %line)
+    %is_neg1 = icmp eq i32 %b, -1
+    br i1 %is_neg1, label %zero, label %remainder
+zero:
+    ret i32 0
+remainder:
+    %m = srem i32 %a, %b
+    ret i32 %m
+}
+
+define i64 @kspl_div_check(i64 %divisor, ptr %file, i32 %line) {
+entry:
+    %cmp = icmp eq i64 %divisor, 0
+    br i1 %cmp, label %panic, label %ok
+panic:
+    call void @kspl_div_fail(ptr %file, i32 %line)
+    unreachable
+ok:
+    ret i64 %divisor
+}
+
+define i64 @kspl_tag_check(i64 %value, i1 %value_unsigned, ptr %tags, i64 %count, ptr %enum_name, ptr %file, i32 %line) {
+entry:
+    %neg = icmp slt i64 %value, 0
+    %above = and i1 %value_unsigned, %neg
+    br i1 %above, label %panic, label %test
+test:
+    %i = phi i64 [ 0, %entry ], [ %next, %step ]
+    %more = icmp slt i64 %i, %count
+    br i1 %more, label %read, label %panic
+read:
+    %at = getelementptr inbounds i64, ptr %tags, i64 %i
+    %tag = load i64, ptr %at
+    %hit = icmp eq i64 %tag, %value
+    br i1 %hit, label %ok, label %step
+step:
+    %next = add i64 %i, 1
+    br label %test
+panic:
+    %unsigned = zext i1 %value_unsigned to i32
+    call void @kspl_tag_fail(i64 %value, i32 %unsigned, ptr %enum_name, ptr %file, i32 %line)
+    unreachable
+ok:
+    ret i64 %value
+}
+
+define i64 @kspl_tag_range_check(i64 %value, i1 %value_unsigned, i64 %low, i64 %high, ptr %enum_name, ptr %file, i32 %line) {
+entry:
+    %neg = icmp slt i64 %value, 0
+    %above = and i1 %value_unsigned, %neg
+    %under_low = icmp slt i64 %value, %low
+    %over_high = icmp sgt i64 %value, %high
+    %outside = or i1 %under_low, %over_high
+    %bad = or i1 %above, %outside
+    br i1 %bad, label %panic, label %ok
+panic:
+    %unsigned = zext i1 %value_unsigned to i32
+    call void @kspl_tag_fail(i64 %value, i32 %unsigned, ptr %enum_name, ptr %file, i32 %line)
+    unreachable
+ok:
+    ret i64 %value
+}
+
+define i64 @kspl_shift_check(i64 %amount, i64 %width, i1 %amount_unsigned, ptr %file, i32 %line) {
+entry:
+    %cmp1 = icmp slt i64 %amount, 0
+    %cmp2 = icmp sge i64 %amount, %width
+    %cmp = or i1 %cmp1, %cmp2
+    br i1 %cmp, label %panic, label %ok
+panic:
+    %unsigned = zext i1 %amount_unsigned to i32
+    call void @kspl_shift_fail(i64 %amount, i64 %width, i32 %unsigned, ptr %file, i32 %line)
+    unreachable
+ok:
+    ret i64 %amount
+}
+
+""")
+
+priv fn emit_by_hand(cg: Genllvm_ctx$@, ir: U8[]) //<
+    //< It writes IR written by hand, each `define` marked as genllvm marks its own
+    //< A `define` line ends in `{`, and the marks (`emit_sanitize_attrs`) go before it.
+    for line in ir.lines(base_core.arena)
+        if line.starts_with("define ") && line.ends_with("{")
+            cg.s(line.sub(0, line.len - 1))
+            cg.emit_sanitize_attrs()
+            cg.s("{\n")
+        else
+            cg.s(line).c('\n')
+
+priv fn emit_runtime_and_main(cg: Genllvm_ctx$@) //< hosted's preamble and `main`
+    //< Under freestanding nothing is emitted (the bare-metal side provides the runtime).
+    if !base_core.config.is_freestanding
+        defer $abi_sym: = Str()
+        gen_runtime.append_abi_symbol(abi_sym@)
+        emit_runtime_decls(cg, abi_sym.slice())
+        emit_runtime_check_fns(cg)
+        emit_main_wrapper(cg, abi_sym.slice())
+
+priv fn emit_main_wrapper(cg: Genllvm_ctx$@, abi_sym: U8[]) //<
+    //< it emits the wrapper equivalent to C's int main
+    //< A Result from kspl_main is checked, traced and turned into an exit code.
+    main_sym: Sema_symbol$@ = cg.env.find_main_symbol() catch
+        return
+    // The plan, the startup calls and the messages are shared with the C backend
+    // (`gen/entry.kspl`).
+    plan: = gen_entry.plan_of(cg.env, main_sym.type_id)
+    if plan.err_variants != null
+        emit_private_name(cg, "main_err_name_none", "")
+        for i in Range(plan.err_variants.len)
+            name: = base_core.arena.text().s("main_err_name_\{i\}").take()
+            emit_private_name(cg, name, plan.err_variants.get(i).name)
+    // `argc` / `argv` live in the C runtime (hosted.c).
+    cg.s("define i32 @main(i32 %argc, ptr %argv) ")
+    cg.emit_sanitize_attrs()
+    cg.s("{\n")
+    cg.s("entry_block:\n")
+    // Caution: **Keep the version symbol a call.** A runtime of another version lacks the symbol,
+    // so the link stops; only code the program runs is sure to keep its reference. A declaration
+    // alone, or one in `@llvm.used`, is dropped before the linker looks, and that link passes.
+    cg.s("    call void @").s(abi_sym).s("()\n")
+    cg.s("    store i32 %argc, ptr @argc\n")
+    cg.s("    %argv_os = call ptr @kspl_os_argv(i32 %argc, ptr %argv)\n")
+    cg.s("    store ptr %argv_os, ptr @argv\n")
+    for call in gen_entry.STARTUP_CALLS
+        cg.s("    call void @").s(call).s("()\n")
+    // check_main_signature in sema/body/analyze.kspl limits the types a main can return.
+    val_id: = cg.env.strip_result(main_sym.type_id)
+    if !plan.returns_result()
+        if plan.exit_is_value
+            ret_val: = cg.next_reg()
+            cg.s("    %\{ret_val\} = call ")
+            cg.t_ret(main_sym.type_id).s(" @kspl_main()\n")
+            i32_reg: = cg.emit_numeric_to_i32(cg.reg_str(ret_val), main_sym.type_id)
+            cg.s("    ret i32 ").s(i32_reg).s("\n")
+        else
+            cg.s("    call void @kspl_main()\n")
+            cg.s("    ret i32 0\n")
+        cg.s("}\n\n")
+        return
+    // kspl_main's Result is an aggregate. So under the internal ABI it comes back through a hidden
+    // return-value pointer (ret_needs_sret in gen/llvm/types.kspl).
+    // This is hand-written IR, so the alloca for the destination is written here too.
+    cg.s("    %retslot = alloca ")
+    cg.t(main_sym.type_id).s("\n")
+    cg.s("    call void @kspl_main(")
+    cg.emit_agg_param_type().s(" %retslot)\n")
+    err_flag: = cg.holds_variant(main_sym.type_id, "%retslot", "err")
+    cond_i1: = cg.next_reg()
+    cg.s("    %\{cond_i1\} = icmp ne i8 ").s(err_flag).s(", 0\n")
+    then_lbl: = cg.next_label()
+    merge_lbl: = cg.next_label()
+    cg.s("    br i1 %\{cond_i1\}, label %b\{then_lbl\}, label %b\{merge_lbl\}\n")
+    cg.emit_b_label(then_lbl)
+    emit_main_failure(cg, plan, main_sym.type_id, "%retslot")
+    // **Where a `ret` was emitted directly, call `terminate()`**, or the next emit_b_label adds a
+    // `br` that LLVM numbers as a new block, and every later `%N` disagrees.
+    cg.terminate()
+    cg.emit_b_label(merge_lbl)
+    if plan.exit_is_value
+        // It returns the success case's value.
+        ok_ptr: = cg.payload_field_ptr("%retslot", main_sym.type_id,
+            cg.result_variant(main_sym.type_id, "ok"), 0)
+        ok_val: = cg.next_reg()
+        cg.op_load(ok_val, val_id, ok_ptr)
+        ok_i32: = cg.emit_numeric_to_i32(cg.reg_str(ok_val), val_id)
+        cg.s("    ret i32 ").s(ok_i32).s("\n")
+    else
+        cg.s("    ret i32 0\n")
+    cg.s("}\n\n")
+
+priv fn emit_private_name(cg: Genllvm_ctx$@, name: U8[], body: U8[]) //< a NUL-ended constant
+    cg.s("@.").s(name).s(" = private unnamed_addr constant [\{body.len + 1\} x i8] c\"").s(body)
+        .s("\\00\"\n")
+
+priv fn emit_main_failure(cg: Genllvm_ctx$@, plan: gen_entry.Main_plan, main_type_id: I32,
+    res_ptr: U8[]) //<
+        //< The failure path where `main` returns a Result, from the Result at `res_ptr`
+        //< The C runtime prints the line and gives the exit code (`gen_entry.FAIL_FN`); then the
+        //< propagation trace is printed.
+    err_id: = cg.env.get_result_err_id(main_type_id)
+    $code: U8[] = "0"
+    $name: U8[] = "null"
+    if plan.err_is_number() || plan.err == .variant
+        err_ptr: = cg.payload_field_ptr(res_ptr, main_type_id,
+            cg.result_variant(main_type_id, "err"), 0)
+        err_val: = cg.next_reg()
+        cg.op_load(err_val, err_id, err_ptr)
+        if plan.err_is_number()
+            wide_id: =
+                I32::(sema_type_env.Builtin_type_id.u64_type if plan.err == .unsigned_number
+                else sema_type_env.Builtin_type_id.i64_type)
+            code = cg.emit_numeric_coerce(cg.reg_str(err_val), err_id, wide_id)
+        else
+            name = emit_variant_name(cg, plan, err_id, cg.reg_str(err_val))
+    status: = cg.next_reg()
+    cg.s("    %\{status\} = call i32 @").s(gen_entry.FAIL_FN).s("(i32 \{I32::plan.err\}, i64 ")
+        .s(code).s(", ptr ").s(name).s(")\n")
+    if plan.trace_fn.len > 0
+        cg.s("    call void @").s(plan.trace_fn).s("()\n")
+    cg.s("    ret i32 %\{status\}\n")
+
+priv fn emit_variant_name(cg: Genllvm_ctx$@, plan: gen_entry.Main_plan, err_id: I32,
+    err_val: U8[]): U8[] //<
+        //< A register holding the name of the variant `err_val` holds (empty for an unknown tag)
+    $tag: = err_val
+    tag_id: = cg.enum_tag_type(err_id)
+    if plan.err_has_payload
+        tag_reg: = cg.next_reg()
+        cg.s("    %\{tag_reg\} = extractvalue ").t(err_id).s(" ").s(tag).s(", 0\n")
+        tag = cg.reg_str(tag_reg)
+    tag64: = cg.emit_numeric_coerce(tag, tag_id, I32::sema_type_env.Builtin_type_id.i64_type)
+    $name: U8[] = "@.main_err_name_none"
+    for i in Range(plan.err_variants.len)
+        eq: = cg.next_reg()
+        cg.s("    %\{eq\} = icmp eq i64 ").s(tag64).s(", \{plan.err_variants.get(i).tag_value\}\n")
+        pick: = cg.next_reg()
+        cg.s("    %\{pick\} = select i1 %\{eq\}, ptr @.main_err_name_\{i\}, ptr ").s(name).s("\n")
+        name = cg.reg_str(pick)
+    return name
+
+priv fn emit_string_pool(cg: Genllvm_ctx$@)
+    for str_i in Range(cg.str_pool.list.len)
+        s: = cg.str_pool.list.get(str_i)
+        array_len: = s.literal_span().byte_len + 1
+        cg.s("@.str.\{str_i\} = private unnamed_addr constant [\{I32::array_len\} x i8] c")
+        cg.s("\"")
+        cg.emit_llvm_str_body(s)
+        cg.s("\\00\"\n")

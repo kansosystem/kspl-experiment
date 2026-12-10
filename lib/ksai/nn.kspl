@@ -1,0 +1,439 @@
+//< The layers a model is composed of, built on `ksai/tensor`'s basic operations
+//< `Linear`, `Rms_norm`, `Mlp`, `Self_attention`, `Gqa_cache`, `Embedding`, and the
+//< `Transformer_block` gathering them into one block. **Only the inference path is here**; the
+//< backward passes are split into `ksai/nn_grad`, `ksai/attention_train` and `ksai/block_train`,
+//< so a binary that only runs inference carries no training code. Read it after `ksai/tensor`.
+import "ksai/lora"
+import "ksai/parallel"
+import "ksai/tensor" + { Tensor }
+import "std/math"
+import "std/mem" { Arena }
+import "std/prng"
+
+pub struct Linear<|T|> //< one fully connected layer: a weight matrix and a bias
+    pub weights: Tensor<|T|> //< the matrix, shaped `[in_features, out_features]`
+    pub bias: Tensor<|T|> //< the bias added to each output, `out_features` long
+
+impl<|T|> Linear<|T|>
+    pub fn new( //< a layer of that shape, with constant starting weights
+        in_features: Sz, //< how many inputs
+        out_features: Sz, //< how many outputs
+        arena: Arena$@, //< the arena the weights are allocated from
+    ): Linear<|T|>
+        w_shape: Sz[2] = ::{ in_features, out_features }
+        b_shape: Sz[1] = ::{ out_features }
+        w: = Tensor<|T|>(Sz[]::w_shape, arena)
+        b: = Tensor<|T|>(Sz[]::b_shape, arena)
+        w.fill(0.1) // sets dummy weights, for the tests
+        b.fill(0.0)
+        return Linear<|T|>::{ .weights = w, .bias = b }
+
+    pub fn init_uniform( //< initializes the weights for training
+        //< Caution: **Do not start training from `new`'s default (every element 0.1).** Every
+        //< output unit gets the same value and the same gradient, so the units stay identical
+        //< forever.
+        r: Self$@,
+        rng: prng.Prng$@, //< the random generator; its seed makes a run reproducible
+        scale: F64, //< the weights land in [-scale, scale)
+    )
+        r.weights.fill_uniform(rng, scale)
+
+    pub fn forward( //< the input times the matrix, plus the bias
+        r: Self$@,
+        $input: Tensor<|T|>, //< the input, whose last dimension is `in_features`
+    ): Tensor<|T|>
+        // Y = X * W + b
+        $mul_res: = input.matmul(r.weights) catch panic("Linear.forward: matmul shape mismatch")
+        return mul_res.add_bias(r.bias) catch panic("Linear.forward: add_bias shape mismatch")
+// ---------------------------------------------------------
+// RMSNorm Layer
+// ---------------------------------------------------------
+pub struct Rms_norm<|T|> //< root-mean-square normalization with a learned per-element gain
+    pub weight: Tensor<|T|> //< the gain, one number per element of the last dimension
+    pub eps: T //< added under the square root, so a row of zeros does not divide by zero
+
+impl<|T|> Rms_norm<|T|>
+    pub fn new( //< a normalization whose gain starts at 1.0, which is also where training starts
+        dim: Sz, //< the length of the dimension being normalized
+        eps: T, //< added under the square root
+        arena: Arena$@, //< the arena the gain is allocated from
+    ): Rms_norm<|T|>
+        $shape: Sz[1] = ::{ dim }
+        w: = Tensor<|T|>(Sz$[]::{ .ptr = shape@, .len = 1 }, arena)
+        w.fill(1.0)
+        return Rms_norm<|T|>::{ .weight = w, .eps = eps }
+
+    pub fn forward( //< the input, normalized and multiplied by the gain
+        r: Self$@,
+        $input: Tensor<|T|>, //< the input, normalized along its last dimension
+    ): Tensor<|T|>
+        return input.rmsnorm(r.weight, r.eps) catch panic("Rms_norm.forward: shape mismatch")
+// ---------------------------------------------------------
+// MLP Layer (Multi-Layer Perceptron)
+// ---------------------------------------------------------
+pub struct Mlp<|T|> //< two layers with SiLU between them
+    pub fc1: Linear<|T|> //< the first layer, widening to the hidden size
+    pub fc2: Linear<|T|> //< the second layer, narrowing back to the output size
+
+impl<|T|> Mlp<|T|>
+    pub fn new( //< two layers of these shapes
+        in_dim: Sz, //< how many inputs
+        hidden_dim: Sz, //< the hidden width between the layers
+        out_dim: Sz, //< how many outputs
+        arena: Arena$@, //< the arena the weights are allocated from
+    ): Mlp<|T|>
+        return Mlp<|T|>::{ .fc1 = Linear<|T|>(in_dim, hidden_dim, arena),
+            .fc2 = Linear<|T|>(hidden_dim, out_dim, arena) }
+
+    pub fn init_uniform( //< initializes both layers for training
+        r: Self$@,
+        rng: prng.Prng$@, //< the random generator; its seed makes a run reproducible
+        scale: F64, //< the weights land in [-scale, scale)
+    )
+        r.fc1.init_uniform(rng, scale)
+        r.fc2.init_uniform(rng, scale)
+
+    pub fn forward( //< the input through both layers, with SiLU in between
+        r: Self$@,
+        input: Tensor<|T|>, //< the input
+    ): Tensor<|T|>
+        return r.forward_lora(input, null, null)
+
+    pub fn forward_lora( //< the same, with an adapter's delta added to either layer
+        r: Self$@, input: Tensor<|T|>, //< the input
+        fc1_lora: lora.Lora<|T|>$@, //< the adapter on the first layer; null adds nothing
+        fc2_lora: lora.Lora<|T|>$@): Tensor<|T|>
+        $h: = r.fc1.forward(input)
+        if fc1_lora != null
+            h = h + fc1_lora.forward(input)
+        a: = h.silu()
+        $out: = r.fc2.forward(a)
+        if fc2_lora != null
+            out = out + fc2_lora.forward(a)
+        return out
+// ---------------------------------------------------------
+// Self-Attention Layer. **It has one head**, mixing the whole sequence with a single attention.
+// Caution: **Do not add a head-count parameter.** Nothing splits Q/K/V per head, so it would be an
+// option that can be passed but does nothing (Principle 5).
+// ---------------------------------------------------------
+pub struct Self_attention<|T|> //< single-head attention over one sequence, with a KV cache
+    pub wq: Linear<|T|> //< the projection that makes the query
+    pub wk: Linear<|T|> //< the projection that makes the key
+    pub wv: Linear<|T|> //< the projection that makes the value
+    pub wo: Linear<|T|> //< the output projection for the attended context
+    pub dim: Sz //< the width, which also sets the `1/sqrt(dim)` the scores are divided by
+    pub k_cache: Tensor<|T|> //< every key seen so far, so a continued run need not recompute them
+    pub v_cache: Tensor<|T|> //< every value seen so far, kept for the same reason
+
+impl<|T|> Self_attention<|T|>
+    pub fn new( //< the four projections, and a cache long enough for the sequence
+        dim: Sz, //< the input and output width
+        max_seq_len: Sz, //< the longest sequence the cache must hold
+        arena: Arena$@, //< the arena the weights and the cache are allocated from
+    ): Self_attention<|T|>
+        // Caution: **Reject an odd width here.** RoPE rotates adjacent elements in pairs, so it
+        // cannot handle an odd width (`apply_rope` in `lib/ksai/tensor.kspl`). Otherwise it fails
+        // inside the first `forward`, with no hint that the width was odd.
+        assert(dim % 2 == 0,
+            "Self_attention.new: dim has to be even (because RoPE rotates adjacent pairs)")
+        // Allocates cache space for the maximum sequence length on the persistent arena
+        cache_shape: Sz[2] = ::{ max_seq_len, dim }
+        k_cache: = Tensor<|T|>(Sz[]::cache_shape, arena)
+        v_cache: = Tensor<|T|>(Sz[]::cache_shape, arena)
+
+        return Self_attention<|T|>::{ .wq = Linear<|T|>(dim, dim, arena),
+            .wk = Linear<|T|>(dim, dim, arena), .wv = Linear<|T|>(dim, dim, arena),
+            .wo = Linear<|T|>(dim, dim, arena), .dim = dim, .k_cache = k_cache,
+            .v_cache = v_cache }
+
+    pub fn init_uniform( //< initializes all four projections for training
+        r: Self$@,
+        rng: prng.Prng$@, //< the random generator; its seed makes a run reproducible
+        scale: F64, //< the weights land in [-scale, scale)
+    )
+        r.wq.init_uniform(rng, scale)
+        r.wk.init_uniform(rng, scale)
+        r.wv.init_uniform(rng, scale)
+        r.wo.init_uniform(rng, scale)
+
+    pub fn forward_lora( //< attention over everything cached so far, this input included
+        //< Fine-tuned adapters can be added at inference. They go on the Q and V projections'
+        //< outputs, the two the LoRA paper adapts.
+        r: Self$@, input: Tensor<|T|>, //< the input for this step
+        start_pos: Sz, //< this input's position in the sequence, so the cache and RoPE line up
+        q_lora: lora.Lora<|T|>$@, //< the adapter on the query; null adds nothing
+        v_lora: lora.Lora<|T|>$@): Tensor<|T|>
+        compute_arena: = input.arena
+
+        $q: = r.wq.forward(input)
+        if q_lora != null
+            q = q + q_lora.forward(input)
+        $k: = r.wk.forward(input)
+        $v: = r.wv.forward(input)
+        if v_lora != null
+            v = v + v_lora.forward(input)
+
+        $q_rope: = q.apply_rope(start_pos) catch panic("Self_attention: apply_rope failed")
+        k_rope: = k.apply_rope(start_pos) catch panic("Self_attention: apply_rope failed")
+        r.k_cache.update_row(start_pos, k_rope) catch panic("Self_attention: update_row failed")
+        r.v_cache.update_row(start_pos, v) catch panic("Self_attention: update_row failed")
+        // A zero-copy view of every past token
+        seq_len: = start_pos + 1
+        k_view: = r.k_cache.view_rows(0, seq_len, compute_arena)
+            catch panic("Self_attention: view_rows failed")
+        v_view: = r.v_cache.view_rows(0, seq_len, compute_arena)
+            catch panic("Self_attention: view_rows failed")
+        $scores: = q_rope.matmul_transb(k_view) catch panic("Self_attention: matmul_transb failed")
+
+        scale_factor: = T::(1.0 / math.sqrt(F64::r.dim))
+        $scaled_scores: = scores.scale(scale_factor)
+        $attn_weights: = scaled_scores.softmax() catch panic("Self_attention: softmax failed")
+        context: = attn_weights.matmul(v_view) catch panic("Self_attention: matmul failed")
+
+        return r.wo.forward(context)
+// ---------------------------------------------------------
+// Transformer Block Layer
+// ---------------------------------------------------------
+pub struct Transformer_block<|T|> //< one block: normalize, attend, normalize, feed forward
+    pub attention_norm: Rms_norm<|T|> //< the normalization before attention
+    pub attention: Self_attention<|T|> //< the attention itself
+    pub ffn_norm: Rms_norm<|T|> //< the normalization before the feed-forward part
+    pub ffn: Mlp<|T|> //< the feed-forward part
+
+impl<|T|> Transformer_block<|T|>
+    pub fn new( //< one block of these shapes
+        dim: Sz, //< the input and output width
+        hidden_dim: Sz, //< the feed-forward part's hidden width
+        max_seq_len: Sz, //< the longest sequence the attention's cache must hold
+        eps: T, //< what the normalizations add under the square root
+        arena: Arena$@, //< the arena the weights and the cache are allocated from
+    ): Transformer_block<|T|>
+        return Transformer_block<|T|>::{ .attention_norm = Rms_norm<|T|>(dim, eps, arena),
+            .attention = Self_attention<|T|>(dim, max_seq_len, arena),
+            .ffn_norm = Rms_norm<|T|>(dim, eps, arena),
+            .ffn = Mlp<|T|>(dim, hidden_dim, dim, arena) }
+
+    pub fn init_uniform( //< initializes the attention and the feed-forward part for training
+        //< The reason is at `Linear.init_uniform`. The normalization weights stay at
+        //< `Rms_norm.new`'s 1.0, which is training's initial value.
+        r: Self$@,
+        rng: prng.Prng$@, //< the random generator; its seed makes a run reproducible
+        scale: F64, //< the weights land in [-scale, scale)
+    )
+        r.attention.init_uniform(rng, scale)
+        r.ffn.init_uniform(rng, scale)
+
+    pub fn forward( //< the input through the whole block
+        r: Self$@,
+        input: Tensor<|T|>, //< the input for this step
+        start_pos: Sz, //< this input's position in the sequence
+    ): Tensor<|T|>
+        return r.forward_lora(input, start_pos, null, null)
+
+    pub fn forward_lora( //< the same, with adapters passed on to the attention
+        r: Self$@, input: Tensor<|T|>, //< the input for this step
+        start_pos: Sz, //< this input's position in the sequence
+        q_lora: lora.Lora<|T|>$@, //< the adapter on the query; null adds nothing
+        v_lora: lora.Lora<|T|>$@): Tensor<|T|>
+        // 1. The attention path (a residual connection)
+        norm_x: = r.attention_norm.forward(input)
+        attn_out: = r.attention.forward_lora(norm_x, start_pos, q_lora, v_lora)
+        h: = input + attn_out
+        // 2. The feed-forward path (a residual connection)
+        norm_h: = r.ffn_norm.forward(h)
+        ffn_out: = r.ffn.forward(norm_h)
+        return h + ffn_out
+// ---------------------------------------------------------
+// Embedding Layer (Token ID -> Vector)
+// ---------------------------------------------------------
+pub struct Embedding<|T|> //< the table that maps a token number to a vector
+    pub weight: Tensor<|T|> //< one row per token, each as long as the model's width
+
+impl<|T|> Embedding<|T|>
+    pub fn new( //< a table of that shape, with constant starting values
+        vocab_size: Sz, //< how many tokens there are
+        dim: Sz, //< the length of each token's vector
+        arena: Arena$@, //< the arena the table is allocated from
+    ): Embedding<|T|>
+        $shape: Sz[2] = ::{ vocab_size, dim }
+        w: = Tensor<|T|>(Sz$[]::{ .ptr = shape@, .len = 2 }, arena)
+        w.fill(T::0.01)
+        return Embedding<|T|>::{ .weight = w }
+    pub fn init_uniform( //< initializes the table for training
+        r: Self$@,
+        rng: prng.Prng$@, //< the random generator; its seed makes a run reproducible
+        scale: F64, //< the values land in [-scale, scale)
+    )
+        r.weight.fill_uniform(rng, scale)
+    pub fn forward( //< the vector for one token
+        //< **This arena decides where every later computation happens.** The first tensor comes
+        //< from it, and matrix products and the rest follow it implicitly.
+        r: Self$@,
+        token_id: I32, //< which row of the table
+        compute_arena: Arena$@, //< the arena this step's working tensors are allocated from
+    ): Tensor<|T|>
+        // token_id comes from the caller, not only from the tokenizer, so it can lie outside the
+        // table. I32→Sz sign-extends, so a negative becomes a huge offset and an out-of-bounds read
+        // (a panic stops it here, as in Tensor.get/set).
+        if token_id < 0 || Sz::token_id >= r.weight.shape[0]
+            panic("Embedding.forward: token_id out of bounds")
+        dim: = r.weight.shape[1]
+        out_shape: Sz[2] = ::{ 1, dim }
+        out: = Tensor<|T|>(Sz[]::out_shape, compute_arena)
+
+        offset: = Sz::token_id * dim
+        for i in Range(dim)
+            (out.data + i)$ = (r.weight.data + offset + i)$
+        return out
+// ---------------------------------------------------------
+// Grouped-Query Attention (the Llama/Qwen family): Q has n_heads, K/V n_kv_heads (a divisor of
+// n_heads). RoPE is NeoX-style per head_dim with a variable theta. `Gqa_cache` holds the keys and
+// values and attends over them. The model owns the projections around it, as `ksai/qwen` does on
+// quantized weights.
+// ---------------------------------------------------------
+pub struct Gqa_cache<|T|> //< the keys and values of every position so far, and attention over them
+    pub n_heads: Sz //< how many query heads
+    pub n_kv_heads: Sz //< how many key and value heads; it must divide `n_heads`
+    pub head_dim: Sz //< how wide one head is
+    pub rope_dims: Sz //< how many of a head's numbers RoPE turns, from its start; even
+    pub rope_theta: F64 //< the base of the positional rotation (RoPE)
+    pub k_cache: Tensor<|T|> //< every key seen so far, `[max_seq_len, n_kv_heads * head_dim]`
+    pub v_cache: Tensor<|T|> //< every value seen so far, shaped the same
+
+priv struct Attend_job<|T|> //< one call's attention, as each of its threads reads it
+    q: T$@ //< the rotated queries, `rows` rows of `n_heads * head_dim`
+    k: T$@ //< the cache's keys
+    v: T$@ //< the cache's values
+    out: T$@ //< `rows` rows of `n_heads * head_dim`; a thread writes its own heads' columns
+    scores: T$@ //< `seen` numbers per head, each head's working row
+    rows: Sz
+    start: Sz //< the first row's position
+    seen: Sz //< the positions the last row attends to: `start + rows`
+    n_heads: Sz
+    groups: Sz //< how many query heads share one key head
+    head_dim: Sz
+    scale: T
+
+impl<|T|> Gqa_cache<|T|>
+    pub fn new( //< a cache of `max_seq_len` positions, empty
+        n_heads: Sz, //< how many query heads
+        n_kv_heads: Sz, //< how many key and value heads; it must divide `n_heads`
+        head_dim: Sz, //< how wide one head is
+        rope_dims: Sz, //< how many of a head's numbers RoPE turns: `head_dim`, or fewer
+        max_seq_len: Sz, //< the most positions it holds
+        rope_theta: F64, //< the base of the positional rotation (RoPE)
+        arena: Arena$@, //< the arena the cache is allocated from
+    ): Gqa_cache<|T|>
+        // Caution: **Refuse heads that do not share out evenly.** Uneven, the last query heads read
+        // a key head past the cache's row; with no key head, `attend` divides by zero.
+        if n_kv_heads <= 0 || n_heads <= 0 || n_heads % n_kv_heads != 0
+            panic("Gqa_cache: n_kv_heads must be positive and divide n_heads")
+        // RoPE pairs the two halves of what it turns, so an odd or empty part cannot be rotated.
+        if head_dim <= 0 || rope_dims <= 0 || rope_dims % 2 != 0 || rope_dims > head_dim
+            panic("Gqa_cache: rope_dims must be even, positive and at most head_dim")
+        cache_shape: Sz[2] = ::{ max_seq_len, n_kv_heads * head_dim }
+        return Gqa_cache<|T|>::{ .n_heads = n_heads, .n_kv_heads = n_kv_heads, .head_dim = head_dim,
+            .rope_dims = rope_dims, .rope_theta = rope_theta,
+            .k_cache = Tensor<|T|>(Sz[]::cache_shape, arena),
+            .v_cache = Tensor<|T|>(Sz[]::cache_shape, arena) }
+
+    pub fn attend( //< saves the rows' keys and values, and attends each query over its past
+        //< Row `s` sits at position `start_pos + s` and sees every position up to its own. RoPE is
+        //< applied to `query` and `key` here. **A row's result does not depend on the rows around
+        //< it**, so a prompt read in pieces of any size gives the same bits. The key heads are
+        //< split over the cores (`ksai/parallel`), each computed whole, so the thread count changes
+        //< nothing.
+        r: Self$@,
+        $query: Tensor<|T|>, //< the queries before RoPE, `[rows, n_heads * head_dim]`
+        $key: Tensor<|T|>, //< the keys before RoPE, `[rows, n_kv_heads * head_dim]`
+        value: Tensor<|T|>, //< the values, shaped as the keys
+        start_pos: Sz, //< the first row's position
+    ): Tensor<|T|> //< `[rows, n_heads * head_dim]`, on the queries' arena
+        kv_dim: = r.n_kv_heads * r.head_dim
+        q_dim: = r.n_heads * r.head_dim
+        rows: = query.shape[0] if query.shape.len == 2 else 0
+        if query.shape.len != 2 || query.shape[1] != q_dim || !key.holds_matrix(rows, kv_dim) ||
+            !value.holds_matrix(rows, kv_dim)
+            panic("Gqa_cache: q, k and v are not one row each per token")
+        // Caution: **Stop past the cache's end**: a row written there would land in other memory.
+        if start_pos < 0 || rows > r.k_cache.shape[0] - start_pos
+            panic("Gqa_cache: the positions run past the cache's end")
+        arena: = query.arena
+        q_rot: =
+            query.apply_rope_neox(start_pos, r.head_dim, r.rope_dims, r.rope_theta)
+            catch panic("Gqa_cache: apply_rope_neox failed")
+        k_rot: =
+            key.apply_rope_neox(start_pos, r.head_dim, r.rope_dims, r.rope_theta)
+            catch panic("Gqa_cache: apply_rope_neox failed")
+        for i in Range(rows * kv_dim)
+            (r.k_cache.data + start_pos * kv_dim + i)$ = (k_rot.data + i)$
+            (r.v_cache.data + start_pos * kv_dim + i)$ = (value.data + i)$
+        seen: = start_pos + rows
+        out_shape: Sz[2] = ::{ rows, q_dim }
+        out: = Tensor<|T|>(Sz[]::out_shape, arena)
+        $job: = Attend_job<|T|>::{ .q = q_rot.data, .k = r.k_cache.data, .v = r.v_cache.data,
+            .out = out.data, .scores = T$@::arena.alloc(r.n_heads * seen * sizeof(T)), .rows = rows,
+            .start = start_pos, .seen = seen, .n_heads = r.n_heads,
+            .groups = r.n_heads / r.n_kv_heads, .head_dim = r.head_dim,
+            .scale = T::(1.0 / math.sqrt(F64::r.head_dim)) }
+        _used: = parallel.split(attend_heads<|T|>, Void$@::job@, r.n_kv_heads, 1,
+            parallel.threads_for(r.n_heads * rows, seen, 2 * r.head_dim))
+        return out
+
+priv fn exp_row<|T|>(sc: T$@, count: Sz, max_val: T) //< each score `x` becomes `e^(x - max_val)`
+    //< F32 scores take `tensor.exp_f32`, so the loop runs on vectors; F64 ones keep `math.exp`.
+    if sizeof(T) == 4
+        m: = F32::max_val
+        // `make test-simd` sees this loop vectorize.
+        for t in Range(count)
+            (sc + t)$ = T::tensor.exp_f32(F32::(sc + t)$ - m)
+    else
+        for t in Range(count)
+            (sc + t)$ = T::math.exp(F64::((sc + t)$ - max_val))
+
+priv fn attend_heads<|T|>(arg: Void$@, first: Sz, last: Sz) //< key heads [first, last) of a call
+    //< Each key head is taken with the query heads that share it, so each key and value row is
+    //< read from memory once for all of them. A query head's weights are a softmax over the
+    //< positions a row sees. Its output is the values multiplied by them, added in ascending
+    //< position.
+    j: = Attend_job<|T|>$@::arg
+    q_dim: = j.n_heads * j.head_dim
+    kv_dim: = q_dim / j.groups
+    for kh in Range.from(first, last)
+        ko: = kh * j.head_dim // the key head's place in a key row
+        heads: = kh * j.groups // its first query head
+        for s in Range(j.rows)
+            n: = j.start + s + 1
+            for t in Range(n)
+                k_row: = j.k + t * kv_dim + ko
+                for g in Range(j.groups)
+                    h: = heads + g
+                    dot: = tensor.dot_lanes(j.q + s * q_dim + h * j.head_dim, k_row, j.head_dim)
+                    (j.scores + h * j.seen + t)$ = dot * j.scale
+            for g in Range(j.groups)
+                sc: = j.scores + (heads + g) * j.seen
+                $max_val: T = 0.0
+                for t in Range(n)
+                    if t == 0 || (sc + t)$ > max_val
+                        max_val = (sc + t)$
+                exp_row(sc, n, max_val)
+                // As llama.cpp's softmax: the sum in F64, its reciprocal rounded once to `T`.
+                $sum_exp: F64 = 0.0
+                for t in Range(n)
+                    sum_exp = sum_exp + F64::(sc + t)$
+                inv_sum: = T::(1.0 / sum_exp)
+                for t in Range(n)
+                    (sc + t)$ = (sc + t)$ * inv_sum
+                o: = j.out + s * q_dim + (heads + g) * j.head_dim
+                for d in Range(j.head_dim)
+                    (o + d)$ = T::0.0
+            // t goes outside and the accumulation runs parallel over d (as in
+            // tensor.transa_kernel). For a fixed d the addition order stays ascending t.
+            for t in Range(n)
+                v_row: = j.v + t * kv_dim + ko
+                for g in Range(j.groups)
+                    w: = (j.scores + (heads + g) * j.seen + t)$
+                    o: = j.out + s * q_dim + (heads + g) * j.head_dim
+                    // `make test-simd` sees this loop vectorize.
+                    for d in Range(j.head_dim)
+                        (o + d)$ = (o + d)$ + w * (v_row + d)$

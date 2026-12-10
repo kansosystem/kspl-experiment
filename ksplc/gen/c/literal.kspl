@@ -1,0 +1,234 @@
+//< Rewrites KSPL's literals as C strings
+//< It covers floating-point, integer, character and string literals, and each uses only spellings
+//< that read back as the same value.
+//< Caution: **Do not make a copy.** `embed` (`decl.kspl`) also writes bytes into a string literal,
+//< but it only decides where the lines break, and it takes the escaping from here.
+//< Building expressions (precedence, parentheses, calls) belongs to `ksplc/gen/c/expr.kspl`.
+import "ksplc/base/ast" { Ast_node }
+import "ksplc/base/ast_ext" as _base_ast_ext // `get_embed_id`
+import "ksplc/base/core" as base_core
+import "ksplc/base/literal" as base_literal
+import "ksplc/gen/c/ctx" { Genc_ctx }
+import "ksplc/gen/embed" as gen_embed
+import "ksplc/sema/session/state" { Static_value }
+import "ksplc/sema/type/env" as sema_type_env
+import "ksplc/sema/type/query" as sema_type_query
+import "std/chars"
+import "std/mem" { dealloc }
+import "std/str" { Str }
+import "std/strfmt"
+
+fn append_c_string_byte(out: Writer, byte: U8) //<
+    //< It appends one byte as the contents of a C string literal
+    //< It uses only a spelling that reads back as the same byte.
+    //< The callers are `emit_string_value` below and `emit_embed_decl` in `decl.kspl`.
+    //< Caution: **Escape the `?`**: C99 replaces trigraphs such as `??(` before lexing. **An
+    //< octal escape must always have three digits**, or C swallows the digit after it. Bytes 0x80
+    //< and above are written raw; escaping them makes the generated C several times larger.
+    switch byte
+    case '"'
+        out.s("\\\"")
+    case '\\'
+        out.s("\\\\")
+    case '?'
+        out.s("\\?")
+    case '\n'
+        out.s("\\n")
+    case '\r'
+        out.s("\\r")
+    case '\t'
+        out.s("\\t")
+    default
+        if byte < 0x20U8 || byte == 0x7fU8
+            out.c('\\').c('0' + ((byte >> 6U8) & 7U8)).c('0' + ((byte >> 3U8) & 7U8))
+                .c('0' + (byte & 7U8))
+        else
+            out.c(byte)
+
+priv fn decimal_exceeds_i64_max(digits: U8[]): Bool //<
+    //< Whether a decimal constant's digits exceed I64::MAX, judged on the digits only
+    //< C99 tries int / long / long long for a decimal constant, and one fits unless it exceeds the
+    //< 19-digit I64::MAX.
+    //< So it exceeds at 20 digits, or at 19 digits that compare above I64::MAX.
+    i64_max: U8[] = "9223372036854775807"
+    if digits.len != i64_max.len
+        return digits.len > i64_max.len
+    // At equal digit counts, a lexicographic comparison (std/str's compare, like strcmp) gives the
+    // magnitude.
+    return digits.compare(i64_max) > 0
+
+fn emit_folded_i64(cg: Genc_ctx$@, value: I64) //<
+    //< It writes a value the constant folder produced as a C `long long` constant
+    //< Caution: **I64::MIN has no literal in C.** `-9223372036854775808` is a minus applied to
+    //< 9223372036854775808, which fits no signed type, so the compiler warns and the type becomes
+    //< unsigned. It is written as `(-9223372036854775807LL - 1)`, as `<stdint.h>` writes INT64_MIN.
+    if value == -9223372036854775807I64 - 1
+        cg.s("(-9223372036854775807LL - 1)")
+    else
+        cg.s("\{value\}LL")
+
+priv fn emit_folded_f64(cg: Genc_ctx$@, value: F64) //<
+    //< It writes a floating-point value the constant folder produced as a C `double` constant
+    //< The shortest digits that read back as the same `double` are written, so C's own reading
+    //< gives the folded bits. Infinity and a NaN have no literal in C. They are written as the
+    //< divisions that give them, which C accepts in a static initializer.
+    if value != value
+        cg.s("(0.0 / 0.0)")
+    else if value - value != 0.0
+        cg.s("(1.0 / 0.0)" if value > 0.0 else "(-1.0 / 0.0)")
+    else
+        cg.s("\{value\}")
+
+impl Ast_node
+    fn emit_embed_value(r: Self$@, cg: Genc_ctx$@, as_init: Bool) //<
+        //< An embed's slice, written in a top-level initializer that names it: its bytes' address
+        //< and their count
+        //< Caution: **Do not write the embed's name there.** Under `--split` the initializer can
+        //< stand in another unit, where the name is an `extern` object, and C refuses it as `not a
+        //< compile-time constant`. The bytes' address is a constant in every unit.
+        $count: Sz = 0
+        switch gen_embed.read(r, cg.source_map)
+        case .some(d)
+            count = d.len
+            if d.ptr != null
+                dealloc(Void$@::d.ptr)
+        default
+            cg.had_error = true
+            return
+        id: = r.get_embed_id().text
+        cg.open_compound_t(r.type_id, as_init)
+            .s("{ .ptr = (uint8_t*)kspl_embed_data_\{id\}, .len = \{count\} }")
+
+    fn emit_static_value(r: Ast_node@, cg: Genc_ctx$@, value: Static_value) //<
+        //< It writes the value sema folded for a top-level initializer's node, cast to its type
+        //< Both backends write this value, never the expression (sema/body/static_init.kspl).
+        cg.s("(").cast(r.type_id)
+        switch value
+        case .whole(n)
+            emit_folded_i64(cg, n)
+        case .real(f)
+            emit_folded_f64(cg, f)
+        cg.s(")")
+
+    fn emit_negated_i64_min(r: Ast_node$@, cg: Genc_ctx$@): Bool //<
+        //< It writes `-r` as I64's minimum where literal r's magnitude is 2^63, saying if it did
+        //< Negated as written, C reads the magnitude as unsigned and warns (emit_folded_i64).
+        if r.kind_id != .k_integer ||
+            r.text.parse_int_literal_u64().value != 9223372036854775808U64
+            return false
+        emit_folded_i64(cg, -9223372036854775807I64 - 1)
+        return true
+
+    fn emit_float(r: Ast_node@, cg: Genc_ctx$@)
+        text_val: = r.text
+        defer $clean_str: = Str()
+        // It stops at the 'F' suffix and, for an F32, attaches C's 'f' suffix.
+        stop: = text_val.append_clean_number(clean_str@, "F")
+        if stop >= 0 && text_val.starts_with("F32", stop)
+            clean_str.c('f')
+        cg.s(clean_str.slice())
+
+    fn emit_integer(r: Ast_node$@, cg: Genc_ctx$@)
+        // A `const` parameter's value is one literal with its minus (`-3`), I64's minimum included.
+        if r.text.starts_with("-") && r.emit_negated_i64_min(cg)
+            return
+        defer $clean_str: = Str()
+        r.text.append_clean_number(clean_str@, "UIS")
+        digits: = clean_str.slice()
+        binary: = digits.starts_with("0b") || digits.starts_with("0B")
+        // Caution: **Take the width from the literal's type, not the value's magnitude.** C decides
+        // a constant's type from its spelling alone, so dropping the `U64` / `I64` / `Sz` mark
+        // turns `1U64 << 40` into `1 << 40`: undefined behaviour, and the result becomes 0.
+        // Only `Sz` is written as a cast: it is ptrdiff_t, and a fixed-width suffix would be wrong
+        // on a 32-bit target.
+        real_id: = cg.env.get_clean_real_type(r.type_id)
+        is_size: = real_id == (I32::sema_type_env.Builtin_type_id.size_type)
+        if is_size
+            cg.s("(Sz)")
+        // C99 has no binary literal. Write its value in hexadecimal through the standard formatter.
+        if binary
+            value: = digits.parse_clean_number_u64().value
+            cg.s("0x\{value:x\}")
+        else
+            cg.s(digits)
+        // An untyped value is still judged by magnitude: a decimal past I64::MAX becomes unsigned
+        // long long with a warning ("interpreting as unsigned"). 0x/0b include unsigned types from
+        // the start.
+        if real_id == (I32::sema_type_env.Builtin_type_id.u64_type)
+            cg.s("ULL")
+        else if real_id == (I32::sema_type_env.Builtin_type_id.i64_type)
+            cg.s("LL")
+        else if real_id == (I32::sema_type_env.Builtin_type_id.u32_type)
+            cg.s("U")
+        else if !is_size && !binary && !digits.starts_with("0x") && !digits.starts_with("0X") &&
+            decimal_exceeds_i64_max(digits)
+            cg.s("ULL")
+
+    fn emit_char_literal(r: Ast_node@, cg: Genc_ctx$@) //<
+        //< It emits a character literal as its byte value
+        //< Caution: **Do not pass the spelling to C's lexer** (as in emit_string_literal):
+        //< `'\b'` is 8 in C and 'b' in KSPL. Emitted as a value, it cannot be misread.
+        cg.s("\{base_literal.char_literal_byte(r.text)\}")
+
+    fn name_string_literals(r: Ast_node$@, cg: Genc_ctx$@) //<
+        //< Writes a named constant for each string slice under r that this unit has none for yet
+        //< **At `-O0` a compound literal costs a stack slot, two stores and a copy at each use.** A
+        //< constant is written once and read by name: the seed's 8,387 uses hold 3,179 texts, and
+        //< the C compiler's work fell by about 4%. The caller writes them before a function's
+        //< definition, where every type is complete. Each unit numbers its own; they are `static`.
+        if r == null
+            return
+        if r.kind_id == .k_string && cg.env.is_slice(r.type_id)
+            defer $key: = Str()
+            r.literal_key_to(cg, key@)
+            if cg.literals.get(key.slice()).is_none()
+                name: = base_core.arena.text().s("kspl_lit_\{cg.literals.len\}").take()
+                cg.literals.set(base_core.arena.dup_str(key.slice()), name)
+                cg.s("static const KSPL_UNUSED ").t_ret(r.type_id).s(" ").s(name)
+                    .s(" = KSPL_STR_INIT(\"")
+                r.text.append_literal_bytes(cg, append_c_string_byte)
+                cg.s("\");\n")
+        for child in r.children
+            child.name_string_literals(cg)
+
+    priv fn literal_key_to(r: Ast_node@, cg: Genc_ctx$@, key: Str$@) //<
+        //< A string slice's key among the named constants: its C type, unqualified, and spelling
+        cg.map_c_type_to_impl(r.type_id, key, 0, true)
+        key.c('|').s(r.text)
+
+    fn emit_string_literal(r: Ast_node@, cg: Genc_ctx$@, as_init: Bool)
+        // Caution: **Do not pass the spelling to C's lexer.** The escapes differ: `\x41` is 'A' in
+        // C but 'x' plus "41" in KSPL; `\101` is 'A' in C but three characters in KSPL. The
+        // contents and the `.len` (KSPL_STR counts with sizeof) would change through C. Each byte
+        // the literal stands for (append_literal_bytes in base/literal.kspl, which genllvm uses
+        // too) gets its own C escape. A `\uXXXX` is emitted as its UTF-8 bytes, because C
+        // rejects a `\u` naming a basic character (Principle 2).
+        is_slice: = !cg.env.is_pointer(r.type_id)
+        if is_slice && !as_init
+            defer $key: = Str()
+            r.literal_key_to(cg, key@)
+            if name: = cg.literals.get(key.slice())
+                cg.s(name)
+                return
+        r.emit_string_value(cg, as_init)
+
+    fn emit_string_value(r: Ast_node@, cg: Genc_ctx$@, as_init: Bool) //<
+        //< Writes a string literal in full, as a C string or a slice's compound literal
+        is_slice: = !cg.env.is_pointer(r.type_id)
+        // **A byte pointer takes a cast.** A C string is `char`, and `U8` is `unsigned char`, so
+        // `const U8* a = "A"` differs in sign (-Wpointer-sign). A `Void@` needs none.
+        pointee: = cg.env.get_clean_real_type(cg.env.strip_ptr(r.type_id))
+        if !is_slice && pointee == (I32::sema_type_env.Builtin_type_id.u8_type)
+            cg.cast(r.type_id)
+        if is_slice
+            if as_init
+                cg.s("KSPL_STR_INIT(")
+            else
+                // Caution: Use the node's own slice type; different instances have different C
+                // names even when their fields match.
+                cg.s("KSPL_STR(").t(r.type_id).s(", ")
+        cg.c('"')
+        r.text.append_literal_bytes(cg, append_c_string_byte)
+        cg.c('"')
+        if is_slice
+            cg.c(')')

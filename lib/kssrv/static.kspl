@@ -1,0 +1,293 @@
+//< Every request's first step, and static serving: which file a request names under the root
+//< **`queue_for_request` takes each request**: it sends `/api/` to `kssrv/api.kspl` and serves the
+//< rest as a file. The accept loop in `kssrv/server.kspl` calls it.
+//< **Every check on a static path is here**: the page, the dot names and the climbs out of the
+//< root. What a file's answer names for caching and ranges is `kssrv/cache.kspl`.
+import "kssrv/api"
+import "kssrv/cache"
+import "kssrv/conn"
+import "std/chars"
+import "std/fs"
+import "std/http"
+import "std/io"
+import "std/list"
+import "std/mem" { Arena }
+import "std/str"
+import "std/sys"
+import "std/url"
+
+priv const INDEX_NAME: U8[] = "index.html" //<
+    //< the file looked for when the root itself is requested
+
+// ==========================================
+// Resolving a static file
+// ==========================================
+
+priv struct Typed //< one extension and the `Content-Type` a file with it is sent as
+    ext: U8[] //< with its dot, in lowercase
+    ctype: U8[]
+
+// The registered types (IANA) of the files a web site serves, as nginx's `mime.types` holds them.
+// **Text is sent as UTF-8**, which a browser would otherwise guess. Caution: **Name only a
+// registered type**: a receiver trusts it, so a wrong one has a file read as another kind.
+priv const TYPES: Typed[_] = ::{
+    Typed::{ .ext = ".html", .ctype = "text/html; charset=utf-8" },
+    Typed::{ .ext = ".htm", .ctype = "text/html; charset=utf-8" },
+    Typed::{ .ext = ".css", .ctype = "text/css; charset=utf-8" },
+    Typed::{ .ext = ".js", .ctype = "text/javascript; charset=utf-8" },
+    Typed::{ .ext = ".mjs", .ctype = "text/javascript; charset=utf-8" },
+    Typed::{ .ext = ".json", .ctype = "application/json" },
+    Typed::{ .ext = ".map", .ctype = "application/json" }, // a script's or a style's source map
+    Typed::{ .ext = ".webmanifest", .ctype = "application/manifest+json" },
+    Typed::{ .ext = ".jsonld", .ctype = "application/ld+json" },
+    Typed::{ .ext = ".txt", .ctype = "text/plain; charset=utf-8" },
+    Typed::{ .ext = ".md", .ctype = "text/plain; charset=utf-8" },
+    Typed::{ .ext = ".csv", .ctype = "text/csv; charset=utf-8" },
+    Typed::{ .ext = ".vtt", .ctype = "text/vtt; charset=utf-8" }, // a video's subtitles
+    Typed::{ .ext = ".ics", .ctype = "text/calendar; charset=utf-8" },
+    Typed::{ .ext = ".xml", .ctype = "application/xml" },
+    Typed::{ .ext = ".xhtml", .ctype = "application/xhtml+xml" },
+    Typed::{ .ext = ".atom", .ctype = "application/atom+xml" },
+    Typed::{ .ext = ".rss", .ctype = "application/rss+xml" },
+    Typed::{ .ext = ".wasm", .ctype = "application/wasm" },
+    Typed::{ .ext = ".svg", .ctype = "image/svg+xml" },
+    Typed::{ .ext = ".png", .ctype = "image/png" },
+    Typed::{ .ext = ".apng", .ctype = "image/apng" },
+    Typed::{ .ext = ".jpg", .ctype = "image/jpeg" },
+    Typed::{ .ext = ".jpeg", .ctype = "image/jpeg" },
+    Typed::{ .ext = ".gif", .ctype = "image/gif" },
+    Typed::{ .ext = ".webp", .ctype = "image/webp" },
+    Typed::{ .ext = ".avif", .ctype = "image/avif" },
+    Typed::{ .ext = ".bmp", .ctype = "image/bmp" },
+    Typed::{ .ext = ".tif", .ctype = "image/tiff" },
+    Typed::{ .ext = ".tiff", .ctype = "image/tiff" },
+    Typed::{ .ext = ".ico", .ctype = "image/vnd.microsoft.icon" },
+    Typed::{ .ext = ".woff", .ctype = "font/woff" },
+    Typed::{ .ext = ".woff2", .ctype = "font/woff2" },
+    Typed::{ .ext = ".ttf", .ctype = "font/ttf" },
+    Typed::{ .ext = ".otf", .ctype = "font/otf" },
+    Typed::{ .ext = ".mp3", .ctype = "audio/mpeg" },
+    Typed::{ .ext = ".ogg", .ctype = "audio/ogg" },
+    Typed::{ .ext = ".oga", .ctype = "audio/ogg" },
+    Typed::{ .ext = ".opus", .ctype = "audio/ogg" },
+    Typed::{ .ext = ".wav", .ctype = "audio/wav" },
+    Typed::{ .ext = ".flac", .ctype = "audio/flac" },
+    Typed::{ .ext = ".m4a", .ctype = "audio/mp4" },
+    Typed::{ .ext = ".mp4", .ctype = "video/mp4" },
+    Typed::{ .ext = ".m4v", .ctype = "video/mp4" },
+    Typed::{ .ext = ".webm", .ctype = "video/webm" },
+    Typed::{ .ext = ".ogv", .ctype = "video/ogg" },
+    Typed::{ .ext = ".mov", .ctype = "video/quicktime" },
+    Typed::{ .ext = ".pdf", .ctype = "application/pdf" },
+    Typed::{ .ext = ".epub", .ctype = "application/epub+zip" },
+    Typed::{ .ext = ".zip", .ctype = "application/zip" },
+    Typed::{ .ext = ".gz", .ctype = "application/gzip" },
+}
+
+priv fn content_type_for(path: U8[]): U8[] //< looks the Content-Type up from the extension
+    //< An unknown extension is not guessed but given `application/octet-stream`: a receiver trusts
+    //< a wrong type (misread as HTML, a script runs).
+    //< **The extension's letter case does not count**: a camera on Windows names its files
+    //< `PHOTO.JPG`, and a browser downloads a page or refuses a module sent as octet-stream.
+    dot: = path.rfind_char('.') catch
+        return "application/octet-stream"
+    ext: = path.sub_from(dot)
+    for t in TYPES
+        if ext.equals_ignore_case(t.ext)
+            return t.ctype
+    return "application/octet-stream"
+
+priv enum Rel_path //< what a percent-decoded path names under the root
+    ok(path: U8[]) //< the file to serve, the root joined in, on the arena
+    // A folder named without its closing `/`, which holds an index: answered with a 301 to the
+    // name with the `/`, so the page's relative links resolve inside the folder.
+    folder
+    // A path not accepted as a name under the root (a `..` step, a NUL, a Windows device name or
+    // short name, a link in an intermediate folder: everything `fs.join_under` refuses).
+    rejected
+    hidden //< a name in it starts with a dot (`fs.join_under`'s `hidden`): answered as absent
+    not_folder //< a file named with a closing `/`, as a folder would be: answered as absent
+
+priv const SHOWN_DOT_NAMES: U8[][_] = ::{ ".well-known" } //< the one dot folder served (RFC 8615)
+    //< Certificate issuance (ACME) and other discovery read under it, so hiding it would break
+    //< them.
+
+fn asks_for_page(decoded: U8[]): Bool //<
+    //< Whether a decoded path names the page: the root itself, or `index.html` in it
+    //< **Decided from the text alone.** So a caller can ask it before looking at anything under the
+    //< root (the reason is at the token's check in `accept_head`).
+    $rest: = decoded
+    for rest.len > 0 && rest[0] == '/'
+        rest = rest.sub_from(1)
+    return rest.len == 0 || rest.equals(INDEX_NAME)
+
+priv fn path_to_rel(decoded: U8[], root: U8[], is_page: Bool, arena: Arena$@): Rel_path
+    // **The page is the root's index file and nothing else** (`asks_for_page`). Otherwise a folder
+    // standing at that name would have its own index served as the page, without the token.
+    if is_page
+        return under(root, INDEX_NAME, arena)
+    // The root itself is the page, so the path is never empty here.
+    t: = api.url_rel(decoded)
+    // Caution: **Check the name that is served, not the one asked for.** A folder gives its index.
+    // Checked before the index is added, a link at a folder's index would serve its target for the
+    // folder's own path. Yet the server refuses the index asked for by name.
+    got: = under(root, t, arena)
+    switch got
+    case .ok(path)
+        if fs.is_dir(path)
+            index: =
+                under(root, arena.text().s(t).c('/').s(INDEX_NAME).take(), arena)
+            // **A folder named without its `/` is sent to the name with one**, as nginx, Caddy
+            // and Python's server do. Served as it is, the browser resolves the page's relative
+            // links against the folder above, and every image and script in it fails. **Only a
+            // folder with an index**: one without is a 404 either way, so it tells no more.
+            if !decoded.ends_with("/")
+                switch index
+                case .ok(found)
+                    if conn.regular_file_size(found).is_some()
+                        return .folder
+                default {}
+            return index
+        // **A file named as a folder is absent**, as nginx answers it. Served, its relative links
+        // resolve one level too deep, and one file gets two names in a cache.
+        if decoded.ends_with("/")
+            return .not_folder
+    default {}
+    return got
+
+priv fn under(root: U8[], rel: U8[], arena: Arena$@): Rel_path //< `rel` checked and joined
+    // Caution: **Do not serve a name starting with a dot.** A root that is a checkout or holds
+    // settings has `.git/` and `.env`, and anyone the server faces could read them. Answered as
+    // absent (404), so a probe learns nothing of what is there.
+    path: =
+        fs.join_under(root, rel, .refused(U8[][]::SHOWN_DOT_NAMES), arena) catch why
+            return .hidden if why == .hidden else .rejected
+    return .ok(path)
+
+fn takes_method(target: conn.Target, method: U8[], ctx: conn.Ctx@): Bool //<
+    //< Whether a request with that method and target would be taken, not refused for its method
+    //< or as an endpoint that does not exist here. Read before a body is asked for
+    //< (`waits_for_continue` in `kssrv/server.kspl`).
+    if target.path.starts_with(api.API_PREFIX)
+        return api.takes_method(target.path, method, ctx)
+    return method.equals("GET") || method.equals("HEAD")
+
+// ==========================================
+// Static files
+// ==========================================
+
+fn queue_for_request( //< builds the response to one request
+    connection: conn.Conn$@,
+    req: http.Request$@,
+    ctx: conn.Ctx$@,
+    // Whether the request was read whole, its body included. **False only for a refusal answered
+    // before its body comes** (`refuse_early` in `kssrv/server.kspl`): the connection then closes,
+    // as no one knows where the next request starts.
+    whole: Bool,
+)
+    conn.stats.requests += 1I64
+    // **Every request shows someone is still there.** Stamped per endpoint, the next endpoint added
+    // would forget it.
+    conn.used_us = sys.mono_us()
+    is_head: = req.method.equals("HEAD")
+    is_get: = req.method.equals("GET")
+    keep_alive: = whole && !req.wants_close()
+    t: = conn.split_target(req.target)
+    // **Under `/api/` every answer is JSON, a refusal's included**: an API client reads one form.
+    is_api: = t.path.starts_with(api.API_PREFIX)
+    if is_api
+        api.queue_api(connection, t, req, ctx, keep_alive)
+        return
+    // Static serving is GET/HEAD only (the API's POST branched off before this).
+    if !is_get && !is_head
+        conn.queue_error(connection, 405, "GET, HEAD", keep_alive)
+        return
+
+    // **Use `decode_component`**, which keeps a `+`: a space written as `+` is a query's
+    // convention, not a path's (see std/url.kspl). The decode happens only once.
+    decoded: = url.decode_component(t.path, connection.arena) catch _e
+        conn.queue_error(connection, 400)
+        return
+    // **Only the named page may be outside the root** (`--page`). Only `/` and `/index.html` are
+    // replaced, and **the client cannot choose it with a string it wrote** (`path_to_rel` refuses a
+    // `..` or an absolute path). The agreement is "Where it listens" in
+    // `docs/SPEC-local-server.md`.
+    is_page: = asks_for_page(decoded)
+    // A directory becomes its index (`/docs/`), or a 301 to that name (`/docs`), in `path_to_rel`.
+    $target_path: U8[] = ""
+    if is_page && ctx.page.len > 0
+        // **The named page replaces the root's index, so that index is not checked.** Checked, a
+        // link standing at `index.html` in the root refused the page with a 403.
+        target_path = ctx.page
+    else
+        switch path_to_rel(decoded, ctx.root, is_page, connection.arena)
+        case .ok(path)
+            target_path = path
+        case .folder
+            // **The raw path, not the decoded one**: it is sent back as the client wrote it, and
+            // the query goes with it. **One leading `/`**: the folder is found past any number, and
+            // a browser reads `//docs/` as the host `docs`, so it would leave this server.
+            $rest: = t.path
+            for rest.len > 0 && rest[0] == '/'
+                rest = rest.sub_from(1)
+            to: = connection.arena.text().c('/').s(rest).c('/')
+            if t.query.len > 0
+                to.c('?').s(t.query)
+            conn.queue_redirect(connection, to.take(), keep_alive)
+            return
+        case .rejected
+            // A path let through could return a file outside the root, or one Windows reads as
+            // another name. A 403, not a 404: the form was refused, and whether the name exists is
+            // not checked.
+            conn.queue_error(connection, 403, "", keep_alive)
+            return
+        case .hidden, .not_folder
+            conn.queue_error(connection, 404, "", keep_alive)
+            return
+    queue_static_file(connection, req, target_path, keep_alive)
+
+priv fn queue_static_file(connection: conn.Conn$@, req: http.Request@, path: U8[], keep: Bool) //<
+    //< Answers a GET or a HEAD of the file at `path`: whole, in part, or "unchanged"
+    $facts: conn.File_facts = ::{}
+    if found: = conn.regular_file(path)
+        facts = found
+    else
+        conn.queue_error(connection, 404, "", keep)
+        return
+    ctype: = content_type_for(path)
+    v: = cache.validators(facts, connection.arena)
+    switch cache.judge(req, v)
+    case .unchanged
+        conn.queue_unchanged(connection, ctype, keep,
+            cache.file_headers(v, connection.arena).build())
+        return
+    case .failed
+        conn.queue_error(connection, 412, "", keep)
+        return
+    case .serve {}
+    $status: I32 = 200
+    $first: Sz = 0
+    $length: = facts.size
+    $more: = cache.file_headers(v, connection.arena)
+    switch cache.part_asked(req, facts.size, v, sys.wall_seconds())
+    case .whole {}
+    case .span(start, n)
+        status = 206
+        first = start
+        length = n
+        more = more.add("Content-Range",
+            cache.content_range(start, n, facts.size, connection.arena))
+    case .unsatisfiable
+        conn.queue_unsatisfiable(connection, facts.size, keep)
+        return
+    // A HEAD's Content-Length names the real length; 0 would read as "an empty file". **No file is
+    // opened for it**, so a HEAD cannot hold one open.
+    if req.method.equals("HEAD")
+        conn.queue_file(connection, status, ctype, io.File_stream::{}, first, length, keep,
+            more.build())
+        return
+    // The stat found it, so an open that fails is the server's fault, not a missing name.
+    file: = io.open(path, "rb") catch _e
+        conn.queue_error(connection, 500)
+        return
+    conn.queue_file(connection, status, ctype, file, first, length, keep, more.build())

@@ -1,0 +1,361 @@
+//< Reading and writing through streams: a file, and the standard three
+//< A destination is a `Writer`, so one call writes to a file, standard output or a `Str`
+//< alike. A failure is an `Io_error` naming the file, not a crash.
+import "std/chars"
+import "std/libc"
+import "std/mem" + { Arena, dealloc }
+import "std/str" { Str }
+import "std/strfmt" as _strfmt // lets interpolation (Formattable) write into your own Writer
+
+pub enum Io_error //< why a read, a write or an open failed
+    file_not_found(path: U8[]) //< the file could not be opened for reading; names the file
+    read_failed(path: U8[]) //< the read was refused, or the path is a directory; names the file
+        //< Empty from an open `File_stream`, which does not keep its path.
+    write_failed(path: U8[]) //< the write was refused or incomplete; names the file
+        //< Empty from an open `File_stream`, as `read_failed`.
+    close_failed //< buffered data could not be flushed on closing
+    invalid_arg //<
+        //< an argument is invalid, such as an empty path, a NUL in a path, or a freed stream
+    too_large //< more came than the caller's limit (`read_stdin`'s `max`)
+
+pub struct File_stream //< one open file to write to, read from and close
+    //< **Its owner closes it with `free()`**, usually by declaring it with `defer` in front.
+    //< Call `sync()!` before that to learn whether the written data arrived.
+    pub stream: Void$@ //< the C `FILE *`; null once `free()` has closed it
+
+impl File_stream: Writer //< so it can be used wherever a `Writer` is expected
+    pub fn s(r: Self$@, val: U8[]): Self$@ //< writes a string and returns the stream
+        put_bytes(r.live(), val)
+        return r
+    pub fn c(r: Self$@, val: U8): Self$@ //< writes one byte and returns the stream
+        put_byte(r.live(), val)
+        return r
+    pub fn flush(r: Self$@): Self$@ //< flushes buffered data; does not report a failure
+        //< A destination that has gone away ends the program quietly, as a refused write does.
+        //< `sync()` is the flush that reports a failure.
+        flush_or_stop(r.live())
+        return r
+
+impl File_stream: Manual_free //< it owns the handle and releases it in `free()`
+    pub fn free(r: Self$@) //< closes the handle; a failure while closing is not reported
+        //< That is `Manual_free`'s contract.
+        //< Caution: **To know whether the written data arrived, call `sync()!` before freeing it.**
+        if r.stream != null
+            _res: = libc.fclose(r.stream)
+            r.stream = null
+
+// Caution: **`free()` closes the `FILE *`**: a copy would keep it, and write into a closed stream.
+impl File_stream: Move_only //< copying it would close one file twice
+    pub fn read(r: Self$@, buf: U8$[]): Sz!Io_error //< fills the buffer; 0 means the end
+        if r.stream == null
+            throw .invalid_arg
+        return read_into(r.stream, buf)!
+
+    pub fn seek_to(r: Self$@, offset: I64): Void!Io_error //< moves to `offset` bytes from the start
+        //< The next read starts there. **It fails on a stream that cannot move** (a pipe), and for
+        //< a negative offset. An offset past the end is taken, and a read there finds the end.
+        if r.stream == null
+            throw .invalid_arg
+        if kspl_file_seek(r.stream, offset) != 0
+            throw .read_failed("")
+
+    pub fn sync(r: Self$@): Void!Io_error //< flushes buffered data and reports a failure
+        //< It does not mean the data reached the disk: `sync_to_disk()` waits for that.
+        //< `Writer.flush()` returns `Self$@` for chaining, so only this method can report a
+        //< failure, **an earlier write's included**. A write the stream refused (a full disk) is
+        //< kept on it. A flush with nothing left to write would report success.
+        if r.stream == null
+            throw .invalid_arg
+        if libc.fflush(r.stream) != 0
+            throw .close_failed
+        if libc.ferror(r.stream) != 0
+            throw .write_failed("")
+
+    pub fn sync_to_disk(r: Self$@): Void!Io_error //< `sync()`, then a wait until it is on the disk
+        //< Once it returns, a power cut does not lose what was written. **Open the file for
+        //< writing**: Windows refuses this on a file opened only to read. The price is a wait for
+        //< the disk, so call it only where a later step relies on the data being there (a rename
+        //< that makes the file the one in use).
+        if r.stream == null
+            throw .invalid_arg
+        if kspl_stream_sync_disk(r.stream) != 0
+            throw .write_failed("")
+    priv fn live(r: Self$@): Void$@ //< the open `FILE *`; a freed stream stops the program
+        //< Caution: **Stop, never pick another destination.** A `Writer` cannot report a failure,
+        //< so a write after `free()` sent anywhere would be lost with the program going on.
+        if r.stream == null
+            panic("io: a File_stream was written after free()")
+        return r.stream
+
+priv struct Std_stream //< standard output or error, which the whole program shares
+    //< **Nothing closes it**, so it is not a `File_stream`, whose owner closes it. It has no
+    //< `free()`, so no caller can close the stream every other part of the program writes to.
+    //< **A write refused to standard output fails the program's exit**: the runtime checks the
+    //< stream as the program ends, and ends with 1 and a line on standard error (a full disk under
+    //< `prog > out.txt`). A closed pipe still ends it quietly ("Writing to a closed pipe returns an
+    //< error value" in std/docs/DESIGN-system.md).
+    is_err: Bool //< standard error; otherwise standard output
+        //< Caution: **It names the stream, not its `FILE *`, and is never written.** A `FILE *`
+        //< taken on the first call would be written by two threads that print first at once.
+
+impl Std_stream
+    priv fn flush_if_stdout(r: Self$@) //< flushes when line buffering is on
+        //< Only stdout; stderr is unbuffered.
+        if !r.is_err
+            r.flush()
+
+    priv fn stream(r: Self$@): Void$@ //< the C library's `FILE *`, asked for at each write
+        return libc.get_stderr() if r.is_err else libc.get_stdout()
+
+impl Std_stream: Writer //< what `out()` and `err()` hand out
+    fn s(r: Self$@, val: U8[]): Self$@ //< writes a string and returns the stream
+        put_bytes(r.stream(), val)
+        if line_buffered && val.find_char('\n').is_some()
+            r.flush_if_stdout()
+        return r
+    fn c(r: Self$@, val: U8): Self$@ //< writes one byte and returns the stream
+        put_byte(r.stream(), val)
+        if line_buffered && val == '\n'
+            r.flush_if_stdout()
+        return r
+    fn flush(r: Self$@): Self$@ //< flushes buffered data; does not report a failure
+        flush_or_stop(r.stream())
+        return r
+
+priv fn put_bytes(stream: Void$@, val: U8[]) //< writes val; a write nobody reads ends the program
+    if val.len > 0
+        wrote: = libc.fwrite(Void$@::val.ptr, 1, val.len, stream)
+        if wrote < val.len
+            kspl_io_broken_pipe()
+
+priv fn put_byte(stream: Void$@, val: U8) //< writes one byte, as `put_bytes` writes many
+    // Caution: **A failure is a negative answer, not one below 1.** `fputc` answers with the byte
+    // it wrote, so a NUL written answers 0.
+    if libc.fputc(val, stream) < 0
+        kspl_io_broken_pipe()
+
+priv fn flush_or_stop(stream: Void$@) //< flushes; a destination gone ends the program
+    //< Caution: **Check for a refusal at the flush, too.** A buffered `fwrite` reports success,
+    //< and a destination that has gone away **shows up only at the flush**.
+    if libc.fflush(stream) != 0
+        kspl_io_broken_pipe()
+
+priv fn read_into(stream: Void$@, buf: U8$[]): Sz!Io_error //< fills buf; 0 means the end
+    if buf.len == 0
+        return 0
+    got: = libc.fread(Void$@::buf.ptr, 1, buf.len, stream)
+    // Caution: **A short read is the end or a failure, and only the stream tells which.** Taken
+    // as the end, a read error would pass for a whole file cut short.
+    if got < buf.len && libc.ferror(stream) != 0
+        throw .read_failed("")
+    return got
+
+// Set by set_line_buffered(): a write to stdout containing a newline flushes at once.
+priv $line_buffered: Bool = false
+
+priv $g_stdout: Std_stream = Std_stream::{ .is_err = false }
+priv $g_stderr: Std_stream = Std_stream::{ .is_err = true }
+
+pub fn out(): Writer //< standard output
+    return g_stdout
+
+pub fn err(): Writer //< standard error
+    return g_stderr
+
+priv fn fopen_checked(path: U8[], mode: U8[]): Void$@!Io_error //<
+    //< Opens path with mode and returns the FILE*, after checking that it opened
+    //< Caution: **Do not use `libc.fopen`.** It is the narrow (ANSI) API. On Windows it reads a
+    //< non-ASCII path in the current code page (see the top of `kspl_win_to_wide` in
+    //< `ksplc/gen/runtime/hosted.c`). `kspl_fopen_cstr` switches to the wide API per environment.
+    // **An empty path names no file**, and the OSes answer it differently, so it is refused here
+    // on every OS, as `std/fs` refuses it with `invalid_path`.
+    if path.len == 0
+        throw .invalid_arg
+    // **A NUL is refused like an empty path.** The C side would use only the part before it, so
+    // such an argument is not handed on (see str.to_cstr), as `std/fs` refuses it.
+    path_buf: = path.to_cstr().unwrap_or(null)
+    if path_buf == null
+        throw .invalid_arg
+    defer dealloc(Void$@::path_buf)
+    mode_buf: = mode.to_cstr().unwrap_or(null)
+    if mode_buf == null
+        throw .invalid_arg
+    defer dealloc(Void$@::mode_buf)
+    // On POSIX a directory opens for reading and reads as nothing; Windows refuses it. It is
+    // refused here on both, before its size is asked.
+    if mode.len > 0 && mode[0] == 'r' && is_dir_path(path)
+        throw .read_failed(path)
+    file: = kspl_fopen_cstr(path_buf, mode_buf)
+    if file == null
+        throw open_error(path, mode)
+    return file
+
+priv fn is_dir_path(path: U8[]): Bool //<
+    //< whether a directory is at path; a link to one counts
+    $size: I64 = 0
+    $kind: I32 = 0
+    $mtime: I64 = 0
+    return kspl_path_info(path.ptr, path.len, size@, kind@, mtime@) && kind == 1 // `File_kind.dir`
+
+priv fn open_error(path: U8[], mode: U8[]): Io_error //< the reason it could not be opened
+    //< Caution: **Report read and write failures differently.** Calling a failed open for writing
+    //< "not found" hides that **the file exists but cannot be opened**. On Windows that happens
+    //< while another process holds it or it is marked read-only.
+    if mode.len > 0 && mode[0] == 'r'
+        return .file_not_found(path)
+    return .write_failed(path)
+
+pub fn open( //< opens a file, handling a non-ASCII path on Windows too
+    //< A child process started while it is open does not get it. **The bytes are read and written
+    //< as they are on every OS**: on Windows too, `b` changes nothing, and no `\r` is added or
+    //< dropped. While it is open, another process can still rename or remove the file.
+    //< **An empty path, or one holding a NUL, fails as `invalid_arg`.** Another path that reaches
+    //< no file fails as missing: `file_not_found` to read, `write_failed` to write, as a name too
+    //< long does, and on Windows one not UTF-8. `read_file` and `write_file` answer the same.
+    path: U8[], //< the file to open
+    mode: U8[], //< `r`, `w` or `a`, then any of `+` and `b`, and `x` after `w`; another letter fails
+): File_stream!Io_error //<
+    //< the open file, which the caller frees; fails if it cannot be opened
+    return File_stream::{ .stream = fopen_checked(path, mode)! }
+
+pub fn read_file( //< the whole file
+    //< A `/proc` file that reports 0 bytes, and a pipe, are still read to the end.
+    path: U8[], //< the file to read
+    arena: Arena$@, //< where the bytes go; null means the heap, freed with `mem.dealloc(text.ptr)`
+): U8[]!Io_error //< the bytes; fails if the file cannot be opened or read
+    return read_upto(path, NO_CAP, arena)
+
+pub fn read_file_capped( //< the file's first `cap` bytes, or the whole file if it is shorter
+    //< **It stops at `cap` however long the file grows**, so a child still writing cannot fill the
+    //< memory. The buffer grows with what is read, never to the whole cap up front.
+    path: U8[], //< the file to read
+    cap: Sz, //< the most bytes it reads
+    arena: Arena$@, //< where the bytes go; null means the heap, freed with `mem.dealloc(text.ptr)`
+): U8[]!Io_error //< the bytes; fails if the file cannot be opened or read
+    return read_upto(path, cap if cap > 0 else 0, arena)
+
+priv const NO_CAP: Sz = -1 //< `read_upto`'s cap for the whole file, however long
+
+priv fn read_upto(path: U8[], cap: Sz, arena: Arena$@): U8[]!Io_error
+    file: = fopen_checked(path, "rb")!
+    defer libc.fclose(file)
+
+    // Caution: **Leave the size to kspl_file_size.** C's fseek / ftell use `long`, whose width
+    // differs by target (hosted.c). **The size is only a first guess**: a full read keeps reading.
+    size_i64: = kspl_file_size(file)
+    $room: Sz = Sz::size_i64 + 1 if size_i64 > 0I64 else READ_STEP
+    if cap != NO_CAP && room > cap
+        room = cap
+    if room == 0
+        return U8[]::{ .ptr = null, .len = 0 }
+    $buffer: = U8$@::arena.alloc(room)
+    $len: Sz = 0
+    for
+        len += libc.fread(buffer + len, 1, room - len, file)
+        if len < room || room == cap
+            break
+        wider: = room * 2 if cap == NO_CAP || room < cap / 2 else cap
+        grown: = U8$@::arena.alloc(wider)
+        mem.copy(grown, buffer, len)
+        if arena == null
+            dealloc(Void$@::buffer)
+        buffer = grown
+        room = wider
+    // A short read means the end or a failure; only the stream can tell which.
+    if libc.ferror(file) != 0
+        if arena == null
+            dealloc(Void$@::buffer)
+        throw .read_failed(path)
+    return U8[]::{ .ptr = buffer, .len = len }
+
+priv const READ_STEP: Sz = 64 * 1024 //< the first buffer size for a file of unknown size
+
+pub fn write_file( //< writes the whole file, creating or replacing it
+    path: U8[], //< the file to write
+    data: U8[], //< its whole new content
+): Void!Io_error //< `write_failed` when any of it did not land, the last buffer's flush included
+    // "wb", like read_file's "rb": text mode converts newlines on Windows and breaks binary data.
+    file: = fopen_checked(path, "wb")!
+    written: =
+        libc.fwrite(Void$@::data.ptr, 1, data.len, file) if data.len > 0 else 0
+    // Caution: **Check the close too.** A buffered write is refused only when the buffer is
+    // flushed, here at the close. Otherwise a full disk would report success with nothing
+    // written.
+    closed: = libc.fclose(file) == 0
+    if written != data.len || !closed
+        throw .write_failed(path)
+
+extern fn kspl_stdin_read_for(buf: U8$@, cap: Sz, timeout_ms: I32): I64 //<
+    //< bytes read (> 0), 0 at the end, -1 where the read failed, -2 where nothing came in time
+
+pub fn read_stdin_for( //< what standard input holds now, waiting at most `timeout_ms` for it
+    //< For a program that waits for a person and a socket at once, in turn with `read_for`. It
+    //< answers as soon as anything came (a typed line), and does not fill `buf`.
+    //< Caution: **Read standard input through it alone, once you use it.** It reads beneath C's
+    //< buffer, so bytes `getchar` or `read_stdin` took ahead are not seen, nor the other way
+    //< round. Why Windows reads in a thread is "Standard input read with a time limit" in
+    //< `ksplc/gen/runtime/hosted_io.c`.
+    buf: U8$[], //< where the bytes go; empty is `invalid_arg`
+    timeout_ms: I32, //< how long to wait; 0 or less looks once without waiting
+): Sz?!Io_error //< the bytes read, `.some(0)` at the input's end, none where nothing came in time
+    if buf.len == 0
+        throw .invalid_arg
+    n: = kspl_stdin_read_for(buf.ptr, buf.len, timeout_ms)
+    if n == -2I64
+        return .none
+    if n < 0I64
+        throw .read_failed("")
+    return .some(Sz::n)
+
+pub fn getchar(): U8?!Io_error //< one byte from standard input, or none at the end
+    //< **A failed read is an error, not the end**, as at `read_stdin`.
+    c: = libc.getchar()
+    if c >= 0
+        return .some(U8::c)
+    if libc.ferror(libc.get_stdin()) != 0
+        throw .read_failed("")
+    return .none
+
+extern fn kspl_fopen_cstr(path_cstr: U8@, mode_cstr: U8@): Void$@ //<
+    //< Opens a file by its NUL-terminated path and mode; `fopen_checked` is the one caller
+extern fn kspl_io_broken_pipe(): Void //<
+    //< Ends the program quietly when a write failed because nothing is reading
+    //< The definition and the rule are in "Writing when nobody is left to read it" in
+    //< `ksplc/gen/runtime/hosted_io.c`. It also keeps the reason for the check of standard output
+    //< at exit.
+    //< Caution: **Always call it after a write.** The runtime ignores SIGPIPE, so without it
+    //< **nobody notices that the output's destination is gone** (`prog | head -1` keeps
+    //< running, its writes silently discarded).
+extern fn kspl_stream_sync_disk(stream: Void$@): I32 //< flushes a stream onto the disk; 0 = done
+extern fn kspl_file_size(stream: Void$@): I64 //< an open stream's size in bytes
+    //< -1 when the size cannot be read. After a seek that succeeded the position is back at the
+    //< start. A stream that cannot seek (a pipe) stays where it was, so reading on is still
+    //< right.
+extern fn kspl_file_seek(stream: Void$@, offset: I64): I32 //< moves to `offset`; 0 = moved
+    //< The runtime's 64-bit seek, for the reason at `kspl_file_size`: KSPL cannot write `long`.
+extern fn kspl_path_info(path_ptr: U8@, path_len: Sz, size_out: I64$@, kind_out: I32$@,
+    mtime_out: I64$@): Bool //< `kind_out` in `fs.File_kind`'s order, from 0
+pub fn set_line_buffered(): Void //< flushes standard output at every newline from here on
+    //< A piped standard output (`| tee`) is fully buffered, so a watched run prints nothing until
+    //< it ends. It avoids setvbuf(_IOLBF): `_IOLBF`'s value differs per libc, so a constant in the
+    //< IR would mean another mode on Windows.
+    line_buffered = true
+pub fn read_stdin( //< the whole of standard input, read to the end
+    //< **A failed read is an error, not the end.** Read as the end, input cut off by a fault
+    //< would pass for the whole of it. **More than `max` fails too**, never cut silently: a part
+    //< would pass for the whole as well. **The limit is finite by default**, 256 MiB: standard
+    //< input can be a pipe from anywhere, and a pipe never has to end. A program that expects
+    //< more names its own `max`.
+    arena: Arena$@, //< where the text goes; null means the heap, freed with `dealloc`
+    max: Sz = 268435456, //< the most bytes taken, 256 MiB unless named; one more is `too_large`
+): U8[]!Io_error //< the text read, empty if nothing came; `read_failed("")` if a read failed
+    defer $b: = Str()
+    $chunk: U8[4096] = ::{}
+    for
+        got: = read_into(libc.get_stdin(), U8$[]::chunk)!
+        if got == 0
+            break
+        if got > max - b.len
+            throw .too_large
+        b.s(U8[]::{ .ptr = chunk@, .len = got })
+    return arena.dup_str(b.slice())

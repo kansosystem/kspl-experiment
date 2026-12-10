@@ -1,0 +1,277 @@
+//< Reads the project settings file `ksplc.toml`
+//< The format is a subset of TOML (`toml.kspl` reads it). **The nearest file applies whole**: the
+//< search walks up from the file's folder to the current one, the first `ksplc.toml` found wins,
+//< and settings never merge. An unknown table or key is an error. The rules are "The project
+//< settings file (ksplc.toml)" in `ksplc/docs/SPEC-tools.md`.
+
+// ==========================================
+//     [lint]
+//     I0307 = "off"
+//     W0105 = "error"
+// ==========================================
+
+import "ksplc/base/cache" as base_cache
+import "ksplc/base/core" as base_core
+import "ksplc/base/diag" as base_diag
+import "ksplc/base/locate" as base_locate
+import "ksplc/base/toml" as base_toml
+import "std/chars"
+import "std/filepath"
+import "std/fs"
+import "std/io"
+import "std/list" { List }
+import "std/map" { Map }
+import "std/mem" { dealloc }
+import "std/str" { Str }
+import "std/sys"
+
+const CONFIG_FILE_NAME: U8[] = "ksplc.toml"
+
+priv const OLD_FILE_NAME: U8[] = "ksplc.cfg" //<
+    //< the INI file it replaces, refused where it stands alone
+
+priv const MAX_PARENT_WALK: Sz = 64 //< the limit on how many folders the search walks up
+    //< Enough for any repository, and it stops a `..` chain or a symbolic link loop.
+
+priv fn is_known_section(name: U8[]): Bool //< the known sections
+    //< Add each new kind of setting here; nothing about the file is lint-specific.
+    return name.equals("lint") || name.equals(PACKAGE_SECTION) || name.equals(FOLDERS_SECTION) ||
+        name.equals(STACK_SECTION)
+
+const PACKAGE_SECTION: U8[] = "package" //<
+    //< The section a package names itself in (`ksplc/base/package.kspl` reads it)
+    //< **It marks the top of a package**: `package_top` below looks for it.
+
+const STACK_SECTION: U8[] = "stack" //<
+    //< The section that sets the largest value [W0603] lets stand on the stack
+    //< `ksplc/base/lint_codes.kspl` reads it.
+
+const FOLDERS_SECTION: U8[] = "folders" //<
+    //< The section that limits which folders of a package each folder imports
+    //< It stands only beside a `[package]` (`ksplc/base/package.kspl` reads it).
+
+struct Setting
+    section: U8[]
+    key: U8[] //< empty for a `[package]` or `[folders]` header, kept to mark the table
+    kind: base_toml.Kind
+    value: U8[] //< a string, or the spelling of an integer or a boolean
+    items: List<|U8[]|>$@ //< an array's strings
+    file: U8[] //< where the setting comes from, for the position in a diagnostic
+    line: Sz
+
+fn no_setting(file: U8[]): Setting //< a stand-in that points at a file's first line
+    return Setting::{ .section = "", .key = "", .kind = .header, .value = "",
+        .items = List<|U8[]|>.create(base_core.perm_arena), .file = file, .line = 1 }
+
+fn text_of(setting: Setting, example: U8[]): U8[] //< a setting's string; refused where none
+    if setting.kind != .text
+        why: = base_core.arena.text().s("'\{setting.key\}' takes a string in quotes: \{example\}")
+            .take()
+        reject(setting, why)
+    return setting.value
+
+fn texts_of(setting: Setting, example: U8[]): List<|U8[]|>$@ //< an array's strings, or refused
+    if setting.kind != .texts
+        why: = base_core.arena.text().s("'\{setting.key\}' takes an array of strings: \{example\}")
+            .take()
+        reject(setting, why)
+    return setting.items
+
+struct Cfg_file //< one folder's own `ksplc.toml`: whether it exists, and what it says
+    found: Bool //< whether the folder holds the file; an empty file still counts as found
+    settings: List<|Setting|>$@ //< what it says, in the order written
+
+// The per-folder caches: each folder's own file and the settings that apply there, so the I/O is
+// not O(diagnostic count × depth).
+// Caution: **Allocate both the containers and their contents from perm_arena.** They live as
+// long as the process; on base_core.arena, which the LSP rewinds per request, they would dangle
+// (see base_core.perm_arena).
+priv $own_cache: Map<|U8[], Cfg_file$@|>$@ = null
+priv $in_force_cache: Map<|U8[], List<|Setting|>$@|>$@ = null
+
+priv fn fail(file: U8[], line: Sz, msg: U8[]) //< it refuses a line of a settings file, and exits
+    //< **Every refusal names the file from the project's root**, however the folder was reached.
+    //< Some callers reach it by an absolute path, and the two spellings read as two files.
+    base_diag.print_unplaced(base_locate.to_project_relative(file), line, msg)
+    sys.exit(1)
+
+// The `ksplc.toml` files read so far, each once. **A settings file is an input of the build**
+// (`[package]` decides where sources are read from), so `ksplc run`'s cache must see it change
+// (`deps_text` in `ksplc/tools/run.kspl`).
+priv $files_seen: List<|U8[]|>$@ = null
+
+fn files_read(): List<|U8[]|>$@ //< every `ksplc.toml` read so far, in the order first read
+    if files_seen == null
+        files_seen = List<|U8[]|>.create(base_core.perm_arena)
+    return files_seen
+
+// The `ksplc.toml` files looked for and not found, each once. **A file's absence is an input too**:
+// one placed there later becomes the nearest, so `ksplc run`'s cache must see it appear.
+priv $files_absent: List<|U8[]|>$@ = null
+
+fn files_missed(): List<|U8[]|>$@ //< every `ksplc.toml` looked for and not found, in that order
+    if files_absent == null
+        files_absent = List<|U8[]|>.create(base_core.perm_arena)
+    return files_absent
+
+priv fn note_once(names: List<|U8[]|>$@, path: U8[]): U8[] //<
+    //< It adds a file's project-relative name once, and returns that name
+    //< Under that name, a file reached from the root and from its own folder gives one entry.
+    named: = base_locate.to_project_relative(path)
+    for f in names
+        if f.equals(named)
+            return f
+    kept: = base_core.perm_arena.dup_str(named)
+    names.push(kept)
+    return kept
+
+priv fn load_one(path: U8[], out: List<|Setting|>$@): Bool //<
+    //< It reads one `ksplc.toml` and appends to out; false where there is no such file
+    // Caution: **Stop on one that is there and cannot be read.** Taken as absent, the build would
+    // go on under the defaults, reading sources from another place than `[package]` says.
+    text: = io.read_file(path, null) catch
+        if fs.exists(path)
+            fail(path, 0, "this ksplc.toml is there but cannot be read")
+        // **A `ksplc.cfg` left alone is refused**, not passed over: its `[package]` and levels
+        // would stop applying with no word said.
+        dir: = filepath.get_dir_name(path)
+        old: =
+            (OLD_FILE_NAME if dir.len == 0
+            else base_core.arena.text().s(dir).c('/').s(OLD_FILE_NAME).take())
+        if fs.exists(old)
+            fail(old, 1,
+                "ksplc.cfg is no longer read: rename it to ksplc.toml and write it in TOML (name = \
+                    \"pkg\", uses = [\"a\", \"b\"], I0307 = \"off\")")
+        note_once(files_missed(), path)
+        return false
+    base_cache.note_read(note_once(files_read(), path), text)
+    // The buffer is on the heap and freed after parsing (a Setting's strings are copies), or the
+    // leak check at exit fails.
+    defer dealloc(Void$@::text.ptr)
+    file_perm: = base_core.perm_arena.dup_str(path)
+    defer $entries: = List<|base_toml.Entry|>(null)
+    refused: = base_toml.read(text, entries@)
+    if refused.line > 0
+        fail(path, refused.line, refused.msg)
+    for e in entries
+        if e.table.len == 0
+            fail(path, e.line, "a setting stands before any '[table]' header")
+        if e.kind == .header && !is_known_section(e.table)
+            fail(path, e.line,
+                "unknown table (known tables: 'lint', 'package', 'folders', 'stack')")
+        // **A `[package]` or `[folders]` header is kept as a setting with an empty key.** It marks
+        // a package's top, or a table that may hold no line. So one with no name is still seen
+        // and rejected (`ksplc/base/package.kspl`).
+        if e.kind != .header || e.table.equals(PACKAGE_SECTION) ||
+            e.table.equals(FOLDERS_SECTION)
+            out
+                .push(Setting::{ .section = e.table, .key = e.key, .kind = e.kind,
+                .value = e.text, .items = e.items, .file = file_perm, .line = e.line })
+    // **A `[folders]` limits the package its file names**; elsewhere it would limit nothing.
+    if !holds_package(out)
+        for s in out
+            if s.section.equals(FOLDERS_SECTION)
+                fail(path, s.line,
+                    "[folders] stands in the ksplc.toml whose [package] names the package")
+    return true
+
+fn reject(setting: Setting, msg: U8[]) //< it rejects one setting as invalid
+    //< It prints the error with file:line and exits at once. A settings file is not KSPL source, so
+    //< there is no caret.
+    fail(setting.file, setting.line, msg)
+
+priv fn settings_for_dir(dir: U8[]): List<|Setting|>$@ //<
+    //< The settings that apply in dir: those of the nearest `ksplc.toml`, walking up from dir
+    //< **The first file found wins**, even an empty one. **A relative dir is walked up to the
+    //< current folder, which is included**. A package's top always holds a file, so the settings
+    //< above a package never reach into it.
+    if in_force_cache == null
+        in_force_cache = base_core.perm_arena
+            .create(Map<|U8[], List<|Setting|>$@|>(base_core.perm_arena))
+    if hit: = in_force_cache.get(dir)
+        return hit
+    $in_force: = none()
+    defer $dirs: = List<|U8[]|>(null)
+    walk_up(dir, dirs@)
+    for d in dirs
+        f: = own_file(d)
+        if f.found
+            in_force = f.settings
+            break
+    in_force_cache.set(base_core.perm_arena.dup_str(dir), in_force)
+    return in_force
+
+fn settings_in(dir: U8[]): List<|Setting|>$@ //< what dir's own `ksplc.toml` says; empty where none
+    return own_file(dir).settings
+
+fn package_top(dir: U8[]): U8[] //<
+    //< The nearest folder at or above dir whose own `ksplc.toml` names a package; empty where none
+    //< **It walks on past the nearest file**, which can be inside the package and name none.
+    defer $dirs: = List<|U8[]|>(null)
+    walk_up(dir, dirs@)
+    for d in dirs
+        if holds_package(own_file(d).settings)
+            return base_core.perm_arena.dup_str(d)
+    return ""
+
+priv fn walk_up(dir: U8[], out: List<|U8[]|>$@) //< dir and each folder above it, innermost first
+    //< **`..` is folded first** (`fold_dots` in `locate.kspl`). Cutting one name at a time,
+    //< `pkg/..` steps back into `pkg`, and a file whose path only spells `pkg` would get that
+    //< package and its settings. A relative dir that climbs above the current folder is walked from
+    //< the root, since the current folder is not above it.
+    $start: = base_locate.fold_dots(dir)
+    if !filepath.is_absolute(start) && (start.equals("..") || start.starts_with("../"))
+        start = base_locate.canonical_path(start)
+    $cur: = start
+    for _steps in Range(MAX_PARENT_WALK)
+        out.push(cur)
+        if cur.len == 0
+            break
+        // The root is its own folder, so the walk ends where the answer stops changing.
+        parent: = filepath.get_dir_name(cur)
+        if parent.equals(cur)
+            break
+        cur = parent
+
+priv fn own_file(dir: U8[]): Cfg_file$@ //< dir's own `ksplc.toml`, read once
+    if own_cache == null
+        own_cache = base_core.perm_arena
+            .create(Map<|U8[], Cfg_file$@|>(base_core.perm_arena))
+    if hit: = own_cache.get(dir)
+        return hit
+    // Caution: **Allocate the list from perm_arena.** It stays in the cache for good; from the heap
+    // (`new()`) it would leak.
+    settings: = List<|Setting|>.create(base_core.perm_arena)
+    found: = load_one(file_in(dir), settings)
+    f: = base_core.perm_arena.create(Cfg_file::{ .found = found, .settings = settings })
+    own_cache.set(base_core.perm_arena.dup_str(dir), f)
+    return f
+
+fn file_in(dir: U8[]): U8[] //< the path of the `ksplc.toml` in dir (empty: the current folder)
+    if dir.len == 0
+        return CONFIG_FILE_NAME
+    p: = base_core.perm_arena.text()
+    p.s(dir).c('/').s(CONFIG_FILE_NAME)
+    return p.take()
+
+priv fn holds_package(settings: List<|Setting|>@): Bool //< whether one file names a package
+    for s in settings
+        if s.section.equals(PACKAGE_SECTION)
+            return true
+    return false
+
+priv $no_settings: List<|Setting|>$@ = null //< the settings of a place no file reaches: none
+
+priv fn none(): List<|Setting|>$@ //< the one empty list, for `std` and a folder no file reaches
+    if no_settings == null
+        no_settings = List<|Setting|>.create(base_core.perm_arena)
+    return no_settings
+
+fn settings_for_file(file_path: U8[]): List<|Setting|>$@ //<
+    //< The settings that apply to a source file, given its logical name
+    //< **They are looked for next to the file as read** (`disk_name` in `base/locate.kspl`).
+    //< **None reach into `std`**: it is the compiler's own, and a project must not change how it is
+    //< checked.
+    if base_locate.is_std_file(file_path)
+        return none()
+    return settings_for_dir(filepath.get_dir_name(base_locate.disk_name(file_path)))

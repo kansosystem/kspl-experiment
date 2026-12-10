@@ -1,0 +1,211 @@
+//< HTTPS: the certificate and key a run is started with, and each connection's bytes through TLS
+//< **The checks a person can act on are made at start**: a key others can read, a key under a
+//< passphrase, a key of another certificate and an expired certificate each stop the start.
+//< Then each connection accepted starts its TLS here (`Https.start`), and `kssrv/link.kspl` reads
+//< and writes it through the traits of `kssrv/conn.kspl`. TLS itself is `kscrypt/tls_server`.
+//< **This is the one file of kssrv that names kscrypt**, so only a program that imports it links
+//< OpenSSL. A server for this machine alone imports it not.
+import "kscrypt/session" { Tls_session_error }
+import "kscrypt/tls_server" { Tls_server, Tls_session, Tls_setup_error }
+import "kssrv/conn"
+import "std/fs"
+import "std/io"
+import "std/log" { Log }
+import "std/mem" + { Arena }
+import "std/net"
+import "std/sys"
+
+priv const SOON_S: I64 = 30I64 * 86400I64 //< how near its expiry a certificate is warned of
+    //< 30 days, the time certificate tools leave themselves to renew one.
+
+// ==========================================
+// Loading the certificate and key at start
+// ==========================================
+
+pub struct Https //< what a run started with `--cert` and `--key` serves with
+    server: Tls_server$@
+    expires_at: I64 //< when the certificate expires, in Unix epoch seconds
+    warned: I32 //< 0 nothing said, 1 its expiry is near, 2 it has expired; said once each
+
+priv fn key_is_private(path: U8[], lg: Log$@): Bool //<
+    //< Whether only this account can read or change the key file; says why not where it is not
+    //< **Windows answers unchecked** (an ACL decides there, which std does not read), so the key
+    //< is read as it stands.
+    switch fs.secret_trust(path)
+    case .own, .unchecked
+        return true
+    case .shared
+        if ln: = lg.at(.error)
+            ln
+                .s("others can read or change the key file: \{path\}. Make it private with `chmod \
+                    600 \{path\}`")
+    case .foreign
+        if ln: = lg.at(.error)
+            ln
+                .s("the key file belongs to another user: \{path\}. Copy it to a file this account \
+                    owns, with mode 600")
+    case .missing
+        if ln: = lg.at(.error)
+            ln.s("no key file can be read at \{path\}")
+    return false
+
+priv fn say_refused(error: Tls_setup_error, cert: U8[], key: U8[], lg: Log$@) //<
+    //< Says why the certificate and key cannot serve, then what to do
+    ln: = lg.at(.error) catch
+        return
+    switch error
+    case .no_certificate
+        ln.s("no PEM certificate is in \{cert\}")
+    case .certificate_refused
+        ln.s("OpenSSL refused the certificate in \{cert\}: its key is too weak, say")
+    case .chain_out_of_order
+        ln
+            .s("a certificate in \{cert\} comes before the one it issued. Put the server's own \
+                certificate first, then each one that issued the one before it")
+    case .no_key
+        ln.s("no PEM private key can be read in \{key\}")
+    case .key_encrypted
+        // Caution: **Never ask for the passphrase.** A restart with nobody at the keyboard would
+        // wait for it for good.
+        ln
+            .s("a passphrase protects the key in \{key\}, and kssrv never asks for one. Write a \
+                copy without it (`openssl pkey -in \{key\} -out <new file>`), and make that copy \
+                private with chmod 600")
+    case .key_mismatch
+        ln.s("the key in \{key\} does not belong to the certificate in \{cert\}")
+    case .no_client_ca, .cipher_refused
+        ln.s("OpenSSL refused the TLS setup") // kssrv asks for no client CA and names no suite
+    case .ctx_failed
+        ln.s("OpenSSL could not be set up for TLS")
+
+priv fn dates_fit(server: Tls_server@, cert: U8[], lg: Log$@): Bool //<
+    //< Whether the certificate is valid now; says why not where it is not
+    //< Caution: **Refuse an expired certificate at start.** Served, it makes every browser show
+    //< a warning page, and the server's own log would show nothing wrong.
+    now: = sys.wall_seconds()
+    if now < server.starts_at
+        if ln: = lg.at(.error)
+            ln.s("the certificate in \{cert\} is not valid yet; check this machine's clock")
+        return false
+    if now >= server.expires_at
+        if ln: = lg.at(.error)
+            ln.s("the certificate in \{cert\} expired on \{server.expiry\}. Renew it")
+        return false
+    return true
+
+pub fn load(cert: U8[], key: U8[], lg: Log$@, arena: Arena$@): Https? //<
+    //< Reads and checks the certificate chain and key; none once it has said why they cannot serve
+    //< The key's text is zeroed once OpenSSL holds its own copy.
+    if !key_is_private(key, lg)
+        return .none
+    cert_pem: = io.read_file(cert, arena) catch
+        if ln: = lg.at(.error)
+            ln.s("no certificate file can be read at \{cert\}")
+        return .none
+    key_pem: = io.read_file(key, arena) catch
+        if ln: = lg.at(.error)
+            ln.s("no key file can be read at \{key\}")
+        return .none
+    loaded: = Tls_server.load(cert_pem, key_pem, arena)
+    mem.zero(Void$@::key_pem.ptr, key_pem.len)
+    s: = loaded catch e
+        say_refused(e, cert, key, lg)
+        return .none
+    if !dates_fit(s, cert, lg)
+        s.free()
+        return .none
+    $h: = Https::{ .server = s, .expires_at = s.expires_at }
+    days: = (s.expires_at - sys.wall_seconds()) / 86400I64
+    if ln: = lg.at(.information)
+        ln
+            .s("HTTPS with the certificate for \{s.subject\}, which expires on \{s.expiry\} (in \
+                \{days\} days)")
+    // A chain with no intermediate works in a browser that has the intermediate cached, and fails
+    // in every other client, so nobody testing with a browser notices.
+    if s.lone_leaf
+        if ln: = lg.at(.warning)
+            ln
+                .s("\{cert\} holds one certificate, which another issued. A client that lacks the \
+                    issuer refuses it: add the intermediate certificate after it in the file")
+    h.watch_expiry(lg)
+    return .some(h)
+
+impl Https: conn.Secure //< it starts each connection's TLS, and watches the certificate's expiry
+    fn start(r: Self$@, lg: Log$@): conn.Secure_link? //<
+        //< starts the TLS of a connection accepted
+        s: = Tls_session.start(r.server) catch
+            lg.say(.error, "cannot start TLS on an accepted connection")
+            return .none
+        link: = mem.new(Link::{ .session = s })
+        return .some(link$)
+
+    fn watch_expiry(r: Self$@, lg: Log$@) //<
+        //< Says once when the certificate's expiry comes near, and once when it has passed
+        //< **A server stays up for months**, so the start's check alone cannot see the day come.
+        left: = r.expires_at - sys.wall_seconds()
+        if left <= 0I64 && r.warned < 2
+            r.warned = 2
+            lg.say(.error,
+                "the certificate has expired: clients now refuse it. Renew it and restart")
+        else if left < SOON_S && r.warned < 1
+            r.warned = 1
+            if ln: = lg.at(.warning)
+                ln.s("the certificate expires in \{left / 86400I64\} days: renew it before then")
+
+impl Https: Manual_free //< it owns its certificate's context and frees it with `free()`
+    pub fn free(r: Self$@) //< frees the certificate's context; started sessions hold their own
+        r.server.free()
+
+// ==========================================
+// One connection's TLS
+// ==========================================
+
+priv struct Link //< one connection's TLS, as `kssrv/link.kspl` reads and writes it
+    session: Tls_session$@
+
+priv fn session_end(error: Tls_session_error, serial: I64, lg: Log$@): conn.Io_end //<
+    //< The connection's answer to a TLS error, logged where a person can act on it
+    switch error
+    case .would_block
+        return .wait
+    case .not_tls
+        return .plain_http
+    case .handshake_failed
+        // The peer may be an old client: the log names the connection, so the case can be found.
+        if ln: = lg.at(.information)
+            ln.s("conn #\{serial\}: the TLS handshake failed")
+    default {}
+    return .broken
+
+impl Link: conn.Secure_link //< one connection's TLS, read and written through kscrypt
+    fn ready(r: Self$@): Bool
+        return r.session.ready()
+
+    fn pending(r: Self$@): Bool
+        return r.session.pending()
+
+    fn buffered(r: Self$@): Bool
+        return r.session.buffered()
+
+    fn read(r: Self$@, stream: net.Tcp_stream$@, buf: U8$[], serial: I64, lg: Log$@):
+        Sz!conn.Io_end
+        n: = r.session.read(stream, buf) catch e
+            throw session_end(e, serial, lg)
+        return n
+
+    fn write(r: Self$@, stream: net.Tcp_stream$@, bytes: U8[], serial: I64, lg: Log$@):
+        Sz!conn.Io_end
+        n: = r.session.write(stream, bytes) catch e
+            throw session_end(e, serial, lg)
+        return n
+
+    fn flush(r: Self$@, stream: net.Tcp_stream$@, serial: I64, lg: Log$@): Void!conn.Io_end
+        r.session.flush(stream) catch e
+            throw session_end(e, serial, lg)
+
+    fn close(r: Self$@, stream: net.Tcp_stream$@)
+        r.session.close(stream)
+
+    fn free(r: Self$@)
+        r.session.free()
+        mem.dealloc(Void$@::r)

@@ -1,0 +1,957 @@
+//< Memory: the heap, and the `Arena` that frees a whole region at once
+//< An `Arena` holds a batch of short-lived values. Nothing is freed one at a time, and a reset of
+//< the arena frees them all at once. **The heap's usage can be read at any moment**
+//< (`heap_used_bytes`, and the peak and running total next to it). So a leak shows up as a number
+//< the program itself can see, not only in a separate tool's output.
+#cfg(!freestanding)
+import "std/libc"
+
+extern fn kspl_atomic_cas(ptr: Sz$@, expected: Sz, new_val: Sz): Sz //<
+    //< Stores new_val if the value at ptr equals expected, and returns the old value
+    //< **This declaration must match the one in `std/thread.kspl`.** Each std file declares
+    //< the C symbol itself, so importing just one of them is enough.
+
+pub const SZ_MAX: Sz = Sz::((~0U64) >> U64::(65 - sizeof(Sz) * 8)) //< the largest `Sz`
+    //< `Sz` is as wide as a pointer, so its largest value differs by target. The shift keeps all
+    //< bits but the sign bit, so the value is right on a 32-bit and a 64-bit target alike.
+
+pub fn new<|T|>( //< heap memory for one value, holding that value
+    //< **A typed value is made with its value**, so no field can be read before it is written.
+    //< `Arena.create` is the same for an arena. `alloc(<byte count>)` remains for raw bytes
+    //< (`U8$@::alloc(n + 1)`), which no type describes.
+    value: T, //< what the memory holds from the start
+): T$@ //< the value's place, freed with `dealloc`
+    ptr: = T$@::alloc(sizeof(T))
+    init_at(ptr, value)
+    return ptr
+
+// ==========================================
+// The heap guard: an OS's critical section around the heap's own work
+// ==========================================
+// **An RTOS switches tasks from an interrupt**, and a task switched out inside `alloc` holds the
+// heap. A task of higher priority that then allocates finds it held: on the freestanding heap it
+// spins until fh_lock gives up, and in libc's `malloc` it can wait for ever. The guard closes that
+// window. The heap calls the OS's `enter` before it touches its list, and `leave` after.
+
+pub typedef Heap_enter = fn(): Sz //< begins the OS's critical section, returning what to restore
+pub typedef Heap_leave = fn(state: Sz): Void //< ends it, given what the matching `enter` returned
+
+priv $heap_enter: Heap_enter = Heap_enter::null
+priv $heap_leave: Heap_leave = Heap_leave::null
+
+pub fn set_heap_guard( //< makes `alloc` and `dealloc` do their work inside an OS's critical section
+    //< An RTOS calls it once, before its first task runs (ksos's `start_scheduler`). Then every
+    //< std type that allocates is safe from a task another task can preempt ("An RTOS hands the
+    //< heap its critical section" in `std/docs/DESIGN-core.md`).
+    //< Caution: **`enter` must stop every switch to another task on this core**, interrupts
+    //< included, and nest: `leave` restores the state `enter` found, as ksos's `irq_save` does.
+    enter: Heap_enter, //< null removes the guard; then `leave` must be null too
+    leave: Heap_leave,
+)
+    heap_enter = enter
+    heap_leave = leave
+
+priv fn guard_enter(): Sz //< enters the guard where one is set; returns what guard_leave takes
+    return 0 if heap_enter == null else heap_enter()
+
+priv fn guard_leave(state: Sz) //< leaves the guard guard_enter entered
+    if heap_leave != null
+        heap_leave(state)
+
+// The relaxed atomic operations the hosted counters need, declared as `std/thread.kspl` does.
+// Freestanding never calls them: an Armv6-M core has none (`ksplc/gen/runtime/core.c`).
+// Why relaxed: **the counters are statistics, and order nothing.** A stronger update would order
+// any two threads that allocate, and ThreadSanitizer would then miss the race between them.
+#cfg(!freestanding)
+    extern fn kspl_atomic_add_relaxed(ptr: Sz$@, delta: Sz): Sz
+    extern fn kspl_atomic_load_relaxed(ptr: Sz$@): Sz
+    extern fn kspl_atomic_cas_relaxed(ptr: Sz$@, expected: Sz, new_val: Sz): Sz
+
+// The counters for hosted builds (the libc.malloc version).
+// Caution: **Keep them priv, and touch them only through the atomic operations.** Only
+// heap_used_bytes and the functions next to it read them (freestanding counts elsewhere, so a
+// direct read would be written for each build). Threads allocate at once, and a plain `+=` loses
+// updates, so `heap_used_bytes` drifts and never returns to its start.
+priv $heap_current: Sz = 0
+priv $heap_peak: Sz = 0
+priv $heap_total: Sz = 0
+priv const ALLOC_HEADER_SIZE: Sz = 16 //< the header size, which keeps C's 16-byte alignment
+priv const MAX_ALIGN: Sz = 8 //< the alignment of every address returned
+    //< 8 meets the requirements of `Sz`, a pointer and F64 on both 32-bit and 64-bit.
+
+priv fn align_pad(ptr: U8$@): Sz //<
+    //< How many bytes to add to round an address up to a multiple of max_align
+    //< **The start of a passed-in buffer need not be aligned** (`std/docs/DESIGN-core.md`'s "The
+    //< receiver aligns the start of a given buffer").
+    rem: = (Sz::ptr) % MAX_ALIGN
+    return 0 if rem == 0 else MAX_ALIGN - rem
+priv const ALLOC_OWNER_OFFSET: Sz = sizeof(Sz) //<
+    //< The offset in the header where the block records its own address
+    //< **`dealloc` accepts only the exact pointer `alloc` returned.** The address sits in the
+    //< header's unused bytes. It is **the block's own address**, not a constant, so a stale copied
+    //< header or arena content that holds the same value does not match.
+
+#cfg(!freestanding)
+pub fn alloc( //< allocates raw bytes from the global heap
+    //< Caution: **The bytes are as the heap left them**: reading one before writing it is
+    //< undefined. A typed value comes from `create`, which writes it. Under the address sanitizer
+    //< fresh bytes hold its fill pattern, so such a read shows in tests.
+    size: Sz, //< how many bytes to allocate
+): Void$@ //< the bytes, freed with `dealloc`; running out of memory stops the program
+    if size < 0
+        panic("alloc size must be non-negative")
+    alloc_size: = size + ALLOC_HEADER_SIZE
+    // Caution: **Refuse a size the header wrapped** (as `Arena.alloc` does): malloc would hand out
+    // a few bytes, and the caller would write `size` of them.
+    if alloc_size < size
+        panic("alloc size is too large to add the header")
+    guard: = guard_enter()
+    ptr: = libc.malloc(alloc_size)
+    guard_leave(guard)
+    if ptr == null
+        panic("Out of memory")
+    size_ptr: = Sz$@::ptr
+    size_ptr$ = size
+    owner_ptr: = (U8$@$@)::((ptr) + ALLOC_OWNER_OFFSET)
+    owner_ptr$ = ptr
+
+    raise_peak(kspl_atomic_add_relaxed(heap_current@, size) + size)
+    kspl_atomic_add_relaxed(heap_total@, size)
+    data_ptr: = ptr + ALLOC_HEADER_SIZE
+    return Void$@::data_ptr
+// A compare-and-swap loop, so a thread holding a lower value can never write it over a higher one.
+// Cost: one atomic read while the peak stays above, as it does once a program warms up.
+#cfg(!freestanding)
+priv fn raise_peak(now: Sz)
+    $seen: = kspl_atomic_load_relaxed(heap_peak@)
+    for seen < now
+        was: = kspl_atomic_cas_relaxed(heap_peak@, seen, now)
+        if was == seen
+            return
+        seen = was
+// Before initialization it panics deterministically: a clear cause, instead of a "malloc not
+// provided" link error.
+#cfg(freestanding)
+pub fn alloc( //< allocates raw bytes from the free-list heap, which must already be set up
+    //< Caution: **The bytes are as the heap left them**, as for the hosted `alloc`.
+    size: Sz, //< how many bytes to allocate
+): Void$@ //< the bytes, freed with `dealloc`; running out stops the program
+    if _fh.ready
+        return freestanding_heap_alloc(size)
+    panic("mem.alloc: no global heap under freestanding — call mem.init_freestanding_heap() first, \
+        or pass an Arena (see Arena.from_buffer)")
+
+#cfg(!freestanding)
+pub fn dealloc( //< returns bytes to the global heap
+    ptr: Void$@, //< what `alloc` returned; null does nothing
+)
+    if ptr != null
+        real_ptr: = (U8$@::ptr) - ALLOC_HEADER_SIZE
+        // **Check where it came from before passing it to `libc.free`.**
+        owner_ptr: = (U8$@$@)::(real_ptr + ALLOC_OWNER_OFFSET)
+        if owner_ptr$ != real_ptr
+            panic("mem.dealloc: this pointer did not come from mem.alloc, or was already freed. \
+                Arena memory is released by Arena.free(), and a pointer into the middle of an \
+                allocation cannot be freed at all")
+        // Clearing the recorded address also catches a second free, until the memory is reused.
+        owner_ptr$ = null
+        size_ptr: = Sz$@::real_ptr
+
+        kspl_atomic_add_relaxed(heap_current@, -size_ptr$)
+        guard: = guard_enter()
+        libc.free(Void$@::real_ptr)
+        guard_leave(guard)
+// Before initialization it panics, like alloc().
+#cfg(freestanding)
+pub fn dealloc( //< returns bytes to the free-list heap
+    ptr: Void$@, //< what `alloc` returned; null does nothing
+)
+    if ptr != null
+        if _fh.ready
+            freestanding_heap_dealloc(ptr)
+            return
+        panic("mem.dealloc: no global heap under freestanding")
+
+// ==========================================
+// The heap for freestanding (a free list that merges adjacent blocks)
+// ==========================================
+
+priv struct Fh_block //<
+    //< The header before each block of the freestanding heap
+    //< Once the caller (normally the start-up code) passes one static buffer to
+    //< init_freestanding_heap(), alloc/dealloc work. It is a free list in ascending address order,
+    //< first fit, and merges neighbours on dealloc.
+    //< Caution: The wait time is not deterministic, so a real-time path needs a configuration with
+    //< no Arc/Rc.
+    size: Sz //< The data region's size in bytes, not counting this header
+    next: Fh_block$@ //<
+        //< The next free block while in the free list, and **the block itself** while in use
+        //< Pointing at itself is the in-use mark that `dealloc` checks, and it costs no bytes.
+        //< Unlike a constant, its own address does not match arena content that happens to hold the
+        //< same value.
+
+// A remainder smaller than one header plus this is not split off, so tiny free blocks do not
+// fragment the heap.
+#cfg(freestanding)
+priv const FH_MIN_USEFUL_BYTES: Sz = 16
+
+priv struct _Fh_state
+    free_list: Fh_block$@
+    lock: Sz
+    ready: Bool
+    base: U8$@ //< The start of the buffer passed to init_freestanding_heap (never changes)
+    total: Sz //< The total size of the buffer passed to init_freestanding_heap (never changes)
+    used: Sz //< The bytes currently allocated, after rounding
+    peak_used: Sz //< the highest value used has reached
+    guard: Sz //< what the heap guard's `enter` returned, kept by the lock's holder for fh_unlock
+#cfg(freestanding)
+priv $_fh: _Fh_state = ::{ .free_list = null, .lock = 0, .ready = false, .base = null, .total = 0,
+    .used = 0, .peak_used = 0, .guard = 0 }
+
+// The release of the freestanding heap's lock, declared as `std/thread.kspl` does.
+#cfg(freestanding)
+    extern fn kspl_atomic_store(ptr: Sz$@, val: Sz)
+
+#cfg(freestanding)
+priv const FH_SPIN_LIMIT: Sz = 1 << 20 //< how many times `fh_lock` tries before it stops
+    //< **On one core, a lock that stays taken this long is never let go.** With no heap guard set,
+    //< an interrupt handler or a preempting task can allocate while the code it cut into holds the
+    //< lock. It spins with no end: that code cannot run again until it returns. The limit turns
+    //< that hang into a panic that says why. Another core holds the lock only for one walk of the
+    //< free list, far shorter. With a guard set, nothing on this core cuts into the lock's holder.
+
+#cfg(freestanding)
+priv fn fh_lock()
+    // Caution: **Enter the guard before the lock, and leave it after the release.** Taken the
+    // other way, a switch could fall between the two, with the lock held.
+    guard: = guard_enter()
+    $tries: Sz = 0
+    for kspl_atomic_cas(_fh.lock@, 0, 1) != 0
+        tries += 1
+        if tries >= FH_SPIN_LIMIT
+            panic("mem: heap locked; alloc from an interrupt handler, or from a preempting task \
+                with no heap guard set (mem.set_heap_guard)?")
+    _fh.guard = guard
+#cfg(freestanding)
+priv fn fh_unlock()
+    guard: = _fh.guard
+    // Caution: **Not a plain store.** It is the release: the writes made under the lock must be
+    // seen by the next core to take it, before it sees the lock free.
+    kspl_atomic_store(_fh.lock@, 0)
+    guard_leave(guard)
+// Rounds up to a multiple of sizeof(Fh_block), which meets the header's own alignment.
+#cfg(freestanding)
+priv fn fh_round_up(size: Sz): Sz
+    unit: = sizeof(Fh_block)
+    rem: = size % unit
+    return size if rem == 0 else size + (unit - rem)
+#cfg(freestanding)
+priv fn fh_data_ptr(hdr: Fh_block$@): Void$@
+    return Void$@::((U8$@::hdr) + sizeof(Fh_block))
+#cfg(freestanding)
+priv fn fh_header_of(ptr: Void$@): Fh_block$@
+    return Fh_block$@::((U8$@::ptr) - sizeof(Fh_block))
+#cfg(freestanding)
+priv fn fh_block_end(hdr: Fh_block$@): U8$@
+    return (U8$@::hdr) + sizeof(Fh_block) + hdr.size
+
+// Caution: Call it once for the whole program; a second call discards the whole previous buffer.
+#cfg(freestanding)
+pub fn init_freestanding_heap( //< makes a static buffer the whole heap
+    buf: U8$[], //< memory the caller owns, which the heap then allocates from
+)
+    // Caution: **Align the start before using it** (align_pad). fh_round_up rounds sizes to a
+    // multiple of sizeof(Fh_block), so once the start is aligned, every block is aligned.
+    pad: = align_pad(buf.ptr)
+    assert(buf.len > pad + sizeof(Fh_block),
+        "mem.init_freestanding_heap: buffer too small for a single block header")
+    start: = buf.ptr + pad
+    len: = buf.len - pad
+    hdr: = Fh_block$@::start
+    hdr.size = len - sizeof(Fh_block)
+    hdr.next = null
+    _fh.free_list = hdr
+    _fh.ready = true
+    _fh.base = start
+    _fh.total = len
+    _fh.used = 0
+    _fh.peak_used = 0
+
+#cfg(freestanding)
+priv fn freestanding_heap_alloc(size: Sz): Void$@
+    if size < 0
+        panic("alloc size must be non-negative")
+    need: = fh_round_up(size)
+    // A size the rounding wrapped would take the first free block and split it by a negative size.
+    if need < size
+        panic("mem.alloc: out of memory (freestanding heap)")
+    fh_lock()
+
+    $prev: Fh_block$@ = null
+    $cur: = _fh.free_list
+    for cur != null && cur.size < need
+        prev = cur
+        cur = cur.next
+    if cur == null
+        fh_unlock()
+        panic("mem.alloc: out of memory (freestanding heap)")
+
+    leftover: = cur.size - need
+    if leftover >= sizeof(Fh_block) + FH_MIN_USEFUL_BYTES
+        // The first need bytes of cur are allocated; the rest takes cur's place in the free list.
+        new_hdr: = Fh_block$@::((U8$@::fh_data_ptr(cur)) + need)
+        new_hdr.size = leftover - sizeof(Fh_block)
+        new_hdr.next = cur.next
+        cur.size = need
+        if prev != null
+            prev.next = new_hdr
+        else
+            _fh.free_list = new_hdr
+    else if prev != null
+        prev.next = cur.next
+    else
+        _fh.free_list = cur.next
+
+    // Count cur.size, not need: without a split it is larger, and used/peak_used would be too low.
+    _fh.used += cur.size
+    if _fh.used > _fh.peak_used
+        _fh.peak_used = _fh.used
+    // Caution: **Set the mark after removing it from the free list.** Writing it before the branch
+    // above has read `cur.next` breaks the removed free block's links.
+    cur.next = cur
+    fh_unlock()
+    return fh_data_ptr(cur)
+
+#cfg(freestanding)
+priv fn freestanding_heap_dealloc(ptr: Void$@)
+    // **Check where it came from before accepting it.** Linking in a bogus header **corrupts the
+    // free list with no report** (a later `alloc` hands out live data). Arena and static
+    // pointers share the type `T$@`. The address range detects a pointer outside the heap. The
+    // in-use mark detects one into the middle of a block.
+    p: = U8$@::ptr
+    if _fh.base == null || p < _fh.base || p >= (_fh.base + _fh.total)
+        panic("mem.dealloc: this pointer is outside the freestanding heap (an arena allocation, a \
+            static buffer, or automatic storage). Arena memory is released by Arena.free()")
+    hdr: = fh_header_of(ptr)
+    if hdr.next != hdr
+        panic("mem.dealloc: this pointer did not come from mem.alloc, or was already freed. A \
+            pointer into the middle of an allocation cannot be freed")
+    freed_size: = hdr.size // save the freed size before merging rewrites hdr.size
+    fh_lock()
+
+    // Finds the insertion position (between prev and cur), keeping ascending address order.
+    $prev: Fh_block$@ = null
+    $cur: = _fh.free_list
+    for cur != null && (U8$@::cur) < (U8$@::hdr)
+        prev = cur
+        cur = cur.next
+
+    // If the next free block cur is directly after it in memory, cur is merged into hdr.
+    if cur != null && fh_block_end(hdr) == (U8$@::cur)
+        hdr.size += sizeof(Fh_block) + cur.size
+        hdr.next = cur.next
+    else
+        hdr.next = cur
+
+    // If the previous free block prev is directly before it in memory, hdr is merged into prev.
+    if prev != null && fh_block_end(prev) == (U8$@::hdr)
+        prev.size += sizeof(Fh_block) + hdr.size
+        prev.next = hdr.next
+    else if prev != null
+        prev.next = hdr
+    else
+        _fh.free_list = hdr
+
+    _fh.used -= freed_size
+    fh_unlock()
+
+// ============================ The heap's usage ============================
+// The only way to ask how much of the global heap is in use now.
+// Caution: **Do not read the counter variables directly.** Where the counting happens differs by
+// build: the free-list allocator on freestanding, the libc.malloc wrapper on hosted.
+// **"How big is the whole heap" exists on one build only.**
+
+#cfg(freestanding)
+pub fn heap_used_bytes(): Sz //< the bytes allocated now; 0 while there is no heap
+    return _fh.used
+#cfg(!freestanding)
+pub fn heap_used_bytes(): Sz //< the bytes allocated now
+    return kspl_atomic_load_relaxed(heap_current@)
+
+#cfg(freestanding)
+pub fn heap_peak_used_bytes(): Sz //< the most bytes ever allocated at once
+    return _fh.peak_used
+#cfg(!freestanding)
+pub fn heap_peak_used_bytes(): Sz //< the most bytes ever allocated at once
+    return kspl_atomic_load_relaxed(heap_peak@)
+
+// **It is not the allocation limit.** It shows whether `libc.malloc` was called at all during a
+// span, to verify work that should use only an arena.
+#cfg(!freestanding)
+pub fn heap_requested_total_bytes(): Sz //< every byte requested since start-up; never decreases
+    return kspl_atomic_load_relaxed(heap_total@)
+
+// Caution: **Zeroing bytes runs no cleanup.** Use `init_at` to initialize raw value storage,
+// `take_at` to transfer its live value, and `drop_at` to destroy it before reusing the slot.
+pub fn zero( //< sets a range of bytes to 0
+    dest: Void$@, //< where the range begins
+    bytes: Sz, //< how long it is
+)
+    if bytes < 0
+        panic("zero bytes must be non-negative")
+    // Caution: **Return on 0 bytes without calling libc.** memset / memcpy declare their arguments
+    // `nonnull`, so null is undefined behavior even at length 0, and an empty slice's `.ptr` is
+    // null (`reader.read(<empty buffer>)` ends up here).
+    if bytes == 0
+        return
+    #cfg(!freestanding)
+    libc.memset(dest, 0, bytes)
+    #cfg(freestanding)
+    software:
+        d: = U8$@::dest
+        for i in Range(bytes)
+            (d + i)$ = 0
+
+priv struct Raw_value<|T|> //< compiler-known storage whose bytes carry no automatic cleanup
+    value: T
+
+impl<|T|> Raw_value<|T|>: Move_only {} //< transfers stored bytes without copying ownership
+
+priv struct Live_value<|T|> //< an initialized slot whose contained value receives normal cleanup
+    value: T
+
+#inline
+pub fn init_at<|T|>(dest: T$@, value: T) //< transfers value into uninitialized storage
+    //< Caution: **The destination must hold no live value.** Assignment replaces an initialized
+    //< value and releases its ARC counts; this operation initializes storage without reading its
+    //< old bytes.
+    held: Raw_value<|T|> = ::{ .value = value }
+    copy(Void$@::dest, Void$@::held.value@, sizeof(T))
+
+#inline
+pub fn take_at<|T|>(src: T$@): T //< transfers the initialized value out and zeroes its old storage
+    //< Caution: **The slot must hold a live value.** The result owns its ARC counts. The source
+    //< slot becomes uninitialized; initialize it before reading it again. Use ordinary moves for
+    //< locals, whose compiler-managed lifetime must not be changed through these raw-storage
+    //< operations.
+    $held: Raw_value<|T|> = ::{}
+    copy(Void$@::held@, Void$@::src, sizeof(T))
+    zero(Void$@::src, sizeof(T))
+    return held.value
+
+#inline
+pub fn drop_at<|T|>(src: T$@) //< ends an initialized value's lifetime and clears its storage
+    //< ARC cleanup runs here. A manually freed resource still requires its explicit free.
+    _value: Live_value<|T|> = ::{ .value = take_at(src) }
+
+pub fn copy( //< copies a range of bytes; the two ranges must not overlap (`move` where they can)
+    dest: Void$@, //< where the bytes go
+    src: Void$@, //< where they come from
+    bytes: Sz, //< how many
+)
+    if bytes < 0
+        panic("copy bytes must be non-negative")
+    // The same reason as in zero: a 0-byte call passes no null to libc.
+    if bytes == 0
+        return
+    #cfg(!freestanding)
+    libc.memcpy(dest, src, bytes)
+    #cfg(freestanding)
+    software:
+        d: = U8$@::dest
+        s: = U8$@::src
+        for i in Range(bytes)
+            (d + i)$ = (s + i)$
+
+pub fn move( //< copies a range of bytes that can overlap the destination
+    //< For shifting bytes within one buffer, where `copy` is undefined.
+    dest: Void$@, //< where the bytes go
+    src: Void$@, //< where they come from
+    bytes: Sz, //< how many
+)
+    if bytes < 0
+        panic("move bytes must be non-negative")
+    // The same reason as in zero: a 0-byte call passes no null to libc.
+    if bytes == 0
+        return
+    #cfg(!freestanding)
+    libc.memmove(dest, src, bytes)
+    #cfg(freestanding)
+    software:
+        d: = U8$@::dest
+        s: = U8$@::src
+        if d > s
+            for $i: Sz = bytes; i > 0; i -= 1
+                (d + i - 1)$ = (s + i - 1)$
+        else
+            for i in Range(bytes)
+                (d + i)$ = (s + i)$
+// std/chars and std/str call libc.memcmp and libc.memchr, which freestanding lacks. `extern`
+// emits each under its C name. That satisfies libc.kspl's extern declaration without changing
+// the callers.
+#cfg(freestanding)
+pub extern fn memcmp( //< C's `memcmp`, written here so freestanding needs no libc
+    left: Void$@, //< one range
+    right: Void$@, //< the other
+    count: Sz, //< how many bytes to compare
+): I32 //< 0 when equal, else the first differing byte of `left` minus that of `right`
+    pa: = U8$@::left
+    pb: = U8$@::right
+    for i in Range(count)
+        da: = (pa + i)$
+        db: = (pb + i)$
+        if da != db
+            // Widened before subtracting: at U8's width `1 - 2` is 255, a "greater" answer.
+            return I32::da - I32::db
+    return 0
+#cfg(freestanding)
+pub extern fn memchr( //< C's `memchr`, written here so freestanding needs no libc
+    buf: Void$@, //< the bytes to search
+    byte: I32, //< the byte to find; only its low 8 bits count, as in C
+    count: Sz, //< how many bytes to search
+): Void$@ //< where the byte first appears, or null
+    p: = U8$@::buf
+    want: = U8::(byte & 0xFF)
+    for i in Range(count)
+        if (p + i)$ == want
+            return Void$@::(p + i)
+    return null
+// clang emits AAPCS runtime calls (__aeabi_memclr4 and similar) when it turns a struct's
+// zero-initialization or copy into a 4/8-byte aligned call. They are implemented in
+// ksplc/gen/runtime/freestanding.c (the C preamble always embedded into every freestanding
+// compilation).
+// ==========================================
+// ==========================================
+
+// The address sanitizer's marks on the bytes an arena holds but has not handed out ("The
+// sanitizer sees a stale view" in `std/docs/DESIGN-core.md`). Without the sanitizer they do
+// nothing (`ksplc/gen/runtime/hosted.c`).
+extern fn kspl_mem_poison(ptr: Void$@, len: Sz)
+extern fn kspl_mem_unpoison(ptr: Void$@, len: Sz)
+extern fn kspl_mem_poisons(): Bool //< whether the address sanitizer reads the marks
+
+fn moved( //< under the address sanitizer, the same bytes in a new heap block; else `ptr` itself
+    //< For a container that changes its elements in place (`List.clear`, `Str.drop_prefix`). The
+    //< old block is freed, so a view kept into it faults where it is read ("The sanitizer sees
+    //< a stale view" in `std/docs/DESIGN-core.md`).
+    ptr: Void$@, //< a block that `alloc` returned
+    size: Sz, //< the size it was allocated with
+): Void$@
+    if size <= 0 || !kspl_mem_poisons()
+        return ptr
+    fresh: = alloc(size)
+    copy(fresh, ptr, size)
+    dealloc(ptr)
+    return fresh
+
+priv struct Arena_chunk
+    next: Arena_chunk$@
+    cap: Sz
+    used: Sz
+// The distance from a chunk's start to its data region.
+// Caution: **Always use this for the distance, and do not write `sizeof(Arena_chunk)` directly.**
+// On a 32-bit target the header is 12 bytes, so every allocation after it is 4 bytes off an
+// 8-byte boundary. F64 / I64 / U64 there are undefined behavior (AAPCS).
+priv const ARENA_CHUNK_HEADER_SIZE: Sz =
+    ((sizeof(Arena_chunk) + MAX_ALIGN - 1) / MAX_ALIGN) * MAX_ALIGN
+
+priv fn chunk_data(chunk: Arena_chunk$@, at: Sz): Void$@ //< the chunk's data region, `at` bytes in
+    return Void$@::((U8$@::chunk) + ARENA_CHUNK_HEADER_SIZE + at)
+
+priv fn release_tail(chunk: Arena_chunk$@, from: Sz) //<
+    //< Marks the chunk's bytes from `from` up to what it has handed out, then counts them as free
+    kspl_mem_poison(chunk_data(chunk, from), chunk.used - from)
+    chunk.used = from
+pub struct Arena //< a bump allocator: everything it allocated is freed at once
+    priv head: Arena_chunk$@
+    pub default_chunk_size: Sz //< the largest size a chunk grows to; 0 marks a fixed buffer
+        //< from_buffer() sets 0: running out panics without calling malloc, and free() does nothing
+        //< (the chunk and the Arena are the caller's memory).
+    priv resets: Sz //< how many times reset() has run, so restore() can refuse a mark from before
+    priv marked: Arena_chunk$@ //< the chunk of the newest mark that `save()` gave, or null
+    priv marked_used: Sz //< how much of `marked` was used at that mark
+    priv kept: Arena_chunk$@ //<
+        //< Blocks on the heap that `restore()` leaves alone, freed with the arena (`alloc_kept`)
+priv const ARENA_INITIAL_CHUNK: Sz = 256 * 1024 //<
+    //< the first chunk's capacity; later ones grow from it
+    //< A smaller default_chunk_size takes precedence.
+
+pub struct Arena_headroom //< how far away the next chunk is, and how big it will be
+    //< Caution: **Do not return the two separately.** One alone does not determine the step.
+    pub free: Sz //< how many bytes fit before a new chunk is allocated
+    pub step: Sz //< how many bytes that new chunk will have
+
+priv fn free_chunks(from: Arena_chunk$@, until: Arena_chunk$@): Sz //<
+    //< Frees the chunks from `from` up to `until` (not freed), and returns the bytes they used
+    //< Each chunk is one allocation, its header included.
+    $used: Sz = 0
+    $curr: = from
+    for curr != until && curr != null
+        next_chunk: = curr.next
+        used += curr.used
+        dealloc(Void$@::curr)
+        curr = next_chunk
+    return used
+
+pub struct Arena_state //< a mark to rewind the arena to
+    priv chunk: Arena_chunk$@
+    pub used: Sz //< how much of that chunk was used at the mark
+    priv resets: Sz //< the arena's count of resets at the mark
+
+impl Arena
+    pub fn new( //< an arena on the global heap, growing chunk by chunk
+        chunk_size: Sz, //< the largest size one chunk grows to; above 0, or it stops the program
+    ): Arena$@
+        // Caution: **Refuse 0 here.** A `default_chunk_size` of 0 is how a fixed buffer is marked,
+        // so the arena would never grow, and `free` would leave this struct behind as a buffer's
+        // would.
+        assert(chunk_size > 0, "Arena.new: chunk_size must be above 0")
+        // Raw bytes with all three fields written below; inside `impl Arena`, `new` names this one.
+        ptr: = Arena$@::alloc(sizeof(Arena))
+        ptr.head = null
+        ptr.default_chunk_size = chunk_size
+        ptr.resets = 0
+        ptr.marked = null
+        ptr.marked_used = 0
+        ptr.kept = null
+        return ptr
+    pub fn from_buffer( //< an arena over memory the caller owns, which never grows
+        //< Neither the arena nor the chunk calls malloc, so a program runs unchanged on a
+        //< microcontroller that has none.
+        //< **buf's start need not be aligned** (align_pad aligns it and subtracts the bytes it
+        //< skipped from `size`).
+        buf: Void$@, //< the buffer, which becomes the only chunk
+        size: Sz, //< its size in bytes
+    ): Arena
+        pad: = align_pad(U8$@::buf)
+        assert(size > pad + ARENA_CHUNK_HEADER_SIZE,
+            "Arena.from_buffer: buffer too small for a chunk header")
+        chunk: = Arena_chunk$@::((U8$@::buf) + pad)
+        chunk.cap = size - pad - ARENA_CHUNK_HEADER_SIZE
+        chunk.used = 0
+        chunk.next = null
+        kspl_mem_poison(chunk_data(chunk, 0), chunk.cap)
+        return Arena::{ .head = chunk, .default_chunk_size = 0, .resets = 0, .marked = null,
+            .marked_used = 0, .kept = null }
+    priv fn next_chunk_cap(r: Self$@, alloc_size: Sz): Sz //< decides the new chunk's capacity
+        //< It doubles from a small first chunk up to default_chunk_size. So a small workload does
+        //< not over-allocate, and a large one reaches big chunks quickly. An allocation above the
+        //< limit gets a chunk of its own size.
+        $step: = ARENA_INITIAL_CHUNK if r.head == null else r.head.cap * 2
+        if step > r.default_chunk_size
+            step = r.default_chunk_size
+        return alloc_size if alloc_size > step else step
+
+    #gives_view
+    pub fn alloc( //< allocates bytes; a fixed buffer that runs out panics instead of growing
+        //< **A null arena is the global heap**, and the caller frees the bytes with `dealloc`.
+        //< Caution: **Keep this the one place an arena hands out memory**: `create`,
+        //< `dup_str` and `text` come here, so every std function taking an arena honours `null`.
+        r: Self$@, //< the arena, or null for the global heap
+        size: Sz, //< how many bytes to allocate
+    ): Void$@
+        if r == null
+            return alloc(size)
+        if size < 0
+            panic("Arena alloc size must be non-negative")
+        alloc_size: = ((size + MAX_ALIGN - 1) / MAX_ALIGN) * MAX_ALIGN
+        // Caution: **Refuse a size the rounding wrapped.** Negative, it passes the room check below
+        // and moves `used` backwards. Then the block handed out overlaps live ones. `Sz` is 32 bits
+        // on some targets, where a size computed from input reaches it.
+        if alloc_size < size
+            panic("Arena alloc size is too large to round up")
+
+        if r.head != null
+            head_chunk: = r.head
+            remaining: = head_chunk.cap - head_chunk.used
+            if remaining >= alloc_size
+                ptr: = chunk_data(head_chunk, head_chunk.used)
+                head_chunk.used += alloc_size
+                kspl_mem_unpoison(ptr, alloc_size)
+                return ptr
+
+        // from_buffer()'s fixed buffer: stop deterministically, with no hidden allocation.
+        if r.default_chunk_size == 0
+            panic("Arena.from_buffer: static buffer exhausted (no growth allowed)")
+
+        new_cap: = r.next_chunk_cap(alloc_size)
+        total_size: = ARENA_CHUNK_HEADER_SIZE + new_cap
+        new_chunk: = Arena_chunk$@::alloc(total_size)
+
+        new_chunk.cap = new_cap
+        new_chunk.used = alloc_size
+        new_chunk.next = r.head
+        kspl_mem_poison(chunk_data(new_chunk, alloc_size), new_cap - alloc_size)
+
+        r.head = new_chunk
+        return chunk_data(new_chunk, 0)
+
+    fn resize_in_place( //< grows or shrinks the block allocated last, without moving it
+        //< Returns false, and changes nothing, where the block is not the newest one in the arena
+        //< or the arena has too little room left after it. A null arena always returns false.
+        //< For `std/str`'s `Arena_str`, which grows its text where the arena would hand out next.
+        r: Self$@,
+        ptr: Void@, //< the block, as `alloc` returned it
+        size: Sz, //< the size it was allocated or last resized to
+        new_size: Sz, //< the size it is to have; not negative
+    ): Bool
+        if r == null || r.head == null || new_size < 0
+            return false
+        old_size: = ((size + MAX_ALIGN - 1) / MAX_ALIGN) * MAX_ALIGN
+        want: = ((new_size + MAX_ALIGN - 1) / MAX_ALIGN) * MAX_ALIGN
+        head_chunk: = r.head
+        // Caution: **Check that the block ends where the chunk's used bytes end.** Only then is
+        // nothing after it, and the bytes past it are free for it to take.
+        if want < new_size || old_size > head_chunk.used ||
+            chunk_data(head_chunk, head_chunk.used - old_size) != ptr
+            return false
+        start: = head_chunk.used - old_size
+        if want > head_chunk.cap - start
+            return false
+        if want > old_size
+            kspl_mem_unpoison(chunk_data(head_chunk, head_chunk.used), want - old_size)
+            head_chunk.used = start + want
+        else if want < old_size
+            release_tail(head_chunk, start + want)
+        return true
+
+    fn rewinds_past( //< whether `restore()` could free a block allocated now for what is at `at`
+        //< True where a mark saved since `at` was allocated could still be restored. Always false
+        //< for a null arena, and for a fixed buffer, which has nowhere else to put the block.
+        //< For `std/str`'s `Arena_str`, whose builder is at `at` and outlives such a rewind.
+        r: Self@,
+        at: Void@, //< a block allocated in this arena
+    ): Bool
+        if r == null || r.marked == null || r.default_chunk_size == 0
+            return false
+        here: = U8@::at
+        $curr: = r.head
+        for curr != null
+            start: = U8@::chunk_data(curr, 0)
+            holds: = here >= start && here < start + curr.cap
+            if curr == r.marked
+                // The mark lies in a newer chunk than `at`, or after it in the same one.
+                return !holds || start + r.marked_used > here
+            if holds
+                return false
+            curr = curr.next
+        return false
+
+    #gives_view
+    fn alloc_kept( //< allocates a block that `restore()` does not free; the arena's `free()` does
+        //< For a text that outlives a rewind (`rewinds_past`). `reset()` frees it too.
+        r: Self$@, //< a growing arena: not null, and not a fixed buffer
+        size: Sz, //< how many bytes
+    ): Void$@
+        if size < 0
+            panic("Arena alloc_kept size must be non-negative")
+        block: = Arena_chunk$@::alloc(ARENA_CHUNK_HEADER_SIZE + size)
+        block.cap = size
+        block.used = size
+        block.next = r.kept
+        r.kept = block
+        return chunk_data(block, 0)
+
+    pub fn save(r: Self$@): Arena_state //< a mark to rewind to later
+        //< It also records the mark for `rewinds_past`. Only the newest is kept: a mark older than
+        //< it lies before anything that one lies before.
+        if r.head != null
+            r.marked = r.head
+            r.marked_used = r.head.used
+        return Arena_state::{ .chunk = r.head, .used = r.head.used if r.head != null else 0,
+            .resets = r.resets }
+    #ends_views
+    pub fn restore( //< rewinds to a mark, freeing everything allocated since then at once
+        //< **A mark it cannot place stops the program**, before anything is freed. Such a mark
+        //< comes from another arena, from before `reset()`, or lies past what its chunk now holds.
+        r: Self$@,
+        state: Arena_state, //< what this arena's `save()` returned
+    )
+        if !r.places(state)
+            panic("Arena.restore: the mark is not this arena's, or was saved before its reset() or \
+                before a restore() to an earlier mark")
+        // Free the chunks allocated after the save point
+        _freed: = free_chunks(r.head, state.chunk)
+        r.head = state.chunk
+        if r.head != null
+            gave_back: = state.used < r.head.used
+            release_tail(r.head, state.used)
+            // Caution: **Under the address sanitizer, a growing arena hands no rewound byte out
+            // again.** The chunk ends at the mark, so the next allocation takes a new chunk and
+            // the bytes given back stay marked. Handed out again, they would be unmarked, and a
+            // view kept across the rewind would read the new value with nothing reported.
+            if gave_back && r.default_chunk_size != 0 && kspl_mem_poisons()
+                r.head.cap = state.used
+        // A mark after this one can no longer be restored, so this one is the highest that is left.
+        r.marked = state.chunk
+        r.marked_used = state.used
+
+    #ends_views
+    pub fn reset(r: Self$@) //< empties it, keeping the last round's usage as one chunk
+        //< **For a loop that refills it each round** (a training step, a request). A rewind to a
+        //< mark saved while empty returns every chunk to the OS. The next round allocates them
+        //< again, page by page. One chunk the size of the last round's use holds a round of that
+        //< size, even above the limit (Zig's `ArenaAllocator.reset(.retain_capacity)`).
+        r.resets += 1
+        r.marked = null
+        r.marked_used = 0
+        _kept: = free_chunks(r.kept, null)
+        r.kept = null
+        if r.head == null
+            return
+        // A fixed buffer stops here: its one chunk is the caller's.
+        // Caution: **Under the address sanitizer, a growing arena moves to a new chunk every
+        // time.** Kept, the chunk hands the same bytes out again, and the next round's allocations
+        // unmark them. A slice kept from the last round then reads them with nothing reported.
+        // Given back, the old chunk waits in the sanitizer's quarantine, so that read is a use
+        // after free.
+        if r.head.next == null && (r.default_chunk_size == 0 || !kspl_mem_poisons())
+            release_tail(r.head, 0)
+            return
+        // One chunk keeps its size; several become one the size of their use.
+        $need: Sz = r.head.cap if r.head.next == null else 0
+        used: = free_chunks(r.head, null)
+        if used > need
+            need = used
+        one: = Arena_chunk$@::alloc(ARENA_CHUNK_HEADER_SIZE + need)
+        one.cap = need
+        one.used = 0
+        one.next = null
+        kspl_mem_poison(chunk_data(one, 0), need)
+        r.head = one
+
+    fn retire( //< takes back a block that `alloc` handed out, which its holder has left
+        //< **The heap frees it, and an arena marks it for the address sanitizer.** A view kept
+        //< into it then faults where it is read. An arena hands the bytes out again only after
+        //< a rewind. For a container whose elements moved to a new block.
+        r: Self@, //< the arena the block came from, or null for the global heap
+        ptr: Void$@, //< the block, as `alloc` returned it
+        size: Sz, //< the size it was allocated with
+    )
+        if r == null
+            dealloc(ptr)
+        else
+            kspl_mem_poison(ptr, ((size + MAX_ALIGN - 1) / MAX_ALIGN) * MAX_ALIGN)
+
+    #gives_view
+    pub fn dup_str( //< a copy of the text in this arena, NUL-terminated for C
+        r: Self$@, //< the arena, or null for the heap: free the copy with `dealloc(Void$@::c.ptr)`
+        src: U8[], //< the text to copy
+    ): U8$[]
+        ptr: = U8$@::r.alloc(src.len + 1)
+        copy(Void$@::ptr, Void$@::src.ptr, src.len)
+        (ptr + src.len)$ = 0U8
+        return U8$[]::{ .ptr = ptr, .len = src.len }
+
+    priv fn places(r: Self@, state: Arena_state): Bool //< whether restore can rewind to the mark
+        //< Caution: **Keep every check.** Freeing from the head down to a chunk this arena lacks
+        //< frees all its chunks and leaves the mark's as the head. Later allocations then overlap
+        //< another arena's live data. A later chunk can take a freed one's address. So the count of
+        //< resets and the bytes the chunk holds catch a stale mark that the address alone passes.
+        if state.resets != r.resets
+            return false
+        $curr: = r.head
+        for curr != null
+            if curr == state.chunk
+                return state.used <= curr.used
+            curr = curr.next
+        // The mark of an empty arena is every growing arena's; a fixed buffer is never empty.
+        return state.chunk == null && r.default_chunk_size != 0
+
+    pub fn get_total_allocated(r: Self@): Sz //< every byte in the chunks, used or not
+        $total: Sz = 0
+        $curr: = r.head
+        for curr != null
+            total += curr.cap + ARENA_CHUNK_HEADER_SIZE
+            curr = curr.next
+        return total
+
+    pub fn get_total_used(r: Self@): Sz //< every byte allocated so far
+        $total: Sz = 0
+        $curr: = r.head
+        for curr != null
+            total += curr.used + ARENA_CHUNK_HEADER_SIZE
+            curr = curr.next
+        return total
+
+    pub fn headroom(r: Self$@): Arena_headroom //< how far away the next chunk is, and how big
+        //< **`free` is the first chunk's room alone**, the only one `alloc` uses: room left in the
+        //< other chunks does not count. One byte past `free` adds a chunk of `step` bytes, so peak
+        //< memory **jumps there** (`make perf-log`). A fixed buffer adds none and panics instead.
+        free: = r.head.cap - r.head.used if r.head != null else 0
+        return Arena_headroom::{ .free = free, .step = r.next_chunk_cap(0) }
+
+    #gives_view
+    pub fn create<|T|>( //< allocates room for one value and writes it there
+        r: Self$@, //< the arena, or null for the heap, freed with `dealloc`
+        init_val: T, //< the value to write
+    ): T$@
+        ptr: = T$@::r.alloc(sizeof(T))
+        init_at(ptr, init_val)
+        return ptr
+impl Arena: Manual_free //< it owns its resources and releases them with `free()`
+    pub fn free(r: Self$@) //< frees every chunk, and the arena itself
+        if r.default_chunk_size == 0
+            // from_buffer(): both the chunk and the Arena itself are the caller's memory. The
+            // caller may use the buffer again by hand, so none of it stays marked.
+            if r.head != null
+                kspl_mem_unpoison(chunk_data(r.head, 0), r.head.cap)
+            return
+        _freed: = free_chunks(r.head, null)
+        _kept: = free_chunks(r.kept, null)
+        dealloc(Void$@::r)
+
+// ==========================================
+// Where a std function does work it does not return, and where a value of many blocks lives
+// ==========================================
+pub struct Own_arena //<
+    //< the arena of its own a value made with a null arena keeps, for its `free()`
+    //< **Empty in a value made in the caller's arena**, and in a value read out of another, so
+    //< their `free()` lets nothing go. Only std makes one that is not empty.
+    //< Caution: **A value made with null lives inside this arena, so its `free()` frees a copy**
+    //< (`$own: = r.own`, then `own.free()`). Freed in place, `free` would write its `null` into
+    //< the arena it has just let go.
+    arena: Arena$@ //< the arena, or null
+
+impl Own_arena: Manual_free //< `free()` releases the arena it holds
+    fn free(r: Self$@) //< frees the arena, if there is one, and leaves this empty
+        if r.arena != null
+            r.arena.free()
+            r.arena = null
+
+struct Scratch //< the arena a function works in: the caller's, or one of its own
+    //< **A function frees the work it does not return, whatever arena it was given.** The caller
+    //< owes a free only for the result ("A null arena is the heap, for every function" in
+    //< `std/docs/DESIGN-core.md`). So its owner declares it with `defer` in front, which gives the
+    //< work back on every way out. A result of many blocks is built here, and `keep()` hands it
+    //< the work instead.
+    arena: Arena$@ //< where the work goes; null once `keep()` has handed it on
+    priv own: Own_arena //< the arena made for a caller who passed null, or empty
+    priv lent_at: Arena_state //< where the caller's arena stood when it was lent; `free` rewinds
+
+priv const SCRATCH_CHUNK: Sz = 64 * 1024 //< the largest chunk a scratch arena of its own takes
+
+fn scratch( //< the arena to work in: the caller's from its current mark, or one made here
+    //< Caution: **A function that writes into `lent` while the scratch lives passes null.** An
+    //< example copies its result out as it goes. The rewind at the end would take what it wrote.
+    lent: Arena$@, //< the arena the caller passed; null makes one here
+): Scratch
+    if lent != null
+        return Scratch::{ .arena = lent, .own = ::{}, .lent_at = lent.save() }
+    own: = Arena(SCRATCH_CHUNK)
+    return Scratch::{ .arena = own, .own = ::{ .arena = own }, .lent_at = ::{} }
+
+impl Scratch
+    fn keep(r: Self$@): Own_arena //< hands the work to the result; nothing is freed or rewound
+        //< Caution: **Read `arena` first**: the scratch is left empty, its `arena` null.
+        kept: = r.own
+        r.own = ::{}
+        r.arena = null
+        return kept
+impl Scratch: Manual_free //< `free()` gives the work back
+    fn free(r: Self$@) //< frees the arena made here, or rewinds the caller's to its mark
+        if r.own.arena != null
+            r.own.free()
+        else if r.arena != null
+            r.arena.restore(r.lent_at)
+        r.arena = null

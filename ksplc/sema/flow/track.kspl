@@ -1,0 +1,962 @@
+//< The dataflow analysis of one function body: each local binding's state, through the expressions
+//< `analyze_definite_initialization` walks the body once, keeping which locals are initialized and
+//< which released, and whether each is read, mutated or reassigned. Branching and merging per
+//< statement are in `sema/flow/stmt.kspl`; how a state is reported is in `sema/flow/report.kspl`.
+import "ksplc/base/ast" { Ast_node }
+import "ksplc/base/ast_ext" as base_ast_ext
+import "ksplc/base/ast_place" as base_ast_place
+import "ksplc/base/core" as base_core
+import "ksplc/base/mangle" as base_mangle
+import "ksplc/sema/flow/field" as sema_flow_field
+import "ksplc/sema/flow/lock" as sema_flow_lock
+import "ksplc/sema/flow/pointee" as _sema_flow_pointee // the [I0602] marks
+import "ksplc/sema/flow/release" as sema_flow_release
+import "ksplc/sema/flow/report" as sema_flow_report
+import "ksplc/sema/flow/stmt" as sema_flow_stmt
+import "ksplc/sema/flow/view" as sema_flow_view
+import "ksplc/sema/session/ctx" { Sema_ctx }
+import "ksplc/sema/type/arc" as sema_type_arc
+import "ksplc/sema/type/env" as sema_type_env
+import "ksplc/sema/type/query" as sema_type_query
+import "std/chars" // testing and slicing single characters
+import "std/list" { List }
+
+struct Df_set //< the "set of local declaration nodes" the dataflow tracks
+    //< One type for sets that differ only in merge direction, so the set operations are written
+    //< once. **These structs and Df_ctx belong only to the dataflow's four files**; they are not
+    //< priv only because of the file split. From elsewhere, add a function that returns the result
+    //< rather than reading them directly.
+    items: List<|Ast_node$@|> //< held by value, so a state is one allocation with its sets
+    merge_is_intersect: Bool //<
+        //< The merge's direction: true = intersection, false = union
+        //< Intersection is must, as "initialized"; union is may, as "released or moved".
+
+impl Df_set
+    fn new(merge_is_intersect: Bool): Df_set
+        return Df_set::{ .items = List<|Ast_node$@|>(base_core.arena),
+            .merge_is_intersect = merge_is_intersect }
+
+    fn contains(r: Self@, binding: Ast_node$@): Bool //< whether `binding` is held (null never is)
+        if binding == null
+            return false
+        for item in r.items
+            if item == binding
+                return true
+        return false
+
+    fn add(r: Self$@, binding: Ast_node$@)
+        if binding != null && !r.contains(binding)
+            r.items.push(binding)
+
+    fn remove(r: Self$@, binding: Ast_node@)
+        if binding == null
+            return
+        for $i: = 0; i < r.items.len; i += 1
+            if r.items.get(i) == binding
+                r.items.set(i, r.items.get(r.items.len - 1))
+                r.items.truncate(r.items.len - 1)
+                return
+
+    fn copy_from(r: Self$@, other: Df_set$@)
+        r.items.push_all(other.items.slice())
+
+    priv fn fill_merged(r: Self$@, left: Df_set$@, right: Df_set@) //<
+        //< Fills r, an empty set, with `left` and `right` merged in r's direction (meet or join)
+        //< Filled in place, so a merge allocates no set beside the new state's own.
+        if r.merge_is_intersect
+            for v in left.items
+                if right.contains(v)
+                    r.add(v)
+            return
+        r.copy_from(left)
+        for v in right.items
+            r.add(v)
+
+struct Df_state
+    init_vars: Df_set //< the initialized locals (must-be-initialized)
+    freed_vars: Df_set //< the locals possibly released (may-be-freed, for use-after-free)
+    gone_vars: Df_set //<
+        //< The released locals possibly with nothing left to give back, not even to `dealloc`
+        //< A pointer's `free()` releases what it points at and leaves the block, which only
+        //< `dealloc` may name afterwards; every other release puts the local here too.
+    moved_vars: Df_set //< the locals possibly moved (may-be-moved, for Move_only)
+    carried_vars: Df_set //<
+        //< The locals in freed_vars or moved_vars only by way of an earlier pass of a loop
+        //< A report on one says so (sema/flow/report.kspl). The line that moved or freed it is
+        //< below the use, and without the note the reader looks above it in vain.
+    moved_fields: Df_set //<
+        //< The field reads that possibly moved a `Move_only` field out of a local (`take(b.m)`)
+        //< Each item is the `.` node of that read. Its path is worked out from the node when needed
+        //< (field_path_root, field_path_text). That is rare, as few reads move a field.
+    unlocked: Df_set //< the locals from `g.lock()` whose lock is possibly released ([W0105])
+    held: Df_set //< the `g.lock()` statements whose lock is held on every path ([W0106])
+    viewing: Df_set //< the statements whose view is possibly live ([W0111], sema/flow/view.kspl)
+    stale: Df_set //< the views possibly ended by a call on their owner ([W0111])
+    reachable: Bool
+
+impl Df_state
+    fn new(): Df_state$@
+        return base_core.arena
+            .create(Df_state::{ .init_vars = Df_set(true), .freed_vars = Df_set(false),
+            .gone_vars = Df_set(false), .moved_vars = Df_set(false),
+            .carried_vars = Df_set(false), .moved_fields = Df_set(false),
+            .unlocked = Df_set(false), .held = Df_set(true), .viewing = Df_set(false),
+            .stale = Df_set(false), .reachable = true })
+
+    fn clone(r: Self$@): Df_state$@
+        ns: = Df_state()
+        ns.reachable = r.reachable
+        ns.init_vars.copy_from(r.init_vars@)
+        ns.freed_vars.copy_from(r.freed_vars@)
+        ns.gone_vars.copy_from(r.gone_vars@)
+        ns.moved_vars.copy_from(r.moved_vars@)
+        ns.carried_vars.copy_from(r.carried_vars@)
+        ns.moved_fields.copy_from(r.moved_fields@)
+        ns.unlocked.copy_from(r.unlocked@)
+        ns.held.copy_from(r.held@)
+        ns.viewing.copy_from(r.viewing@)
+        ns.stale.copy_from(r.stale@)
+        return ns
+
+    fn apply_merged_state(r: Self$@, merged: Df_state$@) //<
+        //< Writes a branch merge's result back into itself
+        r$ = merged$
+
+    fn contains(r: Self@, binding: Ast_node$@): Bool
+        return r.init_vars.contains(binding)
+
+    fn add(r: Self$@, binding: Ast_node$@)
+        r.init_vars.add(binding)
+
+    fn contains_freed(r: Self@, binding: Ast_node$@): Bool
+        return r.freed_vars.contains(binding)
+
+    priv fn add_freed(r: Self$@, binding: Ast_node$@) //< a release that leaves nothing to give back
+        r.freed_vars.add(binding)
+        r.gone_vars.add(binding)
+        r.carried_vars.remove(binding)
+
+    priv fn add_contents_freed(r: Self$@, binding: Ast_node$@) //<
+        //< a pointer's `free()`: its block stays
+        r.freed_vars.add(binding)
+        r.carried_vars.remove(binding)
+
+    fn remove_freed(r: Self$@, binding: Ast_node$@) //<
+        //< Clears the released flag once a reassignment (x = ...) has stored a new value
+        r.freed_vars.remove(binding)
+        r.gone_vars.remove(binding)
+        r.carried_vars.remove(binding)
+
+    priv fn add_moved(r: Self$@, binding: Ast_node$@) //< a move on this pass
+        r.moved_vars.add(binding)
+        r.carried_vars.remove(binding)
+
+    fn remove_moved(r: Self$@, binding: Ast_node$@) //< a new value: the binding is usable again
+        r.moved_vars.remove(binding)
+        r.carried_vars.remove(binding)
+
+    fn bind(r: Self$@, binding: Ast_node$@, has_value: Bool) //<
+        //< A declaration starts a binding afresh: with a value or without, and nothing released
+        //< **A loop walks a declaration in its body more than once** (df_stmt_for in
+        //< sema/flow/stmt.kspl). So what the last pass did to the binding must not reach this one.
+        if has_value
+            r.init_vars.add(binding)
+        else
+            r.init_vars.remove(binding)
+        r.remove_freed(binding)
+        r.remove_moved(binding)
+        r.forget_moved_fields(binding, null)
+
+    priv fn forget_moved_fields(r: Self$@, root: Ast_node@, at: Ast_node$@) //<
+        //< Clears the moved fields of `root` at the path `at` or below it, once it holds a value
+        //< A null `at`, or a bare name, is the whole binding. The path's text is made only when
+        //< something was moved, which is rare.
+        if r.moved_fields.items.len == 0
+            return
+        path: = at.field_path_text() if at != null else ""
+        for $i: = r.moved_fields.items.len; i > 0; i -= 1
+            m: = r.moved_fields.items.get(i - 1)
+            if m.field_path_root().unwrap_or(null) == root &&
+                sema_flow_field.path_is_within(m.field_path_text(), path)
+                r.moved_fields.remove(m)
+
+struct Local_state
+    node: Ast_node$@
+    is_read: Bool
+    // Mutability has two axes, one per field below ("The two axes of mutability" in
+    // docs/SPEC-programming-language.md).
+    is_reassigned: Bool //<
+        //< The binding axis: the name is given a new value (`x = v` / `x += v`); it decides `$x`
+    is_mutated: Bool //<
+        //< The value axis: what the name holds is changed in place
+        //< It is also set by a receiver's method call or `@` / `[` / `$` (for W0208 and similar).
+    writes_through: Bool //<
+        //< A third axis, for a pointer: its target is written, or it is handed on whole ([I0602])
+    pattern: Ast_node$@ //<
+        //< The `case` pattern whose payload binds it, where the user wrote that payload; else null
+        //< [I0313] reads it: a pattern none of whose bindings is read needs no payload.
+
+struct Df_ctx
+    sema: Sema_ctx$@
+    locals: List<|Local_state|>$@
+    has_error: Bool
+    has_reported_unreachable: Bool
+    suppress_move: Bool //<
+        //< Set during a read that copies no value, so a Move_only binding's ownership does not move
+        //< Such a read is a receiver, or the target of `@` / `$` / `[`.
+    pending_defers: List<|Ast_node$@|>$@ //<
+        //< The defer bodies the enclosing blocks registered, in the order they were registered
+        //< A block analyzes its own at its end, and each early exit those it leaves
+        //< (df_stmt_block_scope and df_check_defers_on_exit).
+    exit_targets: List<|Df_exit_target|>$@ //<
+        //< the statements a `break`, `continue` or `fallback` leaves
+    exit_from: Ast_node$@ //< the early exit whose defer bodies are being analyzed, else null
+    reported_in_defers: Df_set //<
+        //< The reads in defer bodies already reported at an early exit
+        //< The block's end, which runs the same body, does not report them again.
+    locks: sema_flow_lock.Lock_book$@ //< the locks [W0105] / [W0106] follow
+    views: sema_flow_view.View_book$@ //< the views [W0111] follows
+    in_field_path: Bool //<
+        //< Set while walking the receivers inside a field path (`b.m.x`)
+        //< The moved-field check is made once, for the whole path, at its outermost `.`; a
+        //< receiver inside it is not a read of the whole binding.
+    compared: Ast_node$@ //< a pointer binding read only to be compared, which hands nothing on
+    borrowed: Ast_node$@ //<
+        //< The node a borrow reads, which hands nothing on ([I0602])
+        //< Not `suppress_move`: that flag stays set inside the borrowed node, so `f(p).g()` would
+        //< hide `p` handed to `f`.
+
+struct Df_exit_target //< a statement a jump can leave, and the defers registered before it
+    stmt: Ast_node$@ //< a `for`, `if`, `switch` or labelled block, or a `catch` for `fallback`
+    defers_before: Sz //< pending_defers' length on entering it; leaving runs the bodies past it
+    jump_state: Df_state$@ //<
+        //< The states merged from the jumps that leave it (`break`, `fallback`), else null
+        //< **What follows the statement starts from this as well as from its own end.** A binding
+        //< set before every `break` is set after the loop, and one moved before any is moved.
+        //< A `for` also merges its condition's exit here.
+    continue_state: Df_state$@ //< the states merged from the `continue`s to it, else null
+
+impl Ast_node
+    fn get_assign_target_def(r: Self$@): Ast_node$@?
+        $curr: = r
+        for curr != null
+            k: = curr.kind_id
+            if k == .k_expr_path || k == .k_identifier || k == .k_type_path
+                return .some(curr.def_node)
+            if (k == .k_expr_postfix || k == .k_method_access) && curr.children.len > 0
+                curr = curr.get_postfix_receiver()
+                continue
+            if k == .k_expr_primary && curr.children.len > 0
+                curr = curr.get_primary_inner_expr()
+                continue
+            if curr.children.len == 1
+                curr = curr.get_child(0)
+                continue
+            break
+        return .none
+
+    fn is_bare_name_target(r: Self$@): Bool //<
+        //< Whether an assignment's left-hand side is a "bare name"
+        //< `x` / `(x)` are true, `r.f` / `a[i]` / `p$` false: the binding axis versus the value
+        //< axis, for [I0601] and the definite-initialization tracking.
+        $curr: = r
+        if curr != null && curr.kind_id == .k_expr_primary && curr.children.len > 0
+            child: = curr.get_child(0)
+            if child.is_path_or_ident()
+                curr = child
+        if curr == null
+            return false
+        // A path node can hold "a.b"; only a childless one is a bare name.
+        return curr.kind_id == .k_identifier ||
+            ((curr.kind_id == .k_expr_path || curr.kind_id == .k_type_path) &&
+            curr.children.len <= 1)
+
+    priv fn write_crosses_indirection(r: Self$@, df: Df_ctx$@): Bool //<
+        //< Whether the path to the assignment destination crosses a pointer or a slice
+        //< A value's field (`v.f = x`) or element does not cross: it writes the binding (the axes
+        //< are at Local_state). An unresolved type does not cross either; the only cost is [I0601]
+        //< missing a spare `$`.
+        if r == null
+            return false
+        if r.kind_id == .k_expr_primary && r.children.len > 0
+            return r.get_primary_inner_expr().write_crosses_indirection(df)
+        if r.kind_id != .k_expr_postfix || r.children.len < 2
+            return false
+        op: = r.get_postfix_op()
+        if op == null
+            return false
+        if op.text.equals("$")
+            return true // an explicit dereference
+        is_index: = op.text.starts_with("[")
+        if !op.text.equals(".") && !is_index
+            return false
+        recv: = r.get_postfix_receiver()
+        if recv == null
+            return false
+        env: = df.sema.env
+        if env.is_pointer(recv.type_id)
+            return true
+        // An index crosses a slice (the elements are outside the descriptor); `s.ptr = p` writes
+        // the descriptor, so it does not.
+        if is_index && env.is_slice(recv.type_id)
+            return true
+        return recv.write_crosses_indirection(df)
+
+    fn is_tracked_local(r: Self$@, df: Df_ctx@): Bool
+        if r == null
+            return false
+        d_kind: = r.kind_id
+        if d_kind == .k_decl_var || d_kind == .k_decl_const || d_kind == .k_fn_param ||
+            d_kind == .k_decl_var_item || d_kind == .k_identifier
+            for local in df.locals
+                if local.node == r
+                    return true
+        return false
+
+    fn analyze_df_node(r: Self$@, df: Df_ctx$@, state: Df_state$@)
+        if r == null
+            return
+        if !state.reachable
+            r.report_unreachable(df)
+            return
+        if df.suppress_move && !r.is_borrow_path()
+            // A value made inside a borrow (a call, a literal, an operator) is no borrow itself.
+            r.analyze_as_value(df, state)
+            return
+
+        switch r.kind_id
+        case .k_decl_var, .k_decl_const
+            r.df_decl_var(df, state)
+        case .k_stmt_expr
+            r.df_stmt_expr(df, state)
+        case .k_identifier, .k_expr_path, .k_type_path
+            r.df_identifier(df, state)
+        case .k_expr_catch
+            r.df_expr_catch(df, state)
+        case .k_method_access
+            r.df_method_access(df, state)
+        case .k_expr_postfix
+            r.df_expr_postfix(df, state)
+        case .k_expr
+            saved: = df.compared
+            df.compared = r.compared_pointer(df).unwrap_or(null)
+            r.df_view_expr(df, state)
+            df.compared = saved
+        case .k_expr_upcast
+            r.get_upcast_inner().mark_pointer_handed(df)
+            r.get_upcast_inner().analyze_as_borrow(df, state)
+            r.mark_upcast_source_reassigned(df)
+        case .k_stmt_if, .k_stmt_switch, .k_stmt_labeled_block
+            df.enter_exit_target(r)
+            if r.kind_id == .k_stmt_if
+                r.df_stmt_if(df, state)
+            else if r.kind_id == .k_stmt_switch
+                r.df_stmt_switch(df, state)
+            else if r.children.len > 1
+                r.get_labeled_block_inner().analyze_df_node(df, state)
+            df.leave_exit_target(state)
+            // **A `break` to its label leaves it**, so what follows can run whatever its branches
+            // do (`is_left_by_break`, which the missing-return check reads too).
+            if r.is_left_by_break()
+                state.reachable = true
+        case .k_stmt_for
+            df.enter_exit_target(r)
+            r.df_stmt_for(df, state)
+            df.exit_targets.truncate(df.exit_targets.len - 1)
+        case .k_stmt_block
+            r.df_stmt_block_scope(df, state)
+        case .k_stmt_defer
+            r.df_stmt_defer(df, state)
+        case .k_stmt_return, .k_stmt_throw, .k_stmt_fallback, .k_stmt_break, .k_stmt_continue
+            r.df_stmt_return_like(df, state)
+        case .k_expr_ternary
+            r.df_expr_ternary(df, state)
+        default
+            r.df_default_traverse(df, state)
+
+    priv fn report_unreachable(r: Self$@, df: Df_ctx$@) //<
+        //< [W0201] Warns of a statement nothing reaches, unless one is already reported
+        //< Empty statements, blocks, labels and declarations are passed over. The mark points at
+        //< the statement's keyword, else at a leading name or literal.
+        if r.kind_id == .k_empty || r.kind_id == .k_stmt_block || r.kind_id == .k_stmt_label ||
+            r.kind_id == .k_decl_var || r.kind_id == .k_decl_const || df.has_reported_unreachable
+            return
+        $target_node: = r
+        kw: = r.find_child(.k_keyword)
+        if kw != null
+            target_node = kw
+        else if r.children.len > 0
+            first: = r.get_child(0)
+            if first.kind_id == .k_identifier || first.kind_id == .k_literal
+                target_node = first
+        df.sema.warn(target_node, "[W0201] Unreachable code detected")
+        df.has_reported_unreachable = true
+
+    priv fn df_expr_ternary(r: Self$@, df: Df_ctx$@, state: Df_state$@)
+        if r.children.len == 3
+            cond: = r.get_ternary_cond()
+            cond.analyze_df_node(df, state)
+
+            state_then: = state.clone()
+            r.get_ternary_true().analyze_df_node(df, state_then)
+
+            state_else: = state.clone()
+            r.get_ternary_false().analyze_df_node(df, state_else)
+
+            state.apply_merged_state(intersect_states(state_then, state_else))
+        else
+            r.df_default_traverse(df, state)
+
+    fn df_default_traverse(r: Self@, df: Df_ctx$@, state: Df_state$@)
+        for child in r.children
+            child.analyze_df_node(df, state)
+
+    fn df_decl_var(r: Self$@, df: Df_ctx$@, state: Df_state$@)
+        id_node: = r.get_var_decl_id()
+        expr_node: = r.get_var_decl_expr()
+        if id_node != null
+            df.add_local(r)
+            r.get_var_decl_type_node().df_type_array_sizes(df, state)
+            has_value: = expr_node != null && expr_node.kind_id != .k_empty
+            // **A `for … in` that holds its subject by a `T@` only reads it**, so its `@` marks no
+            // write, and a spare `$` on the subject is still reported (`../body/for_in.kspl`).
+            if has_value && r.is_for_in_subject() && expr_node.kind_id == .k_expr_postfix &&
+                expr_node.postfix_op_text().equals("@") &&
+                df.sema.env.is_const(df.sema.env.strip_ptr(expr_node.type_id))
+                expr_node.get_postfix_receiver().analyze_as_borrow(df, state)
+            else if has_value
+                expr_node.analyze_df_node(df, state)
+            state.bind(r, has_value)
+            r.df_lock_decl(df, state)
+            r.df_view_decl(df, state)
+
+    priv fn df_type_array_sizes(r: Self$@, df: Df_ctx$@, state: Df_state$@) //<
+        //< Walks the array-size expression written in a type annotation (the `n` of `a: I32[n]`)
+        //< Without it, an in-function `const` used only as an array size gets a false [W0207]
+        //< "unused".
+        if r == null
+            return
+        // The `$` at the head of the postfix's text is stripped first (as in
+        // sema/decl/resolve.kspl).
+        if r.kind_id == .k_type_postfix && r.children.len > 0
+            pt: = r.text.strip_prefix("$")
+            if pt.starts_with("[")
+                r.get_child(0).analyze_df_node(df, state)
+        for child in r.children
+            child.df_type_array_sizes(df, state)
+
+    fn df_stmt_expr(r: Self$@, df: Df_ctx$@, state: Df_state$@)
+        left: = r.get_assign_left()
+        right: = r.get_assign_right()
+        op: = r.get_assign_op()
+        r.df_lock_stmt(df, state)
+
+        if right != null
+            right.analyze_df_node(df, state)
+        if right != null && op != null
+            left.mark_pointee_write(df)
+            // The definite-initialization tracking only looks at `x = v`.
+            is_simple: = left.is_bare_name_target() && op.text.equals("=")
+            if def: = left.get_assign_target_def()
+                if def.is_tracked_local(df)
+                    // The binding axis is set only for a bare name: `r.f = v` writes the pointee,
+                    // which `Self$@` permits (see Local_state), or [I0601] misses a spare `$` on
+                    // `r`.
+                    if left.write_crosses_indirection(df)
+                        df.mark_mutated(def)
+                    else
+                        df.mark_reassigned(def)
+                    if is_simple
+                        r.df_view_assign(df, state, def)
+                        state.add(def)
+                        state.remove_freed(def) // a reassignment makes it a new value, so clear released
+                        state.remove_moved(def) // and moved
+                        state.forget_moved_fields(def, null)
+                        return
+            // `x$ = value` overwrites all of what x points at, so the released state up to then can
+            // be cleared. x's own initialization state is separate, so init_vars is not touched.
+            // Example: `pending_ast.free(); pending_ast$ = next_pending_ast;` in
+            // ksplc/gen/c/root.kspl.
+            if op.text.equals("=") && left.kind_id == .k_expr_postfix
+                deref_op: = left.get_postfix_op()
+                if deref_op != null && deref_op.text.equals("$")
+                    deref_def: = left.get_postfix_receiver().get_direct_local_def().unwrap_or(null)
+                    state.remove_freed(deref_def)
+        if left == null
+            return
+        if right == null || op == null
+            left.analyze_df_node(df, state) // an expression statement, not an assignment
+            // Control does not come back from a `#noreturn` call, so what follows is unreachable.
+            if left.is_noreturn_call()
+                state.reachable = false
+            return
+        // Storing a new value in a field makes it usable again, and anything below it.
+        if op.text.equals("=")
+            if root: = left.owned_field_root(df)
+                state.forget_moved_fields(root, left)
+        // A place written to is not read as a value, so nothing moves out of it.
+        left.analyze_as_borrow(df, state)
+        // `m[k] = v` through a `set` that ends the views into `m`, once every part is walked.
+        r.df_view_index_set(df, state)
+
+    priv fn df_identifier(r: Self$@, df: Df_ctx$@, state: Df_state$@)
+        def: = r.def_node
+        if def.is_tracked_local(df)
+            df.mark_read(def)
+            sema_flow_report.report_uninit_if_needed(df, state, def, r)
+            sema_flow_report.report_freed_if_needed(df, state, def, r)
+            sema_flow_report.report_moved_if_needed(df, state, def, r)
+            df.report_unlocked_use(state, def, r)
+            df.report_stale_view(state, def, r)
+            df.note_view_read(def)
+            // Read as a whole, the binding must still hold every field (inside a field path, the
+            // path's outermost `.` checks only what it reads).
+            if !df.in_field_path
+                sema_flow_report.report_moved_field_if_needed(df, state, def, r)
+            // A Move_only binding read as a value moves, except the borrows under suppress_move
+            // (listing the exceptions misses fewer cases than listing the copies).
+            if !df.suppress_move && df.sema.env.is_move_only(def.type_id)
+                state.add_moved(def)
+            // A pointer read as a value is handed on, to a place that may write through it.
+            if r != df.borrowed && r != df.compared && def.points(df)
+                df.mark_written_through(def)
+
+    fn analyze_as_borrow(r: Self$@, df: Df_ctx$@, state: Df_state$@) //<
+        //< Analyzes a child node as "a read that copies nothing", such as a receiver position
+        if r == null
+            return
+        saved: = df.suppress_move
+        saved_borrowed: = df.borrowed
+        df.suppress_move = true
+        df.borrowed = r.bare_name()
+        r.analyze_df_node(df, state)
+        df.suppress_move = saved
+        df.borrowed = saved_borrowed
+
+    priv fn is_borrow_path(r: Self$@): Bool //<
+        //< Whether a borrow reaches through this node to the place it names
+        //< That is a name, parentheses, a field, an element, `@` / `$`, a cast or an unwrap, and a
+        //< method call (whose receiver is borrowed again). A call or any other node makes a new
+        //< value.
+        k: = r.kind_id
+        if k == .k_identifier || k == .k_expr_path || k == .k_type_path || k == .k_expr_primary ||
+            k == .k_method_access
+            return true
+        return k == .k_expr_postfix && !r.postfix_op_text().equals("(")
+
+    fn analyze_as_value(r: Self$@, df: Df_ctx$@, state: Df_state$@) //<
+        //< Analyzes a child node as a read of its value, even inside a borrow
+        //< **What a borrowed place's argument or operand copies moves**: `mk(h).get()`,
+        //< `xs[take(h)]@` and `w.put(h).get()` move `h`. analyze_as_borrow's flags would otherwise
+        //< stay set for the borrowed node's whole subtree, so this clears them.
+        if r == null
+            return
+        saved: = df.suppress_move
+        saved_borrowed: = df.borrowed
+        saved_path: = df.in_field_path
+        df.suppress_move = false
+        df.borrowed = null
+        df.in_field_path = false
+        r.analyze_df_node(df, state)
+        df.suppress_move = saved
+        df.borrowed = saved_borrowed
+        df.in_field_path = saved_path
+
+    priv fn df_expr_catch(r: Self$@, df: Df_ctx$@, state: Df_state$@) //<
+        //< Walks `expr catch …`: the expression on both paths, then the failure path apart
+        //< What follows starts from the success path, the catch block's end and each `fallback`
+        //< (record_jump). Caution: **Walk the expression before the paths part**: walked on the
+        //< failure path alone, a move in it is lost wherever that path ends in `return`.
+        r.get_catch_chain_expr().analyze_df_node(df, state)
+        catch_state: = state.clone()
+        $target_block: Ast_node$@ = null
+        df.enter_exit_target(r) // the target of a `fallback`
+        for i in Range(r.children.len)
+            ch: = r.get_child(i)
+            if i == 0
+                continue
+            if ch.kind_id == .k_identifier
+                df.add_local(ch)
+                catch_state.bind(ch, true)
+            else if ch.kind_id == .k_stmt_block
+                target_block = ch
+                ch.analyze_df_node(df, catch_state)
+            else if !ch.is_keyword("catch") && ch.kind_id != .k_literal
+                ch.analyze_df_node(df, catch_state)
+        if target_block != null
+            is_void: =
+                sema_type_env.is_void(r.type_id) || sema_type_env.is_unknown(r.type_id)
+            if !is_void && catch_state.reachable
+                df.sema.err(r, "a 'catch' block must produce a value with 'fallback' or exit")
+                df.has_error = true
+        state.apply_merged_state(intersect_states(state, catch_state))
+        df.leave_exit_target(state)
+
+    priv fn mark_postfix_receiver_mutated(r: Self$@, df: Df_ctx$@)
+        receiver: = r.get_postfix_receiver()
+        if def: = receiver.get_assign_target_def()
+            df.mark_mutated(def)
+
+    priv fn mark_value_receiver_reassigned(r: Self$@, df: Df_ctx$@) //<
+        //< Sets the binding axis on a method call whose receiver is **a value**
+        //< A value is not a pointer, so a `Self$@` method amounts to writing the binding itself, as
+        //< `v.f = x` does. Otherwise [I0601] says "`$` is not needed". **A slice is such a
+        //< value**: the method writes its descriptor. A pointer receiver, or one reached through a
+        //< pointer or a slice (`s[0].m()`, `p.f.m()`), writes the pointee. A `Self@` or `Self`
+        //< method writes nothing.
+        receiver: = r.get_postfix_receiver()
+        if receiver == null
+            return
+        env: = df.sema.env
+        if env.is_pointer(receiver.type_id) || receiver.write_crosses_indirection(df)
+            return
+        // An unknown method (none resolved) is taken as writing, so no `$` is called spare.
+        member: = r.get_postfix_member()
+        if member != null
+            switch env.method_receiver_permission(member.def_node)
+            case .some(need)
+                if !need.mut_ptr
+                    return
+            case .none {}
+        if def: = receiver.get_assign_target_def()
+            df.mark_reassigned(def)
+
+    priv fn mark_upcast_source_reassigned(r: Self$@, df: Df_ctx$@) //<
+        //< Sets the binding axis on a value made a trait value whose methods write it
+        //< As a `Self$@` method call does (mark_value_receiver_reassigned): the upcast needs `$`
+        //< there, so [I0601] must not call it spare.
+        inner: = r.get_upcast_inner()
+        if inner == null
+            return
+        env: = df.sema.env
+        if env.is_pointer(inner.type_id) || inner.write_crosses_indirection(df)
+            return
+        if env.trait_slot_writing_receiver(inner.type_id, r.type_id).is_none()
+            return
+        if def: = inner.get_assign_target_def()
+            df.mark_reassigned(def)
+
+    priv fn get_direct_local_def(r: Self$@): Ast_node$@? //<
+        //< The receiver of `.free()` / `.dealloc()`, only where it is a bare identifier
+        //< get_assign_target_def would take `r.list.free()` as releasing `r`.
+        $curr: = r
+        if curr != null && curr.kind_id == .k_expr_primary && curr.children.len > 0
+            curr = curr.get_primary_inner_expr()
+        if curr != null &&
+            (curr.kind_id == .k_identifier || curr.kind_id == .k_expr_path ||
+            curr.kind_id == .k_type_path)
+            return .some(curr.def_node)
+        return .none
+
+    fn get_addressed_local_def(r: Self$@): Ast_node$@? //<
+        //< The local's declaration node, where the argument is that bare local or its address
+        //< The address is an explicit one, such as the `f@` of `close_it(f@)`.
+        //< This lets passing a pointer be tracked across the call (mark_call_freed_args).
+        if direct: = r.get_direct_local_def()
+            return .some(direct)
+        // `f@` and `Void$@::f` are stripped: a real `dealloc(Void$@::p)` almost always casts.
+        if r != null && r.kind_id == .k_expr_postfix
+            op: = r.get_postfix_op()
+            if op != null && (op.text.equals("@") || op.text.equals("::"))
+                return r.get_postfix_receiver().get_addressed_local_def()
+        return .none
+
+    priv fn mark_free_call_if_any(r: Self$@, df: Df_ctx$@, state: Df_state$@) //<
+        //< Registers a bare local's `.free()` / `.dealloc()` in freed_vars
+        //< `r.field.free()` is not tracked, avoiding false positives.
+        $freed_expr: Ast_node$@ = null
+        $frees_the_pointer: = false
+        switch r.get_free_call_receiver(df.sema)
+        case .some(rv)
+            freed_expr = rv
+        case .none
+            // The free-function form (`dealloc(x)`).
+            if arg: = r.get_free_fn_arg()
+                freed_expr = arg
+                frees_the_pointer = true
+        $def: Ast_node$@ = null
+        if freed_expr != null
+            if d: = freed_expr.get_addressed_local_def()
+                def = d
+        if def.is_tracked_local(df)
+            // A pointer's `free()` releases what it points at; the block stays, for `dealloc`.
+            if !frees_the_pointer && df.sema.env.is_pointer(def.type_id)
+                state.add_contents_freed(def)
+            else
+                state.add_freed(def)
+            if frees_the_pointer
+                r.warn_if_arena_handout(def, df)
+
+    priv fn release_kept_block_if_any(r: Self$@, state: Df_state$@) //<
+        //< Lets a `dealloc` name a pointer whose `free()` left its block, before the call is walked
+        //< **Giving the block back is not a use of what `free()` released**: `p.free()` then
+        //< `dealloc(Void$@::p)` frees a list `create(null)` placed on the heap. The call's own
+        //< registration then puts `p` in gone_vars, so any later use is refused, another `dealloc`
+        //< included.
+        if name: = r.get_dealloc_of_name()
+            if d: = name.get_direct_local_def()
+                if state.contains_freed(d) && !state.gone_vars.contains(d)
+                    state.freed_vars.remove(d)
+
+    priv fn warn_if_arena_handout(r: Self$@, def: Ast_node$@, df: Df_ctx$@) //<
+        //< [W0104] Warns when a pointer an arena handed out is passed to a call that releases it
+        //< **Only for the free-function form (`dealloc(x)`).** `x.free()` releases `x`'s
+        //< **contents**, which is correct for an arena's container
+        //< (`m: = arena.create(Map<|K, V|>(null))` + `defer m.free()`).
+        //< The origin is decided by type; by name alone, another type with that method would be
+        //< caught.
+        if def.kind_id != .k_decl_var
+            return
+        kw: = def.safe_get_child(1)
+        if kw == null || kw.text.is_mut_binding_kw()
+            return
+        init: = def.get_var_decl_expr()
+        if init == null || !init.is_arena_handout(df.sema)
+            return
+        df.sema.clear_scratch()
+            .s("[W0104] This pointer was handed out by an arena, so it cannot be released here. \
+                'Arena.free()' releases all arena memory at once. Releasing one allocation corrupts \
+                the heap")
+        df.sema.warn(r, df.sema.scratch.slice())
+
+    fn mark_call_freed_args(r: Self$@, df: Df_ctx$@, state: Df_state$@) //<
+        //< Marks a bare local argument released where the callee always releases that parameter
+        //< The call is `foo(x)`, `obj.m(x)` or `T.m(x)`.
+        for pa in sema_flow_release.Passed_arg_cursor(r)
+            fn_node: = pa.callee_fn
+            if fn_node.body_frees_param_directly(pa.param_name, df.sema, pa.arg.type_id)
+                if def: = pa.arg.get_addressed_local_def()
+                    if def.is_tracked_local(df)
+                        state.add_freed(def)
+
+    fn df_method_access(r: Self$@, df: Df_ctx$@, state: Df_state$@) //<
+        //< Walks a field access's or method call's receiver without counting it as a use as a value
+        //< `x.field` does not move x. It does, however, **run the already-released check**.
+        //< Caution: **The freed check must not be suppressed along with it here**, even though some
+        //< `.free()` only resets a buffer: `p.free(); p.v` / `p.get()` would go undiagnosed.
+        if r.children.len > 0
+            r.mark_postfix_receiver_mutated(df)
+            r.mark_value_receiver_reassigned(df)
+            r.mark_receiver_pointee_write(df)
+        consumes: = r.moves_value_receiver(df)
+        for i in Range(r.children.len)
+            child: = r.get_child(i)
+            if i == 0 && consumes
+                // A method taking `r: Self` gets a copy of a Move_only value: a move.
+                child.analyze_df_node(df, state)
+            else if i == 0
+                // Not a move, but still a use of something released (analyze_as_borrow).
+                child.analyze_as_borrow(df, state)
+            else
+                child.analyze_as_value(df, state)
+        r.mark_free_call_if_any(df, state)
+
+    priv fn moves_value_receiver(r: Self$@, df: Df_ctx$@): Bool //<
+        //< Whether this call hands a Move_only receiver to a method that takes it by value
+        //< **A by-value receiver (`r: Self`) is a copy**, as an argument is, so the caller's
+        //< binding is moved: after `h.consume()`, `take(h)` would hold a second copy of one handle.
+        //< A pointer receiver (`Self@`, `Self$@`) lends the value and moves nothing; a field read
+        //< (`h.fd`) is no method call at all.
+        receiver: = r.get_postfix_receiver()
+        member: = r.get_postfix_member()
+        if receiver == null || member == null
+            return false
+        env: = df.sema.env
+        if env.is_pointer(receiver.type_id) || !env.is_move_only(receiver.type_id)
+            return false
+        need: = env.method_receiver_permission(member.def_node) catch
+            return false
+        return !need.ptr
+
+    priv fn cast_makes_mutable_view(r: Self$@, df: Df_ctx$@): Bool //<
+        //< Whether a prefix cast's destination is a writable indirection
+        //< That is a mutable slice or a mutable pointer.
+        //< **This also sets the binding axis**: without `$` the C declaration is `const`, and a
+        //< write through `U8$[]::buf` hits read-only memory.
+        ty: = r.get_postfix_member()
+        if ty == null
+            return false
+        env: = df.sema.env
+        tid: = ty.type_id
+        if !env.is_slice(tid) && !env.is_pointer(tid)
+            return false
+        return !env.const_elem_of(tid)
+
+    priv fn lends_binding_writable(r: Self$@, df: Df_ctx$@): Bool //<
+        //< Whether this `@` / `[` / mutable-view cast hands out the root binding's storage writable
+        //< Only the `$` before the name allows that (the binding axis).
+        //< **Only a path that crosses no pointer or slice reaches that storage.** Fields and a
+        //< fixed-length array's elements are part of the value (see Local_state). A read through
+        //< `$`, a `T$@`'s target and a `T$[]`'s elements are written under the type's `$`, so they
+        //< leave it out. df_stmt_expr sets a write itself.
+        recv: = r.get_postfix_receiver()
+        if recv == null || recv.write_crosses_indirection(df)
+            return false
+        op: = r.postfix_op_text()
+        env: = df.sema.env
+        // `x@` is a `T$@` only when `x` has the `$`, so the `$` decides what the pointer may do.
+        if op.equals("@")
+            return true
+        // `U8$[]::buf` makes the array's storage writable (without the `$`, its C declaration is
+        // `const`); a slice or a pointer cast only views memory elsewhere.
+        if op.equals("::")
+            return r.cast_makes_mutable_view(df) && !env.is_pointer(recv.type_id) &&
+                !env.is_slice(recv.type_id)
+        // A pointer's or a slice's element is not the binding's. A fixed-length array's is, and its
+        // type follows the `$` even when only read. A trait-object element of an unmarked array
+        // reads as immutable, which a `T` slot rejects. A value with its own subscript can run an
+        // `at(r: Self$@, …)` on the binding.
+        if op.equals("[")
+            return !env.is_pointer(recv.type_id) && !env.is_slice(recv.type_id)
+        return false
+
+    priv fn df_expr_postfix(r: Self$@, df: Df_ctx$@, state: Df_state$@)
+        op_node: = r.get_postfix_op()
+        $op_text: = r.text
+        if op_node != null
+            op_text = op_node.text
+        if op_text.equals("@") || op_text.equals("[") || op_text.equals("$") ||
+            (op_text.equals("::") && r.cast_makes_mutable_view(df))
+            r.mark_postfix_receiver_mutated(df)
+            if op_text.equals("@")
+                r.get_postfix_receiver().mark_pointee_write(df)
+            else if op_text.equals("::")
+                r.get_postfix_receiver().mark_pointer_handed(df)
+            if r.lends_binding_writable(df)
+                // Caution: Go back to the root to set it: `arr[0]@` is decided by `$arr`.
+                if def: = r.get_postfix_receiver().get_assign_target_def()
+                    df.mark_reassigned(def)
+        if (op_text.equals(".") || op_text.equals("$")) && r != df.borrowed
+            r.mark_view_read(df)
+        if op_text.equals(".") && r.children.len > 0
+            r.df_field_read(df, state)
+        else if op_text.equals("@") || op_text.equals("$") || op_text.equals("[")
+            // Address-taking, dereferencing and indexing borrow.
+            r.get_postfix_receiver().analyze_as_borrow(df, state)
+            for $i: = 1; i < r.children.len; i += 1
+                r.get_child(i).analyze_as_value(df, state)
+        else
+            if op_text.equals("(")
+                r.release_kept_block_if_any(state)
+            r.df_default_traverse(df, state)
+            if op_text.equals("!")
+                // The error leaves the function.
+                df.report_lock_exit(r, df.df_check_defers_on_exit(r, state, 0))
+            if op_text.equals("(")
+                // Registers `dealloc(x)` and an argument to a function wrapping a release (one
+                // level).
+                r.mark_free_call_if_any(df, state)
+                r.mark_call_freed_args(df, state)
+                r.df_view_call(df, state)
+
+fn intersect_states(s1: Df_state$@, s2: Df_state$@): Df_state$@
+    if !s1.reachable
+        return s2.clone()
+    if !s2.reachable
+        return s1.clone()
+    ns: = Df_state()
+    ns.reachable = true
+    ns.init_vars.fill_merged(s1.init_vars@, s2.init_vars@)
+    ns.freed_vars.fill_merged(s1.freed_vars@, s2.freed_vars@)
+    ns.gone_vars.fill_merged(s1.gone_vars@, s2.gone_vars@)
+    ns.moved_vars.fill_merged(s1.moved_vars@, s2.moved_vars@)
+    ns.carried_vars.fill_merged(s1.carried_vars@, s2.carried_vars@)
+    ns.moved_fields.fill_merged(s1.moved_fields@, s2.moved_fields@)
+    ns.unlocked.fill_merged(s1.unlocked@, s2.unlocked@)
+    ns.held.fill_merged(s1.held@, s2.held@)
+    ns.viewing.fill_merged(s1.viewing@, s2.viewing@)
+    ns.stale.fill_merged(s1.stale@, s2.stale@)
+    return ns
+
+impl Df_ctx
+    priv fn add_local(r: Self$@, binding: Ast_node$@) //<
+        //< Starts tracking a local binding, once
+        //< A defer body is analyzed at each exit that leaves it, so its declarations come here
+        //< again. A second entry would never be marked read, and would be reported unused.
+        r.add_bound_local(binding, null)
+
+    fn add_bound_local(r: Self$@, binding: Ast_node$@, pattern: Ast_node$@) //<
+        //< Starts tracking a local, once, which `pattern`'s payload binds where it is not null
+        if r.find_local(binding) < 0
+            r.locals
+                .push(Local_state::{ .node = binding, .is_read = false, .is_reassigned = false,
+                .is_mutated = false, .writes_through = false, .pattern = pattern })
+
+    priv fn enter_exit_target(r: Self$@, stmt: Ast_node$@) //<
+        //< the matching leave is leave_exit_target
+        r.exit_targets
+            .push(Df_exit_target::{ .stmt = stmt, .defers_before = r.pending_defers.len,
+            .jump_state = null, .continue_state = null })
+
+    fn find_local(r: Self@, binding: Ast_node@): I32
+        if binding == null
+            return -1
+        for i in Range(r.locals.len)
+            if r.locals.get(i).node == binding
+                return I32::i
+        return -1
+
+    priv fn mark_read(r: Self$@, binding: Ast_node$@)
+        i: = r.find_local(binding)
+        if i >= 0
+            $st: = r.locals.get(i)
+            st.is_read = true
+            r.locals.set(i, st)
+
+    priv fn mark_mutated(r: Self$@, binding: Ast_node$@) //<
+        //< Sets only the value axis (a method call, an application of `@` / `[` / `$`)
+        i: = r.find_local(binding)
+        if i >= 0
+            $st: = r.locals.get(i)
+            st.is_mutated = true
+            r.locals.set(i, st)
+
+    priv fn mark_reassigned(r: Self$@, binding: Ast_node$@) //<
+        //< sets the binding axis (and the value axis)
+        i: = r.find_local(binding)
+        if i >= 0
+            $st: = r.locals.get(i)
+            st.is_reassigned = true
+            st.is_mutated = true
+            r.locals.set(i, st)
+
+    priv fn reads_payload(r: Self@, pattern: Ast_node@): Bool //< whether any binding of it is read
+        for local in r.locals
+            if local.pattern == pattern && local.is_read
+                return true
+        return false
+
+    priv fn binds_first(r: Self@, st: Local_state): Bool //<
+        //< whether `st` is its pattern's first binding
+        for local in r.locals
+            if local.pattern == st.pattern
+                return local.node == st.node
+        return false
+
+fn analyze_definite_initialization(ctx: Sema_ctx$@, fn_node: Ast_node$@, block: Ast_node$@): Bool
+    $df: = Df_ctx::{ .sema = ctx, .locals = List<|Local_state|>.create(base_core.arena),
+        .has_error = false, .has_reported_unreachable = false, .suppress_move = false,
+        .pending_defers = List<|Ast_node$@|>.create(base_core.arena),
+        .exit_targets = List<|Df_exit_target|>.create(base_core.arena), .exit_from = null,
+        .reported_in_defers = Df_set(false), .in_field_path = false, .compared = null,
+        .borrowed = null, .locks = sema_flow_lock.new_book(),
+        .views = sema_flow_view.new_book() }
+    state: = Df_state()
+
+    param_list: = fn_node.get_fn_params()
+    if param_list != null
+        for p in base_ast_ext.Param_cursor(param_list, false)
+            df.add_local(p)
+            state.add(p)
+
+    block.analyze_df_node(df@, state)
+    df.report_lock_end(state)
+    df.keep_pointee_marks(fn_node)
+
+    if !ctx.suppress_errors
+        for local in df.locals
+            if local.pattern == null || df.reads_payload(local.pattern)
+                sema_flow_report.check_local_usage(ctx, local)
+            else if df.binds_first(local)
+                sema_flow_report.report_unread_payload(ctx, local.pattern)
+    return !df.has_error

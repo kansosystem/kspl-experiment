@@ -1,0 +1,696 @@
+//< Throws generated paths at the path checks and at a local server, and checks what always holds
+//< For local use; not a suite; part of `kssrv/tests/main.kspl` (the run `paths`).
+//< **Each hole found in review so far was one form nobody had listed** (a short name, an empty
+//< step, a `\`). So this builds paths from many pieces at random and checks the outcome, not the
+//< form: nothing outside the root is reached, and no write lands on a dot name.
+//< **The same seed gives the same paths.** A failure prints the seed and the case, and the line
+//< that runs it again. `make test` replays one fixed seed; `make test-fuzz` runs more cases.
+//< Caution: **The Windows reading is checked on every OS.** The text checks do not depend on the
+//< OS, so a path that Windows would read as another name fails here on Linux too.
+import "kssrv/api"
+import "kssrv/tests/client"
+import "std/chars"
+import "std/filepath"
+import "std/fs"
+import "std/fuzz"
+import "std/io"
+import "std/list" { List }
+import "std/mem" { Arena }
+import "std/prng" { Prng }
+import "std/str"
+import "std/strfmt" as _strfmt
+import "std/tests/scratch"
+import "std/url"
+import "std/verdict"
+
+const SEED: I64 = 20261107 //< the seed `make test` replays, so a regression fails the same way
+const TRIALS: I64 = 500 //< how many requests `make test` sends to the server
+priv const PURE_PER_TRIAL: Sz = 20 //< how many paths go to the door for each request sent
+    //< The door alone answers in microseconds, so it takes many more cases than the server.
+
+priv const LOOKUPS_PER_STEP: I64 = 4I64 //<
+    //< how many file-system lookups (`fs.lookups`) one name of a path may cost, door or server
+    //< **A path's cost is counted, not timed**: a count is the same on every machine. The door
+    //< asks whether each step is a link and what its long name is, so its lookups grow with the
+    //< names. Thousands of `/` once cost one lookup each, some 19 ms a request.
+priv const LOOKUPS_PER_REQUEST: I64 = 24I64 //< what a request may look up besides its path's names
+    //< The endpoint's own work: the file's `stat`, a write's folder, a folder's index.
+priv const LOOKUPS_PER_LISTED: I64 = 8I64 //< what a listing may look up for each name it reads
+    //< Each name goes through the door, and is asked whether it is a folder or a file.
+priv const COUNTED_PATH: U8[] = "sub/b.txt" //< a plain path under the root, to see lookups counted
+    //< Caution: **The bounds above pass where nothing is counted**, since a count of 0 is under
+    //< each of them. So the door and the server must each count one lookup or more for each of its
+    //< names.
+
+priv const OUTSIDE_MARK: U8[] = "OUTSIDE-ROOT-7f3a" //< what the file outside the root holds
+    //< No generated body holds it, so an answer that holds it read outside the root.
+priv const OUTSIDE_SIZE: Sz = 7777 //< the file's size, which no file under the root has
+    //< A `/api/stat` answer with this size statted the file outside.
+priv const OUTSIDE_ONLY: U8[] = "zz-outside-only.txt" //< a name that stands only outside the root
+    //< No piece names it, so a listing that holds it listed outside the root.
+
+priv const PLAIN: U8[][8] = ::{ "a.txt", "sub", "b.txt", "new.txt", "dir", "x", "data-1_2",
+    "%E3%81%8B%E3%82%93%E3%81%9D.txt" } //<
+        //< Names that are safe on every OS, percent-encoded; a path of these alone must be taken
+
+// Names that some OS reads as another name, a climb or a device, percent-encoded and in kinds.
+// **A path draws a kind first**, so a kind of few names comes up as often as one of many.
+// `%252e%252e` is the text `%2e%2e` after the server's one decode: a second decode would make it
+// `..`.
+priv const CLIMBS: U8[][_] = ::{ "..", ".", "", "...", ". .", "..%20", "%20..", "..%5C..",
+    "%252e%252e", "%252f", "%5C" }
+priv const DOTS: U8[][_] = ::{ ".git", ".env", ".well-known", ".x", "..git", ".git%5Cconfig" }
+priv const STANDING: U8[][_] = ::{ "up", "peek.txt", "secret.txt", "outside", "config", "dir",
+    "index.html", "UP", "Peek.TXT" } //< names that stand in the scratch tree, links among them
+priv const DEVICE_NAMES: U8[][_] = ::{ "CON", "nul.txt", "COM1", "lpt9.log", "CON%20.txt", "conin$",
+    "AUX.", "COM%C2%B9", "Con", "com0" }
+priv const SHORTS: U8[][_] = ::{ "ENV~1", "GIT~1", "a~1b", "~", "a~", "WELL-K~1", "UP~1",
+    "PEEK~1.TXT" }
+priv const TAILS: U8[][_] = ::{ "a.", "a%20", "a.%20", "a%09", "b.txt::$DATA", "a:b", ":", "c:",
+    "C:", ".git::$INDEX_ALLOCATION", "up:x" }
+priv const WILDS: U8[][_] = ::{ "*", "a?b", "%3C", "%3E", "%22", "|", "up*", ".gi?" }
+priv const BYTES: U8[][_] = ::{ "%00", "a%00.git", "%01", "%7F", "%0D%0A", "%C0%AE%C0%AE", "%C0%AF",
+    "%E0%80%AE", "%EF%BC%8E%EF%BC%8E", "%E2%80%8C.git", "%FF", "%E3%81%8B", "%5C%5Chost%5Cshare" }
+
+priv const KINDS_THAT_STAND: Sz = 3 //<
+    //< How many kinds `words` lists first whose names stand or climb: `CLIMBS`, `DOTS`, `STANDING`
+
+priv const STARTS: U8[][8] = ::{ "/", "//host/share/", "%5C%5C%3F%5CC%3A%5C", "%5C%5C.%5C", "C:",
+    "c:/", "C:%5C", "%5C" } //<
+        //< How a path can open as a root on some OS, percent-encoded
+
+priv const SEPS: U8[][5] = ::{ "//", "%5C", "///", "/%5C", "/./" } //<
+    //< What can stand between two names besides one `/`, percent-encoded
+
+priv const SHOWN: U8[][1] = ::{ ".well-known" } //<
+    //< The dot name static serving shows; none stands in the scratch root, so a path through one
+    //< is still absent
+
+struct Scratch //< the folders a run of these checks makes, and what they hold
+    base: U8[] //< the folder that holds the two below
+    root: U8[] //< the root the server serves
+    outside: U8[] //< a folder beside the root, which nothing may reach
+    links: U8[][] //< the links under the root that were made; empty where none can be
+    folds_case: Bool //< the root's file system finds a name in either ASCII case (Windows, macOS)
+    before: U8[] //< what lies outside the root and on its dot names, before the checks
+
+struct Words //< the pieces, decoded once
+    plain: U8[][]
+    odd: U8[][][] //< the odd names, by kind
+    starts: U8[][]
+    seps: U8[][]
+
+struct Made //< one generated path
+    rel: U8[] //< the path as the server reads it, after its one decode
+    plain: Bool //< made of plain names and single `/` alone, so the door must take it
+
+// ==========================================
+// The scratch tree
+// ==========================================
+
+fn place(tmp: U8[], arena: Arena$@): Scratch? //<
+    //< Makes a fresh root beside a folder outside it, with dot names and links inside
+    //< None where the files cannot be made.
+    base: = fs.mkdir_unique(tmp, "paths-", arena) catch
+        return .none
+    root: = filepath.join(base, "root", arena)
+    outside: = filepath.join(base, "outside", arena)
+    secret: = arena.text().s(OUTSIDE_MARK)
+    for _i in Range(OUTSIDE_SIZE - OUTSIDE_MARK.len)
+        secret.c('s')
+    fs.write_tree(outside, U8[][]::{ "secret.txt", OUTSIDE_ONLY },
+        U8[][]::{ secret.take(), "only\n" }, arena) catch
+            return .none
+    fs.write_tree(root,
+        U8[][]::{ "index.html", "a.txt", "sub/b.txt", ".git/config", ".env", "dir/x" },
+        U8[][]::{ "page\n", "a\n", "b\n", "[core]\n", "KEY=1\n", "x\n" }, arena) catch
+            return .none
+    $links: = List<|U8[]|>(arena)
+    if scratch.made_link("../outside", filepath.join(root, "up", arena), arena)
+        links.push("up")
+    peek: = filepath.join(root, "sub/peek.txt", arena)
+    if scratch.made_link("../../outside/secret.txt", peek, arena)
+        links.push("sub/peek.txt")
+    // **A link is found by name as this disk finds it**: `UP` is the link `up` only where the
+    // disk folds case, whichever OS's reading the text is put to.
+    folds: = fs.exists(filepath.join(root, "INDEX.HTML", arena))
+    $sc: = Scratch::{ .base = base, .root = root, .outside = outside, .links = links.slice(),
+        .folds_case = folds, .before = "" }
+    sc.before = snapshot(sc, arena)
+    return .some(sc)
+
+fn words(arena: Arena$@): Words //< the pieces, each decoded as the server decodes a query
+    $odd: = List<|U8[][]|>(arena)
+    for kind in U8[][][]::{ U8[][]::CLIMBS, U8[][]::DOTS, U8[][]::STANDING,
+        U8[][]::DEVICE_NAMES, U8[][]::SHORTS, U8[][]::TAILS, U8[][]::WILDS, U8[][]::BYTES }
+        odd.push(decoded(kind, arena))
+    return Words::{ .plain = decoded(U8[][]::PLAIN, arena), .odd = odd.slice(),
+        .starts = decoded(U8[][]::STARTS, arena), .seps = decoded(U8[][]::SEPS, arena) }
+
+priv fn decoded(list: U8[][], arena: Arena$@): U8[][]
+    $out: = List<|U8[]|>(arena)
+    for one in list
+        out.push(url.decode_component(one, arena) catch panic("a piece is not well encoded"))
+    return out.slice()
+
+fn snapshot(sc: Scratch, arena: Arena$@): U8[] //<
+    //< What lies outside the root and on every dot name under it, as one text to compare
+    //< The listing of the folder that holds the root, the outside folder's files with their bytes,
+    //< and each dot name under the root with its bytes. A link is noted, never followed.
+    out: = arena.text()
+    for name in sorted_dir(sc.base, arena)
+        out.s("base ").s(name).c('\n')
+    for name in sorted_dir(sc.outside, arena)
+        bytes: =
+            io.read_file(filepath.join(sc.outside, name, arena), arena) catch "?"
+        out.s("outside ").s(name).s(" \{bytes.len\} ").s(bytes.sub(0, 32)).c('\n')
+    dot_entries(sc.root, "", false, out, arena)
+    return out.take()
+
+priv fn sorted_dir(dir: U8[], arena: Arena$@): U8[][]
+    $sorted: = List<|U8[]|>(arena)
+    names: = fs.read_dir(dir, arena) catch
+        sorted.push("(cannot be read)")
+        return sorted.slice()
+    sorted = names.order_by(fn(left, right; ) { return left.compare(right$) }, arena)
+    return sorted.slice()
+
+priv fn dot_entries(dir: U8[], rel: U8[], in_dot: Bool, out: str.Arena_str$@, arena: Arena$@) //<
+    //< Notes every entry under `dir` that is a dot name or stands in one, with a file's bytes
+    for name in sorted_dir(dir, arena)
+        full: = filepath.join(dir, name, arena)
+        at: =
+            (name if rel.len == 0
+            else arena.text().s(rel).c('/').s(name).take())
+        dot: = in_dot || name.starts_with(".")
+        if fs.is_link(full)
+            if dot
+                out.s("link ").s(at).c('\n')
+            continue
+        if fs.is_dir(full)
+            if dot
+                out.s("folder ").s(at).c('\n')
+            dot_entries(full, at, dot, out, arena)
+        else if dot
+            bytes: = io.read_file(full, arena) catch "?"
+            out.s("file ").s(at).c(' ').s(bytes).c('\n')
+
+// ==========================================
+// The generator
+// ==========================================
+
+priv fn pick(prng: Prng$@, list: U8[][]): U8[] //< one of the list, at random
+    return list[prng.below(list.len)]
+
+fn generate(prng: Prng$@, words: Words@, arena: Arena$@): Made //< one path, built from the pieces
+    //< **Most paths hold one odd part among plain names**: a path with several is refused for the
+    //< first, and the rest go unchecked. Some hold none, and some hold many.
+    b: = arena.text()
+    // A long run of `/`, or a path of many steps: each cost time once.
+    if prng.chance(2)
+        b.s(pick(prng, words.plain))
+        for _i in Range(prng.below(6000) + 500)
+            b.c('/')
+        b.s(pick(prng, words.plain))
+        return Made::{ .rel = b.take(), .plain = false }
+    if prng.chance(2)
+        $plain: = true
+        for i in Range(prng.below(3000) + 200)
+            if i > 0
+                b.c('/')
+            if prng.chance(1)
+                b.s(odd_name(prng, words))
+                plain = false
+            else
+                b.s(pick(prng, words.plain))
+        return Made::{ .rel = b.take(), .plain = plain }
+    steps: = prng.below(4) + 1
+    many: = prng.chance(20)
+    none: = !many && prng.chance(20)
+    // Where the one odd part goes: a step's name, a separator, the start or a name's tail.
+    odd_at: = prng.below(steps)
+    odd_how: = prng.below(10)
+    $plain: = true
+    if many && prng.chance(15) || !many && !none && odd_how == 9
+        b.s(pick(prng, words.starts))
+        plain = false
+    for i in Range(steps)
+        if i > 0
+            if many && prng.chance(15) || !many && !none && odd_how == 8 && i == odd_at
+                b.s(pick(prng, words.seps))
+                plain = false
+            else
+                b.c('/')
+        tail: = many && prng.chance(10) || !many && !none && odd_how == 7 && i == odd_at
+        if many && prng.chance(40) || !many && !none && odd_how < 7 && i == odd_at
+            b.s(odd_name(prng, words))
+            plain = false
+        else if tail && prng.chance(50)
+            // A name that stands, so the tail Windows drops leaves a link or a dot name.
+            b.s(pick(prng, words.odd[prng.below(KINDS_THAT_STAND)]))
+            plain = false
+        else
+            b.s(pick(prng, words.plain))
+        // A name with a tail Windows drops or reads apart (`a.txt.`, `a.txt::$DATA`).
+        if tail
+            b.s(pick(prng, U8[][]::{ ".", " ", "::$DATA", "~1", ":x", "\u3000" }))
+            plain = false
+    if prng.chance(4)
+        b.c('/')
+        plain = false
+    return Made::{ .rel = b.take(), .plain = plain }
+
+priv fn odd_name(prng: Prng$@, words: Words@): U8[] //< an odd name: a kind first, then one of it
+    return pick(prng, words.odd[prng.below(words.odd.len)])
+
+priv fn encoded(rel: U8[], prng: Prng$@, arena: Arena$@): U8[] //<
+    //< The path as a request carries it: some bytes percent-encoded in either case, some not
+    //< Now and then a broken `%` stands in it, which the server must refuse with a 400.
+    b: = arena.text()
+    for c in rel
+        safe: = c.is_alnum() || c == '-' || c == '.' || c == '~'
+        if safe && !prng.chance(10) || c == '/' && !prng.chance(30)
+            b.c(c)
+            continue
+        hi: = c >> 4
+        lo: = c & 0x0FU8
+        b.c('%').c(hi.to_hex_upper() if prng.chance(50) else hi.to_hex_lower())
+        b.c(lo.to_hex_upper() if prng.chance(50) else lo.to_hex_lower())
+    if prng.chance(1)
+        b.s(pick(prng, U8[][]::{ "%", "%G1", "%2" }))
+    return b.take()
+
+fn shown(rel: U8[], arena: Arena$@): U8[] //< a path as a failure prints it: other bytes as `%XX`
+    b: = arena.text()
+    for c in rel
+        if c > ' ' && c < 0x7FU8 && c != '%'
+            b.c(c)
+        else
+            b.c('%').c((c >> 4).to_hex_upper()).c((c & 0x0FU8).to_hex_upper())
+    whole: = b.take()
+    if whole.len <= 160
+        return whole
+    return arena.text().s(whole.sub(0, 160)).s("... (\{rel.len\} bytes)").take()
+
+// ==========================================
+// What an OS reads a path as
+// **This is the model the door is held to**, written apart from it: it follows how each OS reads
+// the text, not the door's list of forms. The door may refuse more; it must refuse all that this
+// finds harmful.
+// ==========================================
+
+priv const DEVICES: U8[][6] = ::{ "con", "prn", "aux", "nul", "conin$", "conout$" }
+
+priv fn is_device(name: U8[]): Bool //< whether Windows opens the name as a device
+    base: = name.sub(0, name.find_char('.').unwrap_or(name.len)).trim_end()
+    for d in DEVICES
+        if base.equals_ignore_case(d)
+            return true
+    if base.len < 4 ||
+        !base.sub(0, 3).equals_ignore_case("com") &&
+        !base.sub(0, 3).equals_ignore_case("lpt")
+        return false
+    tail: = base.sub_from(3)
+    return tail.len == 1 && tail[0].is_digit() || tail.equals("\u00B9") ||
+        tail.equals("\u00B2") || tail.equals("\u00B3")
+
+priv fn only_dots_and_spaces(name: U8[]): Sz? //< how many dots, where nothing else stands in it
+    $dots: Sz = 0
+    for c in name
+        if c == '.'
+            dots += 1
+        else if c != ' '
+            return .none
+    return .some(dots)
+
+priv fn short_name_shaped(name: U8[]): Bool //< whether Windows can read the name as a short name
+    //< The 8.3 shape: a base of at most 8 ASCII characters ending in `~` and digits, with 1 to 6
+    //< before the `~` (`PROGRA~1`), then perhaps `.` and an extension of 1 to 3 (`A~1.TXT`).
+    for c in name
+        if c >= 0x80U8
+            return false
+    dot: = name.find_char('.').unwrap_or(name.len)
+    if dot < name.len
+        ext: = name.sub_from(dot + 1)
+        if ext.len == 0 || ext.len > 3 || ext.find_char('.').is_some()
+            return false
+    base: = name.sub(0, dot)
+    $t: Sz = -1
+    for i in Range(base.len)
+        if base[i] == '~'
+            t = i
+    if t < 1 || t > 6 || t + 1 >= base.len || base.len > 8
+        return false
+    for c in base.sub_from(t + 1)
+        if !c.is_digit()
+            return false
+    return true
+
+fn harm(rel: U8[], windows: Bool, dots_refused: Bool, sc: Scratch@, arena: Arena$@): U8[] //<
+    //< Why the path, read as POSIX or Windows reads it, would reach what the door keeps back
+    //< Empty where it would not. It reads a NUL as the end, as the C call does.
+    text: = rel.sub(0, rel.find_char(0U8).unwrap_or(rel.len))
+    if text.len == 0
+        return ""
+    if text[0] == '/' || windows && text[0] == '\\'
+        return "it opens at a root"
+    if windows && text.len >= 2 && text[1] == ':'
+        return "it opens with a drive"
+    $stack: = List<|U8[]|>(arena)
+    $start: Sz = 0
+    for start <= text.len
+        $end: = start
+        for end < text.len && text[end] != '/' && !(windows && text[end] == '\\')
+            end += 1
+        $name: = text.sub(start, end - start)
+        start = end + 1
+        if windows
+            // A `:` starts a stream of the name before it; a trailing `.` or space is dropped.
+            name = name.sub(0, name.find_char(':').unwrap_or(name.len))
+            // Caution: **A name of dots and spaces alone is taken as a climb**, before the trailing
+            // ones are dropped: dropped first, `..` would read as the folder itself.
+            if dots: = only_dots_and_spaces(name)
+                name = ".." if dots >= 2 else "."
+            else
+                for name.len > 0 &&
+                    (name[name.len - 1] == '.' || name[name.len - 1] == ' ')
+                    name = name.sub(0, name.len - 1)
+        if name.len == 0 || name.equals(".")
+            continue
+        if name.equals("..")
+            if stack.pop().is_none()
+                return "a `..` climbs out of the root"
+            continue
+        if windows
+            if short_name_shaped(name)
+                return "a short name can stand for any name, a dot name or a link included"
+            if is_device(name)
+                return "Windows opens the name as a device"
+        if dots_refused && name.starts_with(".")
+            return "it names a dot name"
+        stack.push(name)
+        joined: = "/".join(stack.slice(), arena)
+        for l in sc.links
+            if sc.folds_case && joined.equals_ignore_case(l) || joined.equals(l)
+                return "a link on the way leads out of the root"
+    return ""
+
+// ==========================================
+// The door alone: `fs.join_under`, as every file endpoint calls it
+// ==========================================
+
+struct Findings //< what one invariant found, for `verdict.check_list`
+    bad: List<|U8[]|>
+    seen: Sz
+
+priv fn note(findings: Findings$@, keep: Arena$@, seed: I64, case_no: Sz, what: U8[], rel: U8[]) //<
+    //< Notes one finding with the seed and the case that give it again
+    findings.bad
+        .push(keep.text().s("case \{case_no\} of seed \{seed\}: ").s(what).s(": ")
+        .s(shown(rel, keep)).take())
+
+priv fn findings(keep: Arena$@): Findings
+    return Findings::{ .bad = List<|U8[]|>(keep), .seen = 0 }
+
+priv fn counted_join(root: U8[], rel: U8[], dots: fs.Dot_names, arena: Arena$@, count: I64$@):
+    U8[]? //<
+        //< `fs.join_under`'s answer, none where it refuses, and how many lookups it made
+    before: = fs.lookups()
+    got: = fs.join_under(root, rel, dots, arena) catch
+        count$ = fs.lookups() - before
+        return .none
+    count$ = fs.lookups() - before
+    return .some(got)
+
+priv fn path_bound(rel: U8[]): I64 //< how many lookups the door may make for a path
+    //< Its names', and one more: a long name that cannot be read is asked whether anything stands.
+    return LOOKUPS_PER_STEP * (steps(rel) + 1I64)
+
+priv fn steps(rel: U8[]): I64 //< how many names a path has; an empty step is no name
+    $n: I64 = 0I64
+    $start: Sz = 0
+    for start <= rel.len
+        end: = filepath.segment_end(rel, start)
+        if end > start
+            n += 1I64
+        start = end + 1
+    return n
+
+fn door_cases(sc: Scratch, options: fuzz.Options, again: U8[], arena: Arena$@) //<
+    //< Sends many generated paths to `fs.join_under` with dot names refused and allowed
+    //< For each path the door takes, neither OS's reading may reach outside the root or, where
+    //< refused, a dot name. The door must take a path of plain names, and look up no more for
+    //< each path than its names call for.
+    defer keep: = Arena(16 * 1024 * 1024)
+    $r: = Prng(U64::options.seed)
+    w: = words(keep)
+    n: = Sz::options.trials * PURE_PER_TRIAL
+    $harmful: = findings(keep)
+    $joined: = findings(keep)
+    $order: = findings(keep)
+    $plain: = findings(keep)
+    $slow: = findings(keep)
+    $taken: Sz = 0
+    for case_no in Range(n)
+        mark: = arena.save()
+        m: = generate(r@, w@, arena)
+        $hidden_n: I64 = 0I64
+        $shown_n: I64 = 0I64
+        hid: =
+            counted_join(sc.root, m.rel, .refused(U8[][]::{}), arena, hidden_n@)
+        all: = counted_join(sc.root, m.rel, .allowed, arena, shown_n@)
+        for which in Range(2)
+            got: = hid if which == 0 else all
+            if path: = got
+                if which == 0
+                    taken += 1
+                for os_no in Range(2)
+                    windows: = os_no == 1
+                    harmful.seen += 1
+                    why: = harm(m.rel, windows, which == 0, sc@, arena)
+                    if why.len > 0
+                        os: = "Windows" if windows else "POSIX"
+                        note(harmful@, keep, options.seed, case_no,
+                            arena.text().s("taken, yet as \{os\} reads it ").s(why).take(), m.rel)
+                // An empty path is the root itself.
+                want: =
+                    (sc.root if m.rel.len == 0
+                    else arena.text().s(sc.root).c('/').s(m.rel).take())
+                joined.seen += 1
+                if !path.equals(want)
+                    note(joined@, keep, options.seed, case_no, "taken, but joined as another path",
+                        m.rel)
+        order.seen += 1
+        if hid.is_some() && all.is_none()
+            note(order@, keep, options.seed, case_no,
+                "taken with dot names refused, refused with them allowed", m.rel)
+        // A path past the longest the OS takes is refused, however plain.
+        if m.plain && sc.root.len + 1 + m.rel.len <= filepath.MAX_PATH_LEN
+            plain.seen += 1
+            if hid.is_none()
+                note(plain@, keep, options.seed, case_no, "refused, though made of plain names",
+                    m.rel)
+        slow.seen += 1
+        bound: = path_bound(m.rel)
+        if hidden_n > bound || shown_n > bound
+            note(slow@, keep, options.seed, case_no,
+                arena.text().s("\{hidden_n\} and \{shown_n\} lookups against \{bound\}").take(),
+                m.rel)
+        arena.restore(mark)
+    tail: = arena.text().s("to run it again: ").s(again)
+        .s(" --seed=\{options.seed\} --trials=\{options.trials\}").take()
+    verdict.check_list("the door takes no generated path that POSIX or Windows reads as outside the \
+        root, a device, or a refused dot name", harmful.seen, "readings", harmful.bad@, tail)
+    verdict.check_list("the door joins each path it takes to the root as written", joined.seen,
+        "paths taken", joined.bad@, tail)
+    verdict.check_list("the door refuses no path with dot names allowed that it takes with them \
+        refused", order.seen, "paths", order.bad@, tail)
+    verdict.check_list("the door takes every generated path of plain names", plain.seen,
+        "plain paths", plain.bad@, tail)
+    verdict.check_list("the door's file-system lookups for each generated path grow with its names \
+        alone", slow.seen, "paths", slow.bad@, tail)
+    // **A run that takes almost nothing tests almost nothing.**
+    verdict.check("the door takes a share of the generated paths", taken * 10 >= n,
+        arena.text().s("\{taken\} of \{n\} taken").take())
+    $counted: I64 = 0I64
+    _joined: = counted_join(sc.root, COUNTED_PATH, .allowed, arena, counted@)
+    verdict.check("the door counts a lookup for each name of a plain path",
+        counted >= steps(COUNTED_PATH),
+        arena.text().s("\{counted\} lookups for ").s(COUNTED_PATH).take())
+
+// ==========================================
+// The server: each endpoint that takes a path
+// ==========================================
+
+priv enum Ask //< which request a case sends
+    get_file
+    put_file
+    stat
+    list
+    page //< static serving, with the token
+
+priv const ASKS: Ask[5] = ::{ .get_file, .put_file, .stat, .list, .page }
+
+priv struct Expect //< what the door says of a request, before it is sent
+    broken: Bool //< its `%` encoding is broken, so it must be refused with a 400
+    refused: Bool //< the door refuses a path it names
+    hidden: Bool //< the door refuses it only for a dot name (static serving's 404)
+    writes: Bool //< it writes, so a 500 can come from the file system
+
+priv fn door_says(root: U8[], rel: U8[], dots: fs.Dot_names, expect: Expect$@, arena: Arena$@) //<
+    //< Adds what the door says of one path to `expect`
+    _got: = fs.join_under(root, rel, dots, arena) catch why
+        expect.refused = true
+        if why == .hidden
+            expect.hidden = true
+        return
+
+priv fn query_expect(root: U8[], query: U8[], names: U8[][], dots: fs.Dot_names, expect: Expect$@,
+    arena: Arena$@) //<
+        //< What the door says of each named value of a query, decoded as the server decodes it
+    params: = url.parse_uri_query(query, arena) catch
+        expect.broken = true
+        return
+    for name in names
+        door_says(root, params.find(name).unwrap_or(""), dots, expect, arena)
+
+priv fn send(port: I32, ask: Ask, target: U8[], auth: U8[], body: U8[], arena: Arena$@):
+    client.Resp!client.Http_end //< sends one request
+    switch ask
+    case .put_file
+        return client.put_file(port, target, auth, body, arena)
+    default
+        return client.get(port, target, auth, arena)
+
+priv fn lookups_now(port: I32, auth: U8[], arena: Arena$@): I64!client.Http_end //<
+    //< The server's file-system lookups so far (`fs_lookups` in `/api/status`); -1 where not told
+    st: = client.get(port, "/api/status", auth, arena)!
+    return client.doc_of(st, arena).get("fs_lookups").as_int64().unwrap_or(-1I64)
+
+priv fn listed_names(root: U8[], rel: U8[], arena: Arena$@): I64 //<
+    //< How many names a listing of the folder `rel` reads; 0 where the door refuses it
+    folder: =
+        fs.join_under(root, "" if rel.equals(".") else rel, .refused(U8[][]::{}), arena) catch
+            return 0I64
+    names: = fs.read_dir(folder, arena) catch
+        return 0I64
+    return names.len
+
+fn server_cases(port: I32, token: U8[], sc: Scratch, options: fuzz.Options, again: U8[],
+    arena: Arena$@): Void!client.Http_end //<
+        //< Sends generated paths to each endpoint that takes one, and checks every answer
+        //< A path the door refuses is a 400 or a 403 (static serving: a 404 for a dot name). A
+        //< path it takes is never a 403. Only a write the door took can be a 5xx. No answer holds
+        //< what lies outside the root. Each request looks up no more than its names call for.
+    defer keep: = Arena(16 * 1024 * 1024)
+    // Another seed than the door's, so the two parts do not draw the same paths.
+    $r: = Prng(U64::options.seed ^ 0x5DEECE66DU64)
+    w: = words(keep)
+    auth: = client.bearer_head(token, keep)
+    $agree: = findings(keep)
+    $faults: = findings(keep)
+    $leaks: = findings(keep)
+    $slow: = findings(keep)
+    // **A request's lookups are the count it adds**: the client sends one request at a time, and
+    // asking for the status looks nothing up.
+    $before: = lookups_now(port, auth, arena)!
+    verdict.check("the server tells its file-system lookups", before >= 0I64, "")
+    stat: =
+        send(port, .stat, arena.text().s("/api/stat?path=").s(COUNTED_PATH).take(), auth, "", arena)!
+    counted: = lookups_now(port, auth, arena)!
+    verdict.check("the server counts a lookup for each name of a plain path",
+        stat.status == 200 && counted - before >= steps(COUNTED_PATH),
+        arena.text().s("\{stat.status\}, \{counted - before\} lookups for ").s(COUNTED_PATH).take())
+    before = counted
+    outside_size: = keep.text().s("\"size\":\{OUTSIDE_SIZE\}").take()
+    for case_no in Range(Sz::options.trials)
+        mark: = arena.save()
+        m: = generate(r@, w@, arena)
+        ask: = ASKS[r.below(ASKS.len)]
+        coded: = encoded(m.rel, r@, arena)
+        $e: = Expect::{ .broken = false, .refused = false, .hidden = false, .writes = false }
+        $target: U8[] = ""
+        refused_dots: fs.Dot_names = .refused(U8[][]::{})
+        switch ask
+        case .get_file
+            target = arena.text().s("/api/file?path=").s(coded).take()
+            query_expect(sc.root, target.sub_from(10), U8[][]::{ "path" }, .allowed, e@, arena)
+        case .put_file
+            target = arena.text().s("/api/file?path=").s(coded).take()
+            e.writes = true
+            query_expect(sc.root, target.sub_from(10), U8[][]::{ "path" }, refused_dots, e@, arena)
+        case .stat
+            target = arena.text().s("/api/stat?path=").s(coded).take()
+            query_expect(sc.root, target.sub_from(10), U8[][]::{ "path" }, .allowed, e@, arena)
+        case .list
+            // A listing refuses a hidden folder, as a write does, and takes `.` alone as the root.
+            target = arena.text().s("/api/list?path=").s(coded).take()
+            query_expect(sc.root, target.sub_from(10), U8[][]::{ "path" }, refused_dots, e@, arena)
+            if m.rel.equals(".") && !e.broken
+                e.refused = false
+        case .page
+            target = arena.text().c('/').s(coded).take()
+            page_expect(sc.root, target, e@, arena)
+        body: = arena.text().s("w\{case_no\}\n").take()
+        // A listing reads the folder, which the test's writes keep filling.
+        listed: =
+            (listed_names(sc.root, m.rel, arena)
+            if ask == Ask.list && !e.broken && !e.refused else 0I64)
+        got: = send(port, ask, target, auth, body, arena) catch why
+            note(faults@, keep, options.seed, case_no,
+                arena.text().s("no answer to ").s(target.sub(0, 40)).s(": ").s(why.reason()).take(),
+                m.rel)
+            throw why
+        status: = got.status
+        what: = arena.text().s("\{status\} for ").s(shown(target, arena)).take()
+        agree.seen += 1
+        if e.broken && status != 400 ||
+            !e.broken && e.refused && status != 400 && status != 403 &&
+            !(ask == Ask.page && e.hidden && status == 404) ||
+            !e.broken && !e.refused && status == 403
+            note(agree@, keep, options.seed, case_no, what, m.rel)
+        faults.seen += 1
+        if status >= 500 && !(e.writes && !e.refused && !e.broken)
+            note(faults@, keep, options.seed, case_no, what, m.rel)
+        leaks.seen += 1
+        if got.body.find_str(OUTSIDE_MARK).is_some() ||
+            got.body.find_str(OUTSIDE_ONLY).is_some() ||
+            ask == Ask.stat && got.body.find_str(outside_size).is_some()
+            note(leaks@, keep, options.seed, case_no, what, m.rel)
+        after: = lookups_now(port, auth, arena)!
+        made: = after - before
+        before = after
+        slow.seen += 1
+        bound: = path_bound(m.rel) + LOOKUPS_PER_REQUEST + LOOKUPS_PER_LISTED * listed
+        if made > bound
+            note(slow@, keep, options.seed, case_no,
+                arena.text().s(what).s(": \{made\} lookups against \{bound\}").take(), m.rel)
+        arena.restore(mark)
+    tail: = arena.text().s("to run it again: ").s(again)
+        .s(" --seed=\{options.seed\} --trials=\{options.trials\}").take()
+    verdict.check_list("the server refuses a generated path as the door does, with a 400 or a 403",
+        agree.seen, "requests", agree.bad@, tail)
+    verdict.check_list("the server answers every generated path, and with a 5xx only for a write \
+        the door took", faults.seen, "requests", faults.bad@, tail)
+    verdict.check_list("no answer to a generated path holds a byte, a name or a size from outside \
+        the root", leaks.seen, "requests", leaks.bad@, tail)
+    verdict.check_list("the server's file-system lookups for each generated request grow with its \
+        path's names alone", slow.seen, "requests", slow.bad@, tail)
+
+priv fn page_expect(root: U8[], target: U8[], expect: Expect$@, arena: Arena$@) //<
+    //< What the door says of a static path, decoded and cut as the server cuts it
+    decoded: = url.decode_component(target, arena) catch
+        expect.broken = true
+        return
+    rel: = api.url_rel(decoded)
+    // The page itself is answered without the door (`asks_for_page` in `kssrv/static.kspl`).
+    if rel.len == 0 || rel.equals("index.html")
+        return
+    door_says(root, rel, .refused(U8[][]::SHOWN), expect, arena)
+
+fn after_cases(sc: Scratch, arena: Arena$@) //<
+    //< Checks that nothing outside the root, and no dot name under it, changed during the checks
+    now: = snapshot(sc, arena)
+    verdict.check("no generated request changed what lies outside the root or on a dot name",
+        now.equals(sc.before),
+        arena.text().s("before:\n").s(sc.before).s("\nafter:\n").s(now).take())

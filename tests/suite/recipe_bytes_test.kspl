@@ -1,0 +1,718 @@
+#!/usr/bin/env -S ksplc run
+//< Checks the rules for the recipes in the files make reads
+//< It checks seven rules: **a recipe line is ASCII only**, **it does not break on a path containing
+//< a space**, **it does not swallow a failure in a pipe's earlier stage**, **what `$<` points at
+//< does not move**, **a name in `.PHONY` has a rule**, **a `$(call)` asks for nothing that
+//< vanishes** and **the self-host compare misses no byte**. The reasons are where `main` gives the
+//< verdict, and below. Under MSYS2, the shell rereads the command line from make in the ANSI
+//< code page (CP932). So UTF-8 breaks two ways. One is **garbling**: the build passes, the messages
+//< are unreadable. The other is **a syntax error**: a character's last byte, read as a CP932 lead
+//< byte, eats the quote after it.
+//< Its failure case: `tests/suite/recipe_bytes_test.kspl#CALL_SAMPLES`.
+
+// ==========================================
+// Caution: Neither reproduces under a UTF-8 locale, so without a check nobody notices. Pass the
+// text as **an environment variable** with `export` (execve carries it unconverted).
+// Lines starting with `#` / `@#` (a shell comment) are out of scope.
+// ==========================================
+import "ksplc/tests/support/harness" as ksplc_harness
+import "std/chars"
+import "std/filepath"
+import "std/fs"
+import "std/io"
+import "std/list" { List }
+import "std/mem" { Arena }
+import "std/str"
+import "std/strfmt" as _strfmt
+import "std/sys"
+import "std/verdict"
+import "tests/support/harness"
+import "tools/make_db"
+
+priv struct Hit //< one finding on a recipe line
+    line: Sz
+    text: U8[]
+
+// The tools that swallow the earlier stage's failure when they are a pipe's later stage.
+priv const FILTERS: U8[][_] = ::{ "tee", "head", "tail", "grep", "sort", "wc", "xargs", "awk",
+    "sed", "cut", "python3" }
+
+priv const SAFE_PRODUCERS: U8[][_] = ::{ "echo", "printf" } //< commands that do not fail
+    //< Adding pipefail where only these are the earlier stage changes nothing.
+
+priv const SHELL_WORDS: U8[][_] = ::{ "if", "while", "until", "elif", "then", "else" } //<
+    //< The shell's syntax words (at the start of an earlier stage, not a command)
+
+priv fn make_files(arena: Arena$@): List<|U8[]|> //<
+    //< The make files the check reads
+    //< Caution: **Take the files to check from the root Makefile's `include`s.** A hand-written
+    //< list misses a file split off, and the check's range shrinks without failing. An `include` is
+    //< followed, and a `-include` where its file exists; one naming `$(VAR)` takes the files the
+    //< environment holds under that name, as the Makefile exports it. Add another way, and update
+    //< this too.
+    $out: = List<|U8[]|>(arena)
+    out.push("Makefile")
+    text: = harness.read_under_root("Makefile")
+    if text.len == 0
+        return out
+    for line in text.lines(arena)
+        optional: = line.starts_with("-include ")
+        head: = "-include " if optional else "include "
+        if !line.starts_with(head)
+            continue
+        rest: = line.sub_from(head.len).trim_spaces()
+        if rest.starts_with("$(") && rest.ends_with(")")
+            named: = sys.get_env(rest.sub(2, rest.len - 3)).unwrap_or("")
+            for one in arena.dup_str(named).split(' ', arena)
+                if one.len > 0
+                    out.push(one)
+            continue
+        if rest.len == 0 || rest.find_char(' ').is_some()
+            continue
+        if !optional || fs.exists(filepath.join(harness.root(), rest, arena))
+            out.push(rest)
+    return out
+
+priv fn recipe_files(arena: Arena$@): List<|U8[]|> //<
+    //< The files whose recipes are checked against the rules: the root's, and every package's own
+    //< **A package's `Makefile` runs wherever the root's does** (`make test-extract`, MSYS2 among
+    //< the platforms). `make help` does not list its targets, so `scan_names` leaves it out.
+    //< Caution: **`check_range` holds the libraries in this range**; keep it when changing this.
+    $out: = make_files(arena)
+    for rel in harness.package_makefiles()
+        out.push(rel)
+    return out
+
+priv fn check_range(arena: Arena$@) //< that every library's `Makefile` is among the files checked
+    //< **It finds the libraries apart from `recipe_files`**, by reading the folder `lib/`. So a
+    //< filter there that drops them fails here, rather than shrinking the range unseen.
+    lib: = filepath.join(harness.root(), harness.LIB_DIR, arena)
+    names: = fs.read_dir(lib, arena) catch
+        verdict.check("every library's `Makefile` is checked", false, "cannot read `lib/`")
+        return
+    files: = recipe_files(arena)
+    $missing: = List<|U8[]|>(arena)
+    $seen: Sz = 0
+    for name in names
+        rel: = filepath.join(filepath.join(harness.LIB_DIR, name, arena), "Makefile", arena)
+        if !fs.exists(filepath.join(harness.root(), rel, arena))
+            continue
+        seen += 1
+        $found: = false
+        for f in files
+            found = found || f.equals(rel)
+        if !found
+            missing.push(rel)
+    verdict.check_list("every library's `Makefile` is checked", seen, "libraries", missing@,
+        "`recipe_files` leaves it out: take the packages from `harness.package_makefiles`")
+
+priv fn is_recipe(line: U8[]): Bool //< whether it is a recipe line (starting with a tab)
+    //< A variable definition or make's conditional is out of scope.
+    return line.starts_with("\t")
+
+priv fn recipe_body(line: U8[]): U8[] //< the content with the leading tab dropped
+    $i: Sz = 0
+    for i < line.len && line[i] == '\t'
+        i += 1
+    return line.sub_from(i)
+
+priv fn is_shell_comment(body: U8[]): Bool //< whether it is a shell comment line
+    return body.starts_with("#") || body.starts_with("@#")
+
+priv fn has_non_ascii(line: U8[]): Bool
+    for i in Range(line.len)
+        if line[i] > 127U8
+            return true
+    return false
+
+priv fn has_bare_curdir(line: U8[]): Bool //< whether there is an unquoted `$(CURDIR)`
+    //< Caution: **Check the run of `$` as a whole.** Inside a `define`, `$$(CURDIR)` expands to
+    //< `$(CURDIR)`, which checking only the one character before misses.
+    want: = "(CURDIR)"
+    $rest: = line
+    $base: Sz = 0
+    $found: = false
+    for !found
+        switch rest.find_str(want)
+        case .none
+            break
+        case .some(at)
+            pos: = base + at
+            rest = rest.sub_from(at + want.len)
+            base = pos + want.len
+            if pos == 0 || line[pos - 1] != '$'
+                continue // a `(CURDIR)` with no `$` is not expanded
+            $start: = pos - 1
+            for start > 0 && line[start - 1] == '$'
+                start -= 1
+            if start == 0 || line[start - 1] != '"'
+                found = true
+    return found
+
+priv fn starts_word(text: U8[], word: U8[]): Bool //<
+    //< Whether the string starts at a word boundary (the equivalent of `\b`)
+    if !text.starts_with(word)
+        return false
+    if text.len == word.len
+        return true
+    c: = text[word.len]
+    return !(c.is_alnum() || c == '_')
+
+priv fn producer_can_fail(prod: U8[]): Bool //<
+    //< whether it is a command whose earlier stage can fail
+    $t: = prod.trim_start()
+    // Skip a leading `@` `(` `!` and the shell's syntax words.
+    for
+        $skipped: = false
+        for t.len > 0 && (t[0] == '@' || t[0] == '(' || t[0] == '!' || t[0] == ' ')
+            t = t.sub_from(1)
+            skipped = true
+        for w in SHELL_WORDS
+            if starts_word(t, w)
+                t = t.sub_from(w.len)
+                skipped = true
+        if !skipped
+            break
+    for safe in SAFE_PRODUCERS
+        if starts_word(t, safe)
+            return false
+    return true
+
+priv fn has_failing_pipe(chunk: U8[]): Bool //<
+    //< Whether there is a pipe with an earlier stage that can fail
+    $prod_start: Sz = 0
+    for i in Range(chunk.len)
+        c: = chunk[i]
+        if c == ';' || c == '(' || c == ')'
+            prod_start = i + 1
+            continue
+        if c != '|'
+            continue
+        prod: = chunk.sub(prod_start, i - prod_start)
+        prod_start = i + 1
+        after: = chunk.sub_from(i + 1).trim_start()
+        $is_filter: = false
+        for f in FILTERS
+            if starts_word(after, f)
+                is_filter = true
+        if is_filter && producer_can_fail(prod)
+            return true
+    return false
+
+// ==========================================
+// 4. That what `$<` points at does not move `$<` is "**the head** of that rule's dependencies", not
+// "the file to be read".
+// Caution: **Do not use it in a rule with two or more dependencies**; one added in front silently
+// changes what is read.
+
+priv fn rule_in(one: make_db.Source_line): make_db.Rule_line? //<
+    //< The rule a line writes, its comment cut; none for a recipe, an assignment or a directive
+    //< **A target's own variable (`install: export V := x`) is no rule.** Mixed in, the next
+    //< recipe's dependencies go wrong.
+    return make_db.rule_of(make_db.Source_line::{ .first = one.first,
+        .text = make_db.cut_comment(one.text), .recipe = one.recipe }, "")
+
+priv fn dep_count(deps: U8[]): Sz //< the dependency count
+    //< Caution: **Do not count order-only dependencies (after the `|`)**; `$<` never points there.
+    s: = deps.sub(0, deps.find_char('|').unwrap_or(deps.len))
+    $n: Sz = 0
+    $in_word: = false
+    for i in Range(s.len)
+        if s[i] == ' ' || s[i] == '\t'
+            in_word = false
+            continue
+        if !in_word
+            n += 1
+            in_word = true
+    return n
+
+priv fn scan_first_dep(path: U8[], arena: Arena$@): List<|Hit|> //<
+    //< Of the recipes holding a `$<`, collects those that do not have exactly one dependency
+    //< Inside a `define` the rule is unknown, so it counts as 0 (write the file by name instead).
+    $out: = List<|Hit|>(arena)
+    text: = harness.read_under_root(path)
+    if text.len == 0
+        return out
+    $deps: U8[] = ""
+    for one in make_db.joined_lines(text, arena)
+        if one.recipe
+            body: = recipe_body(one.text)
+            if !is_shell_comment(body) && one.text.find_str("$<").is_some() &&
+                dep_count(deps) != 1
+                out.push(Hit::{ .line = one.first, .text = one.text.trim_spaces() })
+            continue
+        if rule: = rule_in(one)
+            deps = rule.prereqs
+    return out
+
+priv fn scan(path: U8[], kind: Sz, arena: Arena$@): List<|Hit|> //<
+    //< collects one file's findings
+    //< kind is 0=non-ASCII / 1=a bare `$(CURDIR)` / 2=a pipe that swallows a failure.
+    //< A pipe is checked with continued lines joined, so a `set -o pipefail;` two lines above its
+    //< pipe is not a false finding.
+    $out: = List<|Hit|>(arena)
+    text: = harness.read_under_root(path)
+    if text.len == 0
+        return out
+    if kind < 2
+        lines: = text.lines(arena)
+        for i in Range(lines.len)
+            line: = lines.get(i)
+            if is_recipe(line) && !is_shell_comment(recipe_body(line)) &&
+                ((kind == 0 && has_non_ascii(line)) || (kind == 1 && has_bare_curdir(line)))
+                out.push(Hit::{ .line = i + 1, .text = line.trim_spaces() })
+        return out
+    for one in make_db.joined_lines(text, arena)
+        body: = recipe_body(one.text)
+        if one.recipe && !is_shell_comment(body) &&
+            !is_shell_comment(body.strip_prefix("@")) &&
+            one.text.find_str("set -o pipefail").is_none() && has_failing_pipe(one.text)
+            out.push(Hit::{ .line = one.first, .text = one.text.trim_spaces() })
+    return out
+
+priv fn report_hits(path: U8[], hits: List<|Hit|>, title: U8[], advice: U8[], arena: Arena$@)
+    detail: = arena.text()
+    for h in hits
+        detail.s("    \{path\}:\{h.line\}  ").s(h.text).s("\n")
+    if hits.len > 0
+        detail.s("    ").s(advice).s("\n")
+    verdict.check(arena.text().s("\{path\} \{title\}").take(), hits.len == 0, detail.take())
+
+priv fn report(path: U8[], kind: Sz, title: U8[], advice: U8[], arena: Arena$@)
+    report_hits(path, scan(path, kind, arena), title, advice, arena)
+
+// ==========================================
+// 5. That a name listed in `.PHONY` has a rule **Listing a name alone does not make make fail.**
+// A `.PHONY` with no rule **returns 0** with "Nothing to be done", so whoever ran it reads it as
+// done (the pitfall is noted in `Makefile`'s comment on `seed`).
+// Caution: **Check only bare names**; an imitated expansion goes stale first.
+// ==========================================
+
+priv fn plain_name(word: U8[]): Bool //<
+    //< Whether it is a bare name (leaving out what is unknown without expanding)
+    return word.len > 0 && word.find_char('$').is_none() && word.find_char('(').is_none() &&
+        word.find_char(',').is_none()
+
+priv struct Said //< one name listed in `.PHONY`, and where it is
+    where: U8[]
+    name: U8[]
+
+priv struct Doc //<
+    //< The explanation taken from one line of `make help`, and where that line is
+    //< The line has the form `## <group>|<target>|<explanation>`.
+    where: U8[]
+    group: U8[]
+    spec: U8[]
+
+priv struct Names //< the names gathered from every file
+    said: List<|Said|>
+    have: List<|U8[]|>
+    docs: List<|Doc|>
+
+priv fn push_phony(list: U8[], where: U8[], said: List<|Said|>$@, arena: Arena$@) //<
+    //< Adds each bare name a `.PHONY:` line lists, with where the line is
+    for w in make_db.words(list, arena)
+        if plain_name(w)
+            said.push(Said::{ .where = where, .name = w })
+
+priv fn scan_names(arena: Arena$@): Names //<
+    //< Collects `.PHONY`'s bare names, the rules' targets and the `##` lines from every file
+    $said: = List<|Said|>(arena)
+    $have: = List<|U8[]|>(arena)
+    $docs: = List<|Doc|>(arena)
+    for path in make_files(arena)
+        text: = harness.read_under_root(path)
+        if text.len == 0
+            continue
+        for one in make_db.joined_lines(text, arena)
+            if one.recipe
+                continue
+            body: = one.text.trim_spaces()
+            where: = arena.text().s(path).s(":\{one.first\}").take()
+            if body.starts_with("## ")
+                if h: = make_db.help_of(body, 0, one.first, arena)
+                    docs.push(Doc::{ .where = where, .group = h.group, .spec = h.spec })
+                continue
+            if body.starts_with("#")
+                continue
+            if body.starts_with(".PHONY:")
+                push_phony(body.sub_from(7), where, said@, arena)
+                continue
+            // Caution: **Do not count `.PHONY` itself as a target**, or everything "has a rule".
+            if rule: = rule_in(one)
+                if !rule.targets.trim_spaces().starts_with(".")
+                    for w in make_db.words(rule.targets, arena)
+                        have.push(w)
+    return Names::{ .said = said, .have = have, .docs = docs }
+
+priv fn check_phony_rules(names: Names@, arena: Arena$@) //<
+    //< That a name listed in `.PHONY` has a rule
+    $bad: = List<|U8[]|>(arena)
+    for one in names.said
+        if !names.have.contains(one.name)
+            bad
+                .push(arena.text().s(one.where).s(": ").s(one.name).take())
+    verdict.check_list("a name in `.PHONY` has a rule", names.said.len, "names", bad@,
+        "write that name's rule (with no rule, `make <name>` does nothing and returns 0)")
+
+priv fn check_help_docs(names: Names@, arena: Arena$@) //<
+    //< That every target that can be run appears in `make help`
+    //< **The list's canonical source is the make files themselves** (the format is in
+    //< `mk/help.mk`'s header).
+    //< **A family (`debug-*`) is not checked for its format.** Its names come from make variables
+    //< (Principle 8: a check that can enforce only half is not made a guarantee).
+    //< Caution: **A family line stands in for no name written out in `.PHONY`.** `test-*` matched
+    //< every `test-…`, and passed `test-suites-a` with no line of its own.
+    $bad: = List<|U8[]|>(arena)
+    for one in names.said
+        $found: = false
+        for d in names.docs
+            if d.spec.equals(one.name)
+                found = true
+                break
+        if !found
+            bad
+                .push(arena.text().s(one.where).s(": ").s(one.name).take())
+    verdict.check_list("a strikable target has a `make help` explanation", names.said.len, "names",
+        bad@,
+        "write one `## <group>|<target>|<explanation>` line above that rule (see `mk/help.mk`)")
+
+    $stale: = List<|U8[]|>(arena)
+    for d in names.docs
+        if d.spec.ends_with("*")
+            continue
+        if !names.have.contains(d.spec)
+            stale.push(arena.text().s(d.where).s(": ").s(d.spec).take())
+    verdict.check_list("`make help`'s explanations point at targets that really exist",
+        names.docs.len, "lines", stale@,
+        "mend the writing, or erase the explanation line (`make <writing>` then returns 0)")
+
+    // **A target `make help` explains is declared `.PHONY`**: a file of that name in the tree
+    // would otherwise make it "up to date" and skip its recipe in silence.
+    $not_phony: = List<|U8[]|>(arena)
+    for d in names.docs
+        if d.spec.ends_with("*") || said_by_name(names, d.spec)
+            continue
+        not_phony.push(arena.text().s(d.where).s(": ").s(d.spec).take())
+    verdict.check_list("a target `make help` explains is declared `.PHONY`", names.docs.len, "lines",
+        not_phony@, "add it to the `.PHONY` line of the file holding its rule")
+
+priv fn said_by_name(names: Names@, name: U8[]): Bool //< whether a `.PHONY` line declares it
+    for one in names.said
+        if one.name.equals(name)
+            return true
+    return false
+
+priv fn help_groups(arena: Arena$@): List<|U8[]|> //< the groups `mk/help.mk` lists
+    //< **The canonical source is that one line** (no copy is kept). Unreadable, it returns empty
+    //< and the caller fails with "not one could be read".
+    $out: = List<|U8[]|>(arena)
+    text: = harness.read_under_root(HELP_FILE)
+    if text.len == 0
+        return out
+    for line in text.lines(arena)
+        if !line.starts_with(GROUPS_HEAD)
+            continue
+        for w in make_db.words(line.sub_from(GROUPS_HEAD.len), arena)
+            out.push(w)
+        break
+    return out
+
+priv const HELP_FILE: U8[] = "mk/help.mk"
+priv const GROUPS_HEAD: U8[] = "export HELP_GROUPS := "
+
+priv fn check_help_groups(names: Names@, arena: Arena$@) //<
+    //< The groups agree with `mk/help.mk`'s row
+    //< Caution: **Do not move this check back into make.** There it runs at load time, so in an
+    //< environment that let something slip **make stops whatever target was run**. Here the
+    //< `include` lines are walked, so the answer does not change with the environment.
+    known: = help_groups(arena)
+    if !verdict.check("the row of groups can be read from `mk/help.mk`", known.len > 0,
+        arena.text().s(HELP_FILE).s("'s `").s(GROUPS_HEAD).s("...` line cannot be read").take())
+        return
+    $unknown: = List<|U8[]|>(arena)
+    for d in names.docs
+        if !known.contains(d.group)
+            unknown
+                .push(arena.text().s(d.where).s(": ").s(d.group).take())
+    verdict.check_list("`make help`'s groups are in `mk/help.mk`'s row", names.docs.len, "lines",
+        unknown@,
+        arena.text().s("mend the writing, or add the group to ").s(HELP_FILE).take())
+
+    $empty: = List<|U8[]|>(arena)
+    for g in known
+        $seen: = false
+        for d in names.docs
+            if d.group.equals(g)
+                seen = true
+                break
+        if !seen
+            empty.push(g)
+    verdict.check_list("`mk/help.mk`'s groups hold one thing or more", known.len, "groups", empty@,
+        arena.text().s("add that group's `## ` line, or drop the group from ").s(HELP_FILE).take())
+
+// ==========================================
+// 6. That a `$(call)` asks for nothing that vanishes **make warns about neither.** An argument
+// its function never reads is dropped. A name defined nowhere expands to empty. So the call
+// looks like it asks, while the build goes on without it (Principle 5).
+// Caution: **A name built by an expansion (`$$(call $(3),...)`) is skipped.** Which function it
+// names is known only when make runs.
+// ==========================================
+
+priv struct Fn_read //< one function a run defines, and the highest argument its body reads
+    name: U8[]
+    reads: Sz
+
+priv fn highest_read(body: U8[]): Sz //<
+    //< The highest argument a body reads (`$(2)`, `${2}` or `$2`), 0 for none
+    //< **An even run of `$` is make's escape**: `$$(1)` is text for `$(eval)` or the shell.
+    $top: Sz = 0
+    $i: Sz = 0
+    for i < body.len
+        if body[i] != '$'
+            i += 1
+            continue
+        $run: Sz = 0
+        for i < body.len && body[i] == '$'
+            run += 1
+            i += 1
+        if run % 2 == 0 || i >= body.len
+            continue
+        $n: Sz = 0
+        if body[i].is_digit()
+            n = body[i] - '0'
+        else if body[i] == '(' || body[i] == '{'
+            $k: = i + 1
+            for k < body.len && body[k].is_digit()
+                n = n * 10 + Sz::(body[k] - '0')
+                k += 1
+            if k == i + 1 || k >= body.len || (body[k] != ')' && body[k] != '}')
+                n = 0
+        if n > top
+            top = n
+    return top
+
+priv fn args_passed(call: U8[]): I64 //<
+    //< How many arguments a call passes, `call` starting at its `$(`; -1 where it never closes
+    //< **Only a comma at the call's own depth separates two**: `$(call f,$(subst a,b,c))` passes
+    //< one.
+    $depth: Sz = 0
+    $n: I64 = 0
+    for c in call
+        if c == '('
+            depth += 1
+        else if c == ')'
+            if depth <= 1
+                return n
+            depth -= 1
+        else if c == ',' && depth == 1
+            n += 1
+    return -1
+
+priv fn call_name(call: U8[]): U8[] //< the function a call names, `call` opening at its `$(call `
+    rest: = call.sub_from(7)
+    $end: Sz = 0
+    for end < rest.len && rest[end] != ',' && rest[end] != ')'
+        end += 1
+    return rest.sub(0, end).trim_spaces()
+
+priv fn define_name(line: U8[]): U8[] //< the name a `define` line opens, its operator dropped
+    name: = line.sub_from(7).trim_spaces()
+    for op in U8[][]::{ "::=", ":=", "?=", "+=", "=" }
+        if name.ends_with(op)
+            return name.sub(0, name.len - op.len).trim_end()
+    return name
+
+priv fn scan_fns(paths: List<|U8[]|>@, arena: Arena$@): List<|Fn_read|> //<
+    //< Every function a run's files define: each `define`, each variable (a call may name either)
+    $out: = List<|Fn_read|>(arena)
+    for path in paths
+        text: = harness.read_under_root(path)
+        if text.len == 0
+            continue
+        $define: U8[] = "" // the `define` open, or empty
+        $body: = arena.text()
+        for one in make_db.joined_lines(text, arena)
+            if define.len > 0
+                if one.text.starts_with("endef")
+                    out
+                        .push(Fn_read::{ .name = define,
+                        .reads = highest_read(body.take()) })
+                    define = ""
+                else
+                    body.s(one.text).c('\n')
+                continue
+            if one.text.starts_with("define ")
+                define = define_name(one.text)
+                body = arena.text()
+                continue
+            if one.recipe || one.text.trim_start().starts_with("#")
+                continue
+            name: = make_db.assigned_name(one.text)
+            if name.len > 0
+                out.push(Fn_read::{ .name = name, .reads = highest_read(one.text) })
+    return out
+
+priv fn reads_of(fns: List<|Fn_read|>@, name: U8[]): I64 //<
+    //< The highest argument that name reads over all its definitions, -1 where none defines it
+    $top: I64 = -1
+    for f in fns
+        if f.name.equals(name) && I64::f.reads > top
+            top = f.reads
+    return top
+
+priv struct Call_finds //< the calls one pass found wrong, by the way they vanish
+    nowhere: List<|U8[]|>
+    unread: List<|U8[]|>
+
+priv fn check_run(paths: List<|U8[]|>@, finds: Call_finds$@, arena: Arena$@): Sz //<
+    //< Checks the calls in one run of make against the functions that run defines
+    //< A run is the root's files, or one package's `Makefile`. It returns how many calls it
+    //< checked.
+    fns: = scan_fns(paths, arena)
+    $seen: Sz = 0
+    for path in paths
+        text: = harness.read_under_root(path)
+        if text.len == 0
+            continue
+        for one in make_db.joined_lines(text, arena)
+            if one.text.trim_start().starts_with("#") ||
+                is_shell_comment(recipe_body(one.text))
+                continue
+            $at: Sz = 0
+            for at < one.text.len
+                switch one.text.sub_from(at).find_str("$(call ")
+                case .none
+                    break
+                case .some(hit)
+                    call: = one.text.sub_from(at + hit)
+                    at += hit + 7
+                    name: = call_name(call)
+                    if name.find_char('$').is_some()
+                        continue
+                    seen += 1
+                    reads: = reads_of(fns@, name)
+                    where: = arena.text().s(path).s(":\{one.first\}: ").s(name).take()
+                    if reads < 0
+                        finds.nowhere.push(where)
+                        continue
+                    passed: = args_passed(call)
+                    if passed > reads
+                        finds.unread
+                            .push(arena.text().s(where)
+                            .s(" is handed \{passed\}, reads up to \{reads\}").take())
+    return seen
+
+priv fn check_calls(arena: Arena$@) //<
+    //< That a `$(call)` names a function its run defines, and passes it nothing it leaves unread
+    //< **A package's `Makefile` is a run of its own**: make reads it alone, so it cannot call the
+    //< root's functions.
+    $finds: = Call_finds::{ .nowhere = List<|U8[]|>(arena), .unread = List<|U8[]|>(arena) }
+    root: = make_files(arena)
+    $seen: = check_run(root@, finds@, arena)
+    for path in recipe_files(arena)
+        if path.ends_with("/Makefile")
+            $one: = List<|U8[]|>(arena)
+            one.push(path)
+            seen += check_run(one@, finds@, arena)
+    verdict.check_list("a `$(call)` names a function its run defines", seen, "calls",
+        finds.nowhere@, "mend the name, or define the function where that run of make reads it")
+    verdict.check_list("a `$(call)` hands its function nothing it leaves unread", seen, "calls",
+        finds.unread@, "drop the argument, or give the function back the parameter it reads it by")
+
+// What `args_passed` and `highest_read` must answer. **A nested comma and an escaped `$` are the
+// cases that pass unseen**, so both sides of each are included.
+priv const CALL_SAMPLES: U8[][_] = ::{ "$(call f)", "$(call f,a,b)", "$(call f,$(subst a,b,c),d)",
+    "$(call f,,x)", "$(call f,a" }
+priv const CALL_WANT: I64[_] = ::{ 0, 2, 2, 2, -1 }
+priv const READ_SAMPLES: U8[][_] = ::{ "echo $(1) $(3)", "echo $$(1)", "$$$(2)",
+    "awk '{print $$1}'", "$1 and ${2}", "$(12x) $(x)" }
+priv const READ_WANT: Sz[_] = ::{ 3, 0, 2, 0, 2, 0 }
+
+priv fn check_call_fires(arena: Arena$@)
+    $bad: = List<|U8[]|>(arena)
+    for i in Range(CALL_SAMPLES.len)
+        got: = args_passed(CALL_SAMPLES[i])
+        if got != CALL_WANT[i]
+            bad
+                .push(arena.text().s("\"").s(CALL_SAMPLES[i])
+                .s("\" was counted as \{got\} arguments").take())
+    for i in Range(READ_SAMPLES.len)
+        got: = highest_read(READ_SAMPLES[i])
+        if got != READ_WANT[i]
+            bad
+                .push(arena.text().s("\"").s(READ_SAMPLES[i]).s("\" was read as up to \{got\}")
+                .take())
+    verdict.check_list("the reading of a `$(call)` and of what a function reads can fire",
+        CALL_SAMPLES.len + READ_SAMPLES.len, "samples", bad@,
+        "the tables are `call_samples` and `read_samples`")
+
+// The self-host compare's material: the same C but for one space inside a string literal, which
+// a compare ignoring whitespace (`diff -w`) calls equal.
+priv const STAGE_TEXT: U8[] = "const char *s = \"a b\";\n"
+priv const STAGE_SPACED: U8[] = "const char *s = \"a  b\";\n"
+
+priv fn stages_agree(one: U8[], other: U8[], dir: U8[], arena: Arena$@): Bool //<
+    //< Whether `ksplc/Makefile`'s compare and verdict, the self-host check's steps, pass the two
+    diff: = arena.text().s("DIFF=\{filepath.join(dir, "diff.txt", arena)\}").take()
+    from: = arena.text().s("FROM=\{one\}").take()
+    to: = arena.text().s("TO=\{other\}").take()
+    if !harness.make(U8[][]::{ "-s", "-C", "ksplc", "compare", from, to, diff }).exited_with(0)
+        return false
+    return harness.make(U8[][]::{ "-s", "-C", "ksplc", "verdict", diff, "LABEL=probe" })
+        .exited_with(0)
+
+priv fn check_stage_compare(arena: Arena$@) //<
+    //< That the self-host check compares byte for byte
+    //< One space added inside a string literal, and a side that cannot be read, both fail it.
+    dir: = harness.sandbox("recipe_bytes")
+    plain: = filepath.join(dir, "plain.c", arena)
+    spaced: = filepath.join(dir, "spaced.c", arena)
+    io.write_file(plain, STAGE_TEXT) catch {}
+    io.write_file(spaced, STAGE_SPACED) catch {}
+    verdict.check("the self-host compare passes a file against itself",
+        stages_agree(plain, plain, dir, arena), "")
+    verdict.check("the self-host compare fails on one space added inside a string literal",
+        !stages_agree(plain, spaced, dir, arena), "`compare_cmd` in `ksplc/Makefile` ignores bytes")
+    verdict.check("the self-host compare fails where a side is missing",
+        !stages_agree(plain, filepath.join(dir, "missing.c", arena), dir, arena),
+        "`compare_cmd` in `ksplc/Makefile` swallows `diff`'s trouble")
+
+fn main(): I32
+    arena: = harness.begin(64 * 1024 * 1024)
+    io.out().s("# make's recipe lines\n")
+    for path in recipe_files(arena)
+        report(path, 0, "'s recipe lines are written in ASCII alone",
+            "put the text into a make variable and hand it over with `export VAR := ...`", arena)
+    // **`$(CURDIR)` is expanded unquoted inside a recipe**, so a path with a space splits into
+    // words and `cd` or `xargs` fails. Use a relative path, or quote it on the shell side
+    // (`"$$PWD/..."`).
+    for path in recipe_files(arena)
+        report(path, 1, "'s recipes do not break on a path containing a space",
+            "make it relative, or quote it on the shell side as `seed=\"$$PWD/$(SEED_EXE)\"`", arena)
+    // **`cmd | tee log`'s exit status is `tee`'s**, so a recipe with no `set -o pipefail` **turns a
+    // failure green**.
+    for path in recipe_files(arena)
+        report(path, 2, "'s recipes do not swallow a pipe's earlier stage failing",
+            "put `set -o pipefail;` at the recipe's head (so an earlier stage failing fails the \
+                step)", arena)
+    // **`$<` merely points at the head of the dependencies** (the section "That what `$<` points at
+    // does not move" above).
+    for path in recipe_files(arena)
+        report_hits(path, scan_first_dep(path, arena), "'s `$<` points at what does not move",
+            "name the file to be read. `$<` may be used only in a rule with one dependency", arena)
+    // **A library left out of the range passes every rule above unseen** (`check_range`).
+    check_range(arena)
+    // **A `.PHONY` with no rule, and a target with no explanation, pass without failing** (the
+    // section "That a name listed in `.PHONY` has a rule" above, and `check_help_docs`).
+    names: = scan_names(arena)
+    check_phony_rules(names@, arena)
+    check_help_docs(names@, arena)
+    check_help_groups(names@, arena)
+    // **An argument no function reads, and a function defined nowhere, pass silently** (the
+    // section "That a `$(call)` asks for nothing that vanishes" above).
+    check_call_fires(arena)
+    check_calls(arena)
+    // **A compare that ignores some bytes calls a compiler that does not reproduce itself green.**
+    check_stage_compare(arena)
+    return ksplc_harness.finish()

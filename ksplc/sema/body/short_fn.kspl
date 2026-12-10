@@ -1,0 +1,221 @@
+//< The types a function literal leaves out, found from the type its place expects
+//< `fn(x) { … }` is lifted as a generic over each type left out (`made_slots` in
+//< `../../parse/desugar_closure.kspl`). Its place names the lifted declaration with those type
+//< parameters as its type arguments: the *slots*. `fill` gives each slot the type the place
+//< expects. The name is then instantiated as one with a written `<|…|>` is.
+//< **No body is checked twice**: an instance's body is checked once its parameters' types are
+//< known.
+import "ksplc/base/ast" { Ast_node, anon_capture_pos, anon_slot_pos, ANON_RET_SLOT }
+import "ksplc/base/ast_ext" as _base_ast_ext // `get_var_decl_expr`, `get_postfix_receiver`
+import "ksplc/base/c_name" as _base_c_name // `is_made_name`
+import "ksplc/base/core" as base_core
+import "ksplc/base/stats" as base_stats
+import "ksplc/sema/session/ctx" { Sema_ctx }
+import "ksplc/sema/type/display" as _sema_type_display
+import "ksplc/sema/type/env" as sema_type_env
+import "ksplc/sema/type/query" as _sema_type_query
+import "std/list" { List }
+
+priv const CALLABLE_FQNS: U8[][_] = ::{ "std.lang.Callable1", "std.lang.Callable2" } //<
+    //< The traits a closure conforms to, one per count of parameters
+
+const BODY_WAITS: U8[] = "The body is checked once the types are known" //<
+    //< What each report of a literal whose types are not found says of its body
+    //< **A body is not analysed while a parameter's type is unknown**, so a mistake in it shows
+    //< only after the types are written. The report says so: one error is not the whole answer.
+
+fn slots_of(named: Ast_node$@): Ast_node$@? //<
+    //< The type arguments of the lifted declaration's name that are still to be found, if any
+    if named == null || named.kind_id != .k_expr_path || named.children.len != 2
+        return .none
+    args: = named.get_child(1)
+    if args.kind_id != .k_type_args
+        return .none
+    for a in args.children
+        is_slot: =
+            anon_slot_pos(a.text) > 0 || anon_capture_pos(a.text) > 0 ||
+            a.text.equals(ANON_RET_SLOT)
+        if a.type_id == 0 && is_slot
+            return .some(args)
+    return .none
+
+fn takes_place_type(node: Ast_node$@): Bool //<
+    //< Whether node is a literal that names no type of its own: `.variant` or `::{ … }`
+    if node == null
+        return false
+    kind: = node.kind_id
+    if kind == .k_expr_implicit_dot || kind == .k_implicit_enum
+        return true
+    if kind != .k_struct_literal && kind != .k_expr_compound
+        return false
+    named: = node.get_struct_literal_type()
+    return named == null ||
+        (named.kind_id != .k_type_expr && named.kind_id != .k_expr_path &&
+        named.kind_id != .k_type_path)
+
+fn waits_for_instance(ctx: Sema_ctx$@, node: Ast_node$@): Bool //<
+    //< Whether a generic call's argument takes its type from the instance's parameter
+    //< A function literal that leaves out types, `.variant` and `::{ … }` each have no type until
+    //< their place gives one. The other arguments fix the call's type parameters first.
+    return node.type_id == 0 &&
+        (takes_place_type(node) || open_slots(ctx, node).is_some())
+
+fn is_bound_name(node: Ast_node$@): Bool //<
+    //< Whether node is a name the writer bound to a function literal, not the literal's own place
+    return node.kind_id == .k_expr_path && node.children.len == 1 &&
+        !node.text.is_made_name()
+
+fn note_waited(ctx: Sema_ctx$@, arg: Ast_node$@) //<
+    //< Counts, for `--stats`, a literal typed from a generic call's instance after waiting for it
+    //< A name bound to a literal is counted by its first use instead (`use_fills`).
+    if base_core.config.enable_stats && !is_bound_name(arg) &&
+        open_slots(ctx, arg).is_some()
+        base_stats.short_fn.wait_fills += 1
+
+fn open_slots(ctx: Sema_ctx$@, node: Ast_node$@): Ast_node$@? //<
+    //< The slots of the short function literal at node that are still to be found, if any
+    //< node is what the literal became. That is the lifted function's name, or the temporary that
+    //< holds a closure's environment: its declaration's call names the slots.
+    if node == null || node.kind_id != .k_expr_path
+        return .none
+    if node.children.len != 1
+        return slots_of(node)
+    sym: = ctx.symtab.peek(node.text).unwrap_or(null)
+    return waiting_slots(ctx, sym.node if sym != null else null)
+
+fn waiting_slots(ctx: Sema_ctx$@, decl: Ast_node$@): Ast_node$@? //<
+    //< The slots the declaration decl still waits for, if it waits
+    //< decl is a closure's temporary, or a name the writer bound to a short function literal.
+    //< **That name stands for the literal until its first use types it** (bind_waiting in
+    //< `resolve_path.kspl`). Only the literal itself is followed: a copy of the name is not.
+    if decl == null || decl.kind_id != .k_decl_var || decl.type_id != 0
+        return .none
+    made: = decl.get_var_decl_expr()
+    if decl.get_var_decl_id().text.is_made_name()
+        return slots_of(made.get_postfix_receiver())
+    if made.kind_id != .k_expr_path ||
+        (made.children.len == 1 && !made.text.is_made_name())
+        return .none
+    return open_slots(ctx, made)
+
+fn fill(ctx: Sema_ctx$@, node: Ast_node$@, slots: Ast_node@, expected_id: I32): Bool //<
+    //< `fill_at` for a literal that stands at its place
+    return fill_at(ctx, node, slots, expected_id, null)
+
+fn fill_at(ctx: Sema_ctx$@, node: Ast_node$@, slots: Ast_node@, expected_id: I32,
+    used: Ast_node$@): Bool //<
+        //< Gives each slot the type the place expects; false once it reported that none is known
+        //< A closure's place expects a `Callable1` or `Callable2`, an anonymous function's a
+        //< function type. A slot for a parameter the expected type does not have is refused here.
+        //< Any other difference is the instance's, reported as a written type's is.
+    is_closure: = node.children.len == 1
+    parts: = place_parts(ctx, expected_id, is_closure)
+    $is_fn: = parts.len > 0
+    $params: = I32[]::{}
+    $ret_id: = I32::sema_type_env.Builtin_type_id.unknown
+    if is_fn
+        params = parts.sub(0, parts.len - 1)
+        ret_id = parts[parts.len - 1]
+    for a in slots.children
+        is_fn = is_fn && anon_slot_pos(a.text) <= params.len
+    // **With only the result left out, a place that gives no function type leaves it `Void`.**
+    // A written signature is then whole, and is checked against the place as before.
+    if !is_fn && only_result_open(slots)
+        ret_id = I32::sema_type_env.Builtin_type_id.void_type
+    else if !is_fn
+        refuse(ctx, node, is_closure, expected_id, used)
+        return false
+    set_slots(slots, params, ret_id)
+    base_stats.short_fn.note_filled(used != null)
+    return true
+
+fn set_slots(slots: Ast_node@, params: I32[], ret_id: I32) //<
+    //< Gives each open slot its type: a parameter's from params, the result's ret_id
+    //< An unknown type leaves its slot open.
+    for a in slots.children
+        pos: = anon_slot_pos(a.text)
+        if a.type_id == 0 && pos > 0 && pos <= params.len
+            a.type_id = params[pos - 1]
+        else if a.type_id == 0 && a.text.equals(ANON_RET_SLOT)
+            a.type_id = ret_id
+
+fn is_callable(fqn: U8[]): Bool //< whether fqn names the trait a closure conforms to
+    return fqn.equals(CALLABLE_FQNS[0]) || fqn.equals(CALLABLE_FQNS[1])
+
+fn place_parts(ctx: Sema_ctx$@, expected_id: I32, is_closure: Bool): I32[] //<
+    //< The parameters' types and then the result's that a place of expected_id states
+    //< Empty where it is no `Callable1` or `Callable2` for a closure, or no function type for an
+    //< anonymous function.
+    exp: = ctx.env.get_clean_real_type(expected_id)
+    base: = ctx.env.instance_base(exp)
+    if is_closure
+        if is_callable(base)
+            return ctx.env.instance_args(exp)
+        return I32[]::{}
+    out: = List<|I32|>.create(base_core.arena)
+    switch ctx.env.fn_sig_of(exp)
+    case .some(sig)
+        for id in sig.params
+            out.push(id)
+        out.push(sig.ret_id)
+    case .none {}
+    return out.slice()
+
+fn lifted_path(ctx: Sema_ctx$@, node: Ast_node$@): Ast_node$@ //<
+    //< The path a short function literal became, reached from node: itself, or what a bound
+    //< name stands for
+    if node.children.len != 1 || node.text.is_made_name()
+        return node
+    sym: = ctx.symtab.peek(node.text).unwrap_or(null)
+    if sym == null || sym.node == null || sym.node.kind_id != .k_decl_var
+        return node
+    return sym.node.get_var_decl_expr()
+
+fn result_open(slots: Ast_node@): Bool //< whether the result's type is still to be found
+    for a in slots.children
+        if a.type_id == 0 && a.text.equals(ANON_RET_SLOT)
+            return true
+    return false
+
+fn only_result_open(slots: Ast_node@): Bool //< whether every parameter's type is written
+    for a in slots.children
+        if a.type_id == 0 && anon_slot_pos(a.text) > 0
+            return false
+    return true
+
+priv fn refuse(ctx: Sema_ctx$@, node: Ast_node$@, is_closure: Bool, expected_id: I32,
+    used: Ast_node$@) //<
+        //< Reports a short function literal whose place does not give the types it leaves out
+        //< `used` is the first use of the name the literal is bound to, or null where the literal
+        //< stands at its place. The report stands on the use: that is the line to change.
+    what: = "closure" if is_closure else "anonymous function"
+    form: = "fn(x: I32; ): Bool { … }" if is_closure else "fn(x: I32): Bool { … }"
+    shape: = "'Callable1' or 'Callable2'" if is_closure else "function type"
+    ctx.clear_scratch()
+    if used != null
+        ctx.scratch
+            .s("cannot find the types the \{what\} bound to '\{used.text\}' leaves out. Its first \
+                use gives them, and this first use ")
+        if sema_type_env.is_unknown(expected_id)
+            ctx.scratch.s("expects no type")
+        else
+            ctx.scratch
+                .s("expects '\{ctx.env.display(expected_id)\}'. That is not a \{shape\} with these \
+                    parameters")
+        ctx.scratch
+            .s(". \{BODY_WAITS\}\n  Hint: use '\{used.text\}' first where a \{shape\} is expected \
+                (a parameter, a typed declaration). Or write the types ('\{form\}')")
+        ctx.err(used, ctx.scratch.slice())
+        return
+    ctx.scratch.s("cannot find the types this \{what\} leaves out. ")
+    if sema_type_env.is_unknown(expected_id)
+        ctx.scratch.s("No type is expected at the place it is written in")
+    else
+        ctx.scratch
+            .s("The place it is written in expects '\{ctx.env.display(expected_id)\}'. That is not \
+                a \{shape\} with these parameters")
+    ctx.scratch
+        .s(". \{BODY_WAITS\}\n  Hint: write each parameter's type and the result's type \
+            ('\{form\}'). The short form takes them from a parameter, a typed declaration, a field \
+            or a 'return'")
+    ctx.err(node, ctx.scratch.slice())

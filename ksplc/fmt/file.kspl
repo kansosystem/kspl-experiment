@@ -1,0 +1,183 @@
+//< One file's round trip through the formatter: read, strip, format, restore, write
+//< **`text.kspl` formats the text; this file handles the file around it.** The BOM, the line
+//< terminator and the shebang come off before formatting and go back on after it. So a file that
+//< needs no other change is written back byte for byte. `ksplc fmt` calls it once per file.
+import "kspeg/engine" as kspeg
+import "ksplc/base/cache" as base_cache
+import "ksplc/base/core" as base_core
+import "ksplc/base/diag" as base_diag
+import "ksplc/fmt/style" { Config }
+import "ksplc/fmt/text" as fmt_text
+import "ksplc/parse/layout" as parse_layout
+import "ksplc/parse/load" as parse_load
+import "ksplc/parse/source_fix" as parse_source_fix
+import "std/filepath"
+import "std/fs"
+import "std/io"
+import "std/list" { List }
+import "std/mem" { dealloc }
+import "std/str" { Str } // `Arena.text`
+
+priv const FIXED_MAGIC: U8[] = "KSFMT" //< the start of every key, with the version after it
+priv const FIXED_VERSION: U32 = 2 //<
+    //< The key's version
+    //< **Raise it whenever what goes into the key changes**, as `ast_cache`'s does.
+
+struct Fixed_points //< the record of the texts this ksplc already formats to themselves
+    //< **A text formatted with no change is recorded, and next time it is not formatted again.**
+    //< The record is an empty file named by the key: this ksplc's identity, the style and the
+    //< file's bytes (`key_path`). So a rebuilt formatter or another style finds
+    //< none. A text that changes is never recorded: only a fixed point is known to stay one.
+    dir: U8[] //< the folder holding the records (`<cache folder>/fmt/<generation>`), or empty
+    hits: Sz
+    misses: Sz
+    stores: Sz
+
+impl Fixed_points
+    fn open(): Fixed_points //< the record this process uses; with no cache folder it records none
+        defer $dir: = Str()
+        found: = base_cache.append_generation_dir(base_cache.FMT_KIND, dir@, base_core.arena)
+        kept: = base_core.arena.dup_str(dir.slice()) if found else ""
+        return Fixed_points::{ .dir = kept, .hits = 0, .misses = 0, .stores = 0 }
+
+    priv fn key_path(r: Self@, raw: U8[], config: Config): U8[] //<
+        //< The record's path for these bytes, or empty where there is no record to keep
+        if r.dir.len == 0
+            return ""
+        defer $material: = Str()
+        material.s("\{FIXED_MAGIC\}\0\{Sz::FIXED_VERSION\}\0")
+        if !base_cache.append_self_identity(material@)
+            return ""
+        config.append_key(material@)
+        material.s(raw)
+        name: = base_cache.hash_hex(material.slice())
+        return filepath.join(r.dir, U8[]::name, base_core.arena)
+
+    fn print_stats(r: Self@) //< it prints the hits and misses, only under --stats
+        //< **On the error stream**: the formatted text may be on the output.
+        if base_core.config.enable_stats
+            io.err().s("    [Fmt Cache] \{r.hits\} hit / \{r.misses\} miss / \{r.stores\} stored\n")
+
+enum Fmt_error //< why formatting failed; its diagnostic is already printed
+    parse(err: parse_load.Parse_error) //< it could not be read, parsed or written back
+    too_deep //< the printer's walk hit its depth limit, so the output is cut short
+    write_refused //< the file could not be replaced safely
+    unreadable_output //< the formatted text would not parse again, so it was not written
+
+fn check_reads_back(fmt_out: U8[], in_path: U8[], base_parser: kspeg.Target$@, notes_before: Sz):
+    Void!Fmt_error //<
+        //< It refuses output that reads with more layout problems than the input, or not at all
+        //< The output is read under the name `<in_path> (as formatted)`, so a syntax error it
+        //< prints shows the formatted lines, which are on no disk.
+    label: = base_core.arena.text().s(in_path).s(" (as formatted)").take()
+    $notes: = List<|parse_layout.Note|>(base_core.arena)
+    code: = parse_load.mend_as_read(fmt_out, label, notes@).code
+    $reads: = notes.len <= notes_before
+    if reads
+        _ast: = parse_load.parse_raw_ast(code, label, base_parser, true) catch
+            reads = false
+    if !reads
+        io.err()
+            .s("\nerror: \{in_path\}: the formatted text would not parse. The file is unchanged. \
+                This is a formatter bug. Report it with the file.\n")
+        throw .unreadable_output
+
+fn format_bytes(raw: U8[], in_path: U8[], base_parser: kspeg.Target$@, config: Config):
+    U8[]!Fmt_error //<
+        //< A source's bytes as the formatter writes them, with its BOM, line ends and shebang kept
+        //< **`ksplc fmt` and the language server's formatting both come here**, so an editor
+        //< writes what the command writes. `in_path` names the source in a diagnostic.
+    // Caution: **Strip the BOM before formatting and restore it before writing** (as with the
+    // shebang). Left on, it makes the first line unreadable; not restored, it silently disappears
+    // from the user's file.
+    had_bom: = parse_source_fix.strip_bom(raw).len != raw.len
+    // Strip the CRLF line ends with the BOM and restore them with it. The formatter ends each line
+    // with `\n`, so a `\r` left in a comment would sit before it and the output would mix two line
+    // ends.
+    had_crlf: = parse_source_fix.has_crlf(raw)
+    // The layout notes are not reported on this formatting path (the reason is at
+    // `parse_load.layout_notes`).
+    $laid_notes: = List<|parse_layout.Note|>(base_core.arena)
+    src: = parse_load.mend_as_read(raw, in_path, laid_notes@).code
+    // Formatted as a line comment, the shebang's `#!` becomes `//` and the script no longer starts.
+    // So this formats a masked copy and restores the output's first two bytes.
+    had_shebang: = parse_source_fix.has_shebang(src)
+    $work: U8[] = src
+    if had_shebang
+        masked: = base_core.arena.dup_str(src)
+        parse_source_fix.mask_shebang(masked)
+        work = masked
+
+    defer $formatter: =
+        fmt_text.format_text(work, in_path, base_parser, config, true) catch e
+            throw .parse(e)
+    if formatter.too_deep
+        io.err()
+            .s("\nerror: source nesting too deep for the formatter. The input may be excessively \
+                nested.\n")
+        throw .too_deep
+
+    fmt_out: = formatter.out.slice()
+    // Caution: **Read the output back before it replaces anything.** A formatter bug that breaks a
+    // line where the notation cannot continue it would otherwise write a file that no longer
+    // compiles, and report success.
+    if !fmt_out.equals(work)
+        check_reads_back(fmt_out, in_path, base_parser, laid_notes.len)!
+    if had_shebang
+        parse_source_fix.unmask_shebang(fmt_out) // forget this and the script's start-up line breaks
+    // Caution: **Restore the BOM before writing** (the reason is at `had_bom`).
+    $out_bytes: U8[] = fmt_out
+    if had_crlf
+        out_bytes = parse_source_fix.to_crlf(out_bytes, base_core.arena)
+    if had_bom
+        out_bytes = base_core.arena.text().s("\uFEFF").s(out_bytes).take()
+    // Copied out: the formatter's buffer goes with it (`defer` above).
+    return base_core.arena.dup_str(out_bytes)
+
+fn format_file(in_path: U8[], base_parser: kspeg.Target$@, config: Config, in_place: Bool,
+    fixed: Fixed_points$@): Void!Fmt_error //<
+        //< It formats one file, in place (`in_place`) or to standard output
+    if in_place && fs.is_link(in_path)
+        io.err()
+            .s("error: \{in_path\}: in-place formatting refuses a symbolic link. Format its target \
+                directly.\n")
+        throw .write_refused
+    // **`-` is standard input**, written to standard output, as `gofmt` and `rustfmt` read a
+    // source with no file: an editor or a pipe formats a buffer that is on no disk.
+    raw: =
+        (io.read_stdin(null) if in_path.equals(base_core.STDIN_NAME)
+        else io.read_file(in_path, null)) catch e
+            io.err().s(base_diag.io_line(e, "fmt/io"))
+            throw .parse(.io(e))
+    defer dealloc(Void$@::raw.ptr)
+    // The `defer` above frees the original buffer. The fixed-up text lives on the arena, so never
+    // pass it to `dealloc`.
+    record: = fixed.key_path(raw, config)
+    if record.len > 0
+        if fs.exists(record)
+            fixed.hits += 1
+            if !in_place
+                io.out().s(raw)
+            return
+        fixed.misses += 1
+    out_bytes: = format_bytes(raw, in_path, base_parser, config)!
+    // A record that cannot be written costs only the next run's time.
+    if record.len > 0 && raw.equals(out_bytes)
+        $stored: = true
+        io.write_file(record, "") catch
+            stored = false
+        if stored
+            fixed.stores += 1
+    if in_place
+        if !raw.equals(out_bytes)
+            // Replace only after the whole result is written; keep the source permission bits.
+            fs.replace_file(in_path, out_bytes, .kept) catch
+                io.err()
+                    .s("error: \{in_path\}: formatted output could not be safely replaced. Check \
+                        the file and folder permissions and free disk space.\n")
+                throw .write_refused
+            base_diag.log().s("Formatted (in-place): \{in_path\}\n")
+    else
+        // Caution: **Do not add a newline here.** `end_with_one_nl` already ended the output with
+        // one.
+        io.out().s(out_bytes)

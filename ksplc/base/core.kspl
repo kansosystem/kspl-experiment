@@ -1,0 +1,419 @@
+//< The state every layer shares: the arenas, the compiler's configuration and the string pools
+//< `arena` holds the compilation's data, and `perm_arena` what must outlive a language-server
+//< request. `config` is what the command line asked for. `pools` turns node kinds, names and
+//< sources' logical names into numbers. **A name one layer writes and another matches stands here
+//< once** (`SLICE_FQN`, `OPTION_FQN`, the format methods). So the two never spell it apart.
+import "std/chars"
+import "std/list" { List }
+import "std/map" { Map }
+import "std/math"
+import "std/mem" + { Arena, alloc, dealloc }
+import "std/str" { Str }
+import "std/sys"
+
+const MAX_AST_KINDS: I32 = 512
+
+const IMMUT_MARK: U8[] = " immut" //< the immutability marker of the type's internal representation
+    //< In source, "unmarked is immutable" (the `$` goes only on a mutable level). The string keeps
+    //< it apart from KSPL's `const` (a compile-time constant) and the C output's `const`.
+
+const SLICE_FQN: U8[] = "std.lang.Slice" //<
+    //< The FQN of the borrowed contiguous region (`Slice<|$T|>` in `std/lang`)
+    //< A `T[]` is sugar for this (`../parse/desugar_slice.kspl`).
+    //< Caution: **Keep the string in one place.** Sema's three layers (the type query, the
+    //< instantiation, the cast check) and genc all match on this name.
+
+fn slice_ident(): U8[] //< the last word of `SLICE_FQN` (`Slice`)
+    //< **This is the identifier put into the AST.**
+    //< Caution: **Do not write the bare name directly.** That breaks "keep it in one place" above:
+    //< after a rename, the desugaring would still insert the old name.
+    return SLICE_FQN.fqn_last()
+
+const PUT_FQN: U8[] = "std.lang.put" //<
+    //< The function a string interpolation's `\{x\}` calls ("The expansion specification for
+    //< string interpolation" in docs/SPEC-programming-language.md)
+    //< **The desugaring writes this whole FQN as the callee's one identifier**, so a `put` the file
+    //< declares or imports cannot take the call. A name read alone cannot hold a `.`, so no
+    //< written name reads this way.
+
+const UNKNOWN_TYPE_NAME: U8[] = "Unknown" //< the name of a type not yet known
+    //< The parser writes it for an omitted type; Env registers it at `Builtin_type_id.unknown`.
+
+const OPTION_FQN: U8[] = "std.lang.Option" //<
+    //< The FQN of a value that can be absent (`T?`, the enum `Option` in `std/lang`)
+    //< A `T?` is sugar for this (`../parse/desugar_slice.kspl`).
+    //< Caution: **Match an Option by this and `instance_base`**, never by its mangled name's shape.
+
+fn option_ident(): U8[] //<
+    //< the last word of `OPTION_FQN` (`Option`), the identifier put into the AST
+    return OPTION_FQN.fqn_last()
+
+const RESULT_FQN: U8[] = "std.lang.Result" //<
+    //< The FQN of a value or an error (`T!E`, the enum `Result` in `std/lang`)
+    //< A `T!E` is sugar for this (`../parse/desugar_slice.kspl`).
+    //< Caution: **Match a Result by this and `instance_base`**, never by its mangled name's shape.
+
+fn result_ident(): U8[] //<
+    //< the last word of `RESULT_FQN` (`Result`), the identifier put into the AST
+    return RESULT_FQN.fqn_last()
+
+const FMT_METHOD_CHAR: U8[] = "fmt_char" //<
+    //< The method names that the format spec `\{value:SPEC\}` desugars to
+    //< Caution: **Keep the strings in one place.** Two places match on the same name: the builder
+    //< (`build_call` in `../parse/format_spec.kspl`), and the code that rewords "there is no such
+    //< method" in terms of the format spec (`format_spec_item` in `../sema/body/dot.kspl`). If
+    //< they drift, the user sees `fmt_prec`, a name they never wrote, for a `:.2`.
+const FMT_METHOD_HEX: U8[] = "fmt_hex"
+const FMT_METHOD_PLUS: U8[] = "fmt_plus"
+const FMT_METHOD_PREC: U8[] = "fmt_prec"
+const FMT_METHOD_SPEC: U8[] = "fmt_spec"
+const FMT_METHOD_FILE: U8[] = "std/strfmt" //<
+    //< The file that defines the five, which a file using a SPEC imports
+    //< The rule is "An extension method requires the import" in
+    //< `../../docs/SPEC-programming-language.md`.
+
+struct String_pool
+    map: Map<|U8[], I32|>
+    list: List<|U8$[]|>
+
+impl String_pool
+    fn new(): String_pool$@
+        p: = mem.new(String_pool::{})
+        // 512 saves the ast_kinds pool a resize (it has under 256 kinds); for symbol_names it is
+        // only a starting capacity.
+        p.map = Map<|U8[], I32|>.new_with_cap(512, null)
+        p.list = List<|U8$[]|>(null)
+        p.list.push(U8$[]::{})
+        return p
+
+    fn intern(r: Self$@, text: U8[]): I32
+        if r == null || text.len == 0
+            return 0
+        if existing: = r.map.get(text)
+            return existing
+
+        new_id: = I32::r.list.len
+        heap_ptr: = U8$@::alloc(text.len + 1)
+        mem.copy(Void$@::heap_ptr, Void$@::text.ptr, text.len)
+        (heap_ptr + text.len)$ = 0U8
+        duped: = U8$[]::{ .ptr = heap_ptr, .len = text.len }
+
+        r.map.set(duped, new_id)
+        r.list.push(duped)
+        return new_id
+
+$arena: Arena$@ = null
+
+// **The arena that is never rewound.** The LSP saves and restores the arena per request
+// (ksplc/lsp/worker.kspl). A table that does **not** outlive a request stays there. The rewind
+// forgets it (`wind_back` in ksplc/lsp/state.kspl lists them all).
+// **There is no third choice**: a global on the arena that nothing forgets is the bug above.
+$perm_arena: Arena$@ = null
+enum Target_backend
+    c
+    llvm
+
+struct Compiler_config
+    target: Target_backend
+    is_lsp: Bool
+    is_lint: Bool
+    run_lint_checks: Bool //<
+        //< Whether to run the lint analysis
+        //< True under `is_lint` or any `##lint(CODE = error)` / `--lint=CODE=error`, so a check
+        //< raised to an error runs in an ordinary build too (docs/DESIGN-principles.md Principle
+        //< 5).
+        //< Caution: **Each analysis starts it again** from `is_lint` and `cli_raises_lint`
+        //< (`../compile/pipeline.kspl`): the editor's long-lived worker would otherwise keep one
+        //< document's `##lint(CODE = error)` for every document after it.
+    cli_raises_lint: Bool //<
+        //< whether the command line raised a code to an error (`--lint=CODE=error`)
+    recover_syntax: Bool //<
+        //< Whether a file that fails to parse is read again with the recovery rules enabled
+        //< **Only the editor sets it.** Set on a compile, input that must be rejected would be
+        //< accepted (the grounds are "Only the editor's parse recovers from a syntax error" in
+        //< `../docs/DESIGN-tools.md`).
+    is_freestanding: Bool
+    sanitize: U8[] //<
+        //< The sanitizers `--sanitize=` named, separated by `,` as written; empty names none
+        //< genllvm marks every function it writes for each (`sanitize_<name>`), and a compile to an
+        //< executable hands the list to the C compiler as `-fsanitize=`. `check_sanitize` in
+        //< `cli.kspl` refuses a name or a subcommand it cannot serve.
+    is_program: Bool //<
+        //< Whether the output must become a program, so a missing `main` is an error (`--program`)
+        //< `ksplc run` and a compile to an executable pass it to the compile they start. A plain
+        //< compile can lack `main`, since its C can be linked with one written elsewhere.
+    machine: U8[] //<
+        //< The machine `--machine=` named; empty is the one ksplc runs on
+        //< **Read it through `current` in `target.kspl`**, which resolves the empty default.
+    unit_count: Sz //<
+        //< How many translation units to split the generated C into (`--split=`)
+        //< It is 0 where `--split=` is not given.
+        //< **Do not read it directly**: read it through unit_count_or_one, which counts 0 as 1.
+    interface_paths: List<|U8[]|>$@ //<
+        //< Where a library's interfaces go (`--library=`, repeated); a library is built if any
+        //< Each extension picks its form (`form_of` in `tools/interface.kspl`). **Read whether a
+        //< library is built through `is_library`**: a caller that bypasses the CLI leaves it null.
+    surface_path: U8[] //<
+        //< Where `ksplc doc` writes a file's API record (`--emit-surface=`); empty prints it as text
+        //< It is for comparing two versions, so it writes every declaration, generics too.
+    surface_all: Bool //<
+        //< Whether the record holds everything a sibling file can use, not just what is published
+        //< It is `--surface-scope=all`; **the default is the published API only**.
+        //< **It is for a package that publishes nothing**, whose files use one another without
+        //< `pub` and whose published record is empty. Not for comparing two versions: a changed
+        //< `priv` is not a break.
+    enable_stats: Bool
+    diag_json: Bool //<
+        //< Whether a diagnostic is printed as one JSON object per line rather than as text
+        //< It is `--diagnostic-format=json`; `print_json` in `diag.kspl` is the only writer.
+    defines: List<|U8[]|>$@
+    std_dir: U8[] //<
+        //< The standard library's folder, empty until std_dir() resolves it; read it through that
+    std_dir_origin: U8[] //<
+        //< Where std_dir() took std_dir from, for the note on a missing std (`base/locate.kspl`)
+        //< Empty where `--std-dir=` set std_dir before std_dir() first ran. Always a literal.
+    pkg_src_dir: U8[] //<
+        //< The folder of packages other than `std` that an option or a variable names
+        //< **Empty is a valid answer** (none named), so the length does not say whether it is
+        //< resolved. Read it through pkg_src_dir().
+    pkg_src_dir_known: Bool
+    closed_package: U8[] //<
+        //< The package whose files must not reach C (`--closed=`); empty closes none
+        //< `check_closed_package` in `ksplc/sema/body/closed.kspl` is its only reader.
+$config: Compiler_config = ::{}
+
+fn unit_count_or_one(): Sz //< the generated C's split count
+    //< A 0, where no `--split=` is given, counts as 1.
+    return math.max(config.unit_count, 1)
+
+typedef Progress_hook = fn() //<
+    //< The hook that tells the caller "still working" during long work
+    //< Caution: **Use this hook instead of calling lsp from a lower layer**: parse or pipeline
+    //< importing lsp would reverse the dependency. Where nothing sets it (ksplc itself, the tests)
+    //< it stays null and a call does nothing.
+$progress_hook: Progress_hook = Progress_hook::null
+
+priv const PROGRESS_EVERY_US: I64 = 1000000I64 //<
+    //< The time between two reports [microseconds]
+    //< Caution: **Do not throttle by "once every N calls".** One iteration's cost varies by orders
+    //< of magnitude, so counting lets **only the slow loops exceed the window**. **Keep it well
+    //< under the supervisor's window** (`WORKER_TIMEOUT_MS` in `ksplc/lsp/server.kspl`).
+$progress_last_us: I64 = 0I64
+
+fn report_progress() //< it tells the caller "still working" during long work
+    //< **The caller need not count.** The throttling lives here, so call it freely inside a heavy
+    //< loop.
+    if progress_hook == null
+        return
+    now: = sys.mono_us()
+    // **Where the clock is broken (`mono_us` always 0), report every time**; throttled, it would
+    // exceed the window without reporting once.
+    if now != 0I64 && now - progress_last_us < PROGRESS_EVERY_US
+        return
+    progress_last_us = now
+    progress_hook()
+
+fn is_library(): Bool //< whether a library is built (`--library=`)
+    //< Only its `extern` symbols then have external linkage. Everything else, its runtime and
+    //< std included, is `static`, so two libraries in one program each keep their own (`KSPL_LINK`
+    //< in `gen/runtime/core.h`).
+    return config.interface_paths != null && config.interface_paths.len > 0
+
+fn is_llvm_target(): Bool //< whether the output goes to the LLVM IR backend
+    //< The checks whose accepted spelling depends on the backend share it (check_ffi_safety in
+    //< sema/session/ctx.kspl, __kspl_asm_volatile in sema/body/call.kspl).
+    switch config.target
+    case .llvm
+        return true
+    default {}
+    return false
+
+const DEFINES_ENV_NAME: U8[] = "KSPLC_DEFINES" //<
+    //< The environment variable that carries the `#cfg()` flags the LSP sets for analysis
+    //< It passes the same thing as `--define`.
+    //< Caution: **Do not read it when compiling.** If it were read there, one source would silently
+    //< build into something different whenever the Makefile's `--define` and the environment
+    //< variable disagree.
+
+fn append_defines_from_env() //<
+    //< It adds the `#cfg()` flags given through the environment variable to config.defines
+    //< The separators are a comma and whitespace.
+    //< Caution: **Allocate the copy from perm_arena.** A flag lives as long as the process; on the
+    //< arena the LSP rewinds, the next request frees it.
+    raw: = sys.get_env(DEFINES_ENV_NAME).unwrap_or("")
+    $start: Sz = 0
+    for i in Range(raw.len + 1)
+        is_sep: = i == raw.len || (raw.ptr + i)$ == ',' || (raw.ptr + i)$ == ' '
+        if !is_sep
+            continue
+        if i > start
+            config.defines.push(perm_arena.dup_str(raw.sub(start, i - start)))
+        start = i + 1
+
+const SOURCE_EXT: U8[] = ".kspl" //< the extension of a KSPL source file
+    //< **The string lives here and nowhere else.** Four things depend on it: the file an `import`
+    //< opens (`append_file_path`), and the extension a name drops (`strip_kspl_ext`). The other two
+    //< are the extension a diagnostic or `#line` adds back, and the check that a named file is a
+    //< source (`has_kspl_ext`). Decided apart, a diagnostic names a file that does not exist.
+    //< Why one notation: "The indentation notation (`.kspl`)" in `../../docs/DESIGN-notation.md`.
+
+const STDIN_NAME: U8[] = "-" //<
+    //< the name of a program read from standard input, or given by `--eval=`
+    //< **It has no file, so it is named as a command line names standard input.** It stands in
+    //< the current folder: a relative import resolves from there. A diagnostic shows it as it is,
+    //< with no extension added (`with_source_ext`).
+
+fn source_of(map: Map<|U8[], U8$[]|>$@, file: U8[]): U8$[] //<
+    //< the text a source map holds for `file`
+    //< An `import`'s name has no extension, so a miss retries with source_ext added; "" if
+    //< neither.
+    //< Caution: **Look a file's text up only through here**, so every reader agrees on the retry.
+    got: = map.get(file).unwrap_or("")
+    if got.len > 0
+        return got
+    defer $named: = Str()
+    named.s(file).s(SOURCE_EXT)
+    return map.get(named.slice()).unwrap_or("")
+
+struct Global_pools
+    priv ast_kinds: String_pool$@
+    priv symbol_names: String_pool$@
+    priv source_files: String_pool$@ //<
+        //< The sources' logical names
+        //< Caution: **Do not store the name itself in a tree node.** There can be millions of
+        //< nodes, so a 16-byte slice per node costs the tree's size where one per file is enough. A
+        //< node holds a 4-byte number, which `base_ast.Loc.file` looks up.
+$pools: Global_pools = ::{}
+
+impl Global_pools
+    fn init(r: Self$@) //<
+        //< It creates the three pools, empty
+        //< Caution: **Intern the node kinds before anything else uses the kind pool** (`init` in
+        //< `setup.kspl` does it next). Then a kind's number in the pool equals its enum value.
+        if r.ast_kinds != null
+            return
+        r.ast_kinds = String_pool()
+        r.symbol_names = String_pool()
+        r.source_files = String_pool()
+
+    fn intern_kind(r: Self$@, kind: U8[]): I32
+        return r.ast_kinds.intern(kind)
+
+    fn intern_name(r: Self$@, name: U8[]): I32
+        return r.symbol_names.intern(name)
+
+    fn name_text(r: Self$@, name: U8[]): U8[] //< the pool's one copy of a name, kept to the end
+        //< **A name built from parts is kept here** (an FQN, a path's segments joined by `.`), each
+        //< distinct name once, NUL-terminated. Such a name is built again on every read of it. A
+        //< copy on the arena per read costs a string per read, megabytes on a self-host.
+        return r.symbol_names.list.get(r.symbol_names.intern(name))
+
+    fn intern_file(r: Self$@, file: U8[]): I32 //< turns a source's logical name into a number
+        //< An empty name is 0, and `get_file_str` returns empty for it too.
+        return r.source_files.intern(file)
+
+    fn get_file_str(r: Self$@, file_id: I32): U8[] //< turns a number back into a logical name
+        //< An unknown number returns empty (treated the same as no name).
+        if r.source_files != null && file_id >= 0 && file_id < I32::r.source_files.list.len
+            return r.source_files.list.get(file_id)
+        return ""
+
+    fn get_kind_str(r: Self$@, kind_id: I32, fallback_str: U8[]): U8[]
+        if r.ast_kinds != null && kind_id >= 0 && kind_id < I32::r.ast_kinds.list.len
+            return r.ast_kinds.list.get(kind_id)
+        return arena.dup_str(fallback_str)
+
+    fn get_kind_pool_size(r: Self$@): I32
+        if r.ast_kinds != null
+            return I32::r.ast_kinds.list.len
+        return 0
+
+impl Str
+    fn s_path_as_dots(r: Self$@, path: U8[]): Str$@ //<
+        //< A file path written as the qualifier of a fully qualified name
+        //< This rule lives here and nowhere else.
+        //< A separator becomes the `.` between parts, and **a `.` inside the name becomes `_`**
+        //< (the extension a non-default notation keeps). So the result can be written in source.
+        //< Caution: **Leave no `.` inside a part.** Many places split a qualified name at `.`.
+        //< Write this rule a second time, and one copy builds a name the other cannot find.
+        for i in Range(path.len)
+            ch: = (path.ptr + i)$
+            if ch == '/' || ch == '\\'
+                r.c('.')
+            else
+                r.c('_' if ch == '.' else ch)
+        return r
+
+// ==========================================
+// Compiler-Specific String Extensions
+// ==========================================
+impl U8[]
+    fn has_kspl_ext(r: U8[]): Bool //< whether it names a source file (`SOURCE_EXT`)
+        return r.ends_with(SOURCE_EXT)
+
+    fn with_source_ext(r: U8[]): U8[] //<
+        //< The name spelt as its file: `SOURCE_EXT` added where the last part has no extension
+        //< **A name with an extension is a file named as it is** (the grammar's `.kspeg`, a parser
+        //< fixture), so nothing is added to it. Only a logical name (`std/io`) carries none. Nor is
+        //< anything added to `STDIN_NAME`, which names no file.
+        if r.equals(STDIN_NAME)
+            return r
+        $at: = r.len
+        for at > 0 && r[at - 1] != '/' && r[at - 1] != '\\'
+            if r[at - 1] == '.'
+                return r
+            at -= 1
+        return arena.text().s(r).s(SOURCE_EXT).take() if r.len > 0 else r
+
+    fn strip_kspl_ext(r: U8[]): U8[] //<
+        //< It drops `SOURCE_EXT`, which the output adds back, so a name round-trips
+        return r.strip_suffix(SOURCE_EXT) if r.ends_with(SOURCE_EXT) else r
+
+    fn fqn_head(r: U8[]): U8[] //< what comes before a dotted name's first dot, or all of it
+        return r.sub(0, r.find_char('.').unwrap_or(r.len))
+
+    fn fqn_last(r: U8[]): U8[] //< what follows a dotted name's last dot, or all of it
+        if dot: = r.rfind_char('.')
+            return r.sub_from(dot + 1)
+        return r
+
+    // An operator's class, by its text. **Every layer asks here** (sema, the constant folder, both
+    // backends), so a class never means two sets of operators.
+    fn is_comparison_op(r: U8[]): Bool //< `==` `!=` `<` `<=` `>` `>=`
+        return r.is_equality_op() || r.equals("<") || r.equals("<=") || r.equals(">") ||
+            r.equals(">=")
+    fn is_equality_op(r: U8[]): Bool //< `==` `!=`
+        return r.equals("==") || r.equals("!=")
+    fn is_shift_op(r: U8[]): Bool //< `<<` `>>`
+        return r.equals("<<") || r.equals(">>")
+    fn is_div_op(r: U8[]): Bool //< `/` `%`
+        return r.equals("/") || r.equals("%")
+    fn is_bitwise_op(r: U8[]): Bool //< `&` `|` `^`
+        return r.equals("&") || r.equals("|") || r.equals("^")
+    fn is_additive_op(r: U8[]): Bool //< `+` `-`
+        return r.equals("+") || r.equals("-")
+
+fn by_descending(left: I64, right: I64): I32 //<
+    //< an `order_by` result that puts the larger count first
+    //< Caution: **Do not compare by subtraction.** An `I64` difference does not fit in `I32`.
+    if left == right
+        return 0
+    return -1 if left > right else 1
+
+impl String_pool: Manual_free
+    fn free(r: Self$@)
+        if r == null
+            return
+        r.map.free()
+        // Free the bytes of every string that intern allocated
+        for i in Range.from(1, r.list.len)
+            s: = r.list.get(i)
+            dealloc(Void$@::s.ptr)
+        r.list.free()
+        dealloc(Void$@::r)
+impl Global_pools: Manual_free
+    fn free(r: Self$@)
+        r.ast_kinds.free()
+        r.symbol_names.free()
+        r.source_files.free()
+        r$ = ::{}

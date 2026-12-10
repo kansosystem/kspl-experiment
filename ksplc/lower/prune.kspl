@@ -1,0 +1,389 @@
+//< Removes from the tree the functions the root cannot reach
+//< It also says which remaining declarations a backend emits (`is_emittable`). The whole picture is
+//< "A function or type nothing calls is not emitted" in ksplc/docs/DESIGN-lower.md.
+//< A generic instantiates **every method** of every instance. std's extensions (all that `std/list`
+//< adds to `List<|T|>`) come along once used anywhere. So without pruning, over half the output of
+//< even a small program is functions nobody calls.
+//< Caution: **Follow the edges by `def_node`, never by name.** The backend decides a callee's name
+//< (emit_generic_path in gen/c/expr.kspl builds it from the `type_id`). Walking by name would copy
+//< that rule, and once the copies drift, C calls a symbol with no definition.
+import "ksplc/base/ast" as base_ast + { Ast_node }
+import "ksplc/base/ast_ext" as base_ast_ext
+import "ksplc/base/ast_place" as _base_ast_place // `is_generic_template`
+import "ksplc/base/core" as base_core
+import "ksplc/base/diag" as base_diag
+import "ksplc/base/locate" as base_locate
+import "ksplc/lower/root" as lower_root
+import "ksplc/sema/session/ctx" { Sema_ctx }
+import "ksplc/sema/type/naming" as sema_type_naming
+import "ksplc/sema/type/query" as sema_type_query
+import "ksplc/sema/type/scope" as sema_type_scope + { Sema_symbol }
+import "std/list" { List }
+import "std/map" { Map }
+
+priv struct Walk //< the breadth-first search's state
+    defs: Map<|Sz, Ast_node$@|>$@ //< the candidates to drop, keyed by node identity
+    reached: Map<|Sz, Bool|>$@ //< what was reached from the root
+    work: List<|Ast_node$@|>$@ //< what has not been looked into yet
+
+impl Walk
+    priv fn mark(r: Self$@, node: Ast_node$@) //<
+        //< It records `node` as reached and, if not looked into yet, pushes it onto the work queue
+        //< Caution: **Mark it when pushing.** Marked when popped, a function enters the queue once
+        //< per reference, millions of times in ksplc. The arena never gets the old List memory
+        //< back.
+        already: = r.reached.get(Sz::node).unwrap_or(false)
+        if already
+            return
+        r.reached.set(Sz::node, true)
+        r.work.push(node)
+
+priv fn collect_fn_defs(node: Ast_node$@, out: Map<|Sz, Ast_node$@|>$@, depth: Sz) //<
+    //< It collects every `decl_fn` in the tree, top-level and inside a `decl_impl`
+    if node == null || depth >= lower_root.MAX_LOWER_DEPTH
+        return
+    if node.kind_id == .k_decl_fn
+        out.set(Sz::node, node)
+    for child in node.children
+        collect_fn_defs(child, out, depth + 1)
+
+priv fn mark_referenced_fns(node: Ast_node$@, walk: Walk$@, depth: Sz) //<
+    //< It marks the functions n's subtree names
+    if node == null || depth >= lower_root.MAX_LOWER_DEPTH
+        return
+    if node.def_node != null
+        d: = walk.defs.get(Sz::node.def_node).unwrap_or(null)
+        if d != null
+            walk.mark(d)
+    for child in node.children
+        mark_referenced_fns(child, walk, depth + 1)
+
+priv fn is_std_extern(node: Ast_node$@): Bool //< whether it is an `extern` function std defines
+    sym: = Sema_symbol$@::node.sym_ptr
+    return sym != null && sym.flags.is_export && base_locate.is_std_file(node.loc.file())
+
+priv fn collect_named_std_externs(node: Ast_node$@, inside: Ast_node$@,
+    defs: Map<|Sz, Ast_node$@|>$@, out: Map<|Sz, Bool|>$@, depth: Sz) //<
+        //< It records each `extern` function of std that the tree names, as a value or a call
+        //< **A name inside the function itself does not count**: its declaration names it too.
+    if node == null || depth >= lower_root.MAX_LOWER_DEPTH
+        return
+    $within: = inside
+    if node.kind_id == .k_decl_fn
+        within = node
+    if node.def_node != null && node.def_node != within
+        if d: = defs.get(Sz::node.def_node)
+            if is_std_extern(d)
+                out.set(Sz::d, true)
+    for child in node.children
+        collect_named_std_externs(child, within, defs, out, depth + 1)
+
+priv fn mark_export_roots(node: Ast_node$@, walk: Walk$@, named: Map<|Sz, Bool|>$@, depth: Sz) //<
+    //< it marks the `extern` functions, but those of std that std itself names
+    //< **A std one that std names is reached through that name.** It is given to C only for its
+    //< address, as a thread's entry. As a root, `std/net`'s lookup thread brought the OS's name
+    //< lookup into every program that imports `std/net`, so a bare-metal one failed to link. One
+    //< nothing names stays a root: its callers are C's (`std/mem`'s `memcmp`).
+    //< Caution: Walk the tree; do not copy the subtree into a Map. Done per top-level declaration,
+    //< that grows the arena thousands of times.
+    if node == null || depth >= lower_root.MAX_LOWER_DEPTH
+        return
+    if node.kind_id == .k_decl_fn
+        sym: = Sema_symbol$@::node.sym_ptr
+        if sym != null && sym.flags.is_export &&
+            !(is_std_extern(node) && named.get(Sz::node).unwrap_or(false))
+            walk.mark(node)
+    for child in node.children
+        mark_export_roots(child, walk, named, depth + 1)
+
+priv fn mark_roots(root: Ast_node@, ctx: Sema_ctx$@, walk: Walk$@) //<
+    //< It marks the roots, of which there are four kinds
+    //< Drop one and everything reached only from it disappears. 1. `main`. 2. `extern`
+    //< functions, but std's that std names. 3. References from a non-function top-level initializer
+    //< (a vtable naming a thunk **as data**). 4. What the entry point or the C runtime calls from
+    //< outside the tree (find_backtrace_symbol and find_check_panic_symbol in
+    //< `sema/type/env.kspl`).
+    switch ctx.env.find_main_symbol()
+    case .some(ms)
+        if ms.node != null
+            walk.mark(ms.node)
+    default {}
+    switch ctx.env.find_backtrace_symbol()
+    case .some(bs)
+        if bs.node != null
+            walk.mark(bs.node)
+    default {}
+    switch ctx.env.find_check_panic_symbol()
+    case .some(cs)
+        if cs.node != null
+            walk.mark(cs.node)
+    default {}
+    // Only where std defines an `extern` function is the tree walked once more.
+    defer $named: = Map<|Sz, Bool|>(null)
+    $has_std_extern: = false
+    for e in walk.defs.items()
+        if is_std_extern(e.value)
+            has_std_extern = true
+            break
+    if has_std_extern
+        for child_node in root.children
+            collect_named_std_externs(child_node.unwrap_top_level(), null, walk.defs, named@, 0)
+    for child_node in root.children
+        child: = child_node.unwrap_top_level()
+        if child.kind_id == .k_decl_fn || child.kind_id == .k_decl_impl
+            mark_export_roots(child, walk, named@, 0)
+            continue
+        mark_referenced_fns(child, walk, 0)
+
+struct Prune_stats //< the count of unmarked `decl_fn`s taken out of their parents' child lists
+    //< The number of functions dropped is **also Sema's wasted work**: Sema type-checked each one
+    //< per instance (`../sema/session/prof.kspl` counts them). **Unreported, a growth in
+    //< instantiation shows only as "Sema is slow"** (the breakdown is "Profiling where Sema's time
+    //< goes" in `ksplc/docs/DESIGN-sema.md`).
+    fn_defs: Sz
+    fn_dropped: Sz
+
+$stats: Prune_stats = ::{}
+
+priv fn drop_unreached(parent: Ast_node$@, reached: Map<|Sz, Bool|>$@)
+    kept: = base_ast.new_ast_node_list()
+    for child_node in parent.children
+        child: = child_node.unwrap_top_level()
+        if child.kind_id == .k_decl_impl
+            drop_unreached(child, reached)
+            kept.push(child_node)
+            continue
+        is_reached: = reached.get(Sz::child).unwrap_or(false)
+        if child.kind_id != .k_decl_fn || is_reached
+            kept.push(child_node)
+        else
+            stats.fn_dropped += 1
+    parent.children = kept
+
+priv fn collect_inst_types(ctx: Sema_ctx$@, out: Map<|Sz, Bool|>$@) //<
+    //< The set of instantiated types' declarations (by node identity)
+    //< Caution: **Do not identify them by name.** The mangling rule belongs to
+    //< `sema/decl/mono_name.kspl`; copied here, a change there drops a live type. The identity
+    //< comes from `env.instantiated_nodes`.
+    for e in ctx.env.instantiated_nodes.items()
+        n: = e.value
+        if n == null
+            continue
+        if n.kind_id != .k_decl_struct && n.kind_id != .k_decl_enum
+            continue
+        out.set(Sz::n, true)
+
+priv fn inst_node_of(ctx: Sema_ctx$@, tid: I32): Ast_node$@? //<
+    //< The node that defines the type with this ID
+    //< It asks the instance's record (a linear walk would be O(N^2)).
+    key: = ctx.env.instance_key(tid)
+    if key.len == 0
+        return .none
+    n: = ctx.env.instantiated_nodes.get(key).unwrap_or(null)
+    if n == null
+        return .none
+    return .some(n)
+priv fn mark_type(ctx: Sema_ctx$@, seen: Map<|I32, Bool|>$@, work: List<|I32|>$@, id: I32) //<
+    //< It marks a type and, if it was not looked into yet, pushes it onto the work queue
+    //< Caution: **Pass it through `c_repr_type_id`.** Types that differ only in immutability are
+    //< **one struct in C**; with the plain ID, reaching one drops the other and the C fails with
+    //< `unknown type name`. The folding lives in `sema/type/env.kspl`.
+    if id == 0
+        return
+    tid: = ctx.env.c_repr_type_id(ctx.env.get_real_type(id))
+    already: = seen.get(tid).unwrap_or(false)
+    if already
+        return
+    seen.set(tid, true)
+    work.push(tid)
+
+priv fn mark_referenced_types(node: Ast_node@, ctx: Sema_ctx$@, seen: Map<|I32, Bool|>$@,
+    work: List<|I32|>$@, depth: Sz) //<
+        //< It marks the types n's subtree names
+    if node == null || depth >= lower_root.MAX_LOWER_DEPTH
+        return
+    mark_type(ctx, seen, work, node.type_id)
+    for child in node.children
+        mark_referenced_types(child, ctx, seen, work, depth + 1)
+
+priv fn mark_type_members(ctx: Sema_ctx$@, seen: Map<|I32, Bool|>$@, work: List<|I32|>$@, tid: I32) //<
+    //< It marks the types tid is built from: what it strips to, and its fields' types
+    //< Caution: **Read `Env`, not the tree.** The C field types come from `Struct_def` /
+    //< `Enum_def`, and a field's node in the tree may have no type.
+    // A derived type (a pointer, an immutability qualifier, a slice, an array) needs what it strips
+    // to.
+    mark_type(ctx, seen, work, ctx.env.receiver_base_id(tid))
+    mark_type(ctx, seen, work, ctx.env.slice_elem(tid))
+    mark_type(ctx, seen, work, ctx.env.strip_array(tid))
+
+    name: = ctx.env.get_str(tid)
+    if sd: = ctx.env.get_struct_def(name)
+        for f in sd.fields_list
+            mark_type(ctx, seen, work, f.type_id)
+    if ed: = ctx.env.get_enum_def(name)
+        mark_type(ctx, seen, work, ed.base_type_id)
+        for v in ed.variants_list
+            for f in v.payload_fields
+                mark_type(ctx, seen, work, f.type_id)
+
+fn prune_unreachable_types(root: Ast_node$@, ctx: Sema_ctx$@) //<
+    //< It removes the **type declarations** the live declarations cannot reach
+    //< Caution: **Call it after the functions are dropped.** A type named only in a signature
+    //< becomes unused only once that function is gone; called first, it drops nothing. Keeping one
+    //< too many is harmless; dropping too many stops the C compiler with `unknown type name`.
+    base_diag.ice_assert(root != null, "lower_prune.prune_unreachable_types: root is null")
+    insts: = base_core.arena.create(Map<|Sz, Bool|>(base_core.arena))
+    collect_inst_types(ctx, insts)
+    if insts.len == 0
+        return
+
+    seen: = base_core.arena.create(Map<|I32, Bool|>(base_core.arena))
+    work: = List<|I32|>.create(base_core.arena)
+    reached: = base_core.arena.create(Map<|Sz, Bool|>(base_core.arena))
+    // The roots are everything **other than** the instantiated types' declarations.
+    // References between instantiated types are walked only within what was reached (the loop
+    // below).
+    for child_node in root.children
+        child: = child_node.unwrap_top_level()
+        if insts.get(Sz::child).unwrap_or(false)
+            continue
+        mark_referenced_types(child, ctx, seen, work, 0)
+    // A type whose layout was folded stays, so the C compiler's check of the number can name it.
+    for f in ctx.layout.folded
+        mark_type(ctx, seen, work, f.type_id)
+    for work.len > 0
+        tid: = work.get(work.len - 1)
+        work.truncate(work.len - 1)
+        mark_type_members(ctx, seen, work, tid)
+        if d: = inst_node_of(ctx, tid)
+            if reached.get(Sz::d).unwrap_or(false)
+                continue
+            reached.set(Sz::d, true)
+            mark_referenced_types(d, ctx, seen, work, 0)
+
+    drop_orphan_complex_types(ctx, insts, reached)
+
+    kept: = base_ast.new_ast_node_list()
+    for child_node in root.children
+        child: = child_node.unwrap_top_level()
+        is_inst: = insts.get(Sz::child).unwrap_or(false)
+        if is_inst && !reached.get(Sz::child).unwrap_or(false)
+            continue
+        kept.push(child_node)
+    root.children = kept
+
+priv fn names_dropped_inst(ctx: Sema_ctx$@, tid: I32, insts: Map<|Sz, Bool|>$@,
+    reached: Map<|Sz, Bool|>$@, depth: Sz): Bool //<
+        //< Whether the type tid names an instance this pass drops, at any depth
+        //< A pointer counts: C needs the struct's name declared for `S*` too.
+    if tid == 0 || depth >= lower_root.MAX_LOWER_DEPTH
+        return false
+    switch ctx.env.get_info(tid)
+    case .pointer(base_id)
+        return names_dropped_inst(ctx, base_id, insts, reached, depth + 1)
+    case .const_of(base_id)
+        return names_dropped_inst(ctx, base_id, insts, reached, depth + 1)
+    case .alias_type(base_id)
+        return names_dropped_inst(ctx, base_id, insts, reached, depth + 1)
+    case .array(base_id, _size)
+        return names_dropped_inst(ctx, base_id, insts, reached, depth + 1)
+    case .fn_type(sig)
+        if names_dropped_inst(ctx, sig.ret_id, insts, reached, depth + 1)
+            return true
+        for p in sig.params
+            if names_dropped_inst(ctx, p, insts, reached, depth + 1)
+                return true
+        return false
+    default
+        // Caution: **Fold it as mark_type does** (`c_repr_type_id`): `U8[]` and its immutable form
+        // are one C struct, which is kept when either is reached.
+        if d: =
+            inst_node_of(ctx, ctx.env.c_repr_type_id(ctx.env.get_real_type(tid)))
+            return insts.get(Sz::d).unwrap_or(false) &&
+                !reached.get(Sz::d).unwrap_or(false)
+        return false
+
+priv fn drop_orphan_complex_types(ctx: Sema_ctx$@, insts: Map<|Sz, Bool|>$@,
+    reached: Map<|Sz, Bool|>$@) //<
+        //< It removes from the registry the composite types that only dropped code used
+        //< **`complex_types` stays as sema registered it**: a dropped function's array or function
+        //< type is still there. **One naming a dropped instance goes**, at any depth, as it names a
+        //< struct C never sees.
+        //< Caution: **Do not drop by `seen`.** A top-level `const`'s initializer can also need an
+        //< array type, and that path does not add to `seen`.
+    live: = List<|I32|>.create(base_core.arena)
+    for tid in ctx.env.complex_types.slice()
+        if !names_dropped_inst(ctx, tid, insts, reached, 0)
+            live.push(tid)
+    ctx.env.complex_types.clear()
+    ctx.env.complex_types.push_all(live.slice())
+
+fn prune_unreachable_fns(root: Ast_node$@, ctx: Sema_ctx$@) //<
+    //< It removes from the tree every function root cannot reach
+    //< Caution: **Call it after all synthesis is done** (in `../compile/pipeline.kspl`, right after
+    //< `lower_abi.run`); earlier, lower's thunks and ARC retain/release do not exist yet and are
+    //< lost.
+    base_diag.ice_assert(root != null, "lower_prune.prune_unreachable_fns: root is null")
+    defs: = base_core.arena.create(Map<|Sz, Ast_node$@|>(base_core.arena))
+    for child_node in root.children
+        collect_fn_defs(child_node.unwrap_top_level(), defs, 0)
+    stats.fn_defs = defs.len
+    stats.fn_dropped = 0
+    reached: = base_core.arena.create(Map<|Sz, Bool|>(base_core.arena))
+    work: = List<|Ast_node$@|>.create(base_core.arena)
+    $w: = Walk::{ .defs = defs, .reached = reached, .work = work }
+    mark_roots(root, ctx, w@)
+    for work.len > 0
+        d: = work.get(work.len - 1)
+        work.truncate(work.len - 1)
+        mark_referenced_fns(d, w@, 0)
+    drop_unreached(root, reached)
+
+priv fn is_inst_type(node: Ast_node$@, sym: Sema_symbol@): Bool //<
+    //< Whether `node` is an instance prune_unreachable_types keeps or drops
+    return sym.flags.is_generated_instance &&
+        (node.kind_id == .k_decl_struct || node.kind_id == .k_decl_enum)
+
+impl Ast_node
+    fn is_alive_for_backend(r: Self$@): Bool //<
+        //< Whether the program still needs this declaration: a file-private one unused does not
+        //< A generic template counts as alive here; `is_emittable` is what a backend asks.
+        if r == null
+            return false
+
+        // Caution: **Leave a struct's or an enum's instance to prune_unreachable_types.** The used
+        // flag is set where a name is resolved. An instance named only in a type (`sizeof(G<|T|>)`,
+        // a parameter) never is, so if dropped here, its C name is undeclared.
+        if r.sym_ptr != null
+            sym: = Sema_symbol$@::r.sym_ptr
+            if sym.vis == sema_type_scope.Visibility.file_private && !sym.flags.is_used &&
+                !is_inst_type(r, sym) && !sym.flags.is_export && !sym.flags.is_ext &&
+                !sym.name.equals("main") && !sym.name.equals("kspl_main")
+                return false
+
+        switch r.kind_id
+        case .k_decl_struct, .k_decl_enum, .k_decl_trait, .k_decl_typedef
+            return true
+        case .k_decl_impl
+            for ch in r.children
+                if ch.kind_id == .k_decl_fn && ch.is_alive_for_backend()
+                    return true
+            return false
+        case .k_decl_extern
+            for ch in r.children
+                switch ch.kind_id
+                case .k_decl_fn_proto, .k_decl_var, .k_decl_extern_struct
+                    if ch.is_alive_for_backend()
+                        return true
+                default
+                    return true
+            return false
+        default
+            return true
+
+    fn is_emittable(r: Self$@): Bool //<
+        //< Whether a backend emits this declaration: alive, and not a generic template
+        //< A generic template's instances are emitted instead.
+        //< **Both backends ask this one question** of a top-level declaration and of an impl's
+        //< method, so the two outputs hold the same declarations.
+        return !r.is_generic_template() && r.is_alive_for_backend()

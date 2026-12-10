@@ -1,0 +1,422 @@
+//< Checks that the USB descriptors the RP2040 identifies itself with are consistent
+//< It imports the arrays, so a descriptor that would fail enumeration is caught without a device.
+//< It reads the driver as text only to find the endpoints init() enables, so it runs from this
+//< package's folder (`make test` in `lib/ksos/Makefile` runs it there).
+
+// ==========================================
+// What it checks:
+//   * each length byte, wLength and wTotalLength agree with the array's length
+//   * following bLength ends exactly at the end (no length 0 or mismatch partway)
+//   * bNumInterfaces equals the count of actual interface numbers
+//   * every endpoint in a descriptor is enabled by an enable_ep in init(), and the reverse
+//   * the interface a Union functional descriptor points at exists
+//   * the range an IAD covers is within the existing interfaces
+//   * CDC-NCM's data interface has alt 0 (no endpoints) and alt 1 (endpoints)
+// ==========================================
+import "ksos/drivers/rp2040/usb_desc"
+import "std/chars"
+import "std/io"
+import "std/list" { List }
+import "std/mem" { Arena, dealloc }
+import "std/str" { Str }
+import "std/strfmt" as _strfmt
+import "std/strnum"
+import "std/verdict"
+
+priv const DRIVER: U8[] = "drivers/rp2040/usb_cdc.kspl" //<
+    //< the driver whose enable_ep calls are read
+
+priv const T_IFACE: Sz = 0x04 //< the descriptor types
+priv const T_ENDPOINT: Sz = 0x05
+priv const T_IAD: Sz = 0x0B
+priv const T_CS_IFACE: Sz = 0x24
+
+priv const SUB_UNION: Sz = 0x06 //< the subtypes of CS_INTERFACE
+priv const SUB_ETHERNET: Sz = 0x0F
+
+priv const NCM_SUBCLASS: Sz = 0x0D
+priv const CDC_DATA_CLASS: Sz = 0x0A
+priv const NCM_PROTO_NTB: Sz = 0x01
+
+priv struct Desc //< one descriptor array, with its name for the messages
+    name: U8[]
+    vals: List<|Sz|>
+
+priv struct Item //< one descriptor's offset, length and type
+    at: Sz
+    len: Sz
+    kind: Sz
+
+priv fn read_driver(arena: Arena$@): U8[]
+    body: = io.read_file(DRIVER, null) catch
+        panic(arena.text().s("cannot read \{DRIVER\}; run the tests from ksos's folder").take())
+    defer dealloc(Void$@::body.ptr) // heap bytes, read through a read-only slice
+    return arena.dup_str(body)
+
+priv fn desc(name: U8[], bytes: U8[], arena: Arena$@): Desc //< one array, its bytes widened
+    $vals: = List<|Sz|>(arena)
+    for b in bytes
+        vals.push(b)
+    return Desc::{ .name = name, .vals = vals }
+
+priv fn check( //< one check: a line if it holds, and the run stopped if it does not
+    //< A package's tests fail by a panic (`std/verdict`), and the panic names where the check is.
+    name: U8[], //< what holds, in the reader's words
+    ok: Bool,
+    detail: U8[], //< what was found, shown only if it does not hold
+    file: U8[] = caller_file,
+    line: Sz = caller_line,
+)
+    defer $head: = Str()
+    head.s("[ksos/usb] ").s(name)
+    verdict.start(head.slice())
+    if !ok
+        defer $why: = Str()
+        why.s(name).s(": ").s(detail)
+        panic(why.slice(), file, line)
+    verdict.pass("")
+
+priv const BAD_VALUE: Sz = 0xFFFF //< the value for what is not found
+    //< It is a size that no byte of any descriptor can hold.
+
+priv fn u16_at(vals: List<|Sz|>@, at: Sz): Sz
+    return vals.get(at) | (vals.get(at + 1) << 8)
+
+priv fn check_blength(descs: Desc[], arena: Arena$@) //<
+    //< A descriptor's first byte is its own length
+    //< DESC_NTB_PARAMS is not passed here, since it starts with a wLength.
+    //< The configuration descriptor declares its own 9 bytes; wTotalLength covers the whole.
+    for a in descs
+        if a.vals.len == 0
+            continue
+        want: = a.vals.len if !a.name.equals("DESC_CONFIG") else a.vals.get(0)
+        check(arena.text().s(a.name).s(": bLength agrees with the array's length").take(),
+            a.vals.get(0) == want,
+            arena.text().s("bLength=\{a.vals.get(0)\} len=\{a.vals.len\}").take())
+
+priv fn check_no_trailing_nul(strings: Desc[], arena: Arena$@) //<
+    //< Checks the string descriptors for a NUL at their end
+    //< Caution: Leave no NUL at a string descriptor's end: bLength sets the length, and a 0 reaches
+    //< the host as a character ("ksos CDC\0").
+    for a in strings
+        if a.vals.len < 4
+            continue
+        check(arena.text().s(a.name).s(": no NUL character is left at the end").take(),
+            !(a.vals.get(a.vals.len - 2) == 0 && a.vals.get(a.vals.len - 1) == 0),
+            utf16_text(a.vals@, arena))
+
+priv fn utf16_text(vals: List<|Sz|>@, arena: Arena$@): U8[] //<
+    //< Reads ASCII stored as UTF-16LE
+    //< **A character whose high byte is not 0 cannot be read**; these descriptors hold only ASCII.
+    b: = arena.text()
+    $i: Sz = 2
+    for i + 1 < vals.len
+        if vals.get(i + 1) != 0
+            b.s("?")
+        else
+            b.c(U8::vals.get(i))
+        i += 2
+    return b.take()
+
+// ==========================================
+// Walking the configuration descriptor, bLength at a time from the start.
+// Caution: **Check for length 0 and for running past the end**: they loop forever or read into
+// the next descriptor while looking like a normal walk.
+// ==========================================
+priv fn walk(cfg: List<|Sz|>@, out: List<|Item|>$@, arena: Arena$@): U8[]
+    $at: Sz = 0
+    for at < cfg.len
+        ln: = cfg.get(at)
+        if ln < 2 || at + ln > cfg.len
+            return arena.text().s("off=\{at\} bLength=\{ln\}").take()
+        out.push(Item::{ .at = at, .len = ln, .kind = cfg.get(at + 1) })
+        at += ln
+    return ("" if at == cfg.len
+        else arena.text().s("ended at \{at\} of \{cfg.len\}").take())
+
+priv fn has_num(xs: List<|Sz|>@, want: Sz): Bool
+    for i in Range(xs.len)
+        if xs.get(i) == want
+            return true
+    return false
+
+priv fn nums_text(xs: List<|Sz|>@, arena: Arena$@): U8[]
+    b: = arena.text().s("[")
+    for i in Range(xs.len)
+        if i > 0
+            b.s(", ")
+        b.s("\{xs.get(i)\}")
+    return b.s("]").take()
+
+priv fn iface_nums(cfg: List<|Sz|>@, items: List<|Item|>@, arena: Arena$@): List<|Sz|> //<
+    //< The list of interface numbers (ascending, no duplicates)
+    $out: = List<|Sz|>(arena)
+    for it in items
+        if it.kind != T_IFACE
+            continue
+        push_new(out@, cfg.get(it.at + 2))
+    return ascending(out@, arena)
+
+priv fn push_new(out: List<|Sz|>$@, value: Sz) //< adds `value` unless out holds it already
+    if !has_num(out, value)
+        out.push(value)
+
+priv fn ascending(xs: List<|Sz|>@, arena: Arena$@): List<|Sz|> //< xs sorted, equal ones kept
+    return xs.order_by(fn(left, right; ) {
+        return -1 if left$ < right$ else (1 if left$ > right$ else 0);
+    }, arena)
+
+priv fn check_config_shape(cfg: List<|Sz|>@, items: List<|Item|>@, nums: List<|Sz|>@,
+    arena: Arena$@)
+    check("configuration descriptor: wTotalLength agrees with the array's length",
+        u16_at(cfg, 2) == cfg.len,
+        arena.text().s("wTotalLength=\{u16_at(cfg, 2)\} len=\{cfg.len\}").take())
+    check("configuration descriptor: bNumInterfaces agrees with the real interface count",
+        cfg.get(4) == nums.len,
+        arena.text().s("field=\{cfg.get(4)\} actual=").s(nums_text(nums, arena)).take())
+    $serial: = true
+    for i in Range(nums.len)
+        if nums.get(i) != i
+            serial = false
+    check("configuration descriptor: the interface numbers run from 0 in sequence", serial,
+        nums_text(nums, arena))
+    check_ep_counts(cfg, items, arena)
+
+priv fn check_ep_counts(cfg: List<|Sz|>@, items: List<|Item|>@, arena: Arena$@) //<
+    //< Checks that each interface's bNumEndpoints equals the number of endpoints that follow it
+    $bad: = List<|U8[]|>(arena)
+    $num: Sz = 0
+    $alt: Sz = 0
+    $declared: Sz = 0
+    $actual: Sz = 0
+    $open: = false
+    for it in items
+        if it.kind == T_IFACE
+            if open && declared != actual
+                bad
+                    .push(arena.text().s("IF\{num\} alt\{alt\}: \{declared\} != \{actual\}").take())
+            num = cfg.get(it.at + 2)
+            alt = cfg.get(it.at + 3)
+            declared = cfg.get(it.at + 4)
+            actual = 0
+            open = true
+        else if it.kind == T_ENDPOINT && open
+            actual += 1
+    if open && declared != actual
+        bad
+            .push(arena.text().s("IF\{num\} alt\{alt\}: \{declared\} != \{actual\}").take())
+    check("configuration descriptor: bNumEndpoints agrees with the real endpoint count",
+        bad.len == 0, "; ".join(bad.slice(), arena))
+
+priv fn check_union(cfg: List<|Sz|>@, items: List<|Item|>@, nums: List<|Sz|>@, arena: Arena$@) //<
+    //< Checks that what a Union functional descriptor (subtype 0x06) points at exists
+    $bad: = List<|U8[]|>(arena)
+    for it in items
+        if it.kind != T_CS_IFACE || cfg.get(it.at + 2) != SUB_UNION
+            continue
+        for k in Range(it.len - 3)
+            target: = cfg.get(it.at + 3 + k)
+            if !has_num(nums, target)
+                bad.push(arena.text().s("union -> IF\{target\}").take())
+    check("the Union functional descriptor points at an interface that exists", bad.len == 0,
+        "; ".join(bad.slice(), arena))
+
+priv fn check_iad(cfg: List<|Sz|>@, items: List<|Item|>@, nums: List<|Sz|>@, arena: Arena$@) //<
+    //< Checks that the range an IAD covers exists
+    $bad: = List<|U8[]|>(arena)
+    for it in items
+        if it.kind != T_IAD
+            continue
+        first: = cfg.get(it.at + 2)
+        count: = cfg.get(it.at + 3)
+        for k in Range(count)
+            if !has_num(nums, first + k)
+                bad
+                    .push(arena.text().s("IAD \{first\}+\{count\} -> IF\{first + k\}").take())
+    check("every interface an IAD covers exists", bad.len == 0,
+        "; ".join(bad.slice(), arena))
+
+// ==========================================
+// The descriptor's endpoints and init()'s enable_ep must agree
+// ==========================================
+
+priv fn ep_key(num: Sz, is_in: Bool): Sz //< an endpoint is one "number × direction"
+    //< Compared by number alone, a swap of IN and OUT would pass.
+    return num * 2 + (1 if is_in else 0)
+
+priv fn ep_text(keys: List<|Sz|>@, arena: Arena$@): U8[]
+    b: = arena.text().s("[")
+    for i in Range(keys.len)
+        if i > 0
+            b.s(", ")
+        b.s("EP\{keys.get(i) / 2\}").s(" IN" if keys.get(i) % 2 == 1 else " OUT")
+    return b.s("]").take()
+
+priv fn desc_eps(cfg: List<|Sz|>@, items: List<|Item|>@, arena: Arena$@): List<|Sz|> //<
+    //< The descriptor's view: bit7 of bEndpointAddress is the direction, the low 4 bits the number
+    $out: = List<|Sz|>(arena)
+    for it in items
+        if it.kind != T_ENDPOINT
+            continue
+        a: = cfg.get(it.at + 2)
+        push_new(out@, ep_key(a & 0x0F, (a & 0x80) != 0))
+    return ascending(out@, arena)
+
+priv fn enabled_eps(src: U8[], arena: Arena$@): List<|Sz|> //<
+    //< The implementation's view: finds `enable_ep(<number>, <true|false>,`
+    $out: = List<|Sz|>(arena)
+    $i: Sz = 0
+    for i < src.len
+        at: Sz = src.sub_from(i).find_str("enable_ep(") catch
+            break
+        p: = i + at + 10
+        i = p
+        rest: = src.sub_from(p)
+        $k: Sz = 0
+        for k < rest.len && rest[k].is_digit()
+            k += 1
+        if k == 0
+            continue
+        num: = Sz::(rest.sub(0, k).to_i64() catch 0I64)
+        tail: = rest.sub_from(k)
+        if tail.starts_with(", true,")
+            push_new(out@, ep_key(num, true))
+        else if tail.starts_with(", false,")
+            push_new(out@, ep_key(num, false))
+    return ascending(out@, arena)
+
+// ==========================================
+// CDC-NCM's own checks
+// ==========================================
+priv fn check_ncm(cfg: List<|Sz|>@, items: List<|Item|>@, arena: Arena$@)
+    $comm: = List<|Sz|>(arena)
+    for it in items
+        if it.kind == T_IFACE && cfg.get(it.at + 5) == 0x02 &&
+            cfg.get(it.at + 6) == NCM_SUBCLASS
+            comm.push(it.at)
+    check("CDC-NCM has exactly one control interface", comm.len == 1,
+        arena.text().s("count=\{comm.len\}").take())
+    if comm.len == 0
+        return
+    ctrl: = cfg.get(comm.get(0) + 2)
+    $data: Sz = BAD_VALUE
+    for it in items
+        if it.kind == T_CS_IFACE && cfg.get(it.at + 2) == SUB_UNION &&
+            cfg.get(it.at + 3) == ctrl
+            data = cfg.get(it.at + 4)
+    check("CDC-NCM's Union points at the data interface", data != BAD_VALUE,
+        arena.text().s("no union for IF\{ctrl\}").take())
+    if data == BAD_VALUE
+        return
+    check_ncm_data(cfg, items, data, arena)
+
+priv fn check_ncm_data(cfg: List<|Sz|>@, items: List<|Item|>@, data: Sz, arena: Arena$@) //<
+    //< The data interface's alt / protocol / class
+    $alt_list: = List<|Sz|>(arena)
+    $proto_set: = List<|Sz|>(arena)
+    $class_set: = List<|Sz|>(arena)
+    for it in items
+        if it.kind != T_IFACE || cfg.get(it.at + 2) != data
+            continue
+        // Folds alt (0/1) and the endpoint count (0 or 2) into one number.
+        alt_list.push(cfg.get(it.at + 3) * 256 + cfg.get(it.at + 4))
+        push_new(proto_set@, cfg.get(it.at + 7))
+        push_new(class_set@, cfg.get(it.at + 5))
+    alts: = ascending(alt_list@, arena)
+    protos: = ascending(proto_set@, arena)
+    classes: = ascending(class_set@, arena)
+    // Caution: alt 0 must have no endpoints and alt 1 must have them; omit alt 0 and enumeration
+    // fails.
+    ok: = alts.len == 2 && alts.get(0) == 0 && alts.get(1) == 256 + 2
+    check("CDC-NCM's data interface holds alt 0 (no endpoints) / alt 1 (endpoints)", ok,
+        alt_text(alts@, arena))
+    check("CDC-NCM's data interface declares the NTB protocol",
+        protos.len == 1 && protos.get(0) == NCM_PROTO_NTB, nums_text(protos@, arena))
+    check("CDC-NCM's data interface is of the CDC data class",
+        classes.len == 1 && classes.get(0) == CDC_DATA_CLASS, nums_text(classes@, arena))
+
+priv fn alt_text(alts: List<|Sz|>@, arena: Arena$@): U8[]
+    b: = arena.text().s("[")
+    for i in Range(alts.len)
+        if i > 0
+            b.s(", ")
+        b.s("(\{alts.get(i) / 256\}, \{alts.get(i) % 256\})")
+    return b.s("]").take()
+
+priv fn check_ethernet(cfg: List<|Sz|>@, items: List<|Item|>@, arena: Arena$@) //<
+    //< The Ethernet Networking functional descriptor (subtype 0x0f)
+    $eth: = List<|Sz|>(arena)
+    for it in items
+        if it.kind == T_CS_IFACE && cfg.get(it.at + 2) == SUB_ETHERNET
+            eth.push(it.at)
+    check("there is exactly one Ethernet Networking functional descriptor", eth.len == 1,
+        arena.text().s("count=\{eth.len\}").take())
+    if eth.len == 0
+        return
+    at: = eth.get(0)
+    check("iMACAddress points at string descriptor 3", cfg.get(at + 3) == 3,
+        arena.text().s("iMACAddress=\{cfg.get(at + 3)\}").take())
+    seg: = u16_at(cfg, at + 8)
+    check("wMaxSegmentSize is Ethernet's maximum frame length", seg == 1514,
+        arena.text().s("seg=\{seg\}").take())
+
+priv fn check_mac(mac: List<|Sz|>@, arena: Arena$@) //< the MAC's string descriptor
+    //< 12 hex characters in UTF-16LE.
+    text: = utf16_text(mac, arena)
+    $hex: = text.len == 12
+    for c in text
+        if c.hex_val().is_none()
+            hex = false
+    check("the MAC string is 12 hex characters", hex,
+        arena.text().s("'").s(text).s("'").take())
+    if !hex
+        return
+    // Caution: The leading octet must be locally administered (bit1) and unicast (bit0=0).
+    first: =
+        Sz::(text[0].hex_val().unwrap_or(0) * 16 + text[1].hex_val().unwrap_or(0))
+    check("the MAC is locally administered and unicast", (first & 0x03) == 0x02,
+        arena.text().s("first octet=\{first\}").take())
+
+fn test_usb_descriptors(arena: Arena$@) //<
+    //< runs every check on the descriptors, in the order they build on each other
+    dev: = desc("DESC_DEVICE", U8[]::usb_desc.DESC_DEVICE, arena)
+    cfg: = desc("DESC_CONFIG", U8[]::usb_desc.DESC_CONFIG, arena)
+    lang: = desc("DESC_LANG", U8[]::usb_desc.DESC_LANG, arena)
+    maker: = desc("DESC_MANUFACTURER", U8[]::usb_desc.DESC_MANUFACTURER, arena)
+    product: = desc("DESC_PRODUCT", U8[]::usb_desc.DESC_PRODUCT, arena)
+    mac: = desc("DESC_MAC", U8[]::usb_desc.DESC_MAC, arena)
+    ntb: = desc("DESC_NTB_PARAMS", U8[]::usb_desc.DESC_NTB_PARAMS, arena)
+    check_blength(Desc[]::{ dev, cfg, lang, maker, product, mac }, arena)
+    check_no_trailing_nul(Desc[]::{ maker, product, mac }, arena)
+    if ntb.vals.len > 0
+        check("DESC_NTB_PARAMS: wLength agrees with the array's length",
+            u16_at(ntb.vals@, 0) == ntb.vals.len,
+            arena.text().s("wLength=\{u16_at(ntb.vals@, 0)\} len=\{ntb.vals.len\}").take())
+    if cfg.vals.len > 0
+        check_config(cfg.vals@, read_driver(arena), arena)
+    if mac.vals.len > 0
+        check_mac(mac.vals@, arena)
+    // The device descriptor declares a composite device (IAD).
+    if dev.vals.len > 6
+        check("the device descriptor declares Miscellaneous/Common/IAD",
+            dev.vals.get(4) == 0xEF && dev.vals.get(5) == 0x02 && dev.vals.get(6) == 0x01,
+            arena.text().s("class=(\{dev.vals.get(4)\},\{dev.vals.get(5)\},\{dev.vals.get(6)\})")
+            .take())
+
+priv fn check_config(cfg: List<|Sz|>@, src: U8[], arena: Arena$@)
+    $items: = List<|Item|>(arena)
+    broken: = walk(cfg, items@, arena)
+    check("configuration descriptor: following bLength arrives exactly at the end",
+        broken.len == 0, broken)
+    $nums: = iface_nums(cfg, items@, arena)
+    check_config_shape(cfg, items@, nums@, arena)
+    check_union(cfg, items@, nums@, arena)
+    check_iad(cfg, items@, nums@, arena)
+    $from_desc: = desc_eps(cfg, items@, arena)
+    $from_impl: = enabled_eps(src, arena)
+    check("the descriptor's endpoints and enable_ep agree exactly",
+        from_desc.equals(from_impl.view()),
+        arena.text().s("descriptor=").s(ep_text(from_desc@, arena)).s(" enable_ep=")
+        .s(ep_text(from_impl@, arena)).take())
+    check_ncm(cfg, items@, arena)
+    check_ethernet(cfg, items@, arena)

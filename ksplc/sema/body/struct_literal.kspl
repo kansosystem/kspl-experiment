@@ -1,0 +1,349 @@
+//< Infers the type of `::{ … }`
+//< It covers four things: matching fields (named and positional), the defaults of fields left out,
+//< visibility, and deciding a `T[_]` array's element count.
+//< **A field's visibility is checked from where it was written.**
+//< Note: Called from `sema/body/expr.kspl`, which holds expression inference in general.
+import "ksplc/base/ast" + { Ast_node }
+import "ksplc/base/ast_ext" as base_ast_ext
+import "ksplc/sema/body/expr" as sema_body_expr
+import "ksplc/sema/body/lint_stmt" as sema_body_lint_stmt
+import "ksplc/sema/body/lint_unchecked" as sema_body_lint_unchecked
+import "ksplc/sema/decl/access" as sema_decl_access
+import "ksplc/sema/decl/eval" as sema_decl_eval
+import "ksplc/sema/decl/resolve" as sema_decl_resolve
+import "ksplc/sema/session/ctx" { Sema_ctx, Sema_error }
+import "ksplc/sema/type/def" as sema_type_def
+import "ksplc/sema/type/display" as sema_type_display
+import "ksplc/sema/type/env" as sema_type_env
+import "ksplc/sema/type/query" as sema_type_query
+import "std/map" { Map }
+
+priv fn size_inferred_array_literal(node: Ast_node$@, ctx: Sema_ctx$@, type_node: Ast_node$@,
+    actual_id: I32, base_struct_id: I32): I32 //<
+        //< Decides the count of a `T[_]` literal and returns the sized type id; otherwise actual_id
+        //< The count comes from the initializers and the largest [idx] written.
+    $arr_base_id: I32 = 0
+    $is_unsized: = false
+    switch ctx.env.get_info(base_struct_id)
+    case .array(b_id, size)
+        is_unsized = (size == -1)
+        arr_base_id = b_id
+    default {}
+    if !is_unsized
+        return actual_id
+
+    $max_index: I32 = -1
+    $tmp_idx: I32 = 0
+    for child in node.children
+        if child != null && child.kind_id == .k_expr_field_init
+            if idx_node: = child.get_field_init_index()
+                eval_idx: = ctx.eval_constexpr_quiet(idx_node, -1)
+                if eval_idx >= 0
+                    tmp_idx = eval_idx
+            if tmp_idx > max_index
+                max_index = tmp_idx
+            tmp_idx += 1
+    sized_id: = ctx.env.make_array(arr_base_id, max_index + 1)
+    node.type_id = sized_id
+    if type_node != null
+        type_node.type_id = sized_id
+    return sized_id
+
+priv fn count_elements(node: Ast_node@): I32 //< how many values the literal lists
+    $n: I32 = 0
+    for child in node.children
+        if child.kind_id == .k_expr_field_init
+            n += 1
+    return n
+
+priv fn slice_of_elements(node: Ast_node$@, ctx: Sema_ctx$@, slice_id: I32, elems: I32):
+    I32!Sema_error //<
+        //< Turns an untyped run of elements in a slice's place into `T[]::(T[n]::{ … })`
+        //< The two type nodes carry their types already, as the place gives them, so the cast and
+        //< the array literal inside are checked as the written form is.
+    array_ty: = Ast_node(.k_type_expr, "", node.loc)
+    array_ty.type_id = ctx.env.make_array(ctx.env.slice_elem(slice_id), elems)
+    inner: = Ast_node(.k_struct_literal, node.text, node.loc)
+    inner_children: = ast.new_ast_node_list()
+    inner_children.push(array_ty)
+    for child in node.children
+        inner_children.push(child)
+    inner.children = inner_children
+    slice_ty: = Ast_node(.k_type_expr, "", node.loc)
+    slice_ty.type_id = slice_id
+    node.morph(.k_expr_postfix, "::")
+    cast: = ast.new_ast_node_list()
+    cast.push(inner)
+    cast.push(Ast_node(.k_literal, "::", node.loc))
+    cast.push(slice_ty)
+    node.children = cast
+    return node.infer_expr(ctx, slice_id)
+
+priv fn has_named_field_init(node: Ast_node@): Bool //<
+    //< Whether any initializer names a field (`.f =`) or an index (`[i] =`)
+    //< Such a literal is a slice's descriptor, not a list of elements.
+    for child in node.children
+        if child.kind_id != .k_expr_field_init
+            continue
+        if child.get_field_init_name().is_some() || child.get_field_init_index().is_some()
+            return true
+    return false
+
+priv fn check_omitted_fields_visibility(node: Ast_node$@, ctx: Sema_ctx$@,
+    struct_def: sema_type_def.Struct_def@, written: Map<|Sz, Ast_node$@|>@, shown: U8[]) //<
+        //< Checks whether the fields not written are visible from this position
+        //< **Checking the written ones alone is not enough**: with zero filling, `S::{}` **would
+        //< build a value with an invisible field from outside**. Written fields are reported at
+        //< their own position (check_field_visibility); the rest as one item here.
+    for f_idx in Range(struct_def.fields_list.len)
+        if written.get(f_idx).is_some()
+            continue
+        field: = struct_def.fields_list.get(f_idx)
+        if ctx.is_field_visible_here(field)
+            continue
+        ctx.clear_scratch()
+            .s("'\{shown\}' cannot be built here. Field '\{field.name\}' is not visible at this \
+                point. Fields omitted from '::{ ... }' are filled with zeros. Build the value \
+                through something the declaring file publishes")
+        ctx.err(node, ctx.scratch.slice())
+        return
+
+priv fn has_field_init(node: Ast_node@): Bool //< whether any field is written
+    //< Caution: **Tell it apart from an empty `::{}`.** An empty literal writes nothing, so it
+    //< means zero filling and passes even for a type with no fields. See "Initialization and
+    //< construction" in `docs/SPEC-programming-language.md`.
+    for child in node.children
+        if child != null && child.kind_id == .k_expr_field_init
+            return true
+    return false
+
+priv fn has_no_fields(ctx: Sema_ctx$@, id: I32): Bool //< whether this type has fields to fill
+    //< A number, a boolean, an enumeration and a Result do not.
+    if ctx.env.is_numeric(id) || ctx.env.is_bool(id) || ctx.env.is_result(id) ||
+        sema_type_env.is_void(ctx.env.get_real_type(id))
+        return true
+    switch ctx.env.get_info(ctx.env.get_real_type(id))
+    case .enum_type
+        return true
+    default {}
+    return false
+
+priv fn report_fieldless_literal(node: Ast_node$@, ctx: Sema_ctx$@, whole_id: I32)
+    shown: = ctx.env.display(whole_id)
+    ctx.clear_scratch().s("'").s(shown)
+        .s("' has no fields to fill. It cannot be built with '::{ ... }'. Write the value itself")
+    ctx.err(node, ctx.scratch.slice())
+
+priv struct Init_walk //< what a walk over a literal's initializers carries from one to the next
+    struct_def: sema_type_def.Struct_def$@ //< the struct, or null where the literal is no struct's
+    check_visibility: Bool //< whether its fields' visibility is checked (a declared struct's)
+    shown: U8[] //< the struct as a diagnostic names it, as written rather than by its full path
+    by_name: Map<|U8[], Sz|>$@ //< each field's index by its name
+    written: Map<|Sz, Ast_node$@|>$@ //< each field or index written so far, by what wrote it
+    at: Sz //< where the next initializer without a name or an index lands
+
+priv fn place_array_element(ctx: Sema_ctx$@, child: Ast_node$@, walk: Init_walk$@, arr_size: I32):
+    Void!Sema_error //<
+        //< It moves past one array element, reporting one beyond the declared length
+        //< The elements must fit the declared length; **if not counted here, the C compiler reports
+        //< it.** A `T[_]` is sized earlier (size_inferred_array_literal), so `arr_size < 0` means
+        //< uncheckable, not "not known yet".
+        //< Caution: **Refuse an index that is not a constant from 0 up, and a field name.** Both
+        //< were once taken as the next position in silence; a negative index stores before the
+        //< array.
+    if name_node: = child.get_field_init_name()
+        ctx.clear_scratch()
+            .s("an array's element has no field name '.\{name_node.text\}'. Write its index ('[0] = \
+                …'), or write the value alone")
+        ctx.err(name_node, ctx.scratch.slice())
+        walk.at += 1
+        return
+    if idx_node: = child.get_field_init_index()
+        idx_node.infer_expr(ctx, I32::sema_type_env.Builtin_type_id.size_type)!
+        at: = ctx.try_eval_constexpr_wide(idx_node) catch
+            ctx.err(idx_node,
+                "an array literal's index must be a compile-time constant. Write the value with no \
+                    index, or assign the element after the declaration ('a[i] = v')")
+            return
+        if at < 0
+            ctx.clear_scratch().s("an array's index cannot be negative, but this one is \{at\}")
+            ctx.err(idx_node, ctx.scratch.slice())
+            return
+        walk.at = Sz::at
+    if arr_size >= 0 && walk.at >= Sz::arr_size
+        ctx.clear_scratch()
+            .s("too many initializers for an array of length \{arr_size\}. This initializer has \
+                index \{walk.at\}")
+        ctx.err(child, ctx.scratch.slice())
+    else
+        ctx.clear_scratch().s("index \{walk.at\}")
+        mark_written(ctx, walk, walk.at, child)
+    walk.at += 1
+
+priv fn take_struct_field(ctx: Sema_ctx$@, child: Ast_node$@, walk: Init_walk$@): I32 //<
+    //< The type of the field one initializer writes, by its name or else by its place
+    //< Unknown where the literal is no struct's, the name is no field's, or the fields ran out.
+    if walk.struct_def == null
+        return I32::sema_type_env.Builtin_type_id.unknown
+    $expected: = I32::sema_type_env.Builtin_type_id.unknown
+    name_node: = child.get_field_init_name().unwrap_or(null)
+    if name_node != null && name_node.kind_id == .k_identifier
+        found_idx: = walk.by_name.get(name_node.text).unwrap_or(-1)
+        if found_idx >= 0
+            name_node.def_node = walk.struct_def.fields_list.get(found_idx).node
+            expected = mark_field_written(ctx, walk, found_idx, child, name_node)
+        else
+            // Caution: **Reject an unknown field name here.** Otherwise C gets `.nope = 1` as
+            // written, and the user gets a **raw C error**. See "Failing fast through an exception
+            // or an ICE" in ksplc/docs/DESIGN-compiler.md.
+            ctx.clear_scratch().s("'\{walk.shown\}' has no field named '\{name_node.text\}'")
+            ctx.err(name_node, ctx.scratch.slice())
+    else if walk.at < walk.struct_def.fields_list.len
+        expected = mark_field_written(ctx, walk, walk.at, child, child)
+    else
+        ctx.clear_scratch()
+            .s("too many initializers for '\{walk.shown\}'. The type has \
+                \{walk.struct_def.fields_list.len\} field(s)")
+        ctx.err(child, ctx.scratch.slice())
+    walk.at += 1
+    return expected
+
+priv fn mark_field_written(ctx: Sema_ctx$@, walk: Init_walk$@, idx: Sz, child: Ast_node$@,
+    shown_at: Ast_node$@): I32 //<
+        //< It records field `idx` as written by `child`, checks it is visible, and returns its type
+        //< The index stays in `child`'s `ival`, where genllvm reads which field to store.
+    field_def: = walk.struct_def.fields_list.get(idx)
+    child.def_node = field_def.node
+    child.ival = I32::idx
+    if walk.check_visibility
+        ctx.check_field_visibility(field_def, shown_at)
+    ctx.clear_scratch().s("field '\{field_def.name\}'")
+    mark_written(ctx, walk, idx, child)
+    walk.at = idx
+    return field_def.type_id
+
+priv fn mark_written(ctx: Sema_ctx$@, walk: Init_walk$@, at: Sz, child: Ast_node$@) //<
+    //< It records place `at` as written by `child`, refusing a second write of it
+    //< The caller leaves the place's name ("field 'x'", "index 0") in scratch. **Refused, not
+    //< merged**: the later value would silently replace the earlier one, as C lets it.
+    first: = walk.written.get(at).unwrap_or(null)
+    if first == null
+        walk.written.set(at, child)
+        return
+    $how: = "by position"
+    if first.get_field_init_name().is_some()
+        how = "by name"
+    else if first.get_field_init_index().is_some()
+        how = "by index"
+    ctx.scratch
+        .s(" is written twice in this literal: first \{how\} on line \{ctx.line_of(first.loc)\}, \
+            then here. The later value would silently replace the earlier one. Write each field or \
+            index once")
+    ctx.err(child, ctx.scratch.slice())
+
+fn infer_struct_literal_expr(node: Ast_node$@, ctx: Sema_ctx$@, expected_id: I32): I32!Sema_error
+    $type_node: = node.get_struct_literal_type()
+    if type_node != null && type_node.kind_id != .k_type_expr &&
+        type_node.kind_id != .k_expr_path && type_node.kind_id != .k_type_path
+        type_node = null
+
+    $actual_id: = I32::sema_type_env.Builtin_type_id.unknown
+    if type_node != null
+        if type_node.kind_id == .k_type_expr
+            actual_id = type_node.resolve_type(ctx)!
+        else
+            actual_id = type_node.infer_expr(ctx, I32::sema_type_env.Builtin_type_id.unknown)!
+        type_node.type_id = actual_id
+    else
+        if sema_type_env.is_unknown(expected_id) || sema_type_env.is_void(expected_id)
+            ctx.err(node,
+                "cannot infer the struct type for an implicit literal. The context does not provide \
+                    an expected type.")
+            return expected_id
+
+        if ctx.env.is_pointer(expected_id)
+            ctx.err(node,
+                "cannot assign a struct literal value directly to a pointer type. If you intend to \
+                    write through the pointer, dereference it ('ptr$ = ::{...}')")
+            return expected_id
+
+        // An expected slice with no names written is a list of elements (`s: U8[] = ::{ 65, 66
+        // };`). It becomes what the parser makes of `U8[]::{ 65, 66 }`: a slice of an array made
+        // from the elements (`desugar_slice_elems` in `../../parse/desugar.kspl`).
+        // Caution: **Treat a form that names fields as an ordinary struct literal** (`::{ .ptr = p,
+        // .len = n }`). An empty `::{}` stays one too: the empty slice.
+        elems: = count_elements(node)
+        if ctx.env.is_slice(expected_id) && !has_named_field_init(node) && elems > 0
+            return slice_of_elements(node, ctx, expected_id, elems)
+        actual_id = expected_id
+        node.set_kind(.k_struct_literal)
+
+    if ctx.env.is_slice(actual_id) && has_named_field_init(node)
+        sema_body_lint_unchecked.note_hand_slice(ctx, node)
+    $base_struct_id: = ctx.env.strip_result(ctx.env.strip_ptr(actual_id))
+    clean_name: = ctx.env.base_type_name(base_struct_id)
+
+    struct_sym_ptr: = ctx.symtab.resolve(clean_name).unwrap_or(null)
+    if struct_sym_ptr != null
+        ctx.check_visibility_and_mark_used(struct_sym_ptr, node)
+
+    struct_def: = ctx.env.get_struct_def(clean_name).unwrap_or(null)
+
+    actual_id = size_inferred_array_literal(node, ctx, type_node, actual_id, base_struct_id)
+    base_struct_id = ctx.env.strip_result(ctx.env.strip_ptr(actual_id))
+
+    // **A `::{ ... }` for a type with no fields is rejected here**, or the C compiler reports it
+    // (Principle 2). `n: I32 = ::{ 1, 2 };` would pass with a warning, the second value silently
+    // lost.
+    if has_field_init(node) && has_no_fields(ctx, base_struct_id)
+        report_fieldless_literal(node, ctx, actual_id)
+        return actual_id
+
+    // A name-to-index map built once. A linear walk per named field is O(F^2), and one literal
+    // naming every field of a wide struct would hang the compilation.
+    defer $field_idx_map: = Map<|U8[], Sz|>(null)
+    if struct_def != null
+        for f_idx in Range(struct_def.fields_list.len)
+            field_idx_map.set(struct_def.fields_list.get(f_idx).name, f_idx)
+    // The written fields' indices, for the zero-filled rest's visibility.
+    defer $written: = Map<|Sz, Ast_node$@|>(null)
+    $walk: = Init_walk::{ .struct_def = struct_def, .check_visibility = struct_sym_ptr != null,
+        .shown = ctx.env.display(base_struct_id), .by_name = field_idx_map@, .written = written@,
+        .at = 0 }
+    // The shape is computed from actual_id, not from base_struct_id, which has one slice level
+    // stripped. From base_struct_id, the `.ptr` of `U8[]$[]` reads `U8@`, not `U8[]@`. A `U8$[]`
+    // strips to a scalar, and **no field's type is checked at all**.
+    // Caution: **Compute the shape with that same expression for the omitted fields' check.** For a
+    // slice, struct_def is the stripped struct, so counting fields alone reads
+    // `::{ .ptr = …, .len = … }` as a struct literal.
+    $is_array: = false
+    $elem_id: = I32::sema_type_env.Builtin_type_id.unknown
+    $arr_size: I32 = -1
+    $is_struct_shape: = struct_def != null
+    switch ctx.env.get_info(ctx.env.strip_result(ctx.env.strip_ptr(actual_id)))
+    case .array(arr_base_id, asz)
+        is_array = true
+        elem_id = arr_base_id
+        arr_size = asz
+        is_struct_shape = false
+    default {}
+
+    for child in node.children
+        if child == null || child.kind_id != .k_expr_field_init || child.children.len == 0
+            continue
+        $field_expected_id: = I32::sema_type_env.Builtin_type_id.unknown
+        if is_array
+            place_array_element(ctx, child, walk@, arr_size)!
+            field_expected_id = elem_id
+        else
+            field_expected_id = take_struct_field(ctx, child, walk@)
+        val_node: = child.get_field_init_expr()
+        if val_node != null
+            val_node.def_node = child.def_node
+            val_node.infer_expr(ctx, field_expected_id)!
+            sema_body_lint_stmt.lint_type_given(ctx, val_node, field_expected_id,
+                "The element's type already gives it." if is_array
+                else "The field's type already gives it.")
+    if is_struct_shape
+        check_omitted_fields_visibility(node, ctx, struct_def, written@, walk.shown)
+    return actual_id

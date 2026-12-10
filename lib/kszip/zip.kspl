@@ -1,0 +1,430 @@
+//< Zip files read from memory: the list of entries, and one entry's bytes, unpacked by zlib
+//< The file's form (the end record, the central directory, each local header) is read here in
+//< KSPL; zlib's `inflate` does the one hard part, the deflate decoding.
+//< **It reads, and writes nothing: not a zip, and not a file on the disk.** An entry's name is
+//< only ever bytes to compare, so a name such as `../x` does no harm here.
+//< **A zip can come from anyone.** Every size and offset is checked against the file before use.
+//< An entry unpacks into a buffer one byte longer than the size its header gives, so a header
+//< that lies cannot make it grow. The caps of `Limits` hold what one zip can cost.
+//< Why each rule is as it is: `lib/kszip/docs/DESIGN-zip.md`.
+import "std/bytes"
+import "std/list"
+import "std/mem" { Arena }
+
+// ==========================================
+// zlib's own C API, called directly; `##link` names its library, so no build file does.
+// ==========================================
+##link("z")
+
+extern fn zlibVersion(): U8@ //< the version of the zlib linked, which `inflateInit2_` checks
+extern fn zlibCompileFlags(): U32 //< how this zlib was built; bits 2 and 3 give `uLong`'s size
+    //< **C's `unsigned long`**: only its low 4 bytes are read, which hold every flag.
+extern fn inflateInit2_(strm: Void$@, window_bits: I32, version: U8@, stream_size: I32): I32 //<
+    //< readies a `z_stream`; C's `inflateInit2` is a macro over this function
+extern fn inflate(strm: Void$@, flush: I32): I32 //< unpacks what the stream's buffers allow
+extern fn inflateEnd(strm: Void$@): I32 //< frees what `inflateInit2_` took
+
+priv const Z_OK: I32 = 0
+priv const Z_STREAM_END: I32 = 1
+priv const Z_FINISH: I32 = 4 //< all the input is given at once
+priv const RAW_WINDOW: I32 = -15 //< raw deflate, with no zlib header, and a 32 KiB window
+    //< A zip entry holds deflate's bits alone: the minus sign tells zlib to read no header.
+
+priv struct Z_stream_wide //< zlib's `z_stream` where C's `unsigned long` has 8 bytes
+    //< Linux and macOS. **The fields stand in zlib's own order**: C lays them out as zlib does.
+    next_in: U8@
+    avail_in: U32
+    total_in: U64
+    next_out: U8$@
+    avail_out: U32
+    total_out: U64
+    msg: U8@
+    state: Void$@
+    zalloc: Void@
+    zfree: Void@
+    opaque: Void$@
+    data_type: I32
+    adler: U64
+    reserved: U64
+
+priv struct Z_stream_narrow //< zlib's `z_stream` where C's `unsigned long` has 4 bytes
+    //< 64-bit Windows, and every 32-bit target.
+    next_in: U8@
+    avail_in: U32
+    total_in: U32
+    next_out: U8$@
+    avail_out: U32
+    total_out: U32
+    msg: U8@
+    state: Void$@
+    zalloc: Void@
+    zfree: Void@
+    opaque: Void$@
+    data_type: I32
+    adler: U32
+    reserved: U32
+
+// ==========================================
+// The zip format's fixed values
+// ==========================================
+priv const SIG_LOCAL: U32 = 0x04034b50U32 //< "PK\3\4", a local header
+priv const SIG_CENTRAL: U32 = 0x02014b50U32 //< "PK\1\2", a central directory entry
+priv const SIG_END: U32 = 0x06054b50U32 //< "PK\5\6", the end of the central directory
+priv const END_SIZE: Sz = 22 //< the end record's size, without its comment
+priv const CENTRAL_SIZE: Sz = 46 //< a central entry's size, without its name, extra and comment
+priv const LOCAL_SIZE: Sz = 30 //< a local header's size, without its name and extra
+priv const MAX_COMMENT: Sz = 65535 //< the longest comment the end record can name
+
+priv const FLAG_ENCRYPTED: U16 = 0x0001 //< bit 0: the entry is encrypted
+priv const FLAG_DESCRIPTOR: U16 = 0x0008 //< bit 3: the sizes and CRC follow the data
+    //< The local header may then hold zeros; the central entry holds the real values.
+priv const FLAG_STRONG: U16 = 0x0040 //< bit 6: PKWARE's strong encryption
+priv const FLAG_UTF8: U16 = 0x0800 //< bit 11: the name is UTF-8
+
+priv const STORED: U16 = 0 //< method 0: the bytes as they are
+priv const DEFLATED: U16 = 8 //< method 8: deflate
+
+priv const ZIP64_16: U16 = 0xFFFF //< a 16-bit field that says "see the zip64 record"
+priv const ZIP64_32: U32 = 0xFFFFFFFFU32 //< a 32-bit field that says "see the zip64 record"
+
+priv const RATIO_FREE_BYTES: Sz = 1024 * 1024 //< an entry this size or smaller has no ratio cap
+    //< A small entry costs little memory, however well it packs: a page of spaces packs
+    //< hundreds of times smaller.
+
+// ==========================================
+// The caps, and what is refused
+// ==========================================
+pub struct Limits //< what one zip may cost; `DEFAULT_LIMITS` suits Word and Excel files
+    pub entry_bytes: Sz //< the most bytes one entry may unpack to
+    pub total_bytes: Sz //< the most bytes all the reads of one zip may unpack to, together
+    pub entries: Sz //< the most entries the central directory may hold
+    pub ratio: Sz //< the most bytes one entry may unpack to for each byte it takes in the zip
+        //< Not checked for an entry of 1 MiB or less.
+
+pub const DEFAULT_LIMITS: Limits = ::{ //< the caps `open` uses
+    //< **Sized for an Office file.** Its XML parts unpack to a few MiB; one part of 64 MiB is
+    //< already a very large sheet. Real XML packs 5 to 150 times smaller; deflate cannot go past
+    //< about 1032.
+    .entry_bytes = 64 * 1024 * 1024,
+    .total_bytes = 256 * 1024 * 1024,
+    .entries = 10000,
+    .ratio = 200,
+}
+
+pub enum Zip_error //< why a zip, or one of its entries, could not be read
+    not_zip //< no end record of a central directory closes the bytes
+    damaged //< a size, an offset or a signature is wrong, or a local header disagrees
+    zip64 //< the zip needs the zip64 records, which are not read
+    multi_disk //< the zip is split over several files
+    too_many_entries //< more entries than `Limits.entries`
+    duplicate_name //< two entries have the same name
+    encrypted //< the entry is encrypted
+    unsupported_method //< packed in a way other than stored (0) or deflate (8)
+        //< `Entry.method` holds the number, and `method_name(entry.method)` names it. The error
+        //< carries no number, so a caller can compare errors with `==`.
+    entry_too_large //< the entry unpacks to more than `Limits.entry_bytes`
+    ratio_too_high //< the entry unpacks to more than `Limits.ratio` times its packed size
+    total_too_large //< the reads together would unpack more than `Limits.total_bytes`
+    bad_data //< the packed bytes are not valid deflate, or end too early
+    size_mismatch //< the entry unpacks to another size than its header says
+    crc_mismatch //< the bytes unpacked have another CRC-32 than the header says
+    zlib_failed //< zlib could not start: out of memory, or a zlib built in an unknown way
+
+pub fn method_name(method: U16): U8[] //< the name of a zip compression method, for a message
+    switch method
+    case 0
+        return "stored"
+    case 8
+        return "deflate"
+    case 9
+        return "deflate64"
+    case 12
+        return "bzip2"
+    case 14
+        return "lzma"
+    case 93
+        return "zstd"
+    case 95
+        return "xz"
+    case 98
+        return "ppmd"
+    case 99
+        return "aes"
+    default
+        return "unknown"
+
+// ==========================================
+// The zip and its entries
+// ==========================================
+priv struct Budget //< the caps of one zip, and how much its reads have unpacked so far
+    limits: Limits
+    used: Sz
+
+pub struct Entry //< one entry, as the central directory names it
+    pub name: U8[] //< the name's bytes as stored, a view into the zip's bytes
+        //< A folder's name ends with `/`. It is never made a path here.
+    pub utf8: Bool //< the zip says the name is UTF-8 (flag bit 11)
+        //< Without it, the name's encoding is unknown: old tools wrote CP437, others the
+        //< system's code page. An ASCII name reads the same either way.
+    pub method: U16 //< 0 stored, 8 deflate; `method_name` names any other
+    pub encrypted: Bool //< the entry is encrypted, so `read` refuses it
+    pub size: Sz //< the bytes it unpacks to, as its header says
+    pub packed_size: Sz //< the bytes it takes in the zip
+    pub crc: U32 //< the CRC-32 its unpacked bytes must have
+    priv packed: U8[] //< its bytes in the zip
+    priv budget: Budget$@ //< the zip's caps, shared by its entries
+
+pub struct Zip //< a zip file's central directory, read from bytes in memory
+    pub entries: Entry[] //< every entry, in the central directory's order
+
+pub fn open( //< reads a zip's central directory, within `DEFAULT_LIMITS`
+    data: U8[], //< the whole zip; the entries' names and packed bytes stay views into it
+    arena: Arena$@, //< holds the list of entries
+): Zip!Zip_error
+    return open_within(data, DEFAULT_LIMITS, arena)!
+
+pub fn open_within( //< reads a zip's central directory, within the caller's caps
+    //< **Every entry's local header is checked here**, so the list `open` gives holds only
+    //< entries `read` can find. An encrypted entry, or one packed another way, is listed; only
+    //< `read` refuses it.
+    data: U8[], //< the whole zip; the entries' names and packed bytes stay views into it
+    limits: Limits, //< the caps; start from `DEFAULT_LIMITS` and change a field
+    arena: Arena$@, //< holds the list of entries
+): Zip!Zip_error
+    end: = find_end(data)!
+    count: = data.get_u16_le(end + 10)
+    cd_size: = data.get_u32_le(end + 12)
+    cd_offset: = data.get_u32_le(end + 16)
+    if count == ZIP64_16 || cd_size == ZIP64_32 || cd_offset == ZIP64_32
+        throw .zip64
+    if data.get_u16_le(end + 4) != 0U16 || data.get_u16_le(end + 6) != 0U16 ||
+        data.get_u16_le(end + 8) != count
+        throw .multi_disk
+    if Sz::count > limits.entries
+        throw .too_many_entries
+    cd_at: = Sz::cd_offset
+    cd_end: = cd_at + Sz::cd_size
+    if cd_end > end
+        throw .damaged
+    budget: = arena.create(Budget::{ .limits = limits, .used = 0 })
+    n: = Sz::count
+    entries: = Entry$[]::{ .ptr = Entry$@::arena.alloc(n * sizeof(Entry)), .len = n }
+    $at: = cd_at
+    for i in Range(n)
+        entries[i] = central_entry(data, at, cd_at, cd_end, budget)!
+        at += central_len(data, at)
+    // **The entries fill the directory exactly**: a count that leaves some out is a damaged file.
+    if at != cd_end
+        throw .damaged
+    if has_duplicate(entries, arena)
+        throw .duplicate_name
+    return Zip::{ .entries = entries }
+
+impl Zip
+    pub fn find(r: Self@, name: U8[]): Entry? //< the entry of exactly that name, byte for byte
+        for e in r.entries
+            if e.name.equals(name)
+                return .some(e)
+        return .none
+
+impl Entry
+    pub fn read( //< the entry's bytes, unpacked and checked against its size and CRC-32
+        //< **Each read counts against `Limits.total_bytes`**, a refused one too, so reading
+        //< one entry again and again cannot pass the cap.
+        r: Self@,
+        arena: Arena$@, //< holds the unpacked bytes; a stored entry's are a view into the zip's
+    ): U8[]!Zip_error
+        if r.encrypted
+            throw .encrypted
+        if r.method != STORED && r.method != DEFLATED
+            throw .unsupported_method
+        limits: = r.budget.limits
+        if r.size > limits.entry_bytes
+            throw .entry_too_large
+        if r.size > RATIO_FREE_BYTES &&
+            (r.packed.len == 0 || (r.size - 1) / r.packed.len + 1 > limits.ratio)
+            throw .ratio_too_high
+        if r.size > limits.total_bytes - r.budget.used
+            throw .total_too_large
+        r.budget.used += r.size
+        $bytes: = r.packed
+        if r.method == STORED
+            // A stored entry's bytes are already in the zip, so they are not copied.
+            if r.packed.len != r.size
+                throw .size_mismatch
+        else
+            // One byte more than the header says, so a longer output shows without being kept.
+            out: = U8$[]::{ .ptr = U8$@::arena.alloc(r.size + 1), .len = r.size + 1 }
+            got: = inflate_raw(r.packed, out)!
+            if got != r.size
+                throw .size_mismatch
+            bytes = out.sub(0, r.size)
+        if (bytes.crc32(0xFFFFFFFFU32) ^ 0xFFFFFFFFU32) != r.crc
+            throw .crc_mismatch
+        return bytes
+
+// ==========================================
+// Reading the records
+// ==========================================
+priv fn find_end(data: U8[]): Sz!Zip_error //< where the end record of the central directory starts
+    //< The record ends the file, after a comment of at most 65535 bytes, so it is looked for from
+    //< the end. **Its comment must reach the file's end exactly**, so a comment that holds the
+    //< record's signature is not taken for it.
+    if data.len < END_SIZE
+        throw .not_zip
+    $at: = data.len - END_SIZE
+    lowest: = 0 if at < MAX_COMMENT else at - MAX_COMMENT
+    for at >= lowest
+        if data.get_u32_le(at) == SIG_END &&
+            at + END_SIZE + Sz::data.get_u16_le(at + 20) == data.len
+            return at
+        if at == 0
+            break
+        at -= 1
+    throw .not_zip
+
+priv fn central_entry(data: U8[], at: Sz, cd_at: Sz, cd_end: Sz, budget: Budget$@):
+    Entry!Zip_error //<
+        //< The central entry at `at`, checked against its local header
+    if cd_end - at < CENTRAL_SIZE || data.get_u32_le(at) != SIG_CENTRAL
+        throw .damaged
+    flags: = data.get_u16_le(at + 8)
+    method: = data.get_u16_le(at + 10)
+    crc: = data.get_u32_le(at + 16)
+    packed_size: = data.get_u32_le(at + 20)
+    size: = data.get_u32_le(at + 24)
+    name_len: = Sz::data.get_u16_le(at + 28)
+    disk: = data.get_u16_le(at + 34)
+    local: = data.get_u32_le(at + 42)
+    if packed_size == ZIP64_32 || size == ZIP64_32 || local == ZIP64_32 || disk == ZIP64_16
+        throw .zip64
+    if disk != 0U16
+        throw .multi_disk
+    if cd_end - at < central_len(data, at)
+        throw .damaged
+    name: = data.sub(at + CENTRAL_SIZE, name_len)
+    // **The local header and the packed bytes come before the directory.**
+    packed: =
+        local_data(data.sub(0, cd_at), Sz::local, name, flags, method, crc, packed_size, size)!
+    return Entry::{ .name = name, .utf8 = (flags & FLAG_UTF8) != 0U16, .method = method,
+        .encrypted = (flags & (FLAG_ENCRYPTED | FLAG_STRONG)) != 0U16, .size = Sz::size,
+        .packed_size = Sz::packed_size, .crc = crc, .packed = packed, .budget = budget }
+
+priv fn central_len(data: U8[], at: Sz): Sz //< the central entry's whole length, name and all
+    return CENTRAL_SIZE + Sz::data.get_u16_le(at + 28) + Sz::data.get_u16_le(at + 30) + Sz::data
+        .get_u16_le(at + 32)
+
+priv fn local_data(data: U8[], at: Sz, name: U8[], flags: U16, method: U16, crc: U32,
+    packed_size: U32, size: U32): U8[]!Zip_error //<
+        //< The packed bytes after the local header at `at`, once the header agrees with the
+        //< central entry; `data` ends where the central directory starts
+        //< **What a reader that walks the local headers would see must be what this one sees.**
+        //< So the name, the method and the encryption flag must match; the CRC and sizes must
+        //< too, unless flag bit 3 moved them after the data.
+    if at > data.len || data.len - at < LOCAL_SIZE || data.get_u32_le(at) != SIG_LOCAL
+        throw .damaged
+    local_flags: = data.get_u16_le(at + 6)
+    name_len: = Sz::data.get_u16_le(at + 26)
+    start: = at + LOCAL_SIZE + name_len + Sz::data.get_u16_le(at + 28)
+    if start > data.len || data.len - start < Sz::packed_size
+        throw .damaged
+    if !data.sub(at + LOCAL_SIZE, name_len).equals(name)
+        throw .damaged
+    if data.get_u16_le(at + 8) != method ||
+        ((local_flags ^ flags) & (FLAG_ENCRYPTED | FLAG_DESCRIPTOR)) != 0U16
+        throw .damaged
+    // Info-ZIP writes a zip read from a pipe so: the local sizes point at a zip64 field.
+    if data.get_u32_le(at + 18) == ZIP64_32 || data.get_u32_le(at + 22) == ZIP64_32
+        throw .zip64
+    if (flags & FLAG_DESCRIPTOR) == 0U16 &&
+        (data.get_u32_le(at + 14) != crc || data.get_u32_le(at + 18) != packed_size ||
+        data.get_u32_le(at + 22) != size)
+        throw .damaged
+    return data.sub(start, Sz::packed_size)
+
+priv fn has_duplicate(entries: Entry[], arena: Arena$@): Bool //< whether two names are the same
+    //< **Sorted, not compared pair by pair**: 10000 long names that share a prefix would take
+    //< 50 million long comparisons. A merge sort of the positions takes n log n.
+    n: = entries.len
+    if n < 2
+        return false
+    $order: = Sz$[]::{ .ptr = Sz$@::arena.alloc(n * sizeof(Sz)), .len = n }
+    $spare: = Sz$[]::{ .ptr = Sz$@::arena.alloc(n * sizeof(Sz)), .len = n }
+    for i in Range(n)
+        order[i] = i
+    $width: Sz = 1
+    for width < n
+        $lo: Sz = 0
+        for lo < n
+            mid: = lo + width if lo + width < n else n
+            hi: = lo + 2 * width if lo + 2 * width < n else n
+            $a: = lo
+            $b: = mid
+            $k: = lo
+            for k < hi
+                if b >= hi ||
+                    (a < mid &&
+                    compare(entries[order[a]].name, entries[order[b]].name) <= 0)
+                    spare[k] = order[a]
+                    a += 1
+                else
+                    spare[k] = order[b]
+                    b += 1
+                k += 1
+            lo = hi
+        swap: = order
+        order = spare
+        spare = swap
+        width = width * 2
+    for i in Range(n - 1)
+        if entries[order[i]].name.equals(entries[order[i + 1]].name)
+            return true
+    return false
+
+priv fn compare(left: U8[], right: U8[]): I32 //< -1, 0 or 1, as the bytes order the two names
+    shorter: = left.len if left.len < right.len else right.len
+    for i in Range(shorter)
+        if left[i] != right[i]
+            return -1 if left[i] < right[i] else 1
+    if left.len == right.len
+        return 0
+    return -1 if left.len < right.len else 1
+
+// ==========================================
+// zlib's raw inflate
+// ==========================================
+priv fn inflate_raw(packed: U8[], out: U8$[]): Sz!Zip_error //<
+    //< Unpacks raw deflate into `out`, and returns how many bytes it wrote
+    //< **zlib never writes past `out`**, so a stream that would make more stops at its end.
+    //< `z_stream`'s layout follows C's `unsigned long`, which KSPL has no type for: zlib says its
+    //< size in `zlibCompileFlags`, and the matching struct is used.
+    long_size: = (zlibCompileFlags() >> 2) & 3U32
+    $code: I32 = 0
+    $made: Sz = 0
+    if long_size == 2U32
+        $s: = Z_stream_wide::{ .next_in = packed.ptr, .avail_in = U32::packed.len, .total_in = 0,
+            .next_out = out.ptr, .avail_out = U32::out.len, .total_out = 0, .msg = null,
+            .state = null, .zalloc = null, .zfree = null, .opaque = null, .data_type = 0,
+            .adler = 0, .reserved = 0 }
+        if inflateInit2_(Void$@::s@, RAW_WINDOW, zlibVersion(), I32::sizeof(Z_stream_wide)) != Z_OK
+            throw .zlib_failed
+        code = inflate(Void$@::s@, Z_FINISH)
+        _end: = inflateEnd(Void$@::s@)
+        made = Sz::s.total_out
+    else if long_size == 1U32
+        $s: = Z_stream_narrow::{ .next_in = packed.ptr, .avail_in = U32::packed.len, .total_in = 0,
+            .next_out = out.ptr, .avail_out = U32::out.len, .total_out = 0, .msg = null,
+            .state = null, .zalloc = null, .zfree = null, .opaque = null, .data_type = 0,
+            .adler = 0, .reserved = 0 }
+        if inflateInit2_(Void$@::s@, RAW_WINDOW, zlibVersion(), I32::sizeof(Z_stream_narrow)) !=
+            Z_OK
+            throw .zlib_failed
+        code = inflate(Void$@::s@, Z_FINISH)
+        _end: = inflateEnd(Void$@::s@)
+        made = Sz::s.total_out
+    else
+        throw .zlib_failed
+    // A full buffer ends the stream early as well (`Z_BUF_ERROR`): the size check then refuses it.
+    if code == Z_STREAM_END || made == out.len
+        return made
+    throw .bad_data

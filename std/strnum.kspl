@@ -1,0 +1,415 @@
+//< Converts a string to a number: `to_i64`, `to_f64` and `parse_size`
+//< The other direction is `std/strfmt`. **The digits and the rounding form one contract**, so
+//< changing only one side breaks the round trip; `make debug`'s `test_strnum_roundtrip` pins it.
+//< **Freestanding needs no libc either**: the parser is one implementation on both targets.
+import "std/bignat" + { Bignat }
+import "std/chars" // classifying one character
+
+pub enum Strnum_error //< why a string could not be read as a number
+    //< It is separate from `std/str`'s `Str_error`, which has the same two variants. Using that one
+    //< would make a program that only reads numbers pay for all of `std/str`, and form a cycle.
+    invalid_format //< the text does not have the shape of a number
+    out_of_bounds //< the shape is right but the value does not fit the type
+
+priv const F64_MANTISSA_DIGITS: Sz = 19 //<
+    //< How many decimal digits `to_f64` takes into the significand
+    //< Caution: Stop at 19. The 20th overflows a U64 (10^20 > 2^64); the digits past it are judged
+    //< in multiple precision when they decide the rounding.
+priv const F64_EXP_DIGITS_LIMIT: I64 = 1000000000I64 //< the cap on the exponent part
+    //< Caution: **Do not cap it near F64's range (±400).** The 0s after the decimal point are
+    //< subtracted from the scale, so capping `0.000…1e4001`'s exponent at 400 gives a wrong value.
+priv const POW10_MAX: Sz = 22 //< the powers of 10 an F64 can hold **exactly**
+    //< **Stop at 10^22.** 10^23 does not fit an F64 exactly, and "significand x 10^n rounds
+    //< once" holds only within this range.
+priv const F64_EXACT_MANTISSA: U64 = 9007199254740992U64 //<
+    //< The fast path is exact only when the significand is below this value, 2^53
+    //< An integer below 2^53 fits an F64 exactly.
+priv const F64_EXACT_DIGITS: Sz = 768 //<
+    //< The most significant digits the slow path reads
+    //< **768 is enough.** The midpoint between two neighbouring F64s ends within 767 decimal
+    //< digits, so later digits matter only as "not 0".
+priv const F64_REFINE_STEPS: I32 = 4 //<
+    //< The most times the slow path adjusts the value by 1 ulp
+    //< It starts from the F64 nearest the 19 digits kept. The text lies between that and the
+    //< one nearest those digits plus 1, at most 1 ulp apart. Only a bug in the algorithm goes past.
+priv const F64_TIE_Q_MIN: I64 = -4I64 //<
+    //< The smallest power of 10 at which w x 10^q can lie exactly halfway between two F64s
+    //< A tie is an odd number 54 bits wide times a power of 2. Below this, 5^-q must divide w and
+    //< leaves under 54 bits; above f64_tie_q_max, 5^q alone is wider.
+priv const F64_TIE_Q_MAX: I64 = 23I64 //< the largest such power
+priv const F64_ROUND_UP_Q_MIN: I64 = -27I64 //< the lowest 10^q whose entry nearest_f64 rounds up
+priv const F64_Q_MAX: I64 = 308I64 //< above this power of 10, even a significand of 1 is infinity
+priv const F64_INF_BITS: U64 = 0x7FF0000000000000U64
+priv const POW10_EXACT: F64[_] = ::{ 1.0, 1.0e1, 1.0e2, 1.0e3, 1.0e4, 1.0e5, 1.0e6, 1.0e7, 1.0e8,
+    1.0e9, 1.0e10, 1.0e11, 1.0e12, 1.0e13, 1.0e14, 1.0e15, 1.0e16, 1.0e17, 1.0e18, 1.0e19, 1.0e20,
+    1.0e21, 1.0e22 }
+
+impl U8[]
+    priv fn parse_int_core(r: U8[], start: Sz, out_is_neg: Bool$@): I64!Strnum_error
+        if U64::start >= U64::r.len || r.len < 0
+            throw .out_of_bounds
+        $i: = start
+        if (r.ptr + i)$ == '-'
+            out_is_neg$ = true
+            i += 1
+        else if (r.ptr + i)$ == '+'
+            i += 1
+        digit_start: = i
+        // The digits accumulate in a U64, checked one digit at a time against the bound for the
+        // sign.
+        // Caution: **Do not accumulate in an I64**: the minimum's absolute value is 2^63 and does
+        // not fit, so `write_int`'s `-9223372036854775808` could not be read back.
+        // **Do not limit by digit count** (18 digits leaves I64::MAX unreadable); check the value.
+        // **Check before multiplying**, or the overflow wraps and slips past the check.
+        limit: U64 = 9223372036854775808U64 if out_is_neg$ else 9223372036854775807U64
+        $mag: U64 = 0
+        for i < r.len && (r.ptr + i).is_digit()
+            d: U64 = (r.ptr + i)$ - '0'
+            if mag > (limit - d) / 10U64
+                throw .out_of_bounds
+            mag = mag * 10U64 + d
+            i += 1
+        if i == digit_start
+            throw .invalid_format
+        // `0 - mag` in unsigned arithmetic gives I64's minimum even for 2^63.
+        return I64::(U64::0 - mag) if out_is_neg$ else I64::mag
+
+    pub fn parse_size( //< scans digits from a given position and stops at the first non-digit
+        r: U8[],
+        start: Sz = 0, //< the position to start scanning at
+    ): Sz!Strnum_error
+        $is_neg: = false
+        v: = r.parse_int_core(start, is_neg@)!
+        if is_neg
+            throw .invalid_format
+        // Caution: **Refuse what `Sz` cannot hold.** Where it is 32 bits, a length of 2^32 + 5
+        // would read as 5, so a body boundary (`http`'s Content-Length) would disagree with the
+        // sender's.
+        if I64::(Sz::v) != v
+            throw .out_of_bounds
+        return Sz::v
+
+    // ==========================================
+    // Converting a whole string into a number (`to_*`)
+    // ==========================================
+
+    // Unlike `parse_size`, which **scans from a position** and stops at the first non-digit, these
+    // require **the whole string to be a number**; surrounding whitespace is allowed.
+    //     "12abc".parse_size()  -> 12   (a scan; it just stopped here)
+    //     "12abc".to_i64()       -> a failure (the whole string is not a number)
+    pub fn to_i64(r: U8[]): I64!Strnum_error //< the whole string as an integer, or a failure
+        body: = r.trim_spaces()
+        if body.len == 0
+            throw .invalid_format
+        $i: Sz = 1 if (body.ptr + 0)$ == '-' || (body.ptr + 0)$ == '+' else 0
+        for i < body.len
+            if !(body.ptr + i).is_digit()
+                throw .invalid_format
+            i += 1
+        // Caution: Do not apply the sign again here. The minimum's absolute value does not fit an
+        // I64, so `-v` wraps. parse_int_core applies the sign as it accumulates.
+        $is_neg: = false
+        return body.parse_int_core(0, is_neg@)!
+
+    pub fn to_count( //< the whole string as digits alone (`1*DIGIT`), no larger than `limit`
+        //< **No sign, space or other character is taken**: a protocol's length field (HTTP's and
+        //< JSON-RPC's `Content-Length`) is refused whole rather than read as what precedes it.
+        r: U8[],
+        limit: Sz, //< the largest value taken; the digits are checked before they could overflow
+    ): Sz!Strnum_error //< the value; fails on anything but digits, or past `limit`
+        if r.len == 0
+            throw .invalid_format
+        $n: Sz = 0
+        for d in r
+            if !d.is_digit()
+                throw .invalid_format
+            v: = Sz::(d - '0')
+            if n > limit / 10 || n * 10 > limit - v
+                throw .out_of_bounds
+            n = n * 10 + v
+        return n
+
+    pub fn to_f64(r: U8[]): F64!Strnum_error //< the whole string as a floating-point number
+        //< The shape is JSON's number (`-12.5e-3`), **plus three things JSON refuses**: a leading
+        //< `+`, leading zeros (`007.25`), and spaces, tabs or line ends around it. `std/json`
+        //< checks the shape first. **It does not use `strtod`**: freestanding has no libc, and one
+        //< value on both targets matters more than strtod's `inf`, `nan` and hex, **not accepted**.
+        body: = r.trim_spaces()
+        if body.len == 0
+            throw .invalid_format
+        $i: Sz = 0
+        neg: = (body.ptr + 0)$ == '-'
+        if neg || (body.ptr + 0)$ == '+'
+            i = 1
+        // The significand accumulates as an integer; digits past 19 are **counted as a power of
+        // 10** in the scale, since adding them would overflow a U64.
+        // Caution: **A leading 0 takes none of the 19 places.** Taking one, `0.0000301…` keeps
+        // fewer digits, and the approximation lands further off than `refine_f64`'s steps reach.
+        $mant: U64 = 0
+        $taken: Sz = 0
+        $exp10: I64 = 0
+        $seen: Sz = 0
+        $dropped: = false // a digit was left out of the significand
+        for i < body.len && (body.ptr + i).is_digit()
+            digit: = U64::((body.ptr + i)$ - '0')
+            if taken >= F64_MANTISSA_DIGITS
+                exp10 += 1I64
+                dropped = true
+            else if taken > 0 || digit != 0U64 // a leading 0 is nothing to take
+                mant = mant * 10U64 + digit
+                taken += 1
+            seen += 1
+            i += 1
+        if i < body.len && (body.ptr + i)$ == '.'
+            // Caution: Require a digit before the decimal point. Accepting `.5` would accept a
+            // broken JSON number only here, and std/json, which checks the syntax first, would
+            // disagree.
+            if seen == 0
+                throw .invalid_format
+            i += 1
+            frac_start: = i
+            for i < body.len && (body.ptr + i).is_digit()
+                digit: = U64::((body.ptr + i)$ - '0')
+                if taken == 0 && digit == 0U64
+                    exp10 -= 1I64 // a leading 0 only lowers the scale
+                else if taken < F64_MANTISSA_DIGITS
+                    mant = mant * 10U64 + digit
+                    taken += 1
+                    exp10 -= 1I64
+                else
+                    dropped = true
+                seen += 1
+                i += 1
+            if i == frac_start
+                throw .invalid_format // `1.` is not a number
+        if seen == 0
+            throw .invalid_format // only a sign and a decimal point
+        if i < body.len && ((body.ptr + i)$ == 'e' || (body.ptr + i)$ == 'E')
+            i += 1
+            esign: = i < body.len && (body.ptr + i)$ == '-'
+            if esign || (i < body.len && (body.ptr + i)$ == '+')
+                i += 1
+            exp_start: = i
+            $ev: I64 = 0
+            for i < body.len && (body.ptr + i).is_digit()
+                // Caution: Cap it. Growing ev without a cap on `1e999999999` overflows and flips
+                // the sign, and a value that should be infinity becomes 0.
+                if ev < F64_EXP_DIGITS_LIMIT
+                    ev = ev * 10I64 + I64::((body.ptr + i)$ - '0')
+                i += 1
+            if i == exp_start
+                throw .invalid_format
+            exp10 += -ev if esign else ev
+        if i != body.len
+            throw .invalid_format // there is junk at the end
+        // The fast path. If every digit was taken and both the significand and the power fit an F64
+        // exactly, the result is rounded only once.
+        fast_exact: =
+            !dropped && mant < F64_EXACT_MANTISSA && exp10 >= -POW10_MAX && exp10 <= POW10_MAX
+        if fast_exact
+            v: =
+                (F64::mant * POW10_EXACT[Sz::exp10] if exp10 >= 0I64
+                else F64::mant / POW10_EXACT[Sz::(-exp10)])
+            return -v if neg else v
+        // **The second path**, exact for the 19 digits kept (Eisel-Lemire). Where digits were
+        // dropped, the text lies between those digits and those digits plus 1. If both read as one
+        // F64, so does the text. Otherwise `refine_f64` judges it in multiple precision.
+        $bits: = nearest_f64(mant, exp10)
+        if dropped && bits != nearest_f64(mant + 1U64, exp10)
+            bits = refine_f64(body, bits)
+        v: = bignat.f64_from_bits(bits)
+        return -v if neg else v
+
+priv fn leading_zeros(value: U64): U64 //< how many 0 bits stand above the highest 1 (`value` > 0)
+    $n: U64 = 0
+    $x: = value
+    for width in U64[]::{ 32U64, 16U64, 8U64, 4U64, 2U64, 1U64 }
+        if x >> (64U64 - width) == 0U64
+            n += width
+            x <<= width
+    return n
+
+priv fn nearest_f64(mantissa: U64, exponent: I64): U64 //<
+    //< The bits of the F64 nearest `mantissa` x 10^exponent, a tie to the even one
+    //< It is Eisel-Lemire as fast_float does it. `mantissa` times the top 128 bits of 10^exponent
+    //< gives the top 55 bits of the product. Mushtak and Lemire prove those always round right. The
+    //< low half of the table is read only when a carry from below could reach those bits.
+    if mantissa == 0U64 || exponent < I64::bignat.POW10_Q_MIN
+        return 0U64
+    if exponent > F64_Q_MAX
+        return F64_INF_BITS
+    lz: = leading_zeros(mantissa)
+    $p: = bignat.pow10_128(I32::exponent)
+    // From 10^-27 to 10^-1 the entry is rounded up instead, as the proof needs. 5^-q fits a U64
+    // there. An exact quotient (where a tie can be) then shows nothing or a 1 below its bits.
+    if exponent < 0I64 && exponent >= F64_ROUND_UP_Q_MIN
+        p.lo += 1U64
+        if p.lo == 0U64
+            p.hi += 1U64
+    $x: = bignat.mul_wide(mantissa << lz, p.hi)
+    if (x.hi & 0x1FFU64) == 0x1FFU64
+        low: = bignat.mul_wide(mantissa << lz, p.lo).hi
+        x.lo += low
+        if x.lo < low
+            x.hi += 1U64
+    upper: = x.hi >> 63U64
+    shift: = upper + 9U64
+    $mant: = x.hi >> shift // 54 bits: the 53 kept and one to round by
+    // The exponent field: the product's top bit stands at 2^(floor_log2_pow10(`exponent`) + 63 +
+    // upper - lz), and the field is biased by 1023.
+    $power2: =
+        I64::bignat.floor_log2_pow10(I32::exponent) + 63I64 + I64::upper - I64::lz + 1023I64
+    if power2 <= 0I64
+        // A subnormal. Rounding up to 2^52 gives the smallest normal, whose bits are the same.
+        if -power2 + 1I64 >= 64I64
+            return 0U64
+        mant >>= U64::(-power2 + 1I64)
+        mant += mant & 1U64
+        return mant >> 1U64
+    // Exactly halfway, with nothing cut off: round down to the even one instead of up.
+    tie_range: = exponent >= F64_TIE_Q_MIN && exponent <= F64_TIE_Q_MAX
+    if tie_range && x.lo <= 1U64 && (mant & 3U64) == 1U64 && (mant << shift) == x.hi
+        mant &= ~1U64
+    mant += mant & 1U64
+    mant >>= 1U64
+    if mant == bignat.F64_HIDDEN_BIT << 1U64 // rounded up to the next power of 2
+        mant = bignat.F64_HIDDEN_BIT
+        power2 += 1I64
+    if power2 >= 0x7FFI64
+        return F64_INF_BITS
+    return (U64::power2 << 52U64) | (mant & bignat.F64_MANTISSA_MASK)
+
+priv struct Decimal_text //< the input to `to_f64`'s slow path
+    //< The value is `digits x 10^exp10` (or slightly more, if `sticky`).
+    digits: Bignat
+    exp10: I64
+    n_digits: Sz //< how many significant digits were collected; 0 means the value is 0
+    sticky: Bool //< whether any digit not collected is non-zero
+
+priv fn collect_decimal(body: U8[]): Decimal_text //<
+    //< Collects the significant digits from the text (whose shape `to_f64` has already checked)
+    //< Leading 0s are not counted; the decimal point goes into the scale. Past 768 digits, integer
+    //< digits go into the scale and fraction digits are discarded; a non-0 one sets `sticky`.
+    $d: Decimal_text = ::{}
+    $i: Sz = 1 if (body.ptr + 0)$ == '-' || (body.ptr + 0)$ == '+' else 0
+    $in_fraction: = false
+    // Adds nine digits at a time.
+    $chunk: U32 = 0
+    $chunk_len: Sz = 0
+    for i < body.len
+        c: = (body.ptr + i)$
+        if c == '.'
+            in_fraction = true
+            i += 1
+            continue
+        if c == 'e' || c == 'E'
+            break
+        digit: U32 = c - '0'
+        if d.n_digits == 0 && digit == 0
+            // A leading 0: in the fractional part it lowers the scale by one.
+            if in_fraction
+                d.exp10 -= 1I64
+        else if d.n_digits < F64_EXACT_DIGITS
+            chunk = chunk * 10U32 + digit
+            chunk_len += 1
+            if chunk_len == 9
+                d.digits.mul_pow10(9)
+                d.digits.add_small(chunk)
+                chunk = 0
+                chunk_len = 0
+            d.n_digits += 1
+            if in_fraction
+                d.exp10 -= 1I64
+        else
+            if digit != 0
+                d.sticky = true
+            if !in_fraction
+                d.exp10 += 1I64
+        i += 1
+    if chunk_len > 0
+        d.digits.mul_pow10(chunk_len)
+        d.digits.add_small(chunk)
+    if i < body.len
+        i += 1 // 'e'
+        esign: = (body.ptr + i)$ == '-'
+        if esign || (body.ptr + i)$ == '+'
+            i += 1
+        $ev: I64 = 0
+        for i < body.len
+            if ev < F64_EXP_DIGITS_LIMIT
+                ev = ev * 10I64 + I64::((body.ptr + i)$ - '0')
+            i += 1
+        d.exp10 += -ev if esign else ev
+    return d
+
+priv fn cmp_scaled(decimal: Decimal_text@, pow10: Bignat@, mantissa: U64, exponent: I64): I32 //<
+    //< Compares the true value `decimal` with `mantissa x 2^exponent` (-1 / 0 / 1)
+    //< A negative power is multiplied into the other side (the arbitrary precision has no
+    //< division). `pow10` is `10^|decimal.exp10|`, which the caller keeps so it is not rebuilt on
+    //< each call.
+    $left: = decimal.digits
+    $right: = Bignat.from_u64(mantissa)
+    // The sign decides which side `10^|exp10|` multiplies: the value's side if positive, the power
+    // of 2's side if negative.
+    if decimal.exp10 > 0I64
+        left.mul(pow10)
+    else if decimal.exp10 < 0I64
+        right.mul(pow10)
+    if exponent >= 0I64
+        right.shl(Sz::exponent)
+    else
+        left.shl(Sz::(-exponent))
+    c: = left.cmp(right@)
+    // The digits not collected make the true value larger, which matters only if both look equal.
+    return 1 if c == 0 && decimal.sticky else c
+
+// `#noinline` keeps its multiple-precision values (some 1.5KB) out of `to_f64`'s frame.
+#noinline
+priv fn refine_f64(body: U8[], approx: U64): U64 //<
+    //< Moves `approx` (an F64's bits, 0 or more) to the bits of the F64 nearest the text
+    //< It is Clinger's AlgorithmR. A neighbour is the bit pattern +/-1 (IEEE 754 is ordered by
+    //< magnitude over the positives). Above the upper midpoint it moves up, below the lower one it
+    //< moves down; otherwise it is done.
+    //< Caution: **Do not move up from infinity.** The bit pattern +1 is a NaN.
+    d: = collect_decimal(body)
+    // The range decided by the digit count and the scale alone. Below 10^-324 it does not reach
+    // half the smallest subnormal, and at or above 10^309 it is past the midpoint between the
+    // maximum and infinity.
+    magnitude: = I64::d.n_digits + d.exp10
+    if magnitude <= -324I64
+        return 0U64
+    if magnitude >= 310I64
+        return F64_INF_BITS
+    abs_exp: = Sz::(d.exp10 if d.exp10 >= 0I64 else -d.exp10)
+    $pow10: = Bignat.from_u64(1U64)
+    pow10.mul_pow10(abs_exp)
+    $bits: = approx
+    for _step in Range(F64_REFINE_STEPS)
+        // The value is f x 2^k. The midpoints are f +/- 1/2 ulp. Just above a power of 2 the gap
+        // below is half, so the lower midpoint is f - 1/4 ulp. Both can be written as integers in
+        // units of 2^(k-2).
+        bf: = bignat.decompose_f64(bits)
+        f: = bf.f
+        k: = I64::bf.e
+        at_power_of_two: = bf.unequal
+        if bits != F64_INF_BITS
+            c_up: = cmp_scaled(d@, pow10@, 4U64 * f + 2U64, k - 2I64)
+            if c_up > 0
+                bits += 1U64
+                continue
+            if c_up == 0
+                if (f & 1U64) == 1U64
+                    bits += 1U64
+                break
+        if bits != 0U64
+            q_low: = 4U64 * f - (1U64 if at_power_of_two else 2U64)
+            c_low: = cmp_scaled(d@, pow10@, q_low, k - 2I64)
+            if c_low < 0
+                bits -= 1U64
+                continue
+            if c_low == 0
+                if (f & 1U64) == 1U64
+                    bits -= 1U64
+                break
+        break
+    return bits

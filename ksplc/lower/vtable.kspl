@@ -1,0 +1,318 @@
+//< Builds the thunks and vtables for a trait value
+//< An `x as I` becomes the pair of "the subject's address" and "that type's vtable for I".
+//< Caution: **Do not copy how the key is built.** genc and genllvm print the same
+//< `kspl_vtable_impl_<conforming type>_<trait>`, so if the base-type stripping drifts, only the
+//< reference is printed and no vtable is emitted (see vtable_key).
+//< `ksplc/lower/root.kspl` runs it once, after it lowers the statements and expressions.
+import "ksplc/base/ast" as base_ast + { Ast_node }
+import "ksplc/base/ast_ext" as base_ast_ext
+import "ksplc/base/ast_place" as _base_ast_place // `has_vtable_slot`, `is_generic_template`
+import "ksplc/base/ast_spell" as base_ast_spell
+import "ksplc/base/core" as base_core
+import "ksplc/base/diag" as base_diag
+import "ksplc/lower/abi" as lower_abi
+import "ksplc/lower/arc" as lower_arc
+import "ksplc/lower/ctx" as lower_ctx + { Lowering_ctx }
+import "ksplc/sema/session/ctx" { Sema_ctx }
+import "ksplc/sema/type/def" as sema_type_def
+import "ksplc/sema/type/env" as sema_type_env
+import "ksplc/sema/type/query" as sema_type_query
+import "ksplc/sema/type/scope" { Sema_symbol }
+import "std/list" { List }
+import "std/map" { Map }
+
+priv fn vtable_key(ctx: Sema_ctx$@, target_id: I32, trait_id: I32): U8[] //<
+    //< The vtable key an upcast names
+    //< It is built from the same pair as the `kspl_vtable_impl_<conforming type>_<trait>` printed
+    //< by emit_upcast_expr in gen/c/expr.kspl and by gen/llvm/expr_agg.kspl.
+    //< Caution: **Take the base type with receiver_base_id.** The upcast's side comes from the
+    //< expression's type (`b@` is a `Box immut@`; `p: Pt@` with `typedef Pt = Box` has an alias
+    //< under the pointer). The vtable's side comes from the impl's target (`Box`). A qualifier or
+    //< alias left on makes the keys disagree, and genc prints only the reference, with no vtable.
+    base_id: = ctx.env.receiver_base_id(target_id)
+    return base_core.arena
+        .dup_str(ctx.clear_scratch().s("\{base_id\}:\{trait_id\}").slice())
+
+priv fn collect_upcast_keys(node: Ast_node$@, ctx: Sema_ctx$@, out: Map<|U8[], Bool|>$@) //<
+    //< It collects the (conforming type, trait) pairs the upcasts in this tree need
+    //< It limits the vtable constants to **the pairs needed, and no others**. Otherwise a
+    //< conformance that grows per instance (`impl<|T|> List<|T|>: Index`) would keep producing
+    //< constants and thunks nobody upcasts to.
+    if node == null
+        return
+    if node.kind_id == .k_expr_upcast
+        inner: = node.get_upcast_inner()
+        if inner != null && node.type_id != 0 && inner.type_id != 0
+            out.set(vtable_key(ctx, inner.type_id, node.type_id), true)
+    for child in node.children
+        collect_upcast_keys(child, ctx, out)
+
+fn generate_trait_thunks(root: Ast_node$@, lctx: Lowering_ctx$@) //<
+    //< It adds the thunks and vtable constants the upcasts in root need
+    //< Caution: **Run it with the lowering's own context, before its ARC helpers are added**
+    //< (`root.kspl`). A thunk's copies take their counts through it, and a helper they make
+    //< then joins the rest, made once.
+    base_diag.ice_assert(root != null, "lower_root.generate_trait_thunks: root is null")
+    ctx: = lctx.sema
+    new_decls: = base_ast.new_ast_node_list()
+    $needed: = Map<|U8[], Bool|>(base_core.arena)
+    collect_upcast_keys(root, ctx, needed@)
+    // Caution: **Do not filter by whether it has a live method.** An `impl P: Trait {}` conforms
+    // with inherent methods (found by `resolve_impl_target`), and `is_alive_for_backend` needs a
+    // `decl_fn` child. So its vtable would go missing, while genc prints the reference and the C
+    // compiler fails on an undefined name. `needed` does the filtering.
+    for child in root.children
+        if child.kind_id == .k_decl_impl && !child.is_generic_template()
+            generate_thunks_for_impl(child, lctx, new_decls, needed@)
+    // An instantiated generic's impl has no `decl_impl` in the tree, so it is built from the list
+    // sema recorded (Trait_inst in sema/session/state.kspl).
+    // Caution: loc must be the position where the generic's impl was **written**. `loc.file`'s
+    // hash decides which translation unit it goes to (unit_for in gen/c/ctx.kspl).
+    for inst in ctx.generics.trait_insts
+        emit_trait_vtable(lctx, inst.target_id, inst.trait_id, inst.loc_node.loc, new_decls,
+            needed@)
+    for new_decl in new_decls
+        root.add_child(new_decl)
+
+priv struct Thunk_parts //< the result of building a thunk's signature
+    //< It holds p0 and the other parameter nodes, for the body's def_node links.
+    thunk_fn: Ast_node$@
+    p0: Ast_node$@
+    p_nodes: List<|Ast_node$@|>$@
+
+priv struct Impl_target //< the resolved callee (the implementing method)
+    name: U8[] //< the already-mangled call name (on the arena)
+    is_self_ptr: Bool //<
+        //< whether the receiver is passed by pointer (dereferenced with $ where by value)
+    ret_id: I32 //< the implementation's return type (0 uses the trait declaration's type)
+    def_node: Ast_node$@
+
+priv fn build_thunk_signature(ctx: Sema_ctx$@, req_m: Sema_symbol$@, perm_thunk_name: U8[],
+    loc: base_ast.Loc): Thunk_parts //<
+        //< Step 1: it builds the thunk function's signature fn <name>(r: Void@, ...): Ret
+    params: = Ast_node(.k_param_list, "params", loc)
+    void_ptr_id: = I32::sema_type_env.Builtin_type_id.void_ptr
+    p0: = Ast_node.build_synth_param("r", ctx.env.get_str(void_ptr_id), void_ptr_id, loc)
+    params.add_child(p0)
+
+    p_nodes: = List<|Ast_node$@|>.create(base_core.arena)
+    for rp in base_ast_ext.Param_cursor(req_m.node.get_fn_params(), true)
+        params.add_child(Ast_node(.k_literal, ",", loc))
+        p_node: = Ast_node.build_synth_param(rp.get_decl_id_text(),
+            ctx.env.get_str(rp.type_id), rp.type_id, loc)
+        params.add_child(p_node)
+        p_nodes.push(p_node)
+    thunk_fn: = Ast_node.build_synth_fn(perm_thunk_name, params,
+        ctx.env.get_str(req_m.type_id), req_m.type_id, loc)
+    return Thunk_parts::{ .thunk_fn = thunk_fn, .p0 = p0, .p_nodes = p_nodes }
+
+priv fn resolve_impl_target(ctx: Sema_ctx$@, req_m: Sema_symbol$@, t_id: I32, clean_t_id: I32,
+    t_mangled: U8[]): Impl_target //<
+        //< Step 2: the target type's implementing method: call name, receiver passing, return type
+        //< Where none is found, the call name is the default mangled name.
+    m_name: = req_m.name
+    $res: = Impl_target::{ .name = "", .is_self_ptr = true, .ret_id = 0, .def_node = req_m.node }
+
+    real_t_id: = ctx.env.get_real_type(clean_t_id)
+    if real_t_id >= 0 && real_t_id < ctx.env.id_to_type.len
+        target_methods: = ctx.env.id_to_type.get(real_t_id).methods
+        if target_methods != null
+            impl_sym: = target_methods.get(m_name).unwrap_or(null)
+            if impl_sym != null
+                res.def_node = impl_sym.node
+                res.ret_id = impl_sym.type_id
+                if impl_sym.flags.is_generated_instance
+                    m_id_node: = impl_sym.node.find_child(.k_identifier)
+                    res.name = m_id_node.text if m_id_node != null else impl_sym.name
+                else
+                    res.name = ctx.clear_scratch().s("kspl_").s(t_mangled).s("_").s(m_name).slice()
+                res.is_self_ptr = impl_sym.node.receiver_is_pointer(ctx)
+    if res.name.len == 0
+        res.is_self_ptr = ctx.env.is_pointer(t_id)
+        res.name = ctx.clear_scratch().s("kspl_").s(t_mangled).s("_").s(m_name).slice()
+    res.name = base_core.arena.dup_str(res.name)
+    return res
+
+priv fn add_thunk_retain(lctx: Lowering_ctx$@, block: Ast_node$@, copy: Ast_node$@) //<
+    //< It adds to block the count that copy, a managed value the thunk reads, owes its new owner
+    //< The thunk is built after the lowering walk, so nothing else adds it. The retain goes in
+    //< through `Arc_take`, as every other copy's does.
+    saved: = lctx.pre_stmts
+    lctx.pre_stmts = base_ast.new_ast_node_list()
+    lower_arc.Arc_take.decide(copy, lctx).retain(copy, lctx)
+    for stmt in lctx.pre_stmts
+        block.add_child(stmt)
+    lctx.pre_stmts = saved
+
+priv fn build_thunk_body(lctx: Lowering_ctx$@, parts: Thunk_parts, target: Impl_target,
+    req_m: Sema_symbol$@, i_id: I32, clean_t_id: I32, loc: base_ast.Loc): Ast_node$@ //<
+        //< Step 3: it builds the thunk body `{ return <impl>((T@)r, ...); }`
+        //< A return of the trait itself is upcast. A Void one is a statement plus an empty return.
+        //< Caution: **A value the thunk reads through a pointer is a copy, and owes a count.** The
+        //< caller of a trait value passes only the address, and the method releases what it takes
+        //< by value. Without the retain, each call frees what the owner still holds.
+    ctx: = lctx.sema
+    block: = Ast_node.build_block(loc)
+
+    call_node: = Ast_node(.k_expr_postfix, "(", loc)
+    call_node.type_id = target.ret_id if target.ret_id != 0 else req_m.type_id
+    ident_node: = Ast_node(.k_identifier, target.name, loc)
+    ident_node.def_node = target.def_node
+    call_node.add_child(ident_node)
+    call_node.add_child(Ast_node(.k_literal, "(", loc))
+
+    args: = Ast_node.build_args(loc)
+
+    ptr_target_id: = ctx.env.make_ptr(clean_t_id)
+    cast_node: = Ast_node(.k_expr_postfix, "::", loc)
+    cast_node.type_id = ptr_target_id
+    ref_r: = Ast_node(.k_identifier, "r", loc)
+        .with_type(I32::sema_type_env.Builtin_type_id.void_ptr)
+    ref_r.def_node = parts.p0 // as build_synth_param links it (ksplc/base/ast.kspl)
+    cast_node.add_child(ref_r)
+    cast_node.add_child(Ast_node(.k_literal, "::", loc))
+    ptr_type_expr: = Ast_node.build_type_expr(ctx.env.get_str(ptr_target_id), ptr_target_id, loc)
+    cast_node.add_child(ptr_type_expr)
+
+    $final_arg0: = cast_node
+    if !target.is_self_ptr
+        // Where it is passed by value, it adds a `$` node for the dereference (*(T*)r).
+        deref_node: = Ast_node(.k_expr_postfix, "$", loc)
+        deref_node.type_id = clean_t_id
+        deref_node.add_child(cast_node)
+        deref_node.add_child(Ast_node(.k_literal, "$", loc))
+        add_thunk_retain(lctx, block, deref_node)
+        final_arg0 = deref_node
+    args.add_child(final_arg0)
+
+    $param_idx: Sz = 0
+    for rp in base_ast_ext.Param_cursor(req_m.node.get_fn_params(), true)
+        args.add_child(Ast_node(.k_literal, ",", loc))
+        ref_p: = Ast_node(.k_identifier, rp.get_decl_id_text(), loc).with_type(rp.type_id)
+        ref_p.def_node = parts.p_nodes.get(param_idx) // as for ref_r above
+        args.add_child(ref_p)
+        param_idx += 1
+    call_node.add_child(args)
+
+    is_void: = sema_type_env.is_void(req_m.type_id)
+    stmt_ret: = Ast_node(.k_stmt_return, "return", loc)
+    stmt_ret.add_child(Ast_node(.k_keyword, "return", loc))
+    if req_m.type_id == i_id
+        upcast_node: = Ast_node(.k_expr_upcast, "upcast", loc)
+        upcast_node.type_id = i_id
+        upcast_node.add_child(call_node)
+        stmt_ret.add_child(upcast_node)
+    else if !is_void
+        $ret_value: = call_node
+        // **An implementation may return a pointer where the trait returns a value** ("Checking
+        // trait conformance" in docs/SPEC-programming-language.md): the thunk reads through it.
+        // Passed on as it is, the C compiler only warned, and the caller took an address for a
+        // number.
+        // The pointer goes into a temporary first, so the retain reads it without calling twice.
+        if target.ret_id != 0 && ctx.env.is_pointer(target.ret_id) &&
+            !ctx.env.is_pointer(req_m.type_id)
+            ptr_name: = lctx.gen_tmp_name()
+            block.add_child(lctx.build_let_decl(ptr_name, target.ret_id, call_node, loc))
+            deref_ret: = Ast_node(.k_expr_postfix, "$", loc)
+            deref_ret.type_id = ctx.env
+                .get_clean_real_type(ctx.env.strip_ptr(target.ret_id))
+            deref_ret.add_child(Ast_node.build_ident(ptr_name, target.ret_id, loc))
+            deref_ret.add_child(Ast_node(.k_literal, "$", loc))
+            add_thunk_retain(lctx, block, deref_ret)
+            ret_value = deref_ret
+        stmt_ret.add_child(ret_value)
+    else
+        block.add_child(Ast_node(.k_stmt_expr, "expr", loc).add_child(call_node))
+    block.add_child(stmt_ret)
+    return block
+
+priv fn generate_thunks_for_impl(impl_node: Ast_node$@, lctx: Lowering_ctx$@,
+    out_decls: List<|Ast_node$@|>$@, needed: Map<|U8[], Bool|>$@)
+    target_node: = impl_node.get_decl_type_node()
+    trait_node: = impl_node.get_impl_trait_node().unwrap_or(null)
+    if target_node == null || trait_node == null
+        return
+    emit_trait_vtable(lctx, target_node.type_id, trait_node.type_id, impl_node.loc, out_decls,
+        needed)
+
+// It builds one conformance's thunks and vtable constant, for a written `decl_impl` or an
+// instantiated generic's (`Trait_inst` in `sema/session/ctx.kspl`).
+// A thunk body's own `expr_upcast` (`build_thunk_body`) names the pair being built, so nothing
+// needs adding to needed.
+priv fn emit_trait_vtable(lctx: Lowering_ctx$@, t_id: I32, i_id: I32, loc: base_ast.Loc,
+    out_decls: List<|Ast_node$@|>$@, needed: Map<|U8[], Bool|>@)
+    ctx: = lctx.sema
+    // The base type used for the vtable's name. It must be stripped the same way as in vtable_key.
+    clean_t_id: = ctx.env.receiver_base_id(t_id)
+    if t_id == 0 || i_id == 0
+        return
+    if !needed.get(vtable_key(ctx, clean_t_id, i_id)).unwrap_or(false)
+        return
+
+    trait_def: sema_type_def.Trait_def$@ =
+        ctx.env.get_trait_def(ctx.env.get_str(i_id)) catch
+            return
+
+    t_mangled: = base_core.arena.dup_str(ctx.mangled_in_scratch(clean_t_id))
+
+    i_mangled: = base_core.arena.dup_str(ctx.mangled_in_scratch(i_id))
+
+    vtable_init: = Ast_node(.k_struct_literal, "struct_literal", loc)
+    // The name is copied off scratch: the thunks' and the constant's names below reuse it.
+    vtable_type_name: = base_core.arena
+        .dup_str(ctx.clear_scratch().s("kspl_vtable_").s(i_mangled).slice())
+    vtable_type_id: = ctx.env.get_or_add(vtable_type_name)
+    vtable_init.type_id = vtable_type_id
+    // Per method it does "build the signature -> resolve the implementation -> build the body ->
+    // register the symbol -> add the vtable field".
+    // **Fill only the methods that have a slot.** The emitter (`../gen/c/types.kspl`) emits no
+    // slot for a method with a default body, so filling one here gives C naming a missing field.
+    $wrote_one: = false
+    for k in Range(trait_def.methods_list.len)
+        req_m: = trait_def.methods_list.get(k)
+        if !req_m.node.has_vtable_slot()
+            continue
+        thunk_scratch: = ctx.clear_scratch().s("kspl_thunk_").s(t_mangled).s("_").s(i_mangled)
+            .s("_").s(req_m.name).slice()
+        perm_thunk_name: = base_core.arena.dup_str(thunk_scratch)
+
+        parts: = build_thunk_signature(ctx, req_m, perm_thunk_name, loc)
+        target: = resolve_impl_target(ctx, req_m, t_id, clean_t_id, t_mangled)
+        parts.thunk_fn
+            .add_child(build_thunk_body(lctx, parts, target, req_m, i_id, clean_t_id, loc))
+
+        lower_ctx.register_synth_symbol(parts.thunk_fn, .function(false), perm_thunk_name,
+            req_m.type_id)
+        out_decls.push(parts.thunk_fn)
+
+        // Caution: **Put the separator in front**, or each one skipped leaves an extra `,`.
+        if wrote_one
+            vtable_init.add_child(Ast_node(.k_literal, ",", loc))
+        wrote_one = true
+        field_init: = Ast_node(.k_expr_field_init, "=", loc)
+        field_init.add_child(Ast_node(.k_literal, ".", loc))
+        field_init.add_child(Ast_node(.k_identifier, req_m.name, loc))
+        field_init.add_child(Ast_node(.k_literal, "=", loc))
+        // Caution: **Set def_node** ("The limits on building an AST" in
+        // ksplc/docs/DESIGN-lower.md). A vtable is the only place that names a thunk, **as
+        // data** and never as a call; without it prune_unreachable_fns drops every thunk.
+        thunk_ref: = Ast_node(.k_identifier, perm_thunk_name, loc)
+        thunk_ref.def_node = parts.thunk_fn
+        field_init.add_child(thunk_ref)
+        vtable_init.add_child(field_init)
+
+    const_name: = ctx.clear_scratch().s("kspl_vtable_impl_").s(t_mangled).s("_").s(i_mangled)
+        .slice()
+    perm_const_name: = base_core.arena.dup_str(const_name)
+
+    vtable_const: = Ast_node(.k_decl_const, "const", loc)
+    vtable_const.add_child(Ast_node.build_empty(loc))
+    vtable_const.add_child(Ast_node(.k_keyword, "const", loc))
+    vtable_const.add_child(Ast_node(.k_identifier, perm_const_name, loc))
+    vtable_const.add_child(Ast_node.build_type_expr(vtable_type_name, vtable_type_id, loc))
+    vtable_const.add_child(vtable_init)
+    vtable_const.type_id = vtable_type_id
+
+    lower_ctx.register_synth_symbol(vtable_const, .constant, perm_const_name, vtable_type_id)
+
+    out_decls.push(vtable_const)

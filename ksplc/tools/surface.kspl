@@ -1,0 +1,464 @@
+//< Assembles the record of the public API (`ksplc doc --emit-surface=`)
+//< **It reads only the raw tree and the source text** (no sema), as it records what is written.
+//< Text cut out unchanged keeps the `$`, a type argument's constraints and a
+//< default argument, which a type id loses. **One entry per line**: the comparing side looks lines
+//< up by key.
+import "ksplc/base/ast" { Ast_node }
+import "ksplc/base/ast_doc" { Param_doc, body_brace, brace_at, doc_of, end_of, file_doc, joined,
+    param_docs, return_doc }
+import "ksplc/base/ast_ext" // `is_fn_decl`
+import "ksplc/base/ast_place" // `is_const_gen_param`
+import "ksplc/base/core" as base_core
+import "std/chars" // `trim_spaces`
+import "std/list" { List }
+import "std/str" { Str }
+import "std/strfmt"
+
+struct Line //< one record line
+    //< The key and the text are kept apart for sorting; `ksplc doc` reads the same lines
+    //< (`tools/doc.kspl`), so the record and the reference cannot disagree.
+    key: U8[]
+    text: U8[]
+    doc: U8[]
+
+priv const COL: U8 = '\t' //< the field separator
+    //< Not whitespace, which appears inside the text.
+
+priv fn flat(src: U8[], from: Sz, to: Sz): U8[] //< it folds the text onto one line
+    //< A run of whitespace becomes one space, and line comments are dropped.
+    //< Caution: **Do not fold inside a string.** A default argument's literal holds whitespace and
+    //< `//` as text, so inside quotes it is copied unchanged, escapes (`\`) included.
+    defer $out: = Str()
+    $i: = from
+    $gap: = false
+    // The comma held back until the next letter is seen. **A trailing comma is formatting, not
+    // API** (it keeps a signature one parameter per line). Kept, adding a description to a
+    // parameter would show as a change.
+    $held_comma: = false
+    for i < to
+        ch: = src[i]
+        if ch == '/' && i + 1 < to && src[i + 1] == '/'
+            for i < to && src[i] != '\n'
+                i += 1
+            gap = true
+            continue
+        if ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r'
+            gap = true
+            i += 1
+            continue
+        closes: = ch == ')' || ch == ']'
+        if held_comma
+            held_comma = false
+            if closes
+                gap = false
+            else
+                out.c(',')
+        if ch == ','
+            held_comma = true
+            gap = false
+            i += 1
+            continue
+        // The whitespace around a bracket is formatting too, so one line and one parameter per line
+        // read the same.
+        had: = out.slice()
+        opened: = had.len > 0 && (had[had.len - 1] == '(' || had[had.len - 1] == '[')
+        if gap && had.len > 0 && !closes && !opened
+            out.c(' ')
+        gap = false
+        if ch != '"' && ch != '\''
+            out.c(ch)
+            i += 1
+            continue
+        out.c(ch)
+        i += 1
+        for i < to
+            c2: = src[i]
+            out.c(c2)
+            i += 1
+            if c2 == '\\' && i < to
+                out.c(src[i])
+                i += 1
+                continue
+            if c2 == ch
+                break
+    return base_core.arena.dup_str(out.slice())
+
+priv fn vis_of(item: Ast_node@, src: U8[]): U8[] //<
+    //< It reads the visibility word from a `top_level_item`'s / `decl_impl`'s children
+    //< Empty where none is written ("visible only within the package", not API). **An
+    //< `extern` after it is kept with it** (`pub extern`): C's name is API too.
+    $vis: U8[] = ""
+    for c in item.children
+        if c.kind_id == .k_visibility || c.kind_id == .k_linkage
+            vis = joined(vis, flat(src, c.loc.offset, end_of(c)))
+    return vis
+
+priv fn attrs_of(item: Ast_node@, src: U8[]): U8[] //<
+    //< The spelling of the attributes put on a `top_level_item`
+    //< Empty where there are none.
+    for c in item.children
+        if c.kind_id == .k_attribute_list
+            return flat(src, c.loc.offset, end_of(c))
+    return ""
+
+priv fn decl_of(item: Ast_node$@): Ast_node$@ //<
+    //< The declaration a `top_level_item` holds
+    //< Not `unwrap_top_level`, which on a raw tree reads `visibility` as the declaration.
+    $cur: = item
+    for cur != null && (cur.kind_id == .k_top_level_item || cur.kind_id == .k_decl_top)
+        $next: Ast_node$@ = null
+        for c in cur.children
+            if c.kind_id != .k_keyword && c.kind_id != .k_literal && c.kind_id != .k_attribute &&
+                c.kind_id != .k_attribute_list && c.kind_id != .k_visibility &&
+                c.kind_id != .k_linkage
+                next = c
+                break
+        cur = next
+    return cur
+
+priv fn name_of(node: Ast_node$@): U8[] //< the declaration's name
+    //< An `fn`'s name is inside its `decl_fn_proto`.
+    $target: = node
+    if node.kind_id == .k_decl_fn
+        proto: = node.find_child(.k_decl_fn_proto)
+        if proto != null
+            target = proto
+    id_node: = target.find_child(.k_identifier)
+    return id_node.text if id_node != null else ""
+
+priv fn add(lines: List<|Line|>$@, key: U8[], text: U8[], doc: U8[]) //< it adds one line
+    //< The trailing `;` is dropped: some declarations take one, so kept, one shape looks two ways.
+    if key.len == 0 || text.len == 0
+        return
+    $body: = text
+    if body[body.len - 1] == ';'
+        body = body.sub(0, body.len - 1)
+    lines.push(Line::{ .key = key, .text = body, .doc = doc })
+
+priv fn key_of(owner: U8[], name: U8[], attrs: U8[]): U8[] //<
+    //< It builds the key `<enclosure>.<name> <attributes>`
+    //< Where the enclosure is empty, just the name.
+    //< **The attributes go into the key.** `#cfg` can declare the same name twice, and without them
+    //< two entries would share a key and the comparing side could not tell which it compares.
+    if name.len == 0
+        return ""
+    s: = base_core.arena.text()
+    if owner.len > 0
+        s.s(owner).c('.')
+    s.s(name)
+    if attrs.len > 0
+        s.c(' ').s(attrs)
+    return s.take()
+
+priv struct Held //< the marks carried across a body's members
+    //< **Inside an `impl` or `trait`, the attributes and the visibility are the method's siblings**
+    //< (a `struct`'s fields hold them as children). So what was read just before belongs to it.
+    attrs: U8[]
+    vis: U8[]
+
+priv const PART_MARK: U8 = '~' //<
+    //< What separates a declaration's key from the part of it a row describes
+    //< **It appears in no name**, so a key holding one is a part. A parameter is
+    //< `<the key>~<its position>.<its name>`, the position padded so it sorts in order; the return
+    //< value is `<the key>~~`.
+    //< **A part does not sort right after its own declaration**: `~` sorts after the letters, so
+    //< `sub`'s parts land after `sub_from`. **The reader finds the owner from the key.**
+
+priv const FILE_KEY: U8[] = "~" //<
+    //< The key for the file's own description
+    //< **The mark alone is no declaration's key**, so the row cannot be mistaken for one. It is not
+    //< in the record either: what a file is for is not compared between versions.
+
+priv fn param_key(key: U8[], at: Sz, name: U8[]): U8[] //< the key of one parameter
+    if key.len == 0
+        return ""
+    return base_core.arena.text().s("\{key\}\{PART_MARK:c\}\{at:02\}.\{name\}").take()
+
+priv fn return_key(key: U8[]): U8[] //< the key of a declaration's return value
+    //< **It sorts after every parameter** (a second `~` sorts after a digit), as in the signature.
+    if key.len == 0
+        return ""
+    s: = base_core.arena.text()
+    s.s(key).c(PART_MARK).c(PART_MARK)
+    return s.take()
+
+priv fn add_parts(lines: List<|Line|>$@, key: U8[], node: Ast_node$@, src: U8[]) //<
+    //< The descriptions the parameters and the return value carry
+    //< **One row each, like any entry**: packed into one column they would need a separator no
+    //< description can contain, and there is none. A part with no description is left out.
+    //< **These are for the reference, not for comparing two versions** — so the record
+    //< (`SURFACE.txt`) drops them and `ksplc doc` shows them.
+    params: = List<|Param_doc|>.create(base_core.arena)
+    param_docs(src, node, params)
+    for i in Range(params.len)
+        one: = params.get(i)
+        if one.doc.len > 0
+            add(lines, param_key(key, i, one.name), one.name, one.doc)
+    back: = return_doc(src, node)
+    if back.len > 0
+        add(lines, return_key(key), "return", back)
+
+priv fn add_fn(lines: List<|Line|>$@, owner: U8[], held: Held, node: Ast_node$@, src: U8[]) //<
+    //< One `fn`
+    //< Up to just before the body for a `decl_fn`, and whole for a `decl_fn_proto`.
+    $proto: = node
+    if node.kind_id == .k_decl_fn
+        proto = node.find_child(.k_decl_fn_proto)
+        if proto == null
+            return
+    key: = key_of(owner, name_of(node), held.attrs)
+    add(lines, key, joined(held.vis, flat(src, proto.loc.offset, end_of(proto))),
+        doc_of(src, proto.loc.offset, body_brace(src, node)))
+    add_parts(lines, key, proto, src)
+
+priv fn published(vis: U8[]): Bool //<
+    //< whether a declaration carrying that word goes into the record
+    //< **At the `all` scope every word does** (`--surface-scope=all`): an application's files use
+    //< one another without `pub`, and the record would be empty (`Config.surface_all` in
+    //< [`../base/core.kspl`](../base/core.kspl)).
+    //< Caution: **Ask it here and nowhere else.** The word is read in three places (a top-level
+    //< declaration, a field, a method), and one missed would record a type but not its fields.
+    return base_core.config.surface_all || vis.equals("pub") || vis.starts_with("pub ")
+
+priv fn methods_into(lines: List<|Line|>$@, owner: U8[], node: Ast_node@, src: U8[], pub_only: Bool,
+    outer: U8[]) //<
+        //< It adds the methods inside an `impl` / `trait`
+        //< **In a `trait` a `priv` requirement is API too** (the reason is at `add_trait`).
+        //< Caution: **Add the enclosing block's attributes (outer) to the key.** `#cfg` on the
+        //< enclosing `impl` splits methods that would otherwise share a key (one method in a
+        //< `#cfg(x)` impl and in a `#cfg(!x)` impl).
+    $held: = Held::{ .attrs = "", .vis = "" }
+    for m in node.children
+        if m.kind_id == .k_attribute_list
+            held.attrs = flat(src, m.loc.offset, end_of(m))
+            continue
+        if m.kind_id == .k_visibility
+            held.vis = flat(src, m.loc.offset, end_of(m))
+            continue
+        if m.is_fn_decl()
+            if !pub_only || published(held.vis)
+                add_fn(lines, owner,
+                    Held::{ .attrs = joined(outer, held.attrs), .vis = held.vis }, m, src)
+            held = Held::{ .attrs = "", .vis = "" }
+
+priv fn add_heading(lines: List<|Line|>$@, held: Held, node: Ast_node$@, src: U8[]): U8[] //<
+    //< A type's heading on one line, keyed by its name, which it returns
+    name: = name_of(node)
+    add(lines, key_of("", name, held.attrs),
+        joined(held.vis, flat(src, node.loc.offset, brace_at(node))),
+        doc_of(src, node.loc.offset, body_brace(src, node)))
+    return name
+
+priv fn add_member(lines: List<|Line|>$@, owner: U8[], attrs: U8[], node: Ast_node$@, src: U8[]) //<
+    //< One field or variant on one line, keyed under its type with the type's attributes
+    add(lines, key_of(owner, name_of(node), attrs),
+        flat(src, node.loc.offset, end_of(node)),
+        doc_of(src, node.loc.offset, body_brace(src, node)))
+
+priv fn add_struct(lines: List<|Line|>$@, held: Held, node: Ast_node$@, src: U8[]) //< a `struct`
+    //< The heading on one line, each `pub` field on one line; **a field that is not `pub` is not
+    //< API**. A field takes no attribute, so the key carries only the `struct`'s.
+    name: = add_heading(lines, held, node, src)
+    for f in node.children
+        if f.kind_id == .k_struct_field && published(vis_of(f, src))
+            add_member(lines, name, held.attrs, f, src)
+
+priv fn add_enum(lines: List<|Line|>$@, held: Held, node: Ast_node$@, src: U8[], root: Ast_node@) //<
+    //< an `enum`
+    //< **Every variant is recorded**: a `switch` takes an `enum` apart, so the variants and tag
+    //< values are API. A variant takes no attribute either. The members the compiler adds follow.
+    name: = add_heading(lines, held, node, src)
+    for v in node.children
+        if v.kind_id == .k_enum_variant
+            add_member(lines, name, held.attrs, v, src)
+    add_made(lines, held, node, name, src, root)
+
+priv const MADE_MARK: U8[] = " (made by the compiler)" //< ends the description of a made member
+
+priv fn add_made(lines: List<|Line|>$@, held: Held, node: Ast_node$@, name: U8[], src: U8[],
+    root: Ast_node@) //<
+        //< The members the compiler adds to the enum, one row each, as it writes them
+        //< **They are API**: a payload added to a variant takes `variants()` away, and the record
+        //< shows it. Caution: **Keep the rules in step with `append_enum_members`** in
+        //< `../parse/load.kspl`, which makes them: every enum gets `variant_name`. One with no type
+        //< parameters and no payload gets the other three. A name the file already uses is left
+        //< to it.
+    defer $params: = Str()
+    $plain: = true
+    gp: = node.find_child(.k_type_gen_params)
+    if gp != null
+        for p in gp.children
+            if p.is_const_gen_param()
+                return // the compiler makes nothing for a const generic
+            id: = p.text if p.kind_id == .k_identifier else p.find_text(.k_identifier)
+            if id.len > 0
+                params.s("<|" if params.len == 0 else ", ").s(id)
+        if params.len > 0
+            params.s("|>")
+            plain = false
+    for v in node.children
+        if v.kind_id == .k_enum_variant && v.find_child(.k_enum_field) != null
+            plain = false
+    owner: = base_core.arena.text().s(name).s(params.slice()).take()
+    for member in MADE_NAMES
+        if (!plain && !member.equals("variant_name")) ||
+            file_uses(node, name, member, root, src)
+            continue
+        made: = base_core.arena.text().s("fn ").s(member).s(made_tail(member, owner)).take()
+        add(lines, key_of(owner, member, held.attrs), joined(held.vis, made),
+            base_core.arena.text().s(made_summary(member)).s(MADE_MARK).take())
+
+priv const MADE_NAMES: U8[][4] = ::{ "variant_name", "variants", "from_variant_name", "from_tag" }
+
+priv fn made_tail(member: U8[], owner: U8[]): U8[] //< a made member's parameters and result
+    if member.equals("variant_name")
+        return base_core.arena.text().s("(r: \{owner\}): U8[]").take()
+    if member.equals("variants")
+        return base_core.arena.text().s("(): \{owner\}[]").take()
+    if member.equals("from_variant_name")
+        return base_core.arena.text().s("(name: U8[]): \{owner\}?").take()
+    return base_core.arena.text().s("(tag: I64): \{owner\}?").take()
+
+priv fn made_summary(member: U8[]): U8[] //< what a made member does, in one line
+    if member.equals("variant_name")
+        return "the variant's name as declared"
+    if member.equals("variants")
+        return "every variant, in declaration order"
+    if member.equals("from_variant_name")
+        return "the variant with that name, or none"
+    return "the variant whose tag is `tag`, or none"
+
+priv fn file_uses(node: Ast_node@, name: U8[], member: U8[], root: Ast_node@, src: U8[]): Bool //<
+    //< Whether the enum has a variant named member, or the file writes that method on it
+    for v in node.children
+        if v.kind_id == .k_enum_variant && v.find_text(.k_identifier).equals(member)
+            return true
+    return writes_method(root, name, member, src)
+
+priv fn writes_method(within: Ast_node@, name: U8[], member: U8[], src: U8[]): Bool //<
+    //< Whether an `impl` of the type `name`, under within, writes member; a `#cfg` group is
+    //< searched too
+    for item in within.children
+        n: = decl_of(item)
+        if n == null
+            continue
+        if n.kind_id == .k_decl_group && writes_method(n, name, member, src)
+            return true
+        if n.kind_id != .k_decl_impl
+            continue
+        target: = n.find_child(.k_type_expr)
+        if target == null
+            continue
+        spelt: = flat(src, target.loc.offset, end_of(target))
+        if !spelt.get_generic_base_name().equals(name)
+            continue
+        for m in n.children
+            if m.is_fn_decl() && name_of(m).equals(member)
+                return true
+    return false
+
+priv fn add_trait(lines: List<|Line|>$@, held: Held, node: Ast_node$@, src: U8[]) //< a `trait`
+    //< **A `priv` requirement is recorded too.** It cannot be called, but the conforming side must
+    //< have that method, so removing it breaks the other side.
+    methods_into(lines, add_heading(lines, held, node, src), node, src, false, held.attrs)
+
+priv fn add_impl(lines: List<|Line|>$@, held: Held, node: Ast_node$@, src: U8[]) //< an `impl`
+    //< The key's enclosure is the target type's spelling (`Box<|T|>` and `Box<|I32|>` are different
+    //< APIs). **The visibility is the method's sibling** (see `Held`). A trait conformance is a
+    //< line too: if it disappears, the other side's call breaks.
+    target_node: = node.find_child(.k_type_expr)
+    if target_node == null
+        return
+    owner: = flat(src, target_node.loc.offset, end_of(target_node))
+    trait_node: = node.find_child(.k_type_path)
+    if trait_node != null
+        named: = base_core.arena.text().s(owner).c(':')
+            .s(flat(src, trait_node.loc.offset, end_of(trait_node))).take()
+        add(lines, key_of("", named, held.attrs),
+            flat(src, node.loc.offset, brace_at(node)),
+            doc_of(src, node.loc.offset, body_brace(src, node)))
+    methods_into(lines, owner, node, src, true, held.attrs)
+
+priv fn collect_item(item: Ast_node$@, src: U8[], lines: List<|Line|>$@, outer: U8[],
+    root: Ast_node@) //<
+        //< It adds one top-level entry to the record
+        //< **A `#cfg` group's attributes (outer) go into each item's key**, as an `impl`'s do
+        //< (`methods_into`): two groups can declare the same name under two flags.
+    n: = decl_of(item)
+    if n == null
+        return
+    if n.kind_id == .k_decl_group
+        group_attrs: = joined(outer, attrs_of(n, src))
+        for inner in n.children
+            if inner.kind_id == .k_top_level_item
+                collect_item(inner, src, lines, group_attrs, root)
+        return
+    held: = Held::{ .attrs = joined(outer, attrs_of(item, src)), .vis = vis_of(item, src) }
+    if n.kind_id == .k_decl_impl
+        add_impl(lines, held, n, src)
+        return
+    if !published(held.vis)
+        return
+    switch n.kind_id
+    case .k_decl_fn, .k_decl_fn_proto
+        add_fn(lines, "", held, n, src)
+    case .k_decl_struct
+        add_struct(lines, held, n, src)
+    case .k_decl_enum
+        add_enum(lines, held, n, src, root)
+    case .k_decl_trait
+        add_trait(lines, held, n, src)
+    case .k_decl_const, .k_decl_typedef
+        add(lines, key_of("", name_of(n), held.attrs),
+            joined(held.vis, flat(src, n.loc.offset, end_of(n))),
+            doc_of(src, n.loc.offset, body_brace(src, n)))
+    default {}
+
+fn is_file_row(key: U8[]): Bool //< whether the line is the file's own description
+    return key.equals(FILE_KEY)
+
+fn owner_of(key: U8[]): U8[] //<
+    //< The key of the declaration a part's line describes; empty where the line is no part
+    if mark: = key.find_char(PART_MARK)
+        if mark > 0
+            return key.sub(0, mark)
+    return ""
+
+fn part_name_of(key: U8[]): U8[] //<
+    //< A parameter's name; **empty for the return value**, and for a line that is no part
+    //< **A parameter has its position in front of its name** (`param_key`), so the name starts
+    //< after the `.`. The return value has the mark a second time and no name.
+    if mark: = key.find_char(PART_MARK)
+        if mark > 0
+            rest: = key.sub_from(mark + 1)
+            if dot: = rest.find_char('.')
+                return rest.sub_from(dot + 1)
+    return ""
+
+fn surface_lines(raw_root: Ast_node@, src: U8[]): List<|Line|> //<
+    //< One file's lines, in ascending key order
+    //< **The file's own description goes under the bare mark** (see `FILE_KEY`); the reader decides
+    //< what to do with it. A file with no description gets no line.
+    $lines: = List<|Line|>(base_core.arena)
+    if raw_root != null && src.len > 0
+        said: = file_doc(src)
+        if said.len > 0
+            add(lines@, FILE_KEY, "file", said)
+        for item in raw_root.children
+            collect_item(item, src, lines@, "", raw_root)
+    return lines.order_by(fn(left, right; ) { return left.key.compare(right.key) },
+        base_core.arena)
+
+fn render_surface(lines: List<|Line|>@, file: U8[]): U8[] //<
+    //< It builds one file's API record from its lines (`surface_lines`)
+    //< A line is `<logical name> <key> <spelling>` and, where there is one, `<documentation>`
+    //< (tab-separated), in ascending key order. **No heading**: `make surface` writes one once.
+    out: = base_core.arena.text()
+    for l in lines
+        out.s(file).c(COL).s(l.key).c(COL).s(l.text)
+        // **The column is left off where there is no documentation**, or every such entry carries a
+        // trailing separator.
+        if l.doc.len > 0
+            out.c(COL).s(l.doc)
+        out.c('\n')
+    return out.take()

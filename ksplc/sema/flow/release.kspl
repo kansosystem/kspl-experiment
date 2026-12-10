@@ -1,0 +1,308 @@
+//< Which call releases what
+//< **Err on the side of no false positives.** A form that cannot be tracked (per field,
+//< conditional, delegated two levels deep) counts as "does not release".
+
+// ==========================================
+//   1. `x.free()`   — whether the receiver's type conforms to `Manual_free` (not decided by the name)
+//   2. `dealloc(x)` — a free function that releases its actual argument
+//   3. whether the callee releases a formal parameter unconditionally (walked one level only)
+// ==========================================
+import "ksplc/base/ast" { Ast_node }
+import "ksplc/base/ast_ext" as base_ast_ext
+import "ksplc/base/ast_place" as base_ast_place
+import "ksplc/base/ast_spell" as base_ast_spell
+import "ksplc/sema/session/ctx" { Sema_ctx }
+import "ksplc/sema/type/arc" as sema_type_arc
+import "ksplc/sema/type/query" as sema_type_query
+import "std/list"
+
+fn is_untracked_release_name(name: U8[]): Bool //<
+    //< A method name that suggests a release but is outside `Manual_free`'s contract ([W0107]'s subject)
+    //< Not `release` (`Ref_counted`'s, correct on an ARC type) nor `clear` / `reset` (the value
+    //< lives on).
+    return name.equals("close") || name.equals("destroy") || name.equals("deinit") ||
+        name.equals("dispose") || name.equals("shutdown") || name.equals("delete") ||
+        name.equals("teardown")
+
+priv const ARENA_TYPE_FQN: U8[] = "std.mem.Arena" //< the FQN of the arena's type itself
+    //< Caution: **Do not decide by the name alone**: a user's own `Arena` is a different type (as
+    //< for `Ref_counted`, shadowed_known_trait in `sema/type/arc.kspl`).
+
+priv fn is_arena_handout_name(name: U8[]): Bool //<
+    //< The names of the arena methods that hand out pointers
+    //< **The name alone does not decide**: the receiver must be the type named by the FQN above
+    //< (not `pool.create(v)`).
+    return name.equals("alloc") || name.equals("create")
+
+priv fn is_arena_type(ctx: Sema_ctx$@, type_id: I32): Bool //<
+    //< Whether the type id is the arena (`std.mem.Arena`) itself
+    //< Caution: **Strip the pointer before comparing** (the receiver arrives as `Arena$@`).
+    if sym: = ctx.symtab.resolve_fqn(ARENA_TYPE_FQN)
+        return sym.type_id != 0 &&
+            ctx.env.strip_ptr(type_id) == ctx.env.strip_ptr(sym.type_id)
+    return false
+
+priv fn is_free_fn_path(callee: Ast_node$@): Bool //<
+    //< Whether callee is a free function that releases its actual argument (`dealloc(x)`)
+    //< By the last segment only, so an aliased import (`m.dealloc`) counts too.
+    if callee == null || !callee.is_path_or_ident()
+        return false
+    return callee.get_path_or_ident_name().equals("dealloc")
+
+priv fn is_rooted_at(node: Ast_node$@, name: U8[], through_parts: Bool): Bool //<
+    //< Whether the expression is the binding `name`, or with through_parts a part reached through it
+    //< `f@` and `Void$@::f` always count. With through_parts, `r.buf`, `r.rows[i]` and `r$` count
+    //< too: freeing any of them leaves the value `r` stands for unusable. Without it, a field like
+    //< `r.ptr` is excluded: its lifetime is not tracked, so it would be a false positive.
+    $curr: = node
+    for curr != null && curr.kind_id == .k_expr_postfix
+        op: = curr.get_postfix_op()
+        if op == null
+            break
+        t: = op.text
+        is_part: = t.equals(".") || t.equals("[") || t.equals("$")
+        if !(t.equals("@") || t.equals("::") || through_parts && is_part)
+            break
+        curr = curr.get_postfix_receiver()
+    if curr == null
+        return false
+    return (curr.kind_id == .k_identifier || curr.kind_id == .k_expr_path) &&
+        curr.text.equals(name)
+
+priv fn may_exit_body(node: Ast_node$@): Bool //< an earlier exit makes a later release conditional
+    if node == null || node.kind_id == .k_decl_fn || node.kind_id == .k_stmt_defer
+        return false
+    if node.kind_id == .k_stmt_return || node.kind_id == .k_stmt_throw
+        return true
+    if node.kind_id == .k_expr_postfix && node.postfix_op_text().equals("!")
+        return true
+    for child in node.children
+        if may_exit_body(child)
+            return true
+    return false
+
+struct Passed_arg //< one formal parameter of a called function, with the actual argument for it
+    callee_fn: Ast_node$@ //< the called function's declaration
+    param_name: U8[] //< the formal parameter's name
+    arg: Ast_node$@ //< the actual argument the call passes for it
+
+struct Passed_arg_cursor //< a cursor that returns a call's parameters with their arguments
+    //< Use `for pa in Passed_arg_cursor(call)` on a call node (`foo(x)`, `obj.m(x)`, `T.m(x)`).
+    //< It returns nothing where the callee is not a declared function. It stops at the first
+    //< parameter the call passes no argument for.
+    //< **A method call shifts the parameters by one**: parameter 0 is the receiver.
+    callee: Ast_node$@
+    callee_fn: Ast_node$@
+    args_node: Ast_node$@
+    params: base_ast_ext.Param_cursor
+    at: Sz
+    is_method: Bool
+
+impl Passed_arg_cursor
+    fn new(call: Ast_node$@): Passed_arg_cursor
+        callee: = call.get_postfix_receiver()
+        callee_fn: Ast_node$@ = callee.def_node if callee != null else null
+        args_node: = call.find_child(.k_expr_args)
+        $params: Ast_node$@ = null
+        if callee_fn != null && callee_fn.kind_id == .k_decl_fn && args_node != null
+            params = callee_fn.get_fn_params()
+        return Passed_arg_cursor::{ .callee = callee, .callee_fn = callee_fn,
+            .args_node = args_node, .params = base_ast_ext.Param_cursor(params, false), .at = 0,
+            .is_method = callee != null && callee.kind_id == .k_method_access }
+
+    priv fn arg_at(r: Self$@): Ast_node$@? //< the actual argument for parameter `at`, if any
+        $arg: Ast_node$@ = null
+        if r.is_method && r.at == 0
+            arg = r.callee.get_postfix_receiver()
+        else
+            i: = r.at - 1 if r.is_method else r.at
+            if i < r.args_node.children.len
+                arg = r.args_node.get_child(i)
+        return .some(arg) if arg != null else .none
+
+impl Passed_arg_cursor: Iter<|Passed_arg|>
+    fn next(r: Self$@): Passed_arg? //< the next parameter and its argument
+        //< `.none` when there are no more.
+        if p: = r.params.next()
+            if arg: = r.arg_at()
+                r.at += 1
+                return .some(Passed_arg::{ .callee_fn = r.callee_fn,
+                    .param_name = p.get_decl_id_text(), .arg = arg })
+        return .none
+
+impl Ast_node
+    fn get_free_call_receiver(r: Self$@, ctx: Sema_ctx$@): Ast_node$@? //<
+        //< The receiver node where the method call is a release method, or null for any other call
+        //< **It decides by whether the receiver's type conforms to `Manual_free`, not by the name**
+        //< (a `free` without it gets [W0107] at the declaration).
+        member: = r.get_postfix_member()
+        if member == null || !member.text.equals("free")
+            return .none
+        receiver: = r.get_postfix_receiver()
+        if receiver == null || !ctx.env.has_release_contract(receiver.type_id)
+            return .none
+        return .some(receiver)
+
+    fn is_arena_handout(r: Self$@, ctx: Sema_ctx$@): Bool //<
+        //< Whether this expression is a call where an arena hands out a pointer
+        //< **A pointer an arena handed out cannot be released.** It points inside a chunk; passed
+        //< to `mem.dealloc` it corrupts libc's heap, or on freestanding the free list.
+        //< Caution: Release is `Arena.free()`, all at once. **Decide by the receiver's type, not by
+        //< the name alone** (the same rule as `get_free_call_receiver`).
+        op: = r.get_postfix_op()
+        if op == null || !op.text.equals("(")
+            return false
+        callee: = r.get_postfix_receiver()
+        if callee == null
+            return false
+        // Caution: **Look one level below the call parentheses**, at the receiver's
+        // k_method_access (`arena.create(v)`).
+        if callee.kind_id != .k_method_access
+            return false
+        member: = callee.get_postfix_member()
+        if member == null || !is_arena_handout_name(member.text)
+            return false
+        recv: = callee.get_postfix_receiver()
+        return recv != null && is_arena_type(ctx, recv.type_id)
+
+    fn get_free_fn_arg(r: Self$@): Ast_node$@? //<
+        //< The released argument node, where the call is to a free function like `dealloc(x)`
+        //< Such a function releases its actual argument.
+        //< mark_call_freed_args cannot see this: dealloc's body only calls `libc.free(...)`, so the
+        //< release is identified here.
+        callee: = r.get_postfix_receiver()
+        if callee == null || !is_free_fn_path(callee)
+            return .none
+        args_node: = r.find_child(.k_expr_args)
+        if args_node == null || args_node.children.len != 1
+            return .none
+        return .some(args_node.get_child(0))
+
+    fn get_dealloc_of_name(r: Self$@): Ast_node$@? //<
+        //< The name a `dealloc` call gives back as it stands: `dealloc(p)` or `dealloc(Void$@::p)`
+        //< Only a cast is stripped. **`dealloc(p@)` gives back the variable's own address**, not
+        //< the block `p` points at, so it is not this shape.
+        $curr: Ast_node$@ = null
+        if arg: = r.get_free_fn_arg()
+            curr = arg
+        for curr != null && curr.kind_id == .k_expr_postfix
+            op: = curr.get_postfix_op()
+            if op == null || !op.text.equals("::")
+                break
+            curr = curr.get_postfix_receiver()
+        if curr == null
+            return .none
+        return .some(curr)
+
+    fn body_frees_param_directly(r: Self$@, param_name: U8[], ctx: Sema_ctx$@, arg_type_id: I32):
+        Bool //<
+            //< Whether the body's top-level statements always free the formal parameter param_name
+            //< One level only: a delegation or a release inside an if or a for is not tracked. Once
+            //< the name is shadowed or set to another value (`$p` given `p = other`), nothing
+            //< counts: the name no longer holds what the caller passed.
+            //< **`x.free()` is decided by the type the caller passes** (arg_type_id; 0 where there
+            //< is no caller). In a generic body, `x: T$@` has no conformance of its own, so
+            //< `rel(b@)` with a `Str` frees `b` as a plain function's would.
+        block: = r.find_child(.k_stmt_block)
+        if block == null
+            return false
+        $is_shadowed: = false
+        for stmt in block.children
+            if may_exit_body(stmt)
+                return false
+            if stmt.kind_id == .k_decl_var || stmt.kind_id == .k_decl_const
+                if stmt.get_decl_id_text().equals(param_name)
+                    is_shadowed = true
+                continue
+            if is_shadowed || stmt.kind_id != .k_stmt_expr
+                continue
+            $inner: = stmt.get_assign_left()
+            if inner != null && inner.kind_id == .k_expr_primary && inner.children.len > 0
+                inner = inner.get_primary_inner_expr()
+            if stmt.get_assign_right() != null
+                if inner.is_path_or_ident() && inner.text.equals(param_name)
+                    is_shadowed = true
+                continue
+            // Caution: **Check the free-function form `dealloc(Void$@::x)` too**: it is nearly
+            // always `free()`'s last line.
+            if arg: = inner.get_free_fn_arg()
+                if is_rooted_at(arg, param_name, false)
+                    return true
+            // `x.free()` is a call "(" node whose receiver is a k_method_access.
+            if inner != null && inner.kind_id == .k_expr_postfix
+                call_op: = inner.get_postfix_op()
+                if call_op != null && call_op.text.equals("(")
+                    inner = inner.get_postfix_receiver()
+            if inner == null || !inner.is_free_call_access(arg_type_id != 0)
+                continue
+            if inner.frees_named_receiver(param_name, ctx, arg_type_id)
+                return true
+        return false
+
+    fn body_releases_param(r: Self$@, param_name: U8[], depth: I32): Bool //<
+        //< Whether the function's body frees the parameter, or a part of it, anywhere in it
+        //< Unlike body_frees_param_directly, a release inside a branch counts, and so does a call
+        //< that hands the parameter to a function whose body frees it (depth levels deep). It
+        //< decides whether [W0107] has anything to warn about, not what the use-after-free check
+        //< tracks.
+        block: = r.find_child(.k_stmt_block)
+        return block != null && block.releases_param_in(param_name, depth)
+
+    priv fn releases_param_in(r: Self$@, param_name: U8[], depth: I32): Bool //<
+        //< Whether a call in this subtree frees param_name or a part of it
+        //< A function literal or a nested declaration is a body of its own, so it is not looked
+        //< into.
+        if r == null || r.kind_id == .k_expr_fn_lit || r.kind_id == .k_decl_fn
+            return false
+        if r.kind_id == .k_expr_postfix && r.postfix_op_text().equals("(") &&
+            r.call_releases_param(param_name, depth)
+            return true
+        for ch in r.children
+            if ch.releases_param_in(param_name, depth)
+                return true
+        return false
+
+    priv fn call_releases_param(r: Self$@, param_name: U8[], depth: I32): Bool //<
+        //< Whether this call is `dealloc(p…)`, `p….free()`, or hands `p…` to a function that frees it
+        if arg: = r.get_free_fn_arg()
+            if is_rooted_at(arg, param_name, true)
+                return true
+        callee: = r.get_postfix_receiver()
+        if callee == null
+            return false
+        if callee.is_free_call_access(true)
+            member: = callee.get_postfix_member()
+            if member != null && member.text.equals("free") &&
+                is_rooted_at(callee.get_postfix_receiver(), param_name, true)
+                return true
+        if depth <= 0
+            return false
+        for pa in Passed_arg_cursor(r)
+            if is_rooted_at(pa.arg, param_name, true) &&
+                pa.callee_fn.body_releases_param(pa.param_name, depth - 1)
+                return true
+        return false
+
+    priv fn is_free_call_access(r: Self$@, as_written: Bool): Bool //<
+        //< Whether this is a method access, or with as_written a `.` that sema has not resolved yet
+        //< A generic body is read as written, where `x.free` is still a plain `.` (sema makes it a
+        //< k_method_access in each instance's copy).
+        if r.kind_id == .k_method_access
+            return true
+        return as_written && r.kind_id == .k_expr_postfix &&
+            r.postfix_op_text().equals(".")
+
+    priv fn frees_named_receiver(r: Self$@, param_name: U8[], ctx: Sema_ctx$@, arg_type_id: I32):
+        Bool //<
+            //< Whether this method access is `param_name.free()` on a type with the release contract
+            //< The type is the caller's argument's where there is one (body_frees_param_directly),
+            //< else the receiver's own, as get_free_call_receiver decides.
+        if arg_type_id == 0
+            if receiver: = r.get_free_call_receiver(ctx)
+                return is_rooted_at(receiver, param_name, false)
+            return false
+        member: = r.get_postfix_member()
+        receiver: = r.get_postfix_receiver()
+        return member != null && member.text.equals("free") && receiver != null &&
+            is_rooted_at(receiver, param_name, false) &&
+            ctx.env.has_release_contract(arg_type_id)

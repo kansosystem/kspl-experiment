@@ -1,0 +1,295 @@
+//< Tests of `std/fuzz`: mutating bytes, picking seeds, and reading how a round ended
+//< **Read a round's end from a real child where possible.** The marks an abort prints and the
+//< exit codes differ per platform. A constructed result would agree with itself on every
+//< platform. The lines that `scatter` prints are checked in a child, since they go into the
+//< run's own tally.
+import "std/filepath"
+import "std/fs"
+import "std/fuzz"
+import "std/io"
+import "std/list" { List }
+import "std/mem" { Arena }
+import "std/prng" { Prng }
+import "std/str" // `arena.text()` and `replace`
+import "std/subproc"
+import "std/tests/scratch"
+import "std/tests/sys_test"
+import "std/verdict"
+
+priv const WORK_DIR: U8[] = "out/tmp/kspl_test_fuzz"
+
+fn test_fuzz_mutate()
+    verdict.start("[fuzz] breaking a copy, the same way from the same seed test...")
+    defer arena: = Arena(1024 * 1024)
+    src: = "fn main(): I32 { return 0; }"
+    keep: = arena.dup_str(src)
+    $a: = Prng(7U64)
+    $b: = Prng(7U64)
+    $changed: Sz = 0
+    for _round in Range(200)
+        x: = fuzz.mutate(src, a@, arena)
+        y: = fuzz.mutate(src, b@, arena)
+        assert(x.equals(y), "the same seed must break the same way")
+        assert(x.len > 0, "a copy of a seed longer than any cut is never empty")
+        if !x.equals(src)
+            changed += 1
+    assert(src.equals(keep), "the seed itself is never rewritten")
+    assert(changed > 150, "nearly every round must change something")
+    assert(fuzz.mutate("", a@, arena).len == 0, "empty input comes back empty")
+    verdict.pass("A seed is broken in a copy, the same way from the same seed, and left as it was.")
+
+fn test_fuzz_pick()
+    verdict.start("[fuzz] a seed picked within its input kind test...")
+    defer arena: = Arena(64 * 1024)
+    $all: = List<|fuzz.Sample|>(arena)
+    for k in U8[][]::{ "few", "many", "many", "many" }
+        all.push(fuzz.Sample::{ .kind = k, .name = k, .data = "x", .built = false })
+    $r: = Prng(1U64)
+    $hits: Sz[4] = ::{ 0, 0, 0, 0 }
+    for _round in Range(300)
+        assert(fuzz.pick(all@, "few", r@) == 0, "a kind holding one seed always gets that one")
+        at: = fuzz.pick(all@, "many", r@)
+        assert(at >= 1 && at <= 3, "the seed picked is one of that kind's own")
+        hits[at] += 1
+    assert(hits[1] > 0 && hits[2] > 0 && hits[3] > 0, "every seed of a kind comes up")
+    assert(fuzz.pick(all@, "none", r@) == all.len, "a kind holding none returns the count")
+    verdict
+        .pass("A seed is picked within its kind, every one of them comes up, and none is the count.")
+
+priv fn skip_made(name: U8[]): Bool //< the folders `test_fuzz_gather` asks `gather` to leave out
+    return name.equals("out") || name.equals(".git")
+
+fn test_fuzz_gather()
+    verdict.start("[fuzz] seeds gathered from folders, in the order of their paths test...")
+    defer arena: = Arena(256 * 1024)
+    dir: = fs.mkdir_unique(WORK_DIR, "gather_", arena) catch
+        panic("mkdir_unique should make a directory")
+    rels: = U8[][]::{ "b.md", "a.md", "sub/c.md", "skip.txt", "out/made.md", ".git/kept.md",
+        ".tool/set.md", "big.md" }
+    bodies: = U8[][]::{ "b", "a", "c", "t", "o", "g", "h", "0123456789" }
+    fs.write_tree(dir, rels, bodies, arena) catch
+        panic("the tree must be writable")
+    missing: = filepath.join(dir, "missing", arena)
+    got: = fuzz.gather(U8[][]::{ dir, missing }, skip_made, U8[][]::{ ".md" }, 10I64, arena)
+    names: = arena.text()
+    for i in Range(got.len)
+        names.s("," if i > 0 else "").s(got.get(i).name)
+    said: = names.take()
+    assert(said.equals(".tool/set.md,a.md,b.md,sub/c.md"),
+        "the paths below the folder, in order, past out/, .git/ and a file at the cap")
+    assert(got.get(1).kind.equals(".md") && got.get(1).data.equals("a"),
+        "a seed carries the ending it matched and its bytes")
+    for tail in U8[][]::{ "/", "//", "\\", "/\\" }
+        again: = fuzz.gather(U8[][]::{ arena.text().s(dir).s(tail).take() }, skip_made,
+            U8[][]::{ ".md" }, 10I64, arena)
+        assert(again.len == got.len && again.get(0).name.equals(".tool/set.md") &&
+            again.get(3).name.equals("sub/c.md"),
+            "every trailing separator, / and \\ alike, is cut before a name is measured")
+    scratch.remove_tree(dir, arena)
+    verdict.pass("Seeds come in the order of their paths, and the folders skip_dir names stay out.")
+
+priv const SUBJECT_SRC: U8[] =
+    """import "std/chars"
+import "std/io"
+import "std/list"
+import "std/sys"
+
+fn main(): I32
+  mode: = sys.args().get(1)
+  if mode.equals("stop")
+    panic("on purpose")
+  if mode.equals("quote")
+    io.out().s("panic: quoted on standard output\n")
+    io.err().s("a line that quotes panic: in its middle\n")
+    sys.exit(3)
+  if mode.equals("fall")
+    sys.exit(3)
+  if mode.equals("sanitized")
+    // As the address sanitizer's runtime ends after a report: with the code the last `exitcode=`
+    // in ASAN_OPTIONS names, else with its default, 1.
+    opts: = sys.get_env("ASAN_OPTIONS").unwrap_or("")
+    $code: I32 = 1
+    for i in Range(opts.len)
+      if opts.starts_with("exitcode=", i)
+        code = 0
+        $at: = i + 9
+        for at < opts.len && opts[at] >= '0' && opts[at] <= '9'
+          code = code * 10 + I32::(opts[at] - '0')
+          at += 1
+    io.err().s("==1==ERROR: AddressSanitizer: heap-buffer-overflow\n")
+    sys.exit(code)
+  return 1 if mode.equals("refuse") else 0
+"""
+
+fn test_fuzz_rounds(ksplc: U8[], arena: Arena$@) //< ksplc runs the subject
+    verdict.start("[fuzz] how a round ended, read from outside test...")
+    fs.mkdir_all(WORK_DIR) catch panic("the work directory must be creatable")
+    script: = filepath.join(WORK_DIR, "subject.kspl", arena)
+    io.write_file(script, SUBJECT_SRC) catch panic("the subject must be writable")
+    found: = fuzz.findings_new(arena)
+    for mode in U8[][]::{ "answer", "refuse", "stop", "fall", "quote", "sanitized" }
+        t: =
+            fuzz.run_trial(U8[][]::{ ksplc, "run", script, mode }, 300000, arena)
+            catch panic("the subject must start")
+        assert(t.got.exit_code.is_some(), "the subject must come to an end")
+        fuzz.note(found, t@, 0, mode, mode, WORK_DIR, ".txt")
+    // A round that also ran past the extended wait, as `run_trial` returns it.
+    hung: = fuzz.Trial::{ .got = subproc.Run_result::{ .exit_code = .none, .stdout_data = "",
+        .stderr_data = "", .output_lost = false, .output_cut = false }, .slow = false }
+    fuzz.note(found, hung@, 1, "hung", "h", WORK_DIR, ".txt")
+    assert(found.aborts.len == 1 && found.aborts.get(0).seed_name.equals("stop"),
+        "a panic is a stop the program announced")
+    assert(found.crashes.len == 3 && found.crashes.get(0).seed_name.equals("fall"),
+        "an end in a code of its own, with no mark, is a crash")
+    // The mark only quoted once made a crash read as a stop the program announced.
+    assert(found.crashes.get(1).seed_name.equals("quote"),
+        "a mark not at the start of a line of standard error is no announced stop")
+    // The sanitizer's own default code, 1, once made its stop read as the program refusing.
+    assert(found.crashes.get(2).seed_name.equals("sanitized"),
+        "a stop the address sanitizer makes is a crash, not a refusal")
+    assert(fs.exists(found.crashes.get(0).saved), "the input a round crashed on is kept")
+    assert(found.hangs.len == 1 && found.hangs.get(0).why.equals("timed out"),
+        "a round that did not end is said without the killer's code")
+    verdict
+        .pass("Answering and refusing are not findings; a panic, a crash, a sanitizer's stop and no \
+            end each are.")
+
+// One crash found in two rounds: its line fails, the other two pass, and the command to run it
+// again carries both numbers. A run of no rounds fails.
+priv const REPORT_MAIN: U8[] =
+    """
+import "std/list" { List }
+import "std/fuzz"
+import "std/sys"
+import "std/verdict"
+
+priv const KINDS: fuzz.Input_kind[2] = ::{ fuzz.Input_kind::{ .name = "answer", .ext = ".a" },
+  fuzz.Input_kind::{ .name = "fall", .ext = ".f" } }
+
+fn main(): I32
+  verdict.begin("probe")
+  a: = sys.args()
+  c: = fuzz.Campaign::{ .subject = "probe", .argv = U8[][]::{ a.get(1), "run", a.get(2) },
+    .tell_kind = true, .after = U8[][]::{}, .work = a.get(3), .kinds = fuzz.Input_kind[]::KINDS,
+    .in_turn = true, .wait_ms = 300000, .reach_div = 2, .again = "run it" }
+  $all: = List<|fuzz.Sample|>(null)
+  defer all.free()
+  all.push(fuzz.Sample::{ .kind = "answer", .name = "kept.a", .data = "x", .built = false })
+  all.push(fuzz.Sample::{ .kind = "fall", .name = "seed.txt", .data = "x", .built = false })
+  fuzz.scatter(c@, all@, "bytes", fuzz.Options::{ .trials = 2I64, .seed = 9I64 }, null) catch why
+    return verdict.fatal(why)
+  $idle: = c
+  idle.subject = "idle"
+  fuzz.scatter(idle@, all@, "bytes", fuzz.Options::{ .trials = 0I64, .seed = 9I64 }, null) catch why
+    return verdict.fatal(why)
+  return verdict.finish()
+"""
+priv const REPORT_OUT: U8[] =
+    """
+
+# scattering broken bytes (2 trials, 2 seeds, rng seed 9)
+pass probe: some of the broken input is accepted and reaches deep into the reader
+
+# a break in memory safety
+  trial 1: seed=seed.txt exit code=3 kept at=out/tmp/kspl_test_fuzz/fuzz_crash_1.f
+FAIL probe: probe does not crash on broken input (2 rounds): 1 found
+pass probe: probe announces no stop on broken input (2 rounds)
+pass probe: probe ends on broken input (2 rounds)
+to reproduce: run it --seed=9 --trials=2
+
+# scattering broken bytes (0 trials, 2 seeds, rng seed 9)
+pass probe: some of the broken input is accepted and reaches deep into the reader
+FAIL probe: idle was scattered at: not one round was run (--trials)
+RESULT: SOME FAILED (2) -> probe does not crash on broken input (2 rounds), idle was scattered at
+"""
+
+fn test_fuzz_report(ksplc: U8[], arena: Arena$@) //< ksplc runs the child and the subject
+    verdict.start("[fuzz] the lines a scattering ends on test...")
+    fs.mkdir_all(WORK_DIR) catch panic("the work directory must be creatable")
+    script: = filepath.join(WORK_DIR, "subject.kspl", arena)
+    io.write_file(script, SUBJECT_SRC) catch panic("the subject must be writable")
+    src: = filepath.join(WORK_DIR, "report.kspl", arena)
+    io.write_file(src, REPORT_MAIN) catch panic("the child's program must be writable")
+    r: =
+        subproc.run_capture(U8[][]::{ ksplc, "run", src, ksplc, script, WORK_DIR }, "", 600000,
+        1 << 20, arena) catch panic("the child must start")
+    sys_test.assert_run(r.exit_code.is_some(), r@, "the child must start and come to an end", arena)
+    sys_test.expect_output(r, "the report", REPORT_OUT, 1, arena)
+    verdict
+        .pass("Each way of ending has its line, the way to run it again follows, and none is none.")
+
+// A fuzz run over the subject. A seed the run built must read back. One found can be refused and
+// is dropped. One that stops the subject fails. A kind left with no seed fails. A run the
+// subject refuses throughout fails the reach.
+priv const SCATTER_MAIN: U8[] =
+    """
+import "std/list" { List }
+import "std/fuzz"
+import "std/mem" { Arena }
+import "std/sys"
+import "std/verdict"
+
+priv const KINDS: fuzz.Input_kind[3] = ::{ fuzz.Input_kind::{ .name = "answer", .ext = ".a" },
+  fuzz.Input_kind::{ .name = "refuse", .ext = ".r" }, fuzz.Input_kind::{ .name = "stop", .ext = ".s" } }
+
+fn main(): I32
+  verdict.begin("probe")
+  arena: = Arena(1 << 22)
+  defer arena.free()
+  a: = sys.args()
+  c: = fuzz.Campaign::{ .subject = "probe", .argv = U8[][]::{ a.get(1), "run", a.get(2) },
+    .tell_kind = true, .after = U8[][]::{}, .work = a.get(3), .kinds = fuzz.Input_kind[]::KINDS,
+    .in_turn = true, .wait_ms = 300000, .reach_div = 2, .again = "run it" }
+  $all: = List<|fuzz.Sample|>(arena)
+  all.push(fuzz.Sample::{ .kind = "answer", .name = "made", .data = "x", .built = true })
+  all.push(fuzz.Sample::{ .kind = "refuse", .name = "made", .data = "x", .built = true })
+  all.push(fuzz.Sample::{ .kind = "refuse", .name = "found", .data = "x", .built = false })
+  all.push(fuzz.Sample::{ .kind = "stop", .name = "found", .data = "x", .built = false })
+  $live: = fuzz.check_seeds(c@, all@, null)
+  fuzz.scatter(c@, live@, "bytes", fuzz.Options::{ .trials = 2I64, .seed = 1I64 }, null) catch why
+    return verdict.fatal(why)
+  $refused: = List<|fuzz.Sample|>(arena)
+  refused.push(all.get(2))
+  fuzz.scatter(c@, refused@, "bytes", fuzz.Options::{ .trials = 2I64, .seed = 1I64 }, arena) catch why
+    return verdict.fatal(why)
+  return verdict.finish()
+"""
+priv const SCATTER_OUT: U8[] =
+    """
+FAIL probe: probe answers every seed, and reads back the seeds probe wrote (4 seeds): refuse: made: what was written cannot be read back
+    stop: found: stops the program (exit code=134)
+    a seed that stops the program is a finding as it stands; one the program wrote must parse back, or the format's writer and reader have parted
+FAIL probe: scattering at the refuse input: no seed of it is left under the folders the seeds come from
+FAIL probe: scattering at the stop input: no seed of it is left under the folders the seeds come from
+
+# scattering broken bytes (2 trials, 1 seeds, rng seed 1)
+pass probe: some of the broken input is accepted and reaches deep into the reader
+pass probe: probe does not crash on broken input (2 rounds)
+pass probe: probe announces no stop on broken input (2 rounds)
+pass probe: probe ends on broken input (2 rounds)
+FAIL probe: scattering at the answer input: no seed of it is left under the folders the seeds come from
+FAIL probe: scattering at the stop input: no seed of it is left under the folders the seeds come from
+
+# scattering broken bytes (2 trials, 1 seeds, rng seed 1)
+FAIL probe: some of the broken input is accepted and reaches deep into the reader: 0 of 2 rounds
+pass probe: probe does not crash on broken input (2 rounds)
+pass probe: probe announces no stop on broken input (2 rounds)
+pass probe: probe ends on broken input (2 rounds)
+RESULT: SOME FAILED (6) -> probe answers every seed, and reads back the seeds probe wrote (4 seeds), scattering at the refuse input, scattering at the stop input, scattering at the answer input, scattering at the stop input, some of the broken input is accepted and reaches deep into the reader
+"""
+
+fn test_fuzz_scatter(ksplc: U8[], arena: Arena$@) //< ksplc runs the child and the subject
+    verdict.start("[fuzz] a fuzz run's seeds, its kinds and its reach test...")
+    fs.mkdir_all(WORK_DIR) catch panic("the work directory must be creatable")
+    script: = filepath.join(WORK_DIR, "subject.kspl", arena)
+    io.write_file(script, SUBJECT_SRC) catch panic("the subject must be writable")
+    src: = filepath.join(WORK_DIR, "scatter.kspl", arena)
+    io.write_file(src, SCATTER_MAIN) catch panic("the child's program must be writable")
+    r: =
+        subproc.run_capture(U8[][]::{ ksplc, "run", src, ksplc, script, WORK_DIR }, "", 600000,
+        1 << 20, arena) catch panic("the child must start")
+    sys_test.assert_run(r.exit_code.is_some(), r@, "the child must start and come to an end", arena)
+    sys_test.expect_output(r, "the fuzz run", SCATTER_OUT, 1, arena)
+    verdict
+        .pass("A refused seed the run made fails, a found one is dropped, one that stops the \
+            subject fails, so does a kind left with no seed, and no reach fails.")

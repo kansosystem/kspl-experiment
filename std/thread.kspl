@@ -1,0 +1,277 @@
+//< Thin wrappers over OS threads, mutexes, condition variables and atomic variables
+//< This is true parallel execution on real OS threads, and **it is for hosted environments
+//< only** (Linux, macOS, Windows). A freestanding or embedded build gets its cooperative or
+//< pre-emptive scheduling from the OS it runs on.
+
+// ==========================================
+// The work is done by the pthread (POSIX) / CreateThread and SRWLOCK (Windows) code in
+// `ksplc/gen/runtime/hosted_thread.c`, which both backends link.
+// ==========================================
+
+pub enum Thread_error //< why the OS could not create a thread or a lock
+    spawn_failed //< the OS failed to create the thread (out of resources, for example)
+    mutex_create_failed //< the OS failed to initialize the mutex
+    cond_create_failed //< the OS failed to initialize the condition variable
+
+pub typedef Thread_entry = fn(arg: Void$@): Void$@ //< the function a thread starts running
+    //< The function passed here is published with `extern`, so it links with C's callback
+    //< convention and no name mangling.
+
+extern fn kspl_thread_spawn(entry: Thread_entry, arg: Void$@): I64
+extern fn kspl_thread_join(handle: I64): Void$@
+extern fn kspl_thread_detach(handle: I64)
+extern fn kspl_thread_current_id(): Sz
+extern fn kspl_mutex_create(): I64
+extern fn kspl_mutex_lock(handle: I64)
+extern fn kspl_mutex_unlock(handle: I64)
+extern fn kspl_mutex_destroy(handle: I64)
+extern fn kspl_cond_create(): I64
+extern fn kspl_cond_wait(cond_handle: I64, mutex_handle: I64)
+extern fn kspl_cond_wait_for(cond_handle: I64, mutex_handle: I64, timeout_ms: I32): I32
+extern fn kspl_cond_wake_one(cond_handle: I64, mutex_handle: I64)
+extern fn kspl_cond_wake_all(cond_handle: I64, mutex_handle: I64)
+extern fn kspl_cond_destroy(handle: I64)
+extern fn kspl_atomic_load(ptr: Sz$@): Sz
+extern fn kspl_atomic_store(ptr: Sz$@, val: Sz)
+extern fn kspl_atomic_add(ptr: Sz$@, delta: Sz): Sz
+extern fn kspl_atomic_cas(ptr: Sz$@, expected: Sz, new_val: Sz): Sz
+extern fn kspl_atomic_add_relaxed(ptr: Sz$@, delta: Sz): Sz
+extern fn kspl_atomic_load_relaxed(ptr: Sz$@): Sz
+
+// How many threads `spawn` started that `free` has not waited for yet. `sys.set_env` reads it,
+// since the C library does not order a change of the environment against a thread reading it.
+// **No visibility mark**: std's own files read it, and nothing outside std.
+// It is a count that orders nothing, so its operations are relaxed (`std/mem.kspl` says why).
+priv $running: Sz = 0
+
+fn threads_running(): Sz //< the threads started and not yet waited for, at this moment
+    return kspl_atomic_load_relaxed(running@)
+
+priv fn require_handle(handle: I64, err: Thread_error): I64!Thread_error //<
+    //< Throws err when `handle`, the handle an OS create call returned, is 0 (a failure)
+    if handle == 0
+        throw err
+    return handle
+
+// ============================ Thread ============================
+pub struct Thread //< one running OS thread, which `free()` waits for
+    //< **Declare it with `defer` in front**, and the block's end waits for the thread. So nothing
+    //< the thread was handed (a local's address) is gone while it runs:
+    //< `defer $_t: = Thread.spawn(work, n@) catch …`.
+    priv handle: I64 //< the OS thread; 0 once joined, or in a zero value
+
+impl Thread: Move_only //< a copy would wait for one OS thread twice
+    pub fn spawn<|T|>( //< starts a function on a new OS thread
+        //< Caution: **Only the type is checked, not whether the data is safe to share.** Threads
+        //< that touch what `arg` points at race; change a shared value through a `Mutex<|T|>` or an
+        //< `Atomic_sz`, held in an `Arc` where several own it (the count of an `Rc<|T|>` breaks).
+        entry: fn(arg: T$@): Void$@, //< the function the thread runs, published with `extern`
+            //< Its result is not read: it returns `null`, and hands a result back through `arg`.
+        arg: T$@, //< the argument passed to it; the signature fixes its type, so it cannot mismatch
+    ): Thread!Thread_error
+        // Caution: **Count the thread before it starts.** It may call `sys.set_env` at once, and
+        // that must find it counted. A failed start takes the count back.
+        kspl_atomic_add_relaxed(running@, 1)
+        spawned: = kspl_thread_spawn(Thread_entry::Void$@::entry, Void$@::arg)
+        if spawned == 0
+            kspl_atomic_add_relaxed(running@, -1)
+        h: = require_handle(spawned, .spawn_failed)!
+        return Thread::{ .handle = h }
+
+    fn detach(r: Self$@) //< lets the thread end on its own, still counted as running
+        //< **Not public**: only std/net's lookup takes it, for a caller that gives up while the OS
+        //< still resolves ("Looking a name up, with a wait or without" in
+        //< std/docs/DESIGN-system.md). The thread's own last step must call `detached_ended`, or
+        //< `sys.set_env` refuses for good.
+        if r.handle == 0
+            return
+        kspl_thread_detach(r.handle)
+        r.handle = 0
+
+fn detached_ended() //< takes a detached thread out of the count, as the thread's own last step
+    kspl_atomic_add_relaxed(running@, -1)
+
+impl Thread: Manual_free //< `free()` is the one way to end it
+    pub fn free(r: Self$@) //< waits for the thread to end
+        //< A zero value, or one already ended, does nothing.
+        if r.handle == 0
+            return
+        kspl_thread_join(r.handle)
+        r.handle = 0
+        kspl_atomic_add_relaxed(running@, -1)
+
+pub fn current_id(): Sz //< the number of the thread that calls it, to tell threads apart
+    //< **Never 0, the same at each call on one thread, and never given to two threads in one
+    //< run**, not even after the first has ended. So code that one thread alone may call keeps the
+    //< number when it is set up, and compares at each call. The main thread has one as any other
+    //< has, and so has a thread a C library started. The number means nothing else: it is not the
+    //< OS's, and it is not the order the threads started in.
+    return kspl_thread_current_id()
+
+// ============================ Raw_mutex ============================
+priv struct Raw_mutex //< the OS mutex itself (pthread_mutex_t / SRWLOCK)
+    //< It is priv because a bare lock can live apart from the data it protects. Then the compiler
+    //< cannot see a caller that forgets lock() and touches the data directly.
+    priv handle: I64
+
+impl Raw_mutex: Move_only //< copying it would destroy one OS object twice
+    //< `Mutex<|T|>` holds a Raw_mutex by value, so it is Move_only too. To borrow one, pass a
+    //< pointer with `@`.
+    fn new(): Raw_mutex!Thread_error
+        h: = require_handle(kspl_mutex_create(), .mutex_create_failed)!
+        return Raw_mutex::{ .handle = h }
+
+    fn lock(r: Self@)
+        kspl_mutex_lock(r.handle)
+
+    fn unlock(r: Self@)
+        kspl_mutex_unlock(r.handle)
+
+impl Raw_mutex: Manual_free //< it owns an OS object and releases it with `free()`
+    fn free(r: Self$@) //< destroys the OS mutex
+        //< A Raw_mutex is a value stored in place, so there is no memory to free here.
+        kspl_mutex_destroy(r.handle)
+
+// ============================ Cond_var ============================
+pub enum Cond_wait //< how a wait with a limit ended
+    woken //< a signal or a broadcast came, or a spurious wakeup did
+    timed_out //< the limit passed first
+
+pub struct Cond_var //< lets a thread wait, together with a lock, until a condition holds
+    //< pthread_cond_t / CONDITION_VARIABLE, paired with a `Mutex<|T|>` (a producer-consumer queue,
+    //< waiting for completion). Its owner destroys it with `free()`.
+    priv handle: I64
+
+impl Cond_var: Move_only //< copying it would destroy one OS object twice
+    pub fn new(): Cond_var!Thread_error //< creates one through the OS
+        h: = require_handle(kspl_cond_create(), .cond_create_failed)!
+        return Cond_var::{ .handle = h }
+
+    pub fn wait<|T|>( //< releases the lock and waits; returns holding the lock again
+        //< Caution: **A spurious wakeup is possible**, so check the condition again in a `for` and
+        //< wait again if it does not hold. Waiting without holding the lock stops the program.
+        r: Self@,
+        mutex: Mutex<|T|>@, //< the lock, which the caller must already hold
+    )
+        kspl_cond_wait(r.handle, mutex.mutex.handle)
+
+    pub fn wait_for<|T|>( //< waits as `wait` does, for no longer than the limit
+        //< Caution: **Check the condition again whatever comes back**: `woken` can be spurious, and
+        //< the condition can come true just as the limit passes. The limit is on the monotonic
+        //< clock, so setting the date neither stretches nor cuts it.
+        r: Self@,
+        mutex: Mutex<|T|>@, //< the lock, which the caller must already hold
+        timeout_ms: I32, //< the limit, read as every wait in std reads it: 0 or less looks once
+    ): Cond_wait //< whether it was woken or the limit passed; it holds the lock again either way
+        if kspl_cond_wait_for(r.handle, mutex.mutex.handle, timeout_ms) == 0
+            return .woken
+        return .timed_out
+
+    pub fn signal<|T|>( //< wakes exactly one waiting thread
+        //< Caution: **Signalling without holding the lock stops the program.** Given without it, a
+        //< signal can come between a waiter's check of its condition and its wait, and be lost.
+        r: Self@,
+        mutex: Mutex<|T|>@, //< the lock the waiters take, which the caller must hold
+    )
+        kspl_cond_wake_one(r.handle, mutex.mutex.handle)
+
+    pub fn broadcast<|T|>( //< wakes every waiting thread
+        //< For a change every waiter must see (a queue closing, a stop): `signal` wakes one, and
+        //< the others sleep on past it. As with `signal`, the caller holds the lock.
+        r: Self@,
+        mutex: Mutex<|T|>@, //< the lock the waiters take, which the caller must hold
+    )
+        kspl_cond_wake_all(r.handle, mutex.mutex.handle)
+
+impl Cond_var: Manual_free //< it owns an OS object and releases it with `free()`
+    pub fn free(r: Self$@) //< destroys the OS condition variable
+        //< As with `Raw_mutex.free`, the value itself has no memory to free.
+        kspl_cond_destroy(r.handle)
+
+// ============================ Mutex<|T|> ============================
+pub struct Mutex<|T|> //< a lock and the data it protects, kept together so neither is forgotten
+    //< Only lock() reaches the data. It takes `Self@`, so an `Arc` can share it. The only mutex.
+    //< Caution: **It is not re-entrant: locking it again on the thread that holds it stops the
+    //< program** with a message, on every OS. Unlocking it from a thread that does not hold it does
+    //< the same ("A mutex is locked once, by one thread" in std/docs/DESIGN-system.md).
+    //< **Its owner destroys the lock with `free()`.** The value is held by value; what it owns is
+    //< the owner's to free before.
+    priv mutex: Raw_mutex
+    priv value: T
+
+impl<|T|> Mutex<|T|>: Interior_mutable //< lock() writes it through a read-only pointer
+    pub fn new( //< creates a lock around a value
+        value: T, //< the data the lock protects; the only way to reach it is `lock()`
+    ): Mutex<|T|>!Thread_error
+        m: = Raw_mutex()!
+        return Mutex<|T|>::{ .mutex = m, .value = value }
+
+    pub fn lock(r: Self@): T$@ //< takes the lock and returns a pointer to the data
+        //< Caution: Call `unlock()` when you are done with the data.
+        r.mutex.lock()
+        // The lock is what makes the write safe, so the read-only receiver is cast here, once.
+        return T$@::r.value@
+
+    pub fn unlock(r: Self@) //< releases the lock
+        r.mutex.unlock()
+
+impl<|T|> Mutex<|T|>: Manual_free //< it owns an OS object and releases it with `free()`
+    pub fn free(r: Self$@) //< destroys the OS lock
+        r.mutex.free()
+
+// ============================ Atomic_sz ============================
+pub struct Atomic_sz //< a shared counter or flag that changes without taking a lock
+    //< Lock-free; it uses the same kspl_atomic_add/cas as the `Arc<|T|>` reference counts in
+    //< std/refcount. Its methods take a read-only pointer, so threads share one through an `Arc`.
+    priv value: Sz
+
+impl Atomic_sz: Interior_mutable //< its methods write it through a read-only pointer
+    pub fn new(initial: Sz): Atomic_sz //< creates one holding the initial value
+        return Atomic_sz::{ .value = initial }
+
+    pub fn load(r: Self@): Sz //< reads the value without tearing
+        return kspl_atomic_load(r.cell())
+
+    pub fn store(r: Self@, new_val: Sz) //< writes the value without tearing
+        kspl_atomic_store(r.cell(), new_val)
+
+    pub fn fetch_add( //< adds, and returns the value from before the addition
+        r: Self@,
+        delta: Sz, //< the amount to add
+    ): Sz
+        return kspl_atomic_add(r.cell(), delta)
+
+    pub fn compare_and_swap( //< writes only if the value is still the one read; true if it wrote
+        r: Self@,
+        expected: Sz, //< the value last read
+        new_val: Sz, //< the value to write
+    ): Bool
+        return kspl_atomic_cas(r.cell(), expected, new_val) == expected
+
+    priv fn cell(r: Self@): Sz$@ //< the value as the atomic operations take it
+        //< Every access is atomic, so the read-only receiver is cast here, once.
+        return Sz$@::r.value@
+
+// ============================ Counter_sz ============================
+pub struct Counter_sz //< a shared count kept to be read, such as work done; it orders nothing
+    //< Its updates are whole, as an `Atomic_sz`'s are, but **they order no other access**. So a
+    //< count of steps does not hide a race between the threads that add to it: under the race gate,
+    //< an `Atomic_sz` update orders the two threads. Caution: **Never guard data with it**; use an
+    //< `Atomic_sz` or a `Mutex<|T|>` for a flag or a value another thread acts on.
+    priv value: Sz
+
+impl Counter_sz: Interior_mutable //< its methods write it through a read-only pointer
+    pub fn new(initial: Sz): Counter_sz //< creates one holding the initial value
+        return Counter_sz::{ .value = initial }
+
+    pub fn load(r: Self@): Sz //< reads the count without tearing
+        return kspl_atomic_load_relaxed(r.cell())
+
+    pub fn add( //< adds to the count
+        r: Self@,
+        delta: Sz, //< the amount to add
+    )
+        kspl_atomic_add_relaxed(r.cell(), delta)
+
+    priv fn cell(r: Self@): Sz$@ //< the value as the atomic operations take it
+        return Sz$@::r.value@

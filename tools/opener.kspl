@@ -1,0 +1,566 @@
+//< Opens a page on the local server: finds or starts the server, and hands the URL on
+//< Each opener (`tools/ksmd.kspl`, `tools/ksagent_chat.kspl`) chooses the folder to serve and
+//< the port to start from; this file does the rest. Each starts its own server, built on kssrv
+//< (`App.server` in `tools/opener_aim.kspl`). The paths and the URL are built in
+//< `tools/opener_aim.kspl`, which a test can check alone. A browser window of the page's own is
+//< started by `kssrv/window`, which a program serving its own page shares. `--list`,
+//< `--stop=<folder>` and `--stop-all` tend the servers an opener left (`tend`).
+
+// ==========================================
+// Caution: **Do not pass the token on the command line**: `ps` shows it to every user. This file
+// reads it from the line kssrv prints once at start-up. It writes it to the note for the next run,
+// and hands it to the browser inside a page (`window.page_text`).
+// ==========================================
+// **The note, the log and the page are as sensitive as the token.** Each is written for its owner
+// alone (`aim.write_owned`, `aim.write_page`).
+// ==========================================
+import "kssrv/place"
+import "kssrv/window"
+import "std/argparse"
+import "std/filepath"
+import "std/fs"
+import "std/http"
+import "std/http_body"
+import "std/io"
+import "std/list" { List }
+import "std/mem" { Arena }
+import "std/net"
+import "std/str" { Str }
+import "std/strfmt" as _strfmt
+import "std/subproc"
+import "std/sys"
+import "tools/opener_aim" as aim
+
+priv const SERVER_NEAR: U8[] = "out" //<
+    //< where the server is looked for last, from the working folder
+    //< The server is `App.server`, with `.exe` and without, next to this program.
+    //< Caution: **Look next to this program first**: from a double click, the working directory is
+    //< home or `/`. Under `ksplc run` the program is built in a scratch folder, so `out/` under the
+    //< working directory is checked too; make runs from the repository's root.
+
+priv const IDLE_HOLD: U8[] = "300" //< how long the server waits with no page holding it [s]
+    //< **A page holds the server open while it is open.** So this covers only two gaps: before the
+    //< first page (a cold browser start), and after the last, when the next document reuses it.
+
+priv const TMP_REL: U8[] = "tmp" //< where the log, the note and the handed pages live
+    //< **It is `tmp/` next to the server** (relative to the working directory, a double click would
+    //< scatter them under home).
+priv const LOG_EXT: U8[] = ".log" //< a server's log is the app's `files`, `.`, its port and this
+    //< **A log per server, named by its port**: one log shared by every run lets a run read the
+    //< URL another run's server printed. A port is chosen free under the lock (`open_or_start`).
+    //< Its server holds it from then on. So no two running servers share a name, and the logs
+    //< number no more than the ports tried.
+priv const WAIT_STEPS: Sz = 300
+const PORT_TRIES: I32 = 16 //< how many ports, counting up from the one named, are tried
+    //< **Do not give up after one** (the reason is at `free_port`).
+
+struct Where //< every path this run needs, found once, and what it opens
+    //< **Find them once and pass them around** (looked up in two places, only one gets fixed).
+    app: aim.App //< what this opener opens: its name, its files' names and its page
+    server: U8[] //< the path of the server to start
+    tmp: U8[] //< the folder the pages handed to the browser and the servers' logs go in
+    state: U8[] //< where the note of the running servers is kept
+    lock: U8[] //< the lock held while the note is read and written
+    browser: U8[] //< the path of the browser's start-up output
+        //< Caution: **Do not throw it away** (when it cannot start, it says what is missing).
+    page: U8[] //< the page returned for `/`; without it nothing opens
+    builder: U8[] //< the program the server builds a page's own functions with, or empty
+    allowed: U8[] //< where the server records the functions files the person allowed
+    window: Bool //<
+        //< whether the page opens in a window of its own (`window.start_window`), not a tab
+
+fn where_from(argv0: U8[], app: aim.App, arena: Arena$@): Where //<
+    //< Finds the server and the paths next to it, for what `app` opens
+    //< **Where it is not found, `server` is empty.**
+    //< **The executable's own folder comes first**: started through PATH, argv[0] holds the bare
+    //< name, and through `make install`'s link in `bin/`, it names the link's folder.
+    $buf: U8[4096] = ::{}
+    exe_dir: = aim.parent_of(sys.exe_path(U8$[]::buf).unwrap_or(""))
+    for dir in U8[][]::{ exe_dir, aim.parent_of(argv0), SERVER_NEAR }
+        if dir.len == 0
+            continue
+        for one in U8[][]::{ arena.text().s(app.server).s(".exe").take(), app.server }
+            at: = filepath.join(dir, one, arena)
+            if fs.can_run(at)
+                home: = aim.parent_of(at)
+                tmp: = filepath.join(home, TMP_REL, arena)
+                $builder: U8[] = ""
+                if app.builder.len > 0
+                    named_builder: = filepath.join(home,
+                        arena.text().s(app.builder).s(filepath.last_ext(one)).take(), arena)
+                    if fs.can_run(named_builder)
+                        builder = named_builder
+                return Where::{ .app = app, .server = at, .tmp = tmp,
+                    .state = filepath.join(tmp, named(app, ".state", arena), arena),
+                    .lock = filepath.join(tmp, named(app, ".lock", arena), arena),
+                    .browser = filepath.join(tmp, named(app, ".browser.log", arena), arena),
+                    .page = filepath.join(filepath.join(home, app.built, arena), app.page, arena),
+                    .builder = builder,
+                    .allowed = filepath.join(tmp, named(app, ".allowed", arena), arena),
+                    .window = false }
+    return Where::{ .app = app, .server = "", .tmp = "", .state = "", .lock = "", .browser = "",
+        .page = "", .builder = "", .allowed = "", .window = false }
+
+priv fn named(app: aim.App, tail: U8[], arena: Arena$@): U8[] //< a file name in `tmp/`
+    return arena.text().s(app.files).s(tail).take()
+
+fn full(path: U8[], arena: Arena$@): U8[] //<
+    //< Turns a relative path into an absolute one, from the working directory
+    //< **Compare the note by absolute paths**: `.` and `/home/me/devel` stored as given would start
+    //< two servers for one folder.
+    //< Caution: **Do not join a `.` unchanged** (`filepath.join` makes `/home/me/devel/.`, yet
+    //< another string).
+    dir: = aim.trim_end_sep(path)
+    if filepath.is_absolute(dir)
+        return dir
+    $buf: U8[4096] = ::{}
+    at: = sys.cwd(U8$[]::buf) catch
+        return dir
+    return arena.dup_str(at) if dir.equals(".") else filepath.join(at, dir, arena)
+
+priv const ANSWER_WAIT_MS: I32 = 10000 //< how long a local server may take to answer one request
+
+struct Local_answer //< one answer from a server on this computer's loopback
+    status: I32 //< its status; 0 where nothing came back, -1 where nothing listens
+    body: U8[]
+
+fn ask_local( //< sends one request, without a body, to a server on this computer's loopback
+    //< The model server's launcher asks through this too (`tools/model_server.kspl`), so the two
+    //< cannot differ in how they reach a local server.
+    at: I32, //< the port
+    method: U8[],
+    target: U8[],
+    token: U8[], //< sent as `Authorization: Bearer`; empty sends none
+    extra: U8[][], //< more headers to send, each a name followed by its value
+    wait_ms: I32, //< how long writing the request, and then reading the answer, may each take
+    arena: Arena$@, //< where the answer's body goes
+): Local_answer
+    defer stream: = net.Tcp_stream.connect("127.0.0.1", at) catch
+        return Local_answer::{ .status = -1, .body = "" }
+    $hb: = http.headers(arena).add("Host", arena.text().s("127.0.0.1:\{at\}").take())
+    if token.len > 0
+        hb = hb.add("Authorization", arena.text().s("Bearer ").s(token).take())
+    for $i: Sz = 0; i + 1 < extra.len; i += 2
+        hb = hb.add(extra[i], extra[i + 1])
+    head: = hb.build()
+    http.write_request(stream, method, target, head, "", wait_ms) catch
+        return Local_answer::{ .status = 0, .body = "" }
+    // **A server that takes the request and goes quiet is no answer**: bounded, not waited on.
+    got: =
+        http_body.read_response(stream, arena, http.DEFAULT_MAX_BODY_BYTES, wait_ms) catch
+            return Local_answer::{ .status = 0, .body = "" }
+    return Local_answer::{ .status = got.status, .body = got.body }
+
+priv fn ask(at: I32, token: U8[], method: U8[], target: U8[]): I32 //<
+    //< Sends one request with our token to the server on that port, and returns the status
+    //< **0 where nothing answered** (nothing listens there, or it closed without an answer).
+    defer arena: = Arena(16 * 1024)
+    status: = ask_local(at, method, target, token, U8[][]::{}, ANSWER_WAIT_MS, arena).status
+    return 0 if status < 0 else status
+
+priv fn server_answers(at: I32, token: U8[]): Bool //<
+    //< Whether that server is alive and accepts our token
+    //< Caution: **Check the token too.** An open port alone does not tell whether some other
+    //< program listens there; `/api/status` needs a token in local use, so a 200 means our server.
+    return ask(at, token, "GET", "/api/status") == 200
+
+priv fn url_answers(url: U8[]): Bool //< whether the server a noted URL names answers its token
+    at: = aim.port_num(aim.port_in_url(url))
+    return at != 0 && server_answers(at, aim.token_in_url(url))
+
+priv const GONE_STEPS: Sz = 50 //< how many times, 100ms apart, a stopped server is looked for
+
+priv fn stop_server(at: I32, token: U8[]): Bool //<
+    //< asks that server to stop, and waits until it has
+    //< Caution: **Do not report a stop that was only answered.** The server answers before it stops
+    //< ("Stopping it when asked" in `docs/SPEC-local-server.md`), so it is looked for until it is
+    //< gone.
+    if ask(at, token, "POST", "/api/stop") != 200
+        return false
+    for _step in Range(GONE_STEPS)
+        if !server_answers(at, token)
+            return true
+        sys.sleep_ms(100)
+    return false
+
+fn tending_options(parser: argparse.Parser$@, stop_said: U8[]$@) //<
+    //< Declares `--list`, `--stop=<folder>` and `--stop-all`, which tend the servers left running
+    parser.command_flag("--list", "put out each running server's URL and the folder it serves")
+    parser.str_opt("--stop", stop_said, "stop the server serving that folder")
+    parser.command_flag("--stop-all", "stop every running server")
+
+fn tending(parser: argparse.Parser$@): Bool //< whether this run tends the servers, opening nothing
+    return parser.command.is_some() || parser.saw("--stop")
+
+fn tend_alone( //< tends the servers as `tending_options` asked, or refuses what stands beside them
+    //< **Listing and stopping take nothing else**: a document or an option beside them would do
+    //< nothing, and its writer would believe it had. Returns the exit code.
+    parser: argparse.Parser$@,
+    where: Where,
+    stop_said: U8[], //< the folder `--stop` names, as typed; empty for none
+    arena: Arena$@,
+): I32
+    // Caution: **Spell the folder as the note holds it** (the reason is at `aim.plain`), and
+    // **refuse a `..`**: `plain` gives nothing for one, and nothing would list the servers instead.
+    stop_root: = aim.plain(full(stop_said, arena), arena) if stop_said.len > 0 else ""
+    if stop_said.len > 0 && stop_root.len == 0
+        io.err().s("\{sys.program_name()\}: name the folder to stop without '..': \{stop_said\}\n")
+        return 1
+    names: = List<|U8[]|>.create(arena)
+    parser.append_names(names)
+    $other: =
+        parser.rest.len != 0 || parser.command.is_some() && parser.saw("--stop") ||
+        parser.saw_empty("--stop")
+    for name in names
+        if !name.equals("--list") && !name.equals("--stop") && !name.equals("--stop-all")
+            other = other || parser.saw(name)
+    if other
+        io.err()
+            .s("\{sys.program_name()\}: --list, --stop=<folder> and --stop-all each stand alone\n")
+        return 1
+    return tend(where, stop_root, parser.command.unwrap_or("").equals("--stop-all"))
+
+priv fn tend(where: Where, stop_root: U8[], stop_all: Bool): I32 //<
+    //< Lists the servers in the note that still answer, or stops the ones asked for
+    //< **Only a server that answers with its token is running**: a record outliving its server is
+    //< dropped from the note, never listed. **A server is picked by the folder it serves**, the key
+    //< the reuse looks it up by. Its port is no key: it changes from run to run.
+    //< Returns the exit code.
+    // **Under the lock** (the reason is at `open_or_start`): a record written meanwhile would be
+    // lost to this rewrite.
+    defer $_lock: = fs.File_lock.take(where.lock) catch
+        io.err().s("\{sys.program_name()\}: cannot take the lock on the note: \{where.lock\}\n")
+        return 1
+    body: = read_note(where.state) catch
+        io.err().s("\{sys.program_name()\}: cannot read the note of servers: \{where.state\}\n")
+        return 1
+    listing: = stop_root.len == 0 && !stop_all
+    defer $kept: = Str()
+    $stopped: Sz = 0
+    $failed: = false
+    count: = aim.state_count(body)
+    for i in Range(count)
+        one: = aim.state_record(body, i)
+        at: = aim.port_num(aim.port_in_url(one[0]))
+        token: = aim.token_in_url(one[0])
+        if at == 0 || !server_answers(at, token)
+            continue
+        picked: = !listing && (stop_all || one[1].equals(stop_root))
+        if !picked
+            if listing
+                io.out().s("\{one[0]\} \{one[1]\}\n")
+            aim.state_put(kept@, one[0], one[1])
+            continue
+        if stop_server(at, token)
+            io.out().s("\{sys.program_name()\}: stopped the server serving \{one[1]\}\n")
+            stopped += 1
+            continue
+        io.err().s("\{sys.program_name()\}: the server serving \{one[1]\} did not stop\n")
+        aim.state_put(kept@, one[0], one[1])
+        failed = true
+    if body.len > 0
+        aim.write_owned(where.state, kept.slice()) catch
+            io.err().s("\{sys.program_name()\}: cannot write the note: \{where.state\}\n")
+    if failed
+        return 1
+    if stopped == 0 && !listing
+        if stop_all
+            io.err().s("\{sys.program_name()\}: no server is running\n")
+            return 0
+        // Caution: **A folder with no server is a failure**: a mistyped folder must not read as
+        // done.
+        io.err().s("\{sys.program_name()\}: no server is serving \{stop_root\}\n")
+        return 1
+    if listing && kept.len == 0
+        io.err().s("\{sys.program_name()\}: no server is running\n")
+    return 0
+
+priv fn read_note(state: U8[]): U8[]!io.Io_error //< the note of servers; empty where it is absent
+    //< Caution: **Only an absent note reads as empty.** A note that stands but cannot be read would
+    //< be rewritten with the new record alone, and the servers it names would be lost. A listing
+    //< would also say that no server is running.
+    if !fs.exists(state)
+        return ""
+    return io.read_file(state, null)!
+
+priv fn reusable(root: U8[], state_path: U8[]): U8[] //<
+    //< Returns the URL of a server in the note that can reach this document
+    //< **Only a server for the same folder** (kssrv refuses anything outside its root). **The port
+    //< is not compared**; the port named is only where a new server starts looking (`free_port`).
+    //< A note that stands but cannot be read is said on standard error. A new server then starts,
+    //< so the document still opens.
+    body: = read_note(state_path) catch
+        io.err()
+            .s("\{sys.program_name()\}: cannot read the note of servers, so none is reused: \
+                \{state_path\}\n")
+        return ""
+    count: = aim.state_count(body)
+    for i in Range(count)
+        one: = aim.state_record(body, i)
+        if one[1].equals(root) && aim.on_loopback(one[0]) && url_answers(one[0])
+            return one[0]
+    return ""
+
+priv fn free_port(from: I32, arena: Arena$@): U8[] //<
+    //< looks for a port that can be listened on
+    //< **Empty where there is none.**
+    //< Caution: **Do not give up after one.** Something can already listen on the port named (our
+    //< own server for another folder included). kssrv then fails silently, and 30 seconds are lost
+    //< **each time a document from another folder opens**. So the next port is tried, as Jupyter
+    //< and Vite do.
+    for $step: I32 = 0; step < PORT_TRIES; step += 1
+        at: = from + step
+        // Caution: **Do not check it by connecting**: the question is "can we listen", and binding
+        // as kssrv does asks exactly that.
+        probe: = net.Tcp_listener.bind("127.0.0.1", at) catch
+            continue
+        probe.free()
+        return arena.text().s("\{at\}").take()
+    return ""
+
+priv fn window_file(app: aim.App, arena: Arena$@): U8[]? //<
+    //< The file that keeps the app's window's place, in the system's folder for its state
+    //< **The window opens where it was left**, across workspaces. None where the app keeps no
+    //< place, or the system names no such folder.
+    if !app.keeps_place
+        return .none
+    folder: = place.state_dir(app.name, arena) catch
+        return .none
+    return .some(filepath.join(folder, "window.txt", arena))
+
+priv fn opening_for(app: aim.App, arena: Arena$@): window.Opening //<
+    //< where the app's window opens: where it was left, or where the browser says
+    if path: = window_file(app, arena)
+        return place.opening(path, arena)
+    return window.anywhere()
+
+priv fn page_for_browser(open_url: U8[], where: Where, at: window.Opening, arena: Arena$@): U8[] //<
+    //< Writes the page that hands the URL to the browser, and returns its path
+    //< **Empty, with the reason said, where it cannot be written.**
+    //< Caution: **Hand the browser the page, never the URL** (the reason is at `window.page_text`).
+    aim.sweep_pages(where.tmp, where.app, sys.wall_seconds(), arena)
+    // **Hand it an absolute path**: a browser already running reads a relative one from its own
+    // working folder.
+    dir: = filepath.absolute(where.tmp, arena) catch where.tmp
+    return aim.write_page(open_url, where.app, dir, at, arena) catch
+        io.err()
+            .s("\{sys.program_name()\}: cannot write the page for the browser in \{where.tmp\}\n")
+        return ""
+
+priv fn tell_how(doc: U8[], show_only: Bool, page: U8[], log: U8[], tip: U8[]) //<
+    //< The instructions printed after it opens
+    //< `page` is the page handed to the browser, empty where none was; `log` is what starting the
+    //< browser said.
+    //< **Say to pass the URL on to its very end**: a page missing the token part looks open yet
+    //< cannot read a single file.
+    //< Caution: **Say how to open it by hand even when the browser was started.**
+    io.out().s("\n")
+    io.out().s("  * this page opens \{doc\} itself\n")
+    io.out().s("  * \{tip\}\n")
+    if show_only
+        io.out()
+            .s("  * hand the URL over to its very end (drop the token part and the page cannot read \
+                a file)\n")
+        return
+    if page.len > 0
+        io.out()
+            .s("  * where nothing shows, open \{page\} in a browser yourself (what starting one \
+                said: \{log\})\n")
+    io.out().s("  * --show puts the whole URL out, token included, and starts no browser\n")
+
+fn hand_and_tell(open_url: U8[], doc: U8[], show_only: Bool, where: Where, arena: Arena$@) //<
+    //< Passes the URL to the browser and prints the instructions
+    //< Caution: **Do not copy it into two places.** Both the "reused" and the "started" paths need
+    //< it; copied, only one gets fixed. With `--show`, nothing is passed to the browser.
+    if show_only
+        tell_how(doc, true, "", "", where.app.tip)
+        return
+    at: = opening_for(where.app, arena)
+    page: = page_for_browser(open_url, where, at, arena)
+    if page.len > 0 && where.window && window.start_window(page, where.browser, at, arena)
+        tell_how(doc, false, page, where.browser, where.app.tip)
+        return
+    if page.len > 0 && !window.start_tab(page, where.browser, arena)
+        io.err()
+            .s("\{sys.program_name()\}: could not start a browser. Open \{page\} in one yourself\n")
+    tell_how(doc, false, page, where.browser, where.app.tip)
+
+fn wait_for_url(log: U8[], child: subproc.Child$@, steps: Sz): U8[] //<
+    //< The URL the server writes to its log once it is up, or "" after `steps` tries, 100 ms apart
+    //< **"" at once where the server has exited**: the lock is held meanwhile, so every other open
+    //< would wait out the rest of the tries too.
+    //< Caution: **Stop a server that gives no URL.** No note names it, so nothing else stops it.
+    //< With `--show` it has no idle stop either, and it runs until someone finds it.
+    for _step in Range(steps)
+        url: = aim.url_in_log(io.read_file(log, null) catch "")
+        if url.len > 0
+            return url
+        if !child.alive()
+            child.kill()
+            return ""
+        sys.sleep_ms(100)
+    child.kill()
+    return ""
+
+priv fn relay_log(log: U8[], child: subproc.Child@) //<
+    //< It passes the server's log on to the output as it grows, until the server exits
+    //< **A `--show` run's output is watched** (`tools/tests/ksmd_launch.kspl` reads its URL), so
+    //< the server's output is passed through unchanged; otherwise the lines about who connected
+    //< reach nobody.
+    $sent: Sz = 0
+    for
+        seen: = io.read_file(log, null) catch
+            sys.sleep_ms(200)
+            continue
+        if seen.len > sent
+            io.out().s(seen.sub_from(sent))
+            sent = seen.len
+        if !child.alive()
+            return
+        sys.sleep_ms(200)
+
+struct Opened //< the server a run opens its document on
+    url: U8[] //< the URL it printed, token included; empty where none could be had
+    log: U8[] //< its log; empty for a server reused
+    child: subproc.Child? //< the server this run started; none for one reused
+
+fn record_inside(record: U8[], root: U8[], arena: Arena$@): Bool //<
+    //< Whether the record of allowed files lies inside the folder served, as kssrv judges it
+    //< **The same function as kssrv's** (`filepath.lies_under`): two judgements of one question
+    //< once disagreed on Windows, where `\` and `/` mix, and kssrv then refused to start.
+    return filepath.lies_under(root, full(record, arena))
+
+fn open_or_start( //< finds the server for `root` in the note, or starts one and notes it
+    //< Caution: **Hold the lock from the search to the note's write.** Documents opened together
+    //< would otherwise each start a server, and one record overwrite another: a server nobody can
+    //< list, stop or reuse. **The OS lets the lock go however the process ends** (`fs.File_lock`),
+    //< so none is left stale for a later run to clear.
+    where: Where,
+    root: U8[], //< the folder to serve, absolute
+    at: I32, //< the port named, where a new server starts looking (`free_port`)
+    show_only: Bool, //< `--show`: the server gets no idle stop
+    arena: Arena$@,
+): Opened
+    defer $_lock: = fs.File_lock.take(where.lock) catch
+        io.err().s("\{sys.program_name()\}: cannot take the lock on the note: \{where.lock\}\n")
+        return Opened::{ .url = "", .log = "", .child = .none }
+    // A running server is reused; starting one without looking piles up a server per document,
+    // their ports colliding (a common complaint about notebook servers).
+    had: = reusable(root, where.state)
+    if had.len > 0
+        return Opened::{ .url = had, .log = "", .child = .none }
+    serve_at: = free_port(at, arena)
+    if serve_at.len == 0
+        io.err()
+            .s("\{sys.program_name()\}: nothing free in the \{PORT_TRIES\} numbers from \{at\}\n")
+        return Opened::{ .url = "", .log = "", .child = .none }
+    // Caution: **Send the output to a file**: the token appears only on that one line. **Make it
+    // for its owner alone first**; the server's output then goes into that file.
+    log: = filepath.join(where.tmp,
+        arena.text().s(where.app.files).c('.').s(serve_at).s(LOG_EXT).take(), arena)
+    aim.write_owned(log, "") catch
+        io.err().s("\{sys.program_name()\}: cannot make the log: \{log\}\n")
+        return Opened::{ .url = "", .log = "", .child = .none }
+    // Caution: **Name the page from outside the root** (the reason is at `aim.App.page`).
+    // **The idle stop is passed only when this tool exits** (with `--show`, Ctrl+C is right there;
+    // `--idle` in `kssrv/server.kspl`).
+    $told: = List<|U8[]|>(arena)
+    told
+        .push_all(U8[][]::{ where.server, serve_at, root,
+        arena.text().s("--page=\{where.page\}").take() })
+    // **A builder only where one stands beside the server**: without it the page builds nothing,
+    // and says so at the clause. **The record of allowed files stands beside the server**, with
+    // this tool's other notes, not in a workspace that a colleague can write.
+    if where.builder.len > 0 && record_inside(where.allowed, root, arena)
+        // Caution: **Leave the builder out, and say why**: kssrv refuses a record under the root,
+        // which a page could write, so the server would not start at all.
+        io.err()
+            .s("\{sys.program_name()\}: a page's own functions do not build in \{root\}: the record \
+                of allowed files, \{where.allowed\}, lies inside it. Open a folder that does not \
+                hold the server\n")
+    else if where.builder.len > 0
+        told.push(arena.text().s("--builder=\{where.builder\}").take())
+        told.push(arena.text().s("--allowed=\{where.allowed\}").take())
+    // **The window opens where it was left**, kept in the system's folder for the app's state,
+    // so it holds across workspaces. Where the system names none, it opens at the browser's size.
+    if path: = window_file(where.app, arena)
+        told.push(arena.text().s("--window=").s(path).take())
+    if !show_only
+        told.push(arena.text().s("--idle=\{IDLE_HOLD\}").take())
+    argv: = told.slice()
+    $child: = spawn_server(argv, log, show_only) catch
+        // **Say what to check.** Either the server or the log can be the cause. Naming one alone
+        // leads to suspecting a file that is fine.
+        io.err()
+            .s("\{sys.program_name()\}: cannot start \{where.server\} (the log it points at: \
+                \{log\})\n")
+        return Opened::{ .url = "", .log = "", .child = .none }
+    url: = wait_for_url(log, child@, WAIT_STEPS)
+    if url.len == 0
+        io.err().s("\{sys.program_name()\}: the server did not come up (\{log\})\n")
+        return Opened::{ .url = "", .log = "", .child = .none }
+    // Caution: **Write the note only after the server is up** (not for one that failed).
+    // **Add to the existing records**; overwritten, an earlier server for another folder is lost,
+    // holding its port with nobody able to reuse it. A record whose server is gone is dropped.
+    had_body: = read_note(where.state) catch
+        io.err()
+            .s("\{sys.program_name()\}: cannot read the note of servers, so it is left as it is: \
+                \{where.state\}\n")
+        return Opened::{ .url = url, .log = log, .child = .some(child) }
+    defer $note: = Str()
+    live: = fn(address; )
+        return url_answers(address)
+    aim.write_owned(where.state, aim.state_text(url, root, had_body, live, note@)) catch
+        io.err().s("\{sys.program_name()\}: cannot write the note: \{where.state\}\n")
+    return Opened::{ .url = url, .log = log, .child = .some(child) }
+
+priv fn spawn_server( //< starts the server, both its outputs to `log`
+    //< Caution: **With `--show`, keep it on this console** (`subproc.spawn_beside`). It has no idle
+    //< stop then. On Windows only a child on this console gets the Ctrl+C that stops this tool, so
+    //< it would otherwise run for good. Without `--show` it outlives this tool, and a double click
+    //< has no console to share.
+    argv: U8[][],
+    log: U8[],
+    show_only: Bool,
+): subproc.Child!subproc.Spawn_error
+    if show_only
+        return subproc.spawn_beside(argv, "", log, log)!
+    return subproc.spawn_redirect(argv, "", log, log)!
+
+fn hand_over( //< prints the URL, hands it to the browser, and says what happens next
+    //< Returns the exit code. **A server this run started is left running** for the next open
+    //< (`reusable`), unless `--show` asked to wait on it here.
+    opened: Opened,
+    open_url: U8[], //< the URL with the document added
+    doc: U8[], //< the document, as the served folder sees it
+    root: U8[], //< the folder served
+    show_only: Bool,
+    where: Where,
+    arena: Arena$@,
+): I32
+    // Caution: **On opening, put the token out only with `--show`**, asked for at a terminal. A
+    // double-click sends the output where others can read it (the system journal on Linux). The
+    // URL with its token reads and writes every file in the folder served.
+    if show_only
+        io.out().s("\{open_url\}\n")
+    else
+        io.out().s("\{sys.program_name()\}: opening \{aim.without_token(open_url)\} in a browser\n")
+    if c: = opened.child
+        $started: = c
+        hand_and_tell(open_url, doc, show_only, where, arena)
+        // Caution: **Once the browser has the URL, exit here.** Waiting would leave one of these
+        // behind per document for someone not watching a terminal (a double click).
+        if !show_only
+            io.out().s("  * the server stays (the next open uses this one)\n")
+            io.out().s("  * it stops itself once every \{where.app.name\} tab has been closed\n")
+            io.out()
+                .s("  * --list shows the servers left running, --stop=\{root\} stops this one\n\n")
+            return 0
+        io.out().s("  * to stop it: Ctrl+C\n\n")
+        relay_log(opened.log, started@)
+        return started.wait().unwrap_or(1)
+    io.out()
+        .s("\{sys.program_name()\}: used a running server (serving \{root\} on \
+            \{aim.port_in_url(opened.url)\})\n")
+    hand_and_tell(open_url, doc, show_only, where, arena)
+    return 0

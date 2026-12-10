@@ -1,0 +1,476 @@
+#!/usr/bin/env -S ksplc run
+//< CI performance guard: checks whether memory use or counted work has grown markedly
+//< It reads the lines that ksplc prints to the log when self-hosting: "Compile time", "System Peak
+//< Memory", "AST Arena headroom", "AST Node bytes" and "AST Kids bytes". It also reads the
+//< instructions Cachegrind counted: ksplc translating `perf_work.kspl` here, the program built from
+//< it, kssrv answering `lib/kssrv/tests/workload.kspl`, and the language server's worker answering
+//< the session of `perf_lsp.kspl` here. All are compared against `perf_baseline.json` here.
+//< Caution: **The peak memory, the two exact type sizes and the four counts decide. Do not remove
+//< any.** The peak covers **everything coarsely**, in steps of one chunk. The sizes of the tree's
+//< two types hold the node to the byte, and a node that grows can hide under the peak's 30% slack.
+//< The peak is our own count, not RSS: the most bytes `std/mem.kspl` held from malloc at once. The
+//< counts stand in for speed, which a time cannot judge.
+import "std/argparse"
+import "std/chars"
+import "std/filepath"
+import "std/fs"
+import "std/io"
+import "std/json"
+import "std/mem" { Arena, dealloc }
+import "std/regex"
+import "std/str" { Str }
+import "std/strfmt"
+import "std/sys"
+
+priv const MEM_THRESHOLD: F64 = 1.3 //< the multiple allowed for the peak
+    //< **It cannot be tighter than a step.** The AST's arena grows a chunk at a time (`Arena` in
+    //< `std/mem.kspl`), so one step is a large fraction of the peak.
+    //< Caution: **Where the peak fails, suspect a step first** — a rise of about one `arena carry`
+    //< chunk is a step (then run `--update`). **Do not lower this
+    //< baseline to today's value**: the slack is lost, and the next run in which a chunk grows
+    //< fails.
+
+priv const WORK_THRESHOLD: F64 = 1.1 //< the multiple allowed for a count of instructions
+    //< **A count repeats to about one part in a million** on one machine, so the slack is not
+    //< for noise. It is for another runner's C library, which takes other paths through `memcpy`
+    //< and the like (about a tenth of the work), and for a small change that costs a little more.
+    //< A change that costs a tenth more is worth a look; take the baseline again if it is meant.
+
+priv const TIME_PATTERN: U8[] = "Compile time\\s*:\\s*([\\d,]+) ms" //<
+    //< The patterns picked out of the log
+    //< **The canonical source is the lines `ksplc/main.kspl` prints**; change them and change
+    //< this. `[\d,]+` includes the grouping comma (`7,052`). `Compile time` is `N/A` on backends
+    //< other than C and so is not picked up (`make perf-log` measures on C).
+// **Capture the distance to the next step and the step's size in one pattern**; either alone
+// cannot tell "where the peak goes if it takes the step".
+priv const HEADROOM_PATTERN: U8[] =
+    "AST Arena headroom:\\s*([\\d,]+) bytes before next chunk \\(\\+([\\d,]+) bytes\\)"
+priv const PEAK_PATTERN: U8[] = "System Peak Memory:\\s*([\\d,]+) bytes" //<
+    //< The pattern for the peak memory
+    //< **The build time is not used for the verdict**; only its ratio against the baseline is
+    //< recorded.
+    //< On the same tree and machine, cold time varies by nearly a factor of two while the peak
+    //< memory stays the same. Time measures the machine and its load, not the work. A loose bound
+    //< buries a real regression; a tight one fails on noise. `--stats` adds the per-stage
+    //< breakdown. To investigate time, compare the minimum of several runs on a quiet machine.
+
+priv const COUNT_PATTERN: U8[] = "I\\s+refs:\\s*([\\d,]+)" //<
+    //< The pattern for Cachegrind's count of the instructions a run executed
+    //< **The canonical source is Cachegrind's summary line** (`==<pid>== I refs: <n>`).
+
+priv enum Guard_error //< the tool failed
+    //< Caution: **Do not add variants.** The code that finds the problem prints the reason, and the
+    //< caller returns exit code 2 for any; only "something went wrong" is carried.
+    failed
+
+priv struct Metrics
+    compile_ms: I64
+    peak_bytes: I64
+
+priv struct Headroom //<
+    //< the distance to the carry (the AST's arena growing by one more chunk)
+    //< Caution: **Do not merge it into `Metrics`**, the baseline JSON's format: a new key makes
+    //< every existing baseline unreadable. This is read from the log each time.
+    free: I64
+    step: I64
+
+priv struct Shapes //< the sizes of the types the tree is built from
+    //< Caution: **Do not merge it into `Metrics`.** That holds per-machine values, while this is
+    //< **fixed, the same on any 64-bit machine** — there, `--update` would silently rewrite a fixed
+    //< value.
+    node: I64
+    kids: I64
+
+priv const WANT_NODE_BYTES: I64 = 64I64 //<
+    //< The fixed sizes of the tree's two types (64-bit: `Sz` and a pointer are 8 bytes)
+    //< Caution: **When it fails, do not change these numbers first.** 8 bytes more each is tens of
+    //< MB over the tree, but the peak's `MEM_THRESHOLD` absorbs it. **The peak passes while the
+    //< tree gains weight**.
+priv const WANT_KIDS_BYTES: I64 = 32I64
+priv const NODE_PATTERN: U8[] = "AST Node bytes\\s*:\\s*([\\d,]+)"
+priv const KIDS_PATTERN: U8[] = "AST Kids bytes\\s*:\\s*([\\d,]+)"
+
+priv struct Work //< the instructions counted over `tests/checkers/perf_work.kspl`
+    //< Caution: **Keep both.** The compiler's count misses code that ksplc generates slower,
+    //< and the program's count misses a compiler that works more.
+    compile_ir: I64 //< the compiler translating it on an empty cache
+    run_ir: I64 //< the program built from it, run once
+
+priv struct Baseline //< holds cold, warm and the counted work together
+    //< Caution: **Do not allow a form that holds only one**; split, the missing side passes
+    //< unchecked.
+    cold: Metrics
+    warm: Metrics
+    work: Work
+    serve_ir: I64 //< kssrv answering `lib/kssrv/tests/workload.kspl`'s requests, start to stop
+        //< **Kept apart from `Work`**: it counts another program on another input. The workload
+        //< program reaches neither the server's reading of requests nor its file serving.
+    lsp_ir: I64 //< the language server's worker answering `tests/checkers/perf_lsp.kspl`'s session
+        //< **Kept apart from `Work` too**: translating a file reaches neither the editor's
+        //< requests nor the analysis again after each edit.
+
+// The baseline's JSON keys. **A key is the field's name**, and writing and reading both use these.
+priv const COLD_KEY: U8[] = "cold"
+priv const WARM_KEY: U8[] = "warm"
+priv const TIME_KEY: U8[] = "compile_ms"
+priv const PEAK_KEY: U8[] = "peak_bytes"
+priv const WORK_KEY: U8[] = "work"
+priv const COMPILE_IR_KEY: U8[] = "compile_instructions"
+priv const RUN_IR_KEY: U8[] = "run_instructions"
+priv const SERVE_KEY: U8[] = "serve"
+priv const SERVE_IR_KEY: U8[] = "server_instructions"
+priv const LSP_KEY: U8[] = "lsp"
+priv const LSP_IR_KEY: U8[] = "worker_instructions"
+
+priv const VALUE_CEILING: I64 = 1_000_000_000_000_000I64 //< the cap on a readable value
+    //< It is a petabyte, or thirty thousand years in ms; no indicator reaches it.
+    //< Caution: **Never let an overflow pass silently.** An overflowed I64 becomes "a small
+    //< positive number", so a regression passes as an "improvement"; the cap stops before the next
+    //< digit.
+
+priv fn digits_value(text: U8[]): I64 //< drops the grouping commas and returns an integer
+    //< It returns -1 past the cap. The capture is `[\d,]+`, so the comma is the only non-digit.
+    $v: I64 = 0
+    for i in Range(text.len)
+        if !text[i].is_digit()
+            continue
+        v = v * 10I64 + I64::(text[i] - '0')
+        if v > VALUE_CEILING
+            return -1I64
+    return v
+
+priv fn max_capture(text: U8[], pattern: U8[], path: U8[], arena: Arena$@): I64!Guard_error //<
+    //< The largest number the pattern captures across the whole log
+    //< Caution: **Take the worst value.** One log holds stage1 and stage2; the first or the average
+    //< dilutes the bad side. **Finding none is a failure too** — read as 0, an indicator that stops
+    //< being printed records an "improvement".
+    defer re: = regex.Regex.compile(pattern) catch
+        io.err().s("[perf_guard] the pattern cannot be read: ").s(pattern).s("\n")
+        throw .failed
+    ms: = re.find_all(text, arena)
+    if ms.len == 0
+        io.err().s("[perf_guard] no metrics found in ").s(path).s("\n")
+        throw .failed
+    $best: I64 = 0
+    for m in ms
+        digits: = m.group(1, text).unwrap_or("")
+        v: = digits_value(digits)
+        if v < 0I64
+            io.err().s("[perf_guard] the value is too large: ").s(digits).s("\n")
+            throw .failed
+        if v > best
+            best = v
+    return best
+
+priv fn parse_headroom(text: U8[], path: U8[], arena: Arena$@): Headroom!Guard_error //<
+    //< Reads the distance to the carry from the log
+    //< Caution: **Take the value nearest the edge**; with several measurements, the far one reads
+    //< as "there is still slack".
+    defer re: = regex.Regex.compile(HEADROOM_PATTERN) catch
+        io.err().s("[perf_guard] the pattern cannot be read: ").s(HEADROOM_PATTERN).s("\n")
+        throw .failed
+    ms: = re.find_all(text, arena)
+    if ms.len == 0
+        io.err().s("[perf_guard] no arena headroom found in ").s(path).s("\n")
+        throw .failed
+    $out: = Headroom::{ .free = VALUE_CEILING, .step = 0I64 }
+    for m in ms
+        free_digits: = m.group(1, text).unwrap_or("")
+        free: = digits_value(free_digits)
+        step: = digits_value(m.group(2, text).unwrap_or(""))
+        if free < 0I64 || step < 0I64
+            io.err().s("[perf_guard] the value is too large: ").s(free_digits).s("\n")
+            throw .failed
+        if free < out.free
+            out = Headroom::{ .free = free, .step = step }
+    return out
+
+priv struct Reading //< everything read out of one log
+    //< Caution: **Do not read a log twice**; read separately, one could come from an old log.
+    metrics: Metrics
+    head: Headroom
+    shapes: Shapes
+
+priv fn parse_log(path: U8[], arena: Arena$@): Reading!Guard_error //<
+    //< Reads the indicators and the distance to the carry from one log
+    text: = io.read_file(path, null) catch
+        io.err().s("[perf_guard] the log cannot be read: ").s(path).s("\n")
+        throw .failed
+    defer dealloc(Void$@::text.ptr)
+    return Reading::{ .metrics = Metrics::{ .compile_ms =
+        max_capture(text, TIME_PATTERN, path, arena)!,
+        .peak_bytes = max_capture(text, PEAK_PATTERN, path, arena)! },
+        .head = parse_headroom(text, path, arena)!,
+        .shapes = Shapes::{ .node = max_capture(text, NODE_PATTERN, path, arena)!,
+        .kids = max_capture(text, KIDS_PATTERN, path, arena)! } }
+
+priv fn parse_count(path: U8[], arena: Arena$@): I64!Guard_error //<
+    //< Reads the instructions Cachegrind counted from its log
+    text: = io.read_file(path, null) catch
+        io.err().s("[perf_guard] the log cannot be read: ").s(path).s("\n")
+        throw .failed
+    defer dealloc(Void$@::text.ptr)
+    return max_capture(text, COUNT_PATTERN, path, arena)!
+
+priv fn baseline_path(arena: Arena$@): U8[] //< the baseline's path
+    //< Caution: **Do not derive it from cwd.** It is called from outside `make` too, so it looks
+    //< next to the script (`tests/`); only when the script path is unknown does it assume the root.
+    script: = sys.script_path().unwrap_or("")
+    if script.len == 0
+        return "tests/checkers/perf_baseline.json"
+    return filepath.join(filepath.get_dir_name(script), "perf_baseline.json", arena)
+
+priv fn write_baseline(path: U8[], cur: Baseline, arena: Arena$@): Bool //<
+    //< Writes the baseline
+    //< Caution: **Do not build the JSON by hand.** Write with `dump` in `std/json` (a second
+    //< writer drifts in escaping and number form), two-space indent so `git diff` shows which value
+    //< moved. `--update` rewrites every key; to add one key alone, write it by hand.
+    $jb: = json.Json_builder(arena)
+    defer $out: = Str()
+    doc: = jb.obj().set(COLD_KEY, metrics_value(cur.cold, jb@))
+        .set(WARM_KEY, metrics_value(cur.warm, jb@))
+        .set(WORK_KEY,
+        jb.obj().set(COMPILE_IR_KEY, jb.int_val(cur.work.compile_ir))
+        .set(RUN_IR_KEY, jb.int_val(cur.work.run_ir)).build())
+        .set(SERVE_KEY,
+        jb.obj().set(SERVE_IR_KEY, jb.int_val(cur.serve_ir)).build())
+        .set(LSP_KEY, jb.obj().set(LSP_IR_KEY, jb.int_val(cur.lsp_ir)).build()).build()
+    doc.dump(out@, 2)
+    out.c('\n')
+    io.write_file(path, out.slice()) catch
+        io.err().s("[perf_guard] the baseline cannot be written: ").s(path).s("\n")
+        return false
+    return true
+
+priv fn metrics_value(metrics: Metrics, jb: json.Json_builder$@): json.Value //<
+    //< one side as an object
+    return jb.obj().set(TIME_KEY, jb.int_val(metrics.compile_ms))
+        .set(PEAK_KEY, jb.int_val(metrics.peak_bytes)).build()
+
+priv fn read_number(side: json.Value, side_key: U8[], key: U8[]): I64!Guard_error //<
+    //< One number of one side, refused where it is absent or not an integer
+    //< Caution: **Print the key as it is.** With the key printed, the one to add is known.
+    switch side.find(key)
+    case .some(v)
+        if n: = v.as_int64()
+            return n
+        io.err()
+            .s("[perf_guard] the baseline cannot be read: the key '\{side_key\}.\{key\}' is of the \
+                wrong kind")
+    case .none
+        io.err()
+            .s("[perf_guard] the baseline cannot be read: the key '\{side_key\}.\{key\}' is absent")
+    io.err().s(". Take the measurements again with `make perf-log PERF_UPDATE=1`\n")
+    throw .failed
+
+priv fn read_metrics(root: json.Value, key: U8[]): Metrics!Guard_error //< one side of the baseline
+    side: = root.get(key)
+    return Metrics::{ .compile_ms = read_number(side, key, TIME_KEY)!,
+        .peak_bytes = read_number(side, key, PEAK_KEY)! }
+
+priv fn read_baseline(path: U8[], arena: Arena$@): Baseline!Guard_error //<
+    //< Reads the baseline, which differs per machine
+    //< The time varies with the machine and its load, and the peak memory moves when a `#cfg`
+    //< branch changes.
+    //<
+    //< Taken on the Linux CI's devcontainer image (used as they are on macOS, they raise false
+    //< alarms; "note 16" in `docs/SPEC-gates.md`). The peak memory repeats exactly for one
+    //< source.
+    text: = io.read_file(path, null) catch
+        io.err().s("[perf_guard] the baseline cannot be read: ").s(path).s("\n")
+        throw .failed
+    defer dealloc(Void$@::text.ptr)
+    root: = json.parse(text, arena) catch
+        io.err().s("[perf_guard] the baseline does not resolve as JSON: ").s(path).s("\n")
+        throw .failed
+    // **A missing key or a wrong kind is refused, not filled with a default** (filled in, an old
+    // baseline shows only as "the value was 0").
+    work: = root.val.get(WORK_KEY)
+    return Baseline::{ .cold = read_metrics(root.val, COLD_KEY)!,
+        .warm = read_metrics(root.val, WARM_KEY)!,
+        .work = Work::{ .compile_ir = read_number(work, WORK_KEY, COMPILE_IR_KEY)!,
+        .run_ir = read_number(work, WORK_KEY, RUN_IR_KEY)! },
+        .serve_ir = read_number(root.val.get(SERVE_KEY), SERVE_KEY, SERVE_IR_KEY)!,
+        .lsp_ir = read_number(root.val.get(LSP_KEY), LSP_KEY, LSP_IR_KEY)! }
+
+priv fn ratio_text(base: I64, cur: I64, arena: Arena$@): U8[] //< the ratio against the baseline
+    //< Where the baseline is 0 it cannot divide, so it returns `n/a`.
+    return ("n/a" if base == 0I64
+        else arena.text().s("x\{F64::cur / F64::base:.2\}").take())
+
+priv fn peak_limit(base_peak: I64): I64 //< the most peak memory a run may take against its baseline
+    return I64::(F64::base_peak * MEM_THRESHOLD)
+
+priv fn work_limit(base_ir: I64): I64 //< the most instructions a run may count against its baseline
+    return I64::(F64::base_ir * WORK_THRESHOLD)
+
+priv fn limit_fires(): Bool //<
+    //< Whether each limit shows it can fail: twice the baseline is refused, the baseline is not
+    //< **A guard that passes every peak or every count would hide every regression.** A count a
+    //< fifth over is refused too, so the slack stays well under "twice as slow".
+    base: = 1000000I64
+    return 2I64 * base > peak_limit(base) && base <= peak_limit(base) &&
+        12I64 * base / 10I64 > work_limit(base) && base <= work_limit(base)
+
+priv fn report_work(base: Baseline, cur: Baseline): Bool //<
+    //< Prints the four counts and returns whether each is within its limit
+    //< Caution: **Always print all four**; one short circuit leaves the others out of the log.
+    compile_ok: = report_count("compiler's", base.work.compile_ir, cur.work.compile_ir)
+    run_ok: = report_count("program's", base.work.run_ir, cur.work.run_ir)
+    serve_ok: = report_count("server's", base.serve_ir, cur.serve_ir)
+    lsp_ok: = report_count("language server's", base.lsp_ir, cur.lsp_ir)
+    return compile_ok && run_ok && serve_ok && lsp_ok
+
+priv fn report_count(kind: U8[], base: I64, cur: I64): Bool //< prints one count against its limit
+    limit: = work_limit(base)
+    ok: = cur <= limit
+    share: = (0.0 if base == 0I64 else F64::cur / F64::base)
+    io.out().s("[perf_guard] ").s(kind).s(" instructions: \{cur:,\} (baseline \{base:,\}, ")
+        .s("x\{share:.3\}, limit \{limit:,\}) -> ").s("PASS" if ok else "FAIL").s("\n")
+    return ok
+
+priv fn report(kind: U8[], base: Metrics, cur: Reading, arena: Arena$@): Bool //<
+    //< Prints one measurement and returns whether the peak memory is within its limit
+    //< Caution: **Do not write `RECORDED` on the time's line.** Beside the baseline it **reads as
+    //< though the baseline were rewritten** (only `--update` writes it); say it is not used for the
+    //< verdict.
+    ratio: = ratio_text(base.compile_ms, cur.metrics.compile_ms, arena)
+    io.out().s("[perf_guard] ").s(kind).s(" compile time: \{cur.metrics.compile_ms:,\} (baseline ")
+        .s("\{base.compile_ms:,\}, ").s(ratio).s(") -> NOT GATED\n")
+    limit: = peak_limit(base.peak_bytes)
+    peak_ok: = cur.metrics.peak_bytes <= limit
+    io.out().s("[perf_guard] ").s(kind).s(" peak memory: \{cur.metrics.peak_bytes:,\} (baseline ")
+        .s("\{base.peak_bytes:,\}, limit \{limit:,\}) -> ").s("PASS" if peak_ok else "FAIL").s("\n")
+    report_headroom(kind, limit, cur)
+    return peak_ok
+
+priv fn report_headroom(kind: U8[], limit: I64, cur: Reading) //<
+    //< Prints the distance to the carry, and where one more chunk would take the peak
+    //< Caution: **Do not return a verdict, and do not word the line as one.** It is a forecast:
+    //< being near the edge is not a regression, and the peak's own line judges. It says `NOT
+    //< GATED`, as the time's line does. Where the forecast is over the limit, the slack is under
+    //< one step: run `--update` now, not after the gate fails.
+    free: = cur.head.free
+    next_peak: = cur.metrics.peak_bytes + cur.head.step
+    share: =
+        (0.0 if cur.metrics.peak_bytes == 0I64
+        else 100.0 * F64::free / F64::cur.metrics.peak_bytes)
+    io.out().s("[perf_guard] ").s(kind).s(" arena carry: \{free:,\} bytes (\{share:.1\}% of peak) ")
+        .s("before the next chunk of \{cur.head.step:,\} bytes\n")
+    io.out().s("[perf_guard] ").s(kind).s(" forecast: one more chunk would make the peak ")
+        .s("\{next_peak:,\}, ").s("within" if next_peak <= limit else "over")
+        .s(" the limit \{limit:,\} -> NOT GATED")
+        .s("" if next_peak <= limit else " (run --update before the next chunk)").s("\n")
+
+priv fn report_shapes(cold: Shapes, warm: Shapes): Bool //<
+    //< whether the types' sizes match the fixed values
+    //< Caution: **Do not compare by ratio**: a size is fixed, so one byte off means a type changed.
+    //< **Compare the two logs with each other** — the same executable printed them, so a difference
+    //< means an old log is being read.
+    fresh: = cold.node == warm.node && cold.kids == warm.kids
+    node_ok: = fresh && cold.node == WANT_NODE_BYTES
+    kids_ok: = fresh && cold.kids == WANT_KIDS_BYTES
+    io.out().s("[perf_guard] Ast_node bytes: \{cold.node\} (want \{WANT_NODE_BYTES\}) -> ")
+        .s("PASS" if node_ok else "FAIL").s("\n")
+    io.out().s("[perf_guard] child list bytes: \{cold.kids\} (want \{WANT_KIDS_BYTES\}) -> ")
+        .s("PASS" if kids_ok else "FAIL").s("\n")
+    if !fresh
+        io.out().s("[perf_guard] the types' sizes differ between cold and warm: cold ")
+            .s("\{cold.node\}/\{cold.kids\} vs warm \{warm.node\}/\{warm.kids\}")
+            .s(" (one of them is an old log)\n")
+    return node_ok && kids_ok
+
+fn main(): I32 //<
+    //< Compares a build's cost against the baseline
+    //< Usage: `make perf-log` (the proper entry point), or
+    //< `ksplc run tests/checkers/perf_guard.kspl --cold=<log> --warm=<log> --compile-count=<log>
+    //< --run-count=<log> --serve-count=<log> --lsp-count=<log> [--update]`
+    //<
+    //< Caution: **Let `make perf-log` produce the logs.** It measures on an empty cache (cold) and
+    //< again on the same cache (warm), **against separate baselines**. A hit in the AST disk cache
+    //< (`ksplc/parse/ast_cache.kspl`) changes time and peak memory several-fold. So one
+    //< baseline for both leaves one side unchecked.
+    defer arena: = Arena(1024 * 1024)
+    if !limit_fires()
+        io.out().s("RESULT: SOME FAILED (1) -> a limit passes twice its baseline\n")
+        return 1
+    io.out().s("[perf_guard] each limit refuses twice its baseline -> PASS\n")
+    $update: = false
+    $cold_log: U8[] = ""
+    $warm_log: U8[] = ""
+    p: = argparse.Parser
+        .create("perf_guard", "compare a build's cost against the baseline", arena)
+    p.str_required("--cold", cold_log@, "the log of the build on an empty cache")
+    p.str_required("--warm", warm_log@, "the log of the build on the same cache again")
+    $compile_log: U8[] = ""
+    $run_log: U8[] = ""
+    p.str_required("--compile-count", compile_log@,
+        "Cachegrind's log of the compiler translating tests/checkers/perf_work.kspl")
+    p.str_required("--run-count", run_log@, "Cachegrind's log of the program built from it")
+    $serve_log: U8[] = ""
+    p.str_required("--serve-count", serve_log@,
+        "Cachegrind's log of kssrv answering lib/kssrv/tests/workload.kspl")
+    $lsp_log: U8[] = ""
+    p.str_required("--lsp-count", lsp_log@,
+        "Cachegrind's log of the language server's worker answering tests/checkers/perf_lsp.kspl")
+    p.flag("--update", update@, "rewrite the baseline with these measurements")
+    p.parse_or_exit()
+    cold: = parse_log(cold_log, arena) catch
+        return 2
+    warm: = parse_log(warm_log, arena) catch
+        return 2
+    compile_ir: = parse_count(compile_log, arena) catch
+        return 2
+    run_ir: = parse_count(run_log, arena) catch
+        return 2
+    serve_ir: = parse_count(serve_log, arena) catch
+        return 2
+    lsp_ir: = parse_count(lsp_log, arena) catch
+        return 2
+    cur: = Baseline::{ .cold = cold.metrics, .warm = warm.metrics,
+        .work = Work::{ .compile_ir = compile_ir, .run_ir = run_ir }, .serve_ir = serve_ir,
+        .lsp_ir = lsp_ir }
+
+    // Caution: **Run this check on a baseline rewrite too.** `--update` measures the values again,
+    // but a type's size is fixed — let through on a rewrite, a change to a fixed value is recorded
+    // nowhere.
+    shapes_ok: = report_shapes(cold.shapes, warm.shapes)
+    if !shapes_ok
+        io.out()
+            .s("RESULT: SOME FAILED (1) -> a tree type changed size (--update does not fix this; ")
+            .s("if the growth is intended, change want_node_bytes / want_kids_bytes in this \
+                script)\n")
+        return 1
+
+    path: = baseline_path(arena)
+    // Caution: **Write only on `--update`.** Written where the file is missing, a run that lost it
+    // takes its own figures as the baseline and passes, comparing nothing.
+    if !update && !fs.exists(path)
+        io.out().s("RESULT: SOME FAILED (1) -> there is no baseline at ").s(path)
+            .s(" (take one with `make perf-log PERF_UPDATE=1`)\n")
+        return 1
+    if update
+        if !write_baseline(path, cur, arena)
+            return 2
+        io.out().s("[perf_guard] baseline written: cold \{cur.cold.compile_ms:,\} ms / ")
+            .s("\{cur.cold.peak_bytes:,\} peak, warm \{cur.warm.compile_ms:,\} ms / ")
+            .s("\{cur.warm.peak_bytes:,\} peak, instructions \{cur.work.compile_ir:,\} compiling / ")
+            .s("\{cur.work.run_ir:,\} running / \{cur.serve_ir:,\} serving / ")
+            .s("\{cur.lsp_ir:,\} in the language server\n")
+        return 0
+    base: = read_baseline(path, arena) catch
+        return 2
+    // Caution: **Always print both**; a short circuit on a cold failure leaves warm out of the log.
+    cold_ok: = report("cold", base.cold, cold, arena)
+    warm_ok: = report("warm", base.warm, warm, arena)
+    work_ok: = report_work(base, cur)
+    if !cold_ok || !warm_ok || !work_ok
+        mem_ok: = cold_ok && warm_ok
+        what: =
+            ("memory and counted work" if !mem_ok && !work_ok
+            else ("memory" if !mem_ok else "counted work"))
+        io.out().s("RESULT: SOME FAILED (1) -> ").s(what).s(" regression (if this increase is ")
+            .s("intentional, take the baseline again: `make perf-log PERF_UPDATE=1`)\n")
+        return 1
+    io.out().s("RESULT: ALL PASS\n")
+    return 0

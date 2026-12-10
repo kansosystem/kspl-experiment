@@ -1,0 +1,294 @@
+//< A connection's TLS on a non-blocking socket: what both halves share, and the client half
+//< **Every call returns at once**, with `would_block` where the socket is not ready. So one event
+//< loop can drive many connections, and nothing waits ("A session never waits" in
+//< `lib/kscrypt/docs/DESIGN-bindings.md`). The caller keeps each deadline and owns the socket.
+//< The server half is `Tls_session` in `lib/kscrypt/tls_server.kspl`. Both halves move their bytes
+//< through `Session_core`, so the two read, write and close the same way.
+import "kscrypt/crypto"
+import "kscrypt/tls"
+import "std/math"
+import "std/mem" + { dealloc }
+import "std/net"
+
+// OpenSSL's C API that only the sessions call. Each name is OpenSSL's own.
+##link("ssl", "crypto")
+extern fn SSL_is_init_finished(ssl: tls.SSL@): I32
+extern fn SSL_pending(ssl: tls.SSL@): I32
+extern fn SSL_set_connect_state(ssl: tls.SSL$@)
+
+priv const TLS_RECORD_HANDSHAKE: U8 = 22 //< the first byte of every TLS handshake's first record
+priv const READ_CHUNKS: Sz = 4 //< the most socket reads one call makes before it gives way
+
+pub enum Tls_session_error //< why a connection's TLS did not go on, on either half
+    would_block //< the socket has nothing for it yet, or takes nothing more: call again when ready
+    not_tls //< the peer's first byte opens no TLS handshake: plain HTTP on this port, say
+        //< Only the server half gives it.
+    handshake_failed //< the handshake was refused: no version or cipher in common, broken data
+    io_failed //< the socket failed, or the peer closed it in the middle of the handshake
+        //< On the client half, a TCP close without the peer's close_notify is one too.
+    cert_untrusted //< no CA the client trusts vouches for the certificate, as for a self-signed one
+        //< Only the client half gives this one and the next two, as `Tls_error` names them.
+    cert_wrong_host //< a trusted CA vouches for the certificate, but for another host or address
+    cert_verify_failed //< the certificate did not verify for another reason, such as having expired
+
+struct Session_core //< one connection's OpenSSL state, and the bytes the socket did not take yet
+    //< Both halves hold one, so what they share is written once.
+    ssl: tls.SSL$@
+    expect_hello: Bool //< whether the next byte is the peer's first, which must open a handshake
+    strict_end: Bool //< whether only the peer's close_notify is an end, by the client's rule
+    held_from: Sz //< where the bytes in `held` not yet sent start
+    held_to: Sz //< where they end
+    held: U8[tls.IO_CHUNK] //< bytes taken from OpenSSL that the socket did not take yet
+
+impl Session_core
+    fn init(r: Self$@, ssl: tls.SSL$@, server: Bool) //< sets each field for a new connection
+        //< **The server half looks at the first byte**, and only the client half keeps the strict
+        //< end ("The server half never waits" in `lib/kscrypt/docs/DESIGN-bindings.md`).
+        r.ssl = ssl
+        r.expect_hello = server
+        r.strict_end = !server
+        r.held_from = 0
+        r.held_to = 0
+
+    fn ready(r: Self@): Bool //< whether the handshake has finished
+        return SSL_is_init_finished(r.ssl) == 1
+
+    fn pending(r: Self@): Bool //< whether bytes wait for the socket to take them
+        return r.held_from < r.held_to ||
+            tls.BIO_ctrl_pending(tls.SSL_get_wbio(r.ssl)) > 0
+
+    fn buffered(r: Self@): Bool //< whether bytes already received wait inside OpenSSL
+        return SSL_pending(r.ssl) > 0 ||
+            tls.BIO_ctrl_pending(tls.SSL_get_rbio(r.ssl)) > 0
+
+    fn flush(r: Self$@, tcp: net.Tcp_stream@): Void!Tls_session_error //<
+        //< Sends what waits for the socket; `would_block` where the socket took only part
+        for
+            if r.held_from < r.held_to
+                rest: = U8[]::{ .ptr = r.held[r.held_from]@, .len = r.held_to - r.held_from }
+                n: = tcp.write(rest) catch e
+                    if e == net.Net_error.would_block
+                        throw .would_block
+                    throw .io_failed
+                if n == 0
+                    throw .io_failed
+                r.held_from += n
+                continue
+            wbio: = tls.SSL_get_wbio(r.ssl)
+            if tls.BIO_ctrl_pending(wbio) == 0
+                return
+            m: = tls.BIO_read(wbio, Void$@::r.held[0]@, I32::tls.IO_CHUNK)
+            if m <= 0
+                throw .io_failed
+            r.held_from = 0
+            r.held_to = m
+
+    fn flush_some(r: Self$@, tcp: net.Tcp_stream$@): Void!Tls_session_error //<
+        //< Sends what it can; bytes the socket does not take yet stay held
+        r.flush(tcp) catch e
+            if e != Tls_session_error.would_block
+                throw e
+
+    fn take_more(r: Self$@, tcp: net.Tcp_stream@): Bool!Tls_session_error //<
+        //< Hands OpenSSL the next bytes the socket holds; false where the peer closed TCP
+        $chunk: U8[tls.IO_CHUNK] = ::{}
+        n: = tcp.read(U8$[]::chunk) catch e
+            if e == net.Net_error.would_block
+                throw .would_block
+            throw .io_failed
+        if n == 0
+            return false
+        // **Look at the very first byte before OpenSSL does**, so the caller can answer plain
+        // HTTP in plain text: OpenSSL's own refusal is a TLS alert, which a browser shows as
+        // nothing.
+        if r.expect_hello
+            r.expect_hello = false
+            if chunk[0] != TLS_RECORD_HANDSHAKE
+                throw .not_tls
+        if tls.BIO_write(tls.SSL_get_rbio(r.ssl), Void@::chunk@, I32::n) != I32::n
+            throw .io_failed
+        return true
+
+    fn read(r: Self$@, tcp: net.Tcp_stream$@, buf: U8$[]): Sz!Tls_session_error //<
+        //< Receives one record at most, running the handshake first where it has not finished
+        // Caution: **Do not hand OpenSSL an empty read.** It does not answer 0 but asks for more
+        // input, so the read would fail with nothing wrong.
+        if buf.len == 0
+            return 0
+        $chunks: Sz = 0
+        for
+            crypto.ERR_clear_error()
+            n: = tls.SSL_read(r.ssl, Void$@::buf.ptr,
+                I32::math.min(buf.len, tls.IO_CHUNK))
+            if n > 0
+                r.flush_some(tcp)!
+                return Sz::n
+            err: = tls.SSL_get_error(r.ssl, n)
+            // An alert that ends the handshake, or a key update, goes out before anything else.
+            r.flush_some(tcp) catch e
+                if err == tls.SSL_ERROR_WANT_READ
+                    throw e
+            if err == tls.SSL_ERROR_ZERO_RETURN
+                return 0
+            if err != tls.SSL_ERROR_WANT_READ
+                crypto.ERR_clear_error()
+                throw .io_failed if r.ready() else .handshake_failed
+            // Caution: **Give way after a few reads**, or one fast peer holds the thread. OpenSSL
+            // has taken in every byte read so far, so what is left stays in the socket, which the
+            // caller's wait reports again.
+            if chunks >= READ_CHUNKS
+                throw .would_block
+            chunks += 1
+            if !r.take_more(tcp)!
+                // **A TCP close is an end only on the server half**: a cut reply has no length
+                // of its own that would show it.
+                if r.ready() && !r.strict_end
+                    return 0
+                throw .io_failed
+
+    fn write(r: Self$@, tcp: net.Tcp_stream$@, buf: U8[]): Sz!Tls_session_error //<
+        //< Encrypts one record of `buf` at most, and only once the bytes before it have gone out
+        r.flush(tcp)!
+        want: = math.min(buf.len, tls.IO_CHUNK)
+        if want == 0
+            return 0
+        crypto.ERR_clear_error()
+        n: = tls.SSL_write(r.ssl, Void@::buf.ptr, I32::want)
+        if n <= 0
+            crypto.ERR_clear_error()
+            throw .io_failed
+        r.flush_some(tcp)!
+        return Sz::n
+
+    fn close(r: Self$@, tcp: net.Tcp_stream$@) //<
+        //< Queues the close_notify and sends what the socket takes at once; it never waits
+        if r.ready()
+            crypto.ERR_clear_error()
+            tls.SSL_shutdown(r.ssl)
+            crypto.ERR_clear_error()
+        r.flush(tcp) catch {}
+
+priv fn handshake_refusal(ssl: tls.SSL@): Tls_session_error //<
+    //< Why the client's handshake failed: the verification's own answer, where it refused
+    //< **Only this tells a certificate that does not verify from a peer speaking no TLS**, since
+    //< `SSL_VERIFY_PEER` stops the handshake either way.
+    verify_result: = tls.SSL_get_verify_result(ssl)
+    if verify_result == tls.X509_V_OK
+        return .handshake_failed
+    switch tls.refusal(verify_result)
+    case .cert_untrusted
+        return .cert_untrusted
+    case .cert_wrong_host
+        return .cert_wrong_host
+    default {}
+    return .cert_verify_failed
+
+pub struct Tls_client_session //< one connection's TLS, client side, on a non-blocking socket
+    //< Caution: **It does not own the socket.** The caller connects it, makes it non-blocking, and
+    //< closes it after `free()`. `net.Tcp_stream.start_connect` connects without a wait.
+    core: Session_core //< unmarked, so the tests can read what the handshake agreed
+
+impl Tls_client_session
+    pub fn start( //< starts a client's TLS on a connected socket; `step` runs the handshake
+        //< **It verifies as `Tls_stream.connect` does**: TLS 1.2 or above, the chain against the
+        //< default CA store or `ca_file`, and `host`. No parameter turns verification off.
+        //< It reads the CA store here, so it takes longer than any `step` with a large store.
+        host: U8[], //< the host name or address the certificate must hold; a name goes as SNI too
+        ca_file: U8[] = "", //< a PEM file of the only CAs to trust; empty trusts the default store
+        own_cert_file: U8[] = "", //<
+            //< a PEM file of the client's own certificate, then each that issued the one before,
+            //< for a server that asks for one; empty sends none
+        own_key_file: U8[] = "", //< the PEM file of that certificate's key, unencrypted
+    ): Tls_client_session$@!tls.Tls_error
+        ctx: = tls.client_ctx(ca_file)!
+        // **The SSL holds a reference to the context of its own**, so this one goes here.
+        defer tls.SSL_CTX_free(ctx)
+        if (own_cert_file.len > 0 || own_key_file.len > 0) &&
+            !tls.use_own_cert(ctx, own_cert_file, own_key_file)
+            throw .own_cert_unusable
+        ssl: = tls.client_ssl(ctx, host)!
+        SSL_set_connect_state(ssl)
+        s: = mem.new(Tls_client_session::{})
+        s.core.init(ssl, false)
+        return s
+
+    pub fn step(r: Self$@, tcp: net.Tcp_stream$@): Void!Tls_session_error //<
+        //< Runs the handshake as far as the socket allows; it returns once the handshake finished
+        //< `would_block` asks for a call again once the socket is ready: writable while `pending`
+        //< is true, else readable. After the handshake, it returns at once. A certificate that
+        //< does not verify fails as `cert_untrusted`, `cert_wrong_host` or `cert_verify_failed`.
+        $chunks: Sz = 0
+        for
+            crypto.ERR_clear_error()
+            rc: = tls.SSL_connect(r.core.ssl)
+            if rc == 1
+                // **The verification's own answer is read on success too**, as `Tls_stream`
+                // reads it.
+                if tls.SSL_get_verify_result(r.core.ssl) != tls.X509_V_OK
+                    throw handshake_refusal(r.core.ssl)
+                // The client's last handshake message is still queued when `SSL_connect` gives 1.
+                r.core.flush(tcp)!
+                return
+            err: = tls.SSL_get_error(r.core.ssl, rc)
+            // An alert that ends the handshake goes out before the error is given.
+            r.core.flush_some(tcp) catch e
+                if err == tls.SSL_ERROR_WANT_READ
+                    throw e
+            if err != tls.SSL_ERROR_WANT_READ
+                e: = handshake_refusal(r.core.ssl)
+                crypto.ERR_clear_error()
+                throw e
+            // Caution: **Give way after a few reads**, as `read` does.
+            if chunks >= READ_CHUNKS
+                throw .would_block
+            chunks += 1
+            if !r.core.take_more(tcp)!
+                throw .io_failed
+
+    pub fn ready(r: Self@): Bool //< whether the handshake has finished
+        return r.core.ready()
+
+    pub fn pending(r: Self@): Bool //< whether bytes wait for the socket to take them
+        //< While true, watch the socket for writable and call `flush`.
+        return r.core.pending()
+
+    pub fn buffered(r: Self@): Bool //< whether bytes already received wait inside OpenSSL
+        //< While true, call `read` again: **no socket wait reports these bytes**, since they have
+        //< left the socket.
+        return r.core.buffered()
+
+    pub fn flush(r: Self$@, tcp: net.Tcp_stream@): Void!Tls_session_error //<
+        //< Sends what waits for the socket; `would_block` where the socket took only part
+        r.core.flush(tcp)!
+
+    pub fn read( //< receives and returns how much arrived; 0 only after the peer's close_notify
+        //< It gives one record at most: **call it again while `buffered` is true**. A TCP close
+        //< without a close_notify is `io_failed`, as on `Tls_stream`. Before the handshake has
+        //< finished, it runs `step` first. An empty `buf` gives 0 at once.
+        r: Self$@,
+        tcp: net.Tcp_stream$@,
+        buf: U8$[], //< where the bytes go
+    ): Sz!Tls_session_error
+        if !r.core.ready()
+            r.step(tcp)!
+        return r.core.read(tcp, buf)!
+
+    pub fn write( //< encrypts some of `buf` and returns how much it took; a partial take is normal
+        //< **It takes nothing while bytes still wait for the socket** (`would_block`), so it holds
+        //< one record at most. Before the handshake has finished, it runs `step` first.
+        r: Self$@,
+        tcp: net.Tcp_stream$@,
+        buf: U8[], //< the bytes to send
+    ): Sz!Tls_session_error
+        if !r.core.ready()
+            r.step(tcp)!
+        return r.core.write(tcp, buf)!
+
+    pub fn close(r: Self$@, tcp: net.Tcp_stream$@) //<
+        //< Queues the close_notify and sends what the socket takes at once; it never waits
+        r.core.close(tcp)
+
+impl Tls_client_session: Manual_free //< it owns its OpenSSL state and frees it with `free()`
+    pub fn free(r: Self$@) //< frees the TLS state, sending nothing; the socket stays the caller's
+        tls.SSL_free(r.core.ssl)
+        dealloc(Void$@::r)

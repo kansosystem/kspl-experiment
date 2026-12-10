@@ -1,0 +1,797 @@
+//< The engine that applies a rule tree to input: backtracking, memoization and whitespace skipping
+//< The profiler is here too. `kspeg/rule` represents a rule, `kspeg/notation` builds a grammar
+//< from a `.kspeg` string, and `kspeg/expected` records where a parse failed and what could have
+//< been written there. A parse returns a `Node` tree.
+
+// ==========================================
+// Caution: Do not import notation here; notation uses this.
+// **The code that builds the failure list does not belong here**: it lives in `kspeg/expected`
+// ("How the engine is split across files" in [the engine's design](docs/DESIGN-engine.md)).
+// ==========================================
+import "kspeg/expected" { Expected, Fail_track }
+import "kspeg/memo" { Memo_key, Memo_table }
+import "kspeg/rule" { Keyword_set, Kspeg_signal, Rule, Rule_entry, collect_keywords,
+    compute_first_bytes, MAX_PARSE_DEPTH, char_class_matches, sub_rules, walk_limit }
+import "std/chars" // classifying and extracting one character
+import "std/list" { List }
+import "std/map" { Map }
+import "std/mem" { Arena }
+import "std/stack_limit" { Stack_limit }
+
+pub struct Node //< one node of the parse tree, and the span of source it matched
+    pub kind: U8[] //< the name of the rule that matched here
+    pub text: U8[] //< the span it matched, as a view into the source rather than a copy
+    pub offset: Sz //< where that span begins, in bytes from the start of the source
+    pub children: List<|Node$@|>$@ //< the nodes matched inside it, in the order they were matched
+
+impl Node
+    pub fn create( //< one node of the tree, allocated from the arena
+        kind: U8[],
+        text: U8[],
+        offset: Sz,
+        arena: Arena$@,
+    ): Node$@
+        children: = List<|Node$@|>.create(arena)
+        return arena
+            .create(Node::{ .kind = kind, .text = text, .offset = offset, .children = children })
+
+    pub fn add_child(r: Self$@, child: Node$@) //< appends one child node under this one
+        r.children.push(child)
+
+pub struct Rule_keywords //< one rule and the keywords written in its own definition
+    //< One element of keywords_by_rule(). It does not follow references into other rules (the same
+    //< boundary as collect_keywords).
+    pub rule_name: U8[] //< the rule they were found in
+    pub keywords: List<|U8[]|>$@ //< those keywords, in the order the grammar defines them
+
+priv struct Memo_val //< what a rule answered at a position, as the memo keeps it
+    is_success: Bool //< whether it matched
+    end_pos: Sz //< where the input stood after it
+    node: Node$@ //< the node it built, if it built one
+    deep: Sz //< how far a try inside a lexical token got during it (`Fail_track.deepest_try`)
+        //< An answer merges it in, as the parse did. The outer token's error position depends on
+        //< it.
+    replay_at: Sz //< the furthest failure position, where a failure recorded a label there
+        //< Else `NO_REPLAY`. **While that position is still the furthest, the memo does not
+        //< answer.** The labels' marks are not kept, so the rule is parsed again. Once the parse
+        //< got further, its labels would be dropped anyway.
+
+const NO_REPLAY: Sz = -1 //< `replay_at` where the answer recorded nothing at the furthest position
+    //< Caution: **It must match no position**, as `max_fail_pos` can be 0.
+
+const MEMO_TRIAL_WRITES: I64 = 1024 //<
+    //< How many writes a rule gets to show the memo pays off before the memo is turned off for it
+    //< Set high so that one unlucky file does not turn off a rule that answers now and then. The
+    //< rules that answer at all do so within the first hundred writes.
+    //< **Off is final.** No write means no hit, so a rule turned off cannot earn its way back.
+    //< Hence a thousand and not ten.
+
+pub struct Rule_prof //< what one rule cost, counted rather than timed
+    //< **Count only the calls; do not measure time.** A rule is referenced about a million times in
+    //< one parse. A call to `sys.mono_us()` here would inflate the real work. The breakdown would
+    //< then disagree with the measured total.
+    //< Caution: **Do not store "how many times it read and failed".** A reference always ends in
+    //< exactly one of "hit the memo", "read and succeeded" or "read and failed". So that count is
+    //< `calls - memo_hits - parsed_ok`.
+    pub name: U8[] //< the rule the counts below belong to
+    pub calls: I64 //< how many times it was reached, memo hits included
+    pub memo_off: Bool //< whether memoization was turned off for this rule
+        //< It never answered within its allowance of writes (`MEMO_TRIAL_WRITES`). It is reported
+        //< beside the counts so that a wrong allowance shows up instead of quietly slowing the
+        //< parse.
+    pub memo_hits: I64 //< how many of those the memo answered, saving a re-parse
+        //< Successes and failures alike. If it stays 0, the rule visits each position once and
+        //< packrat saves nothing; that is the evidence that adding lookahead would not pay off.
+    pub parsed_ok: I64 //< how many times it actually parsed and matched
+        //< Small compared with the failures (the subtraction above), it marks a rule that guesses
+        //< and misses. Fixing the grammar pays off only where missing is expensive (a rule that
+        //< reads a whole other rule as a preamble).
+
+pub typedef Space_skipper = fn(ctx: Target$@): Void //< a grammar's own way of skipping whitespace
+
+pub struct Target //< a parse in progress: the source, how far it has read, and what it reads with
+    pub source: U8[] //< the text being parsed; a node's `text` is a view into it
+    pub pos: Sz //< how far it has read, in bytes from the start of the source
+    pub fail: Fail_track$@ //< how far the parse got, and what could have been written there
+        //< Caution: **Do not put the fields back here** (the reason is at `Fail_track`).
+    is_syntax_mode: Bool //< inside an ordinary rule, where whitespace is skipped between parts
+    pub is_suppressed: Bool //< matching only to test: no node is built, no expectation recorded
+    pub is_lenient: Bool //< whether the branches that absorb a broken run are enabled
+        //< Those branches are `Rule.recover`. **A whole run is either lenient or not.** It never
+        //< switches partway. Every run starts with the memo empty (`begin` in `memo.kspl`). So the
+        //< memo's key need not include it.
+    priv rules: List<|Rule_entry$@|>$@
+    priv rule_map: Map<|U8[], I32|>$@ //< each rule's name to its index in `rules`
+    priv rule_space: Rule$@
+    priv rule_boundary: Rule$@
+    pub arena: Arena$@ //< the arena the nodes and the rule table are allocated from
+    priv memo: Memo_table<|Memo_val|>$@
+    priv borrows_grammar: Bool //< whether the grammar, and the memo shared with it, are another's
+
+    pub enable_profiling: Bool //< whether per-rule counts are kept during the parse
+    priv prof_map: Map<|U8[], Rule_prof$@|>$@
+    pub prof_list: List<|Rule_prof$@|>$@ //<
+        //< those counts, in the order the rules were first reached
+
+    pub space_skipper: Space_skipper //< the whitespace skipper, if the grammar provides one
+    space_cache_pos: Sz //< the position the last skip started from
+        //< A one-entry cache. After backtracking, each element of a choice or sequence skips again
+        //< from the same start. This cache jumps to the recorded end instead. The source,
+        //< space_skipper and rule_space do not change during a scan.
+    space_cache_end: Sz //< where that skip ended, so the same start is not scanned twice
+    space_cache_valid: Bool //< whether the two fields above still match the current position
+
+    checks_first_byte: Bool //< whether a rule that cannot begin with the next byte is skipped
+        //< On by default; turned off only to compare against a parse that enters every rule. Either
+        //< way the tree is the same, and so is a syntax error (parse_rule). The profile counts only
+        //< the rules entered, and both runs where a syntax error makes it parse twice.
+    ran_twice: Bool //< whether the last parse_rule ran again without skipping
+        //< Only a syntax error does. On input that parses, it says a rule was skipped where it
+        //< could have matched. The answer is still right, from the second run, at twice the cost.
+    priv filters_now: Bool //< whether the run in progress skips by the first byte
+
+    pub depth: Sz //< how deep the walk of the rule tree is right now
+        //< Rule.parse's recursion depth, counted at the single entry point every sequence, choice,
+        //< quantifier and reference recurses through. A safety valve against pathological nesting.
+    priv stack: Stack_limit //<
+        //< where the walk stops short of the stack's end, beside `depth`'s count
+    pub depth_exceeded: Bool //< whether a walk was cut off as too deep, so `pos` is not valid
+        //< The reader uses it only to decide **whether the position can be used**; the cut-off
+        //< itself is thrown as a `fatal`, with its position in `depth_exceeded_pos`.
+    pub depth_exceeded_pos: Sz //< where the input was at the moment the walk became too deep
+        //< Caution: **Record it at once.** Backtracking rewinds `pos` at each level, so by the time
+        //< the fatal reaches parse_rule, `pos` is back at the start of the input. `max_fail_pos`
+        //< cannot replace it: it is the furthest place expected text did not match, and a depth
+        //< cut-off never goes through track_fail.
+
+impl Target
+    pub fn new(source: U8[], arena: Arena$@): Target //<
+        //< a parse of `source`, no grammar loaded yet
+        return Target::{
+            .source = source,
+            .fail = Fail_track(arena),
+            .is_syntax_mode = true,
+            .checks_first_byte = true,
+            .rules = List<|Rule_entry$@|>.create(arena),
+            .arena = arena,
+            .prof_map = arena.create(Map<|U8[], Rule_prof$@|>.new_with_cap(256, null)),
+            .prof_list = arena.create(List<|Rule_prof$@|>(null)),
+            .stack = walk_limit(),
+        }
+
+    pub fn free_memo(r: Self$@) //< frees what this target owns; the nodes stay
+        //< The counts are its own. The memo table and the grammar's name table belong to the
+        //< lender. Only the target that loaded the grammar frees them, once every borrower is done.
+        if !r.borrows_grammar
+            if r.memo != null
+                r.memo.free()
+            if r.rule_map != null
+                r.rule_map.free()
+        if r.prof_map != null
+            r.prof_map.free()
+        if r.prof_list != null
+            r.prof_list.free()
+
+    pub fn share_grammar_from(r: Self$@, src: Self$@) //< borrows another target's grammar as is
+        //< **The memo table is shared with it**: every parse empties the table as it starts, so one
+        //< table serves them all. If callers assigned the fields themselves, `rules`' element type
+        //< (kspeg's internal representation) would leak outside the folder, and nothing would say
+        //< the fields belong together.
+        //< Caution: **The targets sharing one grammar parse one at a time.** Two at once would
+        //< write into the same table, each emptying it under the other.
+        r.rules = src.rules
+        r.rule_map = src.rule_map
+        r.rule_space = src.rule_space
+        r.rule_boundary = src.rule_boundary
+        r.memo = src.memo
+        r.borrows_grammar = true
+
+    fn load_rules( //< loads a grammar and resolves its references in one step
+        //< Builds the name table, resolves references to indices and looks up `_Space`/`_Boundary`
+        //< ahead of time. It also makes the memo table every parse shares, all in one step. Skip
+        //< the resolving, and a `reference` fails mid-parse with "an undefined reference". If
+        //< `notation` did it, the rule table's element type and these steps would leak outside this
+        //< file.
+        r: Self$@,
+        rules: List<|Rule_entry$@|>$@,
+    )
+        r.rules = rules
+        // The table allocates no slots until a parse starts (`begin` in `memo.kspl`), so a grammar
+        // that is only shared never zero-fills one.
+        if r.memo == null
+            r.memo = r.arena.create(Memo_table<|Memo_val|>())
+        r.init_rule_map()
+        for i in Range(r.rules.len)
+            resolve_rule(r, r.rules[i].rule)
+        compute_first_bytes(r.rules)
+        r.rule_space = r.get_rule("_Space") catch null
+        r.rule_boundary = r.get_rule("_Boundary") catch null
+
+    priv fn init_rule_map(r: Self$@)
+        if r.rule_map == null
+            r.rule_map = r.arena.create(Map<|U8[], I32|>.new_with_cap(256, null))
+            // A name defined twice never reaches here (notation's check_rule_names refuses it).
+            for i in Range(r.rules.len)
+                r.rule_map.set(r.rules.get(i).name, I32::i)
+
+    priv fn track_fail(r: Self$@, pos: Sz, expected: U8[]) //< records one text as an expectation
+        //< Caution: **Do not record while suppressed.** A failure inside lookahead (`!_Keyword`) is
+        //< not the user's to fix. One inside a lexical token or a transparent rule is the grammar's
+        //< internal wording. Once recorded, it names what cannot be typed ("expected 'if'",
+        //< "expected character class"). parse_reference_impl records the token under its own name.
+        if r.is_suppressed
+            // The name is not recorded, but how far it got is kept (it decides an unclosed string's
+            // position).
+            if pos > r.fail.deepest_try
+                r.fail.deepest_try = pos
+            return
+        r.fail.push_expected(pos, Expected::{ .text = expected, .is_rule = false })
+
+    priv fn track_keywords_tried( //< records what trying these keywords one at a time records
+        //< The same as calling track_fail for each of the first `count`, without the loop where it
+        //< would change nothing. Suppressed, each keeps only `pos` as how far it got. Behind the
+        //< furthest failure, push_expected drops each.
+        r: Self$@,
+        keywords: List<|U8[]|>@, //< a folded set's keywords, in the grammar's order
+        count: Sz, //< how many of them, from the first, failed
+        pos: Sz, //< where each was tried
+    )
+        if count == 0
+            return
+        if r.is_suppressed
+            r.track_fail(pos, keywords.get(0))
+            return
+        if pos < r.fail.max_fail_pos
+            return
+        for i in Range(count)
+            r.track_fail(pos, keywords.get(i))
+
+    priv fn get_rule_id(r: Self$@, name: U8[]): I32 //< the rule's index in `rules`, or -1
+        r.init_rule_map()
+        return r.rule_map.get(name).unwrap_or(-1)
+
+    priv fn add_node(r: Self$@, parent: Node$@, kind: U8[], text: U8[], start_pos: Sz)
+        if !r.is_suppressed && parent != null
+            parent.add_child(Node.create(kind, text, start_pos, r.arena))
+
+    pub fn parse_rule( //< parses the source from the start with that rule and returns the tree
+        //< None where the rule matched but built no node (a rule that reads nothing). **It reads
+        //< the whole source**: text other than whitespace left unread fails with `.mismatch`.
+        r: Self$@,
+        name: U8[],
+    ): Node$@?!Kspeg_signal
+        r_id: = r.get_rule_id(name)
+        if r_id == -1
+            throw .fatal("Rule not found")
+        start: = r.pos
+        // **A syntax error is read from a run that skips nothing.** A rule skipped by its first
+        // byte records no label, so the skipping run's `expected …` comes up short. A run that
+        // leaves text unread runs again too, since its report reads the same list. A fatal stops
+        // both alike.
+        $root: Node$@ = null
+        r.ran_twice = false
+        if r.checks_first_byte
+            root = r.run_rule(r_id, start, true) catch e
+                switch e
+                case .fatal
+                    throw e
+                default {}
+                fallback null
+            if root != null && r.unread_at()!.is_some()
+                root = null
+        if root == null
+            r.ran_twice = r.checks_first_byte
+            root = r.run_rule(r_id, start, false)!
+            // Caution: **Refuse text left unread**, or the rule matching only the front of the
+            // source passes as a whole parse. The report names the end of input where it begins.
+            if at: = r.unread_at()!
+                r.track_fail(at, "end of input")
+                r.fail.order_expected()
+                throw .mismatch
+        if root.children.len > 0
+            return .some(root.children.get(0))
+        return .none
+
+    priv fn unread_at(r: Self$@): Sz?!Kspeg_signal //<
+        //< where text other than whitespace is left unread, or none
+        //< Caution: **Do not compare the position with the length alone.** A parse ends before the
+        //< whitespace after its last part (`!.` reads nothing). So every file that ends in a
+        //< newline would count as stopping short and be parsed twice.
+        end: = r.pos
+        defer r.pos = end
+        r.handle_space_skipping()!
+        if r.pos < r.source.len
+            return .some(r.pos)
+        return .none
+
+    priv fn run_rule(r: Self$@, r_id: I32, start: Sz, filtered: Bool): Node$@!Kspeg_signal //<
+        //< One run of that rule from `start`, under the Root node it returns
+        //< Caution: **Start each run afresh**: the position, the failure record, the whitespace
+        //< cache and the memo all hold what the run before found.
+        r.pos = start
+        r.fail.reset()
+        r.space_cache_valid = false
+        r.filters_now = filtered
+        r.memo.begin(r.source.len)
+
+        ref_rule_ptr: = r.arena.create(Rule.resolved_ref(r_id))
+        root: = Node.create("Root", "", 0, r.arena)
+        ref_rule_ptr.parse(r, root) catch e
+            r.fail.order_expected()
+            throw e
+        // **Order the list on the success path too.** Unread text shows up as "it succeeded but did
+        // not reach the end", and that report reads the same list.
+        r.fail.order_expected()
+        return root
+
+    priv fn get_rule(r: Self$@, name: U8[]): Rule$@!Kspeg_signal //< looks up one rule by name
+        r_id: = r.get_rule_id(name)
+        if r_id == -1
+            throw .fatal("Rule not found in map")
+        return r.rules.get(r_id).rule
+
+    pub fn keywords_by_rule( //< every rule and the keywords inside it, except the synthesized one
+        //< In declaration order, without following references (as collect_keywords). A rule with no
+        //< keyword is returned too, for a caller that needs every name. The synthesized `_Keyword`,
+        //< which bundles what parse_grammar collected, is left out: it would read as one rule
+        //< holding every keyword of the grammar.
+        r: Self$@,
+    ): List<|Rule_keywords$@|>$@
+        result: = List<|Rule_keywords$@|>.create(r.arena)
+        for entry in r.rules
+            if entry.name.equals("_Keyword")
+                continue
+            keywords: = List<|U8[]|>.create(r.arena)
+            collect_keywords(entry.rule, keywords)
+            rk: = Rule_keywords::{ .rule_name = entry.name, .keywords = keywords }
+            result.push(r.arena.create(rk))
+        return result
+
+    priv fn handle_space_skipping(r: Self$@): Void!Kspeg_signal
+        if r.space_cache_valid && r.pos == r.space_cache_pos
+            r.pos = r.space_cache_end
+            return
+        start: = r.pos
+        // Only space_skipper or the `_Space` rule says what to skip. parse_grammar puts in a
+        // default where the grammar defines none. The same decision written here would be a second
+        // definition, and a change to only one would go unnoticed. With neither, nothing is
+        // skipped.
+        if r.space_skipper != null
+            skipper: = r.space_skipper
+            skipper(r)
+        else
+            space_rule: = r.rule_space
+            if space_rule != null
+                prev_sup: = r.is_suppressed
+                prev_syn: = r.is_syntax_mode
+                // Caution: **Restore it in a `defer`.** The `?` below passes a fatal straight up,
+                // so restoring on the line after the call would leave the suppression flag set as
+                // it escapes.
+                defer
+                    r.is_suppressed = prev_sup
+                    r.is_syntax_mode = prev_syn
+                r.is_suppressed = true
+                r.is_syntax_mode = false
+                try_parse(space_rule, r, null)!
+        r.space_cache_pos = start
+        r.space_cache_end = r.pos
+        r.space_cache_valid = true
+
+priv fn try_parse(rule: Rule$@, ctx: Target$@, parent: Node$@): Bool!Kspeg_signal //<
+    //< Applies it once and returns whether it matched
+    //< A `mismatch` returns `false`; a `fatal` is passed up.
+    //< Caution: **Do not write `catch false`.** That swallows a `fatal` too. A real compile error
+    //< then silently turns into "this branch did not match", inside a choice's dropped branch, an
+    //< optional or a repetition. It shows up far away as "input that should match does not".
+    ok: = rule.parse(ctx, parent) catch e
+        switch e
+        case .fatal
+            throw e
+        default {}
+        fallback false
+    return ok
+
+priv fn run_suppressed(ctx: Target$@, inner_rule: Rule$@): Bool!Kspeg_signal //<
+    //< The helper and_pred and not_pred share: set is_suppressed and try inner_rule once
+    //< Restoring ctx.pos differs per caller, so it is left to them.
+    prev_sup: = ctx.is_suppressed
+    // Caution: **Restore it in a `defer`** (the reason is in handle_space_skipping).
+    defer ctx.is_suppressed = prev_sup
+    ctx.is_suppressed = true
+    return try_parse(inner_rule, ctx, null)!
+
+priv fn resolve_rule(ctx: Target$@, rule: Rule$@) //< turns each reference into its rule's index
+    if rule == null
+        return
+    switch rule$
+    case .reference(name)
+        r_id: = ctx.get_rule_id(name)
+        if r_id >= 0
+            rule$ = .resolved_ref(r_id)
+        return
+    default {}
+    defer $kids: = List<|Rule$@|>(null)
+    sub_rules(rule, kids@)
+    for kid in kids
+        resolve_rule(ctx, kid)
+
+priv fn parse_keyword_set(ctx: Target$@, parent: Node$@, set: Keyword_set@, start_pos: Sz):
+    Bool!Kspeg_signal //<
+        //< It matches one keyword of a folded set, by extracting the word and looking it up once
+        //< Every keyword consists only of `_Boundary`'s characters (checked when it is folded). So
+        //< when no boundary character follows a keyword, the whole extracted run is that
+        //< keyword.
+    $end: = ctx.pos
+    for end < ctx.source.len &&
+        char_class_matches(set.boundary, (ctx.source.ptr + end)$)
+        end += 1
+    $index: = set.order.len
+    if end > ctx.pos
+        index = set.words.get(ctx.source.sub(ctx.pos, end - ctx.pos)).unwrap_or(set.order.len)
+    if index >= set.order.len
+        ctx.track_keywords_tried(set.order, set.order.len, start_pos)
+        throw .mismatch
+    // The labels are those of the choice it was folded from, which tries the keywords in order. A
+    // hit on the third keyword first fails on two. The choice demotes what they recorded.
+    p0: = ctx.fail.max_fail_pos
+    n0: = ctx.fail.expected_label_count
+    ctx.track_keywords_tried(set.order, index, start_pos)
+    ctx.fail.demote_expected_since(p0, n0)
+    ctx.pos = end
+    ctx.add_node(parent, "Keyword" if ctx.is_syntax_mode else "Literal",
+        ctx.source.sub(start_pos, end - start_pos), start_pos)
+    return true
+
+priv fn parse_keyword_literal(ctx: Target$@, parent: Node$@, text: U8[], start_pos: Sz):
+    Bool!Kspeg_signal //<
+        //< It matches a keyword spelled out, refusing one a name goes on from (`iffy` is no `if`)
+    if !ctx.source.starts_with(text, ctx.pos) ||
+        followed_by_boundary(ctx, ctx.pos + text.len)!
+        ctx.track_fail(start_pos, text)
+        throw .mismatch
+    ctx.pos += text.len
+    ctx.add_node(parent, "Keyword" if ctx.is_syntax_mode else "Literal", text, start_pos)
+    return true
+
+priv fn followed_by_boundary(ctx: Target$@, at: Sz): Bool!Kspeg_signal //<
+    //< Whether the `_Boundary` rule matches at `at`, so a keyword there would run into a name
+    //< Only the `_Boundary` rule says what a boundary is, for the reason at handle_space_skipping.
+    //< With no rule, no boundary is checked.
+    boundary_rule: = ctx.rule_boundary
+    if boundary_rule == null
+        return false
+    saved_pos: = ctx.pos
+    prev_sup: = ctx.is_suppressed
+    prev_syn: = ctx.is_syntax_mode
+    // Caution: **Restore it in a `defer`** (the reason is in handle_space_skipping).
+    defer
+        ctx.is_suppressed = prev_sup
+        ctx.is_syntax_mode = prev_syn
+        ctx.pos = saved_pos
+    ctx.pos = at
+    ctx.is_suppressed = true
+    ctx.is_syntax_mode = false
+    try_parse(boundary_rule, ctx, null)!
+    return ctx.pos != at
+
+priv fn parse_recover(ctx: Target$@, parent: Node$@, stops: U8[], start_pos: Sz):
+    Bool!Kspeg_signal //<
+        //< It absorbs broken input up to a stop character, as a `Broken` node
+        //< **In a run that is not lenient it matches nothing**, which keeps the branch dead for the
+        //< compiler.
+    if !ctx.is_lenient
+        ctx.track_fail(start_pos, "a statement")
+        throw .mismatch
+    $i: = ctx.pos
+    for i < ctx.source.len && stops.find_char(ctx.source[i]).is_none()
+        i += 1
+    // Caution: **Swallow at least one byte.** Matching an empty run would make the `*` above it
+    // loop forever at the same position.
+    if i == ctx.pos
+        ctx.track_fail(start_pos, "a statement")
+        throw .mismatch
+    text: = ctx.source.sub(ctx.pos, i - ctx.pos)
+    ctx.pos = i
+    ctx.add_node(parent, "Broken", text, start_pos)
+    return true
+
+impl Rule
+    priv fn parse_skippable(r: Self$@, ctx: Target$@, parent: Node$@): Bool!Kspeg_signal //<
+        //< Tries it once as a skippable attempt (the step `*`, `+` and `?` share)
+        //< Caution: The parse goes on when the attempt fails. So a failure **before** reading began
+        //< is not the writer's to fix: nothing has to be written at that position.
+        //< **Save the position and restore it** (repetitions nest).
+        prev: = ctx.fail.skippable_start
+        // **Record where the whitespace skip ended.** A failure is recorded where the text starts,
+        // after the skip. A comparison with the position before the skip makes every failure look
+        // "after reading began". The skip is cached (handle_space_skipping), so this costs nothing.
+        saved: = ctx.pos
+        // **Restore it in a `defer`** (the reason is in handle_space_skipping).
+        defer ctx.fail.skippable_start = prev
+        if ctx.is_syntax_mode
+            ctx.handle_space_skipping()!
+        ctx.fail.skippable_start = ctx.pos
+        ctx.pos = saved
+        return try_parse(r, ctx, parent)!
+
+    fn consume_while_progressing(r: Self$@, ctx: Target$@, parent: Node$@): Void!Kspeg_signal
+        for
+            before_pos: = ctx.pos
+            ok: = r.parse_skippable(ctx, parent)!
+            if !ok || ctx.pos == before_pos
+                break
+
+    pub fn parse( //< applies this rule at the target's position, adding its nodes under `parent`
+        r: Self$@,
+        ctx: Target$@,
+        parent: Node$@, //< where the nodes go; null while matching only to test
+    ): Bool!Kspeg_signal
+        start_pos: = ctx.pos
+        start_len: = parent.children.len if parent != null else 0
+
+        ctx.depth += 1
+        defer ctx.depth -= 1
+        if ctx.depth > MAX_PARSE_DEPTH || ctx.stack.near()
+            // Caution: **Do not stop with a `mismatch`.** It means "try the next alternative", so
+            // an outer choice, optional or repetition swallows it and the search goes on.
+            // The position is kept here (the reason is at `depth_exceeded_pos`).
+            ctx.depth_exceeded = true
+            ctx.depth_exceeded_pos = start_pos
+            throw .fatal("nesting too deep")
+
+        result: = r.parse_impl(ctx, parent) catch e
+            ctx.pos = start_pos
+            if parent != null
+                parent.children.truncate(start_len)
+            throw e
+        return result
+
+    priv fn parse_reference(r: Self$@, ctx: Target$@, parent: Node$@, r_id: I32, start_pos: Sz):
+        Bool!Kspeg_signal
+        rule_entry: = ctx.rules.get(r_id)
+        name: = rule_entry.name
+        // Lexical tokens (upper case) and internal rules stay out of the profile: they are frequent
+        // enough to weigh on it.
+        if !ctx.enable_profiling || rule_entry.transparent || rule_entry.token
+            return r.parse_reference_impl(ctx, parent, r_id, start_pos, null)
+
+        $prof: Rule_prof$@ = null
+        if found: = ctx.prof_map.get(name)
+            prof = found
+        else
+            prof = ctx.arena.create(Rule_prof::{ .name = name })
+            ctx.prof_map.set(name, prof)
+            ctx.prof_list.push(prof)
+
+        prof.calls += 1
+        return r.parse_reference_impl(ctx, parent, r_id, start_pos, prof)
+    priv fn parse_reference_impl(_r: Self$@, ctx: Target$@, parent: Node$@, r_id: I32,
+        start_pos: Sz, prof: Rule_prof$@): Bool!Kspeg_signal //<
+            //< Parses the rule r_id names, once parse_reference has counted the call
+            //< The rule's kind comes from its entry, worked out once when the grammar was loaded,
+            //< so the name is not scanned again on every reference.
+        rule_entry: = ctx.rules.get(r_id)
+        name: = rule_entry.name
+        is_void: = rule_entry.transparent
+        is_upper: = rule_entry.token
+        target: = rule_entry.rule
+        start_mode: = ctx.is_syntax_mode
+        start_sup: = ctx.is_suppressed
+        // The memo is skipped for a lexical token (re-parsing beats hashing) and for a rule it has
+        // never answered (the reason is at `memo_writes` in `rule.kspl`). The memo only buys
+        // speed, so a wrong decision costs time, never a wrong answer. **A failure's answer also
+        // leaves the same error message**: it replays how far the parse got, or the rule is parsed
+        // again. Caution: A success's answer does not replay its labels' marks. Parsing again there
+        // would cost most of the memo's answers.
+        skip_memo: =
+            is_upper ||
+            (!rule_entry.memo_answered && rule_entry.memo_writes >= MEMO_TRIAL_WRITES)
+        key: = Memo_key::{ .rule_id = r_id, .pos = start_pos, .syn = start_mode, .sup = start_sup }
+
+        if prof != null && skip_memo && !is_upper
+            prof.memo_off = true
+        if !skip_memo
+            if cached: = ctx.memo.get(key)
+                // Caution: **Do not answer a failure that recorded at the furthest position.**
+                // Parsed again, it marks its labels as what stopped the parse (`push_expected`). A
+                // copy of the rule under another name is parsed again, and the message must not
+                // change with the name.
+                if cached.is_success || cached.replay_at != ctx.fail.max_fail_pos
+                    rule_entry.memo_answered = true
+                    if prof != null
+                        prof.memo_hits += 1
+                    if cached.deep > ctx.fail.deepest_try
+                        ctx.fail.deepest_try = cached.deep
+                    if cached.is_success
+                        ctx.pos = cached.end_pos
+                        if parent != null && cached.node != null
+                            parent.add_child(cached.node)
+                        return true
+                    throw .mismatch
+
+        ctx.is_syntax_mode = rule_entry.skips_space
+        ctx.is_suppressed = is_void || is_upper
+        // How far this token gets is counted separately from the outer token. So is how far this
+        // rule gets, for the memo to replay; both are merged back below.
+        prev_deep: = ctx.fail.deepest_try
+        if is_upper
+            ctx.fail.deepest_try = start_pos
+        else if !skip_memo
+            ctx.fail.deepest_try = 0
+        prev_records: = ctx.fail.records_at_max
+
+        result_node: Node$@ =
+            Node.create(name, name, start_pos, ctx.arena) if !is_void else null
+        // How many nodes the caller held, so a `_` rule that adds some to it is seen (below).
+        children_before: Sz = parent.children.len if is_void && parent != null else 0
+
+        target.parse(ctx, result_node if !is_void else parent) catch e
+            ctx.is_syntax_mode = start_mode
+            ctx.is_suppressed = start_sup
+            // A lexical token's failure is recorded only here (one inside is the grammar's
+            // wording). **A token that began reading reports its own name and does not pass it
+            // outward.** One that failed at its first byte is only one of the possible choices. So
+            // the outer rule (`Literal`) reports it more briefly. With no outer rule (not
+            // suppressed) it reports itself.
+            if is_upper
+                deep: = ctx.fail.deepest_try
+                if deep > start_pos
+                    ctx.fail.track_token_fail(deep, target, name)
+                    ctx.fail.deepest_try = prev_deep
+                else
+                    if !start_sup
+                        ctx.fail.track_token_fail(start_pos, target, name)
+                    if prev_deep > ctx.fail.deepest_try
+                        ctx.fail.deepest_try = prev_deep
+            if !skip_memo
+                deep: = ctx.fail.deepest_try
+                if prev_deep > deep
+                    ctx.fail.deepest_try = prev_deep
+                rule_entry.memo_writes += 1
+                ctx.memo
+                    .set(key,
+                    Memo_val::{
+                    .is_success = false,
+                    .end_pos = ctx.pos,
+                    .deep = deep,
+                    .replay_at =
+                        ctx.fail.max_fail_pos if ctx.fail.records_at_max != prev_records
+                        else NO_REPLAY,
+                })
+            throw e
+
+        ctx.is_syntax_mode = start_mode
+        ctx.is_suppressed = start_sup
+        // Caution: **Merge it into the outer token's depth**: how far the inner token got counts
+        // for the outer one too. Just restoring the old value rewinds an unclosed string's position
+        // to the opening quote.
+        // Inlined rather than called: a token reference succeeds millions of times in one parse, so
+        // even the call costs at -O0.
+        deep: = ctx.fail.deepest_try
+        if prev_deep > deep
+            ctx.fail.deepest_try = prev_deep
+        if prof != null
+            prof.parsed_ok += 1
+
+        if !is_void
+            if is_upper
+                result_node.text = ctx.source.sub(start_pos, ctx.pos - start_pos)
+            if parent != null
+                parent.add_child(result_node)
+        // **A `_` rule that added nodes to its caller is not remembered**: the memo holds one node,
+        // and a `_` rule has none of its own. Answered from the memo after a backtrack, it added
+        // nothing, so the same input gave another tree.
+        added: = is_void && parent != null && parent.children.len > children_before
+        if !skip_memo && !added
+            rule_entry.memo_writes += 1
+            ctx.memo
+                .set(key,
+                Memo_val::{
+                .is_success = true,
+                .end_pos = ctx.pos,
+                .node = result_node,
+                .deep = deep,
+                .replay_at = NO_REPLAY,
+            })
+        return true
+    priv fn parse_impl(r: Self$@, ctx: Target$@, parent: Node$@): Bool!Kspeg_signal
+        $start_pos: = ctx.pos
+        val: Rule = r$
+        $is_atomic: = false
+
+        switch val
+        case .literal, .keyword_literal, .keyword_set, .wildcard, .char_class, .reference,
+            .resolved_ref
+            is_atomic = true
+        default {}
+
+        if is_atomic && ctx.is_syntax_mode
+            ctx.handle_space_skipping()!
+            start_pos = ctx.pos
+
+        switch val
+        case .literal(text)
+            if ctx.source.starts_with(text, ctx.pos)
+                ctx.pos += text.len
+                ctx.add_node(parent, "Literal", text, start_pos)
+                return true
+            ctx.track_fail(start_pos, text)
+            throw .mismatch
+        case .keyword_set(set)
+            return parse_keyword_set(ctx, parent, set, start_pos)!
+        case .keyword_literal(text)
+            return parse_keyword_literal(ctx, parent, text, start_pos)!
+        case .wildcard
+            if ctx.pos < ctx.source.len
+                text: = ctx.source.sub(ctx.pos, 1)
+                ctx.pos += 1
+                ctx.add_node(parent, "Wildcard", text, start_pos)
+                return true
+            ctx.track_fail(start_pos, "any character")
+            throw .mismatch
+        case .recover(stops)
+            return parse_recover(ctx, parent, stops, start_pos)!
+        case .sequence(rules)
+            for i in Range(rules.len)
+                rules.get(i).parse(ctx, parent)!
+            return true
+        case .choice(rules)
+            // **Once another branch reads the input, the dropped branch's failure no longer counts
+            // as what stopped the parse.** A number is `Float | Integer`: on `3;` Float reads up to
+            // `3` and fails, and Integer reads it. Otherwise `2 - 3;`'s expectations start with `a
+            // float`.
+            p0: = ctx.fail.max_fail_pos
+            n0: = ctx.fail.expected_label_count
+            for i in Range(rules.len)
+                success: = try_parse(rules.get(i), ctx, parent)!
+                if success
+                    if i > 0
+                        ctx.fail.demote_expected_since(p0, n0)
+                    return true
+            throw .mismatch
+        case .zero_or_more(inner_rule)
+            inner_rule.consume_while_progressing(ctx, parent)!
+            return true
+        case .one_or_more(inner_rule)
+            inner_rule.parse(ctx, parent)!
+            inner_rule.consume_while_progressing(ctx, parent)!
+            return true
+        case .optional(inner_rule)
+            inner_rule.parse_skippable(ctx, parent)!
+            return true
+        case .and_pred(inner_rule)
+            saved_pos: = ctx.pos
+            success: = run_suppressed(ctx, inner_rule)!
+            ctx.pos = saved_pos
+            if !success
+                throw .mismatch
+            return true
+        case .not_pred(inner_rule)
+            success: = run_suppressed(ctx, inner_rule)!
+            if success
+                throw .mismatch
+            return true
+        case .char_class(ranges)
+            if ctx.pos < ctx.source.len &&
+                char_class_matches(ranges, (ctx.source.ptr + ctx.pos)$)
+                text: = ctx.source.sub(ctx.pos, 1)
+                ctx.pos += 1
+                ctx.add_node(parent, "Char_class", text, start_pos)
+                return true
+            ctx.track_fail(start_pos, "character class")
+            throw .mismatch
+        case .resolved_ref(r_id)
+            // A rule that cannot begin with the next byte is not entered (`First_bytes` in
+            // `rule.kspl`).
+            // Caution: **Not a syntax-mode rule entered from a lexical one**: it skips whitespace
+            // before its first byte, which is not yet in view here.
+            if ctx.filters_now
+                target: = ctx.rules.get(r_id)
+                if !target.first.can_be_empty && (ctx.is_syntax_mode || !target.skips_space) &&
+                    (ctx.pos >= ctx.source.len ||
+                    !target.first.allows(ctx.source[ctx.pos]))
+                    throw .mismatch
+            return r.parse_reference(ctx, parent, r_id, start_pos)!
+        case .reference
+            // `load_rules` resolves every reference that names a rule, so one left names none.
+            throw .fatal("Undefined reference")

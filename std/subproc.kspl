@@ -1,0 +1,777 @@
+//< Starting a child process and waiting for it
+//< **There are three functions. Choose by how you want the output and the failure.** `run`
+//< returns the output and throws any non-zero exit as a `Run_error`. `run_capture` returns the
+//< exit code as a value to inspect. `spawn_wait` lets the output go straight to the user as it
+//< comes. Each throws a child that cannot start. The first two collect the output through a pipe,
+//< so they allow no interaction or live output. All three are synchronous, so none suits
+//< long-lived concurrency. Where the output must reach the user as it comes and a hang must end,
+//< `spawn_limited` adds a time limit.
+
+// ==========================================
+// **The C code has only one "start" plus "read, wait, kill"** (hosted_spawn.c and hosted_proc.c
+// in `ksplc/gen/runtime/`). Four uses differ only in where the three standard streams go
+// (inherited / a pipe / a file): collecting output, running in parallel, keeping a child running
+// and two-way talk. So this file combines them and does the waiting. Only starting and reading
+// differ per OS, and only those are in C.
+// ==========================================
+import "std/chars"
+import "std/io"
+import "std/list" { List }
+import "std/mem" + { Arena }
+import "std/str" { Str }
+import "std/sys"
+
+// argv is passed as one buffer with NUL separators (`start`). `stdio` is the sum of the
+// `stdio_*` bits below; when `out_path` / `err_path` is not empty, that stream goes to a file,
+// and a stream with neither inherits the parent's.
+extern fn kspl_proc_start(argv_buf: U8@, argv_buf_len: Sz, argc: I32, cwd: U8@, cwd_len: Sz,
+    stdio: I32, out_path: U8@, out_len: Sz, err_path: U8@, err_len: Sz): I64
+extern fn kspl_proc_send(handle: I64, ptr: U8@, len: Sz, timeout_ms: I32): I32
+extern fn kspl_proc_read(handle: I64, buf: U8$@, cap: Sz, timeout_ms: I32): I32
+extern fn kspl_proc_read_err(handle: I64, buf: U8$@, cap: Sz, timeout_ms: I32): I32
+extern fn kspl_proc_poll(handle: I64, timeout_ms: I32): I32
+extern fn kspl_proc_close_stdin(handle: I64)
+extern fn kspl_proc_close_stdout(handle: I64)
+extern fn kspl_proc_kill(handle: I64)
+extern fn kspl_proc_wait(handle: I64): I32
+extern fn kspl_proc_alive(handle: I64): Bool
+extern fn kspl_proc_ended(handle: I64, code: I32$@): Bool //< whether it ended; the code into `code`
+extern fn kspl_proc_start_error(): I32 //< the OS's error number for this thread's last failed start
+
+priv const STDIO_IN: I32 = 1 //< `kspl_proc_start`'s `stdio`
+    //< Caution: The values must match the C code (hosted_spawn.c and hosted_spawn_win.c).
+priv const STDIO_OUT: I32 = 2
+priv const STDIO_ERR: I32 = 4
+priv const STDIO_NO_WINDOW: I32 = 8 //< no console window is shown for the child
+    //< **Windows only.** A console program started by a program with no console gets a new console
+    //< window, an unwanted black window beside the user's own. POSIX ignores the bit.
+    //< Caution: **Only when both streams go to files.** With it, the child is not attached to the
+    //< parent's console, so anything it writes to the console is lost.
+priv const STDIO_GROUP: I32 = 16 //< the child leads a process group of its own (a job on Windows)
+    //< **Only for a child stopped at a time limit.** The kill then stops what it started too.
+    //< See "A time limit stops the child and all it started" in
+    //< std/docs/DESIGN-system.md.
+
+priv fn start(argv: U8[][], cwd: U8[], stdio: I32, out_path: U8[], err_path: U8[]): I64 //<
+    //< Starts the child; returns 0 on failure
+    //< Arguments are packed with NUL separators. An embedded NUL fails the start: the C side
+    //< checks the count, so it cannot split an argument in two. An empty argument is allowed.
+    defer $argv_buf: = Str()
+    for a in argv
+        argv_buf.s(a).c(0U8)
+    return kspl_proc_start(argv_buf.ptr, argv_buf.len, I32::argv.len, cwd.ptr, cwd.len, stdio,
+        out_path.ptr, out_path.len, err_path.ptr, err_path.len)
+
+impl Run_result
+    pub fn exited_with(r: Self@, code: I32): Bool //< whether it ended by itself with this code
+        //< False where its time limit stopped it, which leaves it no code of its own.
+        return ended_with(r.exit_code, code)
+
+    pub fn text( //< the child's output as one text: its standard output, then its standard error
+        //< Each `\r\n` becomes `\n`, since a child on Windows ends its text lines that way. A lone
+        //< `\r` is kept. **The two are joined end to end, not interleaved**, so a run reads the
+        //< same every time. The cost is that you cannot tell which stream a line came from.
+        r: Self@,
+        arena: Arena$@, //< where the text goes; null means the heap, freed with `dealloc`
+    ): U8[]
+        b: = arena.text()
+        fold_crlf_into(b, r.stdout_data)
+        fold_crlf_into(b, r.stderr_data)
+        return b.take()
+
+fn ended_with(got: I32?, code: I32): Bool //< whether an exit code is there and equals `code`
+    //< `Run_result` and `verdict.Run_out` both answer `exited_with` with it.
+    if c: = got
+        return c == code
+    return false
+
+priv fn fold_crlf_into(out: Writer, text: U8[]) //< appends text, with each `\r\n` as `\n`
+    for i in Range(text.len)
+        if text[i] == '\r' && i + 1 < text.len && text[i + 1] == '\n'
+            continue
+        out.c(text[i])
+
+priv fn take_into(into: Str$@, chunk: U8[], count: I32, cap: Sz, cut: Bool$@): Bool //<
+    //< Appends one read's bytes to the builder; bytes beyond the cap are discarded, setting `cut`
+    //< Returns false if the stream closed or failed. `count == -1` means "nothing yet" at timeout
+    //< 0; it is rare right after poll reported readable, and the stream stays open.
+    if count == -1
+        return true
+    if count <= 0
+        return false
+    room: = cap - into.len
+    take: = Sz::count if Sz::count < room else room
+    if take > 0
+        into.s(chunk.sub(0, take))
+    if take < Sz::count
+        cut$ = true
+    return true
+
+pub struct Run_result //< the outcome of one run that started: how it ended, and what it wrote
+    pub exit_code: I32? //< the child's exit code, 0 for success; none once its limit stopped it
+        //< Stopped at its limit, it is killed with all it started and has no code of its own.
+        //< **A child that crashed or was killed gives 128 + the signal number on every OS** (the
+        //< shell's convention: a segmentation fault is 139, an abort 134). A Windows crash code is
+        //< read as the signal POSIX raises for the same fault. See "A child's end is one code on
+        //< every OS" in std/docs/DESIGN-system.md. Any other code is the child's own. On
+        //< Windows it can be negative.
+    pub stdout_data: U8$[] //< what it wrote to standard output, cut at the cap
+        //< Not named stdout/stderr: MSVC UCRT's headers make those object-like macros. So a field
+        //< of that name in the generated C struct fails to compile on Windows.
+    pub stderr_data: U8$[] //< what it wrote to standard error, cut at the cap
+    pub output_lost: Bool //< an output could not be read back, so the two above can lack some
+        //< Only `run_many` and `run_each` collect through files and set this; read as empty, a lost
+        //< output would pass for a child that wrote nothing.
+    pub output_cut: Bool //< an output passed the cap, so the two above lack its rest
+        //< Caution: **Do not take a cut output for the whole one.** A file the child wrote, cut
+        //< short, still reads as a file and fails only where it is used.
+
+#cfg(!freestanding)
+pub fn run_capture( //< runs one child to the end and collects both its outputs
+    //< argv[0] is as for `spawn_wait`. stdout and stderr are collected apart, in one wait.
+    //< **Past the time limit, the child and all it started are killed.** Once the child has ended,
+    //< what it started can hold the outputs open: they are read `PIPE_GRACE_MS` more. What they
+    //< hold when either time is up is still read, so none of the child's own output is lost.
+    //< **Its standard input is empty**, as `spawn_limited`'s is: in a group of its own, a child
+    //< that read the terminal would be stopped until its limit.
+    argv: U8[][], //< the executable and its arguments
+    cwd: U8[], //< the working directory; empty inherits the caller's
+    timeout_ms: I32, //< how long it can run before it is killed
+    output_cap: Sz, //< how many bytes of each output are kept; the rest is cut
+    arena: Arena$@, //< where the outputs go; null means the heap, each freed with `dealloc`
+): Run_result!Spawn_error //< both outputs and how it ended; fails only if it cannot start
+    h: = start(argv, cwd, STDIO_IN | STDIO_OUT | STDIO_ERR | STDIO_GROUP, "", "")
+    if h == 0
+        throw .spawn_failed
+    kspl_proc_close_stdin(h)
+    return capture_until(h, sys.deadline_after_ms(timeout_ms), output_cap, arena)
+
+#cfg(!freestanding)
+fn capture_until(handle: I64, deadline_us: I64, output_cap: Sz, arena: Arena$@): Run_result //<
+    //< Collects a started child's two outputs until it ends, then reaps it and frees the handle
+    //< Past `deadline_us` (a `sys.mono_us` reading), the child and all it started are killed.
+    // The two outputs are watched in one wait (`kspl_proc_poll`). **Append only what was read**:
+    // the cap is a promise ("beyond this it is cut"), not the size to allocate.
+    defer $out: = Str()
+    defer $err: = Str()
+    $chunk: U8[4096] = ::{}
+    $cut: = false
+    $until: = deadline_us // the deadline, or the end of the grace once the child has ended
+    $out_open: = true
+    $err_open: = true
+    $timed_out: = false
+    $ended: = false
+    $code: I32 = 0
+    $pause: I32 = 1
+    for out_open || err_open
+        now: = sys.mono_us()
+        if !ended && kspl_proc_ended(handle, code@)
+            ended = true
+            grace_end: = now + I64::PIPE_GRACE_MS * 1000I64
+            until = grace_end if grace_end < deadline_us else deadline_us
+        if now >= until
+            timed_out = !ended
+            // Caution: **Read what is already in the pipes before stopping.** The time can pass
+            // while this program waits for the CPU, with all the child wrote still unread.
+            $left: = DRAIN_MAX
+            for (out_open || err_open) && left > 0
+                mask: = kspl_proc_poll(handle, 0)
+                if mask <= 0
+                    break
+                got: =
+                    read_ready(handle, mask, U8$[]::chunk, output_cap, out@, err@, out_open@,
+                    err_open@, cut@)
+                if got == 0
+                    break // only ends read, or nothing came though poll said it would
+                left -= got
+            break
+        // Caution: **Look at the child between the reads.** The outputs can stay open after it
+        // ends, and a wait on them alone would run to the deadline.
+        $wait_ms: = I32::((until - now + 999I64) / 1000I64)
+        if !ended && pause < wait_ms
+            wait_ms = pause
+            pause = next_pause(pause)
+        mask: = kspl_proc_poll(handle, wait_ms)
+        if mask < 0
+            break // nothing left to watch (both streams were read to the end)
+        read_ready(handle, mask, U8$[]::chunk, output_cap, out@, err@, out_open@, err_open@, cut@)
+    // Caution: **Bound the wait after the pipes close too.** A child can close both and run on (a
+    // daemon, or a grandchild holding nothing), and a bare wait would outlast every timeout.
+    $exit_code: I32? = .none
+    if timed_out
+        kspl_proc_kill(handle)
+    else if ended
+        exit_code = .some(kspl_proc_wait(handle))
+    else
+        exit_code = wait_until(handle, deadline_us)
+    return Run_result::{
+        .exit_code = exit_code,
+        .stdout_data = arena.dup_str(out.slice()),
+        .stderr_data = arena.dup_str(err.slice()),
+        .output_lost = false,
+        .output_cut = cut,
+    }
+
+#cfg(!freestanding)
+priv fn read_ready(handle: I64, mask: I32, chunk: U8$[], cap: Sz, out: Str$@, err: Str$@,
+    out_open: Bool$@, err_open: Bool$@, cut: Bool$@): Sz //<
+        //< Reads once from each open output that `mask` marks ready; returns the bytes read
+    $got: Sz = 0
+    if out_open$ && (mask & STDIO_OUT) != 0
+        n: = kspl_proc_read(handle, chunk.ptr, chunk.len, 0)
+        out_open$ = take_into(out, chunk, n, cap, cut)
+        got += Sz::n if n > 0 else 0
+    if err_open$ && (mask & STDIO_ERR) != 0
+        n: = kspl_proc_read_err(handle, chunk.ptr, chunk.len, 0)
+        err_open$ = take_into(err, chunk, n, cap, cut)
+        got += Sz::n if n > 0 else 0
+    return got
+
+priv const DRAIN_MAX: Sz = 1 << 20 //< the most read without waiting once the time is up
+    //< **Bounded, as a process the child left can write for good.** A full pipe holds less than
+    //< this on every OS (1 MiB is Linux's default ceiling), so all the child wrote is read.
+
+priv const PIPE_GRACE_MS: I32 = 100 //< how long outputs are read once the child itself has ended
+    //< **Everything the child wrote is in the pipes when it ends.** So this waits only for what
+    //< it started and left holding them. At its end, what the pipes hold is read without waiting.
+    //< See "A child's outputs are read briefly past its end" in std/docs/DESIGN-system.md.
+
+pub struct Job //< one of many children to start
+    pub argv: U8[][] //< the executable and its arguments
+    pub cwd: U8[] //< the working directory; empty inherits the caller's
+
+priv fn job_path(work_dir: U8[], index: Sz, ext: U8[], arena: Arena$@): U8[] //<
+    //< The temporary file that collects a child's output (`<work_dir>/j<number>.<ext>`)
+    return arena.text().s(work_dir).s("/j\{index\}.").s(ext).take()
+
+// **Keep `#cfg(!freestanding)`.** A freestanding build has no `kspl_fopen_cstr`, and no `reap_job`.
+#cfg(!freestanding)
+priv fn read_capped(path: U8[], cap: Sz, cut: Bool$@, arena: Arena$@): U8$[]? //<
+    //< At most `cap` bytes of a job's output file, on the arena; none when it cannot be read
+    //< A longer file sets `cut`: one byte past the cap is read to tell.
+    //< Caution: **Keep the cap** (`io.read_file_capped`): even a child that writes forever stops at
+    //< it.
+    // **One past `SZ_MAX` wraps below zero**, which reads nothing: a cap meaning "keep it all"
+    // then lost the whole output with no flag set.
+    probe: = 0 if cap < 0 else cap if cap == mem.SZ_MAX else cap + 1
+    got: = io.read_file_capped(path, probe, arena) catch
+        return .none
+    if got.len > cap
+        cut$ = true
+        return .some(U8$[]::got.sub(0, cap))
+    return .some(U8$[]::got)
+
+// Starts one job; returns 0 on failure (the caller turns that into `Spawn_error.spawn_failed`).
+// Its standard input is a pipe closed at once, so the job reads an end, never the terminal.
+#cfg(!freestanding)
+priv fn start_job(job: Job, index: Sz, work_dir: U8[], arena: Arena$@): I64
+    h: =
+        start(job.argv, job.cwd, STDIO_IN | STDIO_GROUP,
+        job_path(work_dir, index, "out", arena), job_path(work_dir, index, "err", arena))
+    if h != 0
+        kspl_proc_close_stdin(h)
+    return h
+
+priv const REAP_PAUSE_MAX_MS: I32 = 10 //< the longest pause between two looks at a running job
+    //< **Short beside a job's own run**, so a slot stands idle at most this long after its job
+    //< ends. The pauses start at 1 ms and double up to it, so a long job costs a look every 10 ms.
+
+priv fn next_pause(pause: I32): I32 //< the pause doubled, up to reap_pause_max_ms
+    return pause * 2 if pause * 2 < REAP_PAUSE_MAX_MS else REAP_PAUSE_MAX_MS
+
+// Waits for a started child until its deadline: its exit code, or none once the deadline passed,
+// the child then killed.
+#cfg(!freestanding)
+priv fn wait_until(handle: I64, deadline_us: I64): I32?
+    got: = ended_by(handle, deadline_us)
+    if got.is_none()
+        kspl_proc_kill(handle)
+    return got
+
+// Looks at a started child until it ends or `until_us` comes: its exit code, the child then
+// reaped, or none with the child left running.
+// **Waiting with a limit is looking again after a pause.** POSIX's `waitpid` takes no time limit.
+// A signal to wake on would reach the whole program.
+#cfg(!freestanding)
+priv fn ended_by(handle: I64, until_us: I64): I32?
+    $code: I32 = 0
+    $pause: I32 = 1
+    for !kspl_proc_ended(handle, code@)
+        left_us: = until_us - sys.mono_us()
+        if left_us <= 0I64
+            return .none
+        left_ms: = (left_us + 999I64) / 1000I64
+        sys.sleep_ms(pause if I64::pause < left_ms else I32::left_ms)
+        pause = next_pause(pause)
+    return .some(kspl_proc_wait(handle))
+
+// Waits for one started job until its deadline and reads its output into a result. Past the
+// deadline the job is killed and has no code, with what it wrote by then.
+#cfg(!freestanding)
+priv fn reap_job(handle: I64, deadline_us: I64, index: Sz, output_cap: Sz, work_dir: U8[],
+    work: Arena$@, arena: Arena$@): Run_result
+    code: = wait_until(handle, deadline_us)
+    $cut: = false
+    out: = read_capped(job_path(work_dir, index, "out", work), output_cap, cut@, arena)
+    err: = read_capped(job_path(work_dir, index, "err", work), output_cap, cut@, arena)
+    // Caution: **Empty with no memory, not `""`.** `dealloc` frees a null pointer as nothing, but
+    // it stops the program on a literal. So a caller that frees heap outputs frees these too.
+    empty: = U8$[]::{ .ptr = null, .len = 0 }
+    return Run_result::{ .exit_code = code, .stdout_data = out.unwrap_or(empty),
+        .stderr_data = err.unwrap_or(empty), .output_lost = out.is_none() || err.is_none(),
+        .output_cut = cut }
+
+#cfg(!freestanding)
+priv struct Running_job //< a handle and its deadline; handle 0 means no child remains
+    handle: I64
+    deadline_us: I64
+
+// Runs jobs at most max_parallel at a time and returns the results **in the input order**.
+// It collects what `run_each` hands over, so the two run jobs the same way.
+#cfg(!freestanding)
+pub fn run_many( //< runs many children, a few at a time, and collects each one's output
+    //< **Each child's standard input is empty**, as `run_capture`'s is, for the same reason.
+    jobs: Job[], //< what to run; the results are returned in this order
+    max_parallel: Sz, //< how many can run at once
+    timeout_ms: I32, //< how long each can run before it is killed
+    output_cap: Sz, //< how many bytes of each output are kept; the rest is cut
+    work_dir: U8[], //< where the temporary files that collect the outputs go
+    arena: Arena$@, //< where the list and the outputs go; null means the heap, freed as below
+): List<|Run_result!Spawn_error|> //< one per job, in order; a job that cannot start fails alone
+    //< With `null`, free each result's two outputs with `dealloc`, then the list with `free()`.
+    $results: = List<|Run_result!Spawn_error|>(arena)
+    for _i in Range(jobs.len)
+        results.push(.err(.spawn_failed))
+    into: = results@
+    run_each(jobs, max_parallel, timeout_ms, output_cap, work_dir, arena,
+        fn(index, got; into) { into.set(index, got) })
+    return results
+
+// **The caller creates work_dir.** A file with the same name is truncated and rewritten.
+// **Each job has its own time limit**, counted from its own start, as `run_capture`'s. A job past
+// it is killed with all it started and comes back with no code. The rest run on.
+// **A job that cannot start is `spawn_failed`** (`Spawn_error.spawn_failed` lists the causes),
+// never an exit code, so a program that itself exits 127 is not read as missing.
+#cfg(!freestanding)
+pub fn run_each( //< runs many children, a few at a time, handing each result over as it ends
+    //< **The results come in the order the jobs end**, so a tool can report each one at once. A
+    //< job that cannot start is handed over as it is tried. Each child's standard input is empty.
+    //< Caution: **No job is reaped while `on_done` runs**, so a slow `on_done` holds a free slot.
+    jobs: Job[], //< what to run; each result names its job by its place here
+    max_parallel: Sz, //< how many can run at once
+    timeout_ms: I32, //< how long each can run before it is killed
+    output_cap: Sz, //< how many bytes of each output are kept; the rest is cut
+    work_dir: U8[], //< where the temporary files that collect the outputs go
+    arena: Arena$@, //< where the outputs go; null means the heap, and `on_done` frees them
+    on_done: Callable2<|Sz, Run_result!Spawn_error, Void|>, //<
+        //< gets each job's place in `jobs` and its result, once per job
+        //< With `null`, it owns the result's two outputs and frees them with `dealloc`.
+)
+    slots: = max_parallel if max_parallel > 0 else 1
+    // Apart from `arena`, which takes each result while the work stands (`mem.scratch`).
+    defer $work: = mem.scratch(null)
+    $live: = List<|Running_job|>(work.arena)
+    $running: Sz = 0
+    for i in Range(jobs.len)
+        for running >= slots
+            collect_one(live@, output_cap, work_dir, work.arena, arena, on_done)
+            running -= 1
+        h: = start_job(jobs[i], i, work_dir, work.arena)
+        live
+            .push(Running_job::{ .handle = h,
+            .deadline_us = sys.deadline_after_ms(timeout_ms) })
+        if h != 0
+            running += 1
+        else
+            on_done.call(i, .err(.spawn_failed))
+    for running > 0
+        collect_one(live@, output_cap, work_dir, work.arena, arena, on_done)
+        running -= 1
+
+// Waits for whichever running job ends first, or reaches its deadline first, and hands its result
+// to `on_done`.
+// Caution: **Not the oldest first.** Waiting on the job started first holds every slot a later,
+// quicker job freed, so the jobs behind it start late.
+#cfg(!freestanding)
+priv fn collect_one(live: List<|Running_job|>$@, output_cap: Sz, work_dir: U8[], work: Arena$@,
+    arena: Arena$@, on_done: Callable2<|Sz, Run_result!Spawn_error, Void|>)
+    $pause: I32 = 1
+    for
+        now: = sys.mono_us()
+        for k in Range(live.len)
+            job: = live[k]@
+            if job.handle == 0
+                continue
+            $code: I32 = 0
+            if kspl_proc_ended(job.handle, code@) || now >= job.deadline_us
+                got: =
+                    reap_job(job.handle, job.deadline_us, k, output_cap, work_dir, work, arena)
+                job.handle = 0
+                on_done.call(k, .ok(got))
+                return
+        sys.sleep_ms(pause)
+        pause = next_pause(pause)
+
+pub enum Run_error //< why a run did not produce a result
+    //< **The text in `exited` points into the arena** and cannot be read after the arena is freed.
+    //< With a null arena it is on the heap, freed with `dealloc`.
+    spawn_failed //< it could not start; the causes are `Spawn_error.spawn_failed`'s
+    timed_out //< the time ran out, so it was killed
+    exited(code: I32, err: U8[]) //< it exited non-zero; the text is its standard error
+
+#cfg(!freestanding)
+impl Run_error
+    pub fn describe( //< writes to standard error why a run failed, for a tool that then stops
+        //< The heading is `<program>: <what> failed`; under it, indented, that `tool` could not be
+        //< started, that it timed out, or the exit code followed by the child's standard error.
+        r: Self@,
+        what: U8[], //< the call, as the heading names it
+        tool: U8[], //< the child's name, for the line saying it could not be started
+    )
+        io.err().s("\{sys.program_name()\}: \{what\} failed\n")
+        switch r$
+        case .spawn_failed
+            io.err().s("  \{tool\} could not be started\n")
+        case .timed_out
+            io.err().s("  it timed out\n")
+        case .exited(code, err)
+            io.err().s("  exit code \{code\}\n")
+            if err.len > 0
+                io.err().s(err)
+                if !err.ends_with("\n")
+                    io.err().s("\n")
+
+#cfg(!freestanding)
+pub fn run( //< runs one child and returns its standard output; any failure is thrown
+    //< The arguments, and the empty standard input, are as for run_capture. **The failure is
+    //< thrown**: "cannot start", "timed out"
+    //< and "exited non-zero" all become `Run_error`, so the caller can pass them on with `!`.
+    //< **When you need the exit code itself, use run_capture.** This one treats anything but 0 as
+    //< a failure. That does not suit a program where a non-zero exit is normal.
+    argv: U8[][], //< the executable and its arguments
+    cwd: U8[], //< the working directory; empty inherits the caller's
+    timeout_ms: I32, //< how long it can run before it is killed
+    output_cap: Sz, //< how many bytes of each output are kept; the rest is cut
+    arena: Arena$@, //< where the output goes; null means the heap, freed with `dealloc`
+): U8$[]!Run_error //< the standard output, at most `output_cap` bytes
+    // Both outputs are collected apart, from `arena` too (`mem.scratch`); only the one handed back
+    // is copied to the caller.
+    defer $work: = mem.scratch(null)
+    r: = run_capture(argv, cwd, timeout_ms, output_cap, work.arena) catch
+        throw .spawn_failed
+    code: = r.exit_code catch
+        throw .timed_out
+    if code != 0
+        throw .exited(code, arena.dup_str(r.stderr_data))
+    return arena.dup_str(r.stdout_data)
+
+// ==========================================
+// Running a subprocess (inheriting standard I/O and waiting for completion). How to choose among
+// the three functions is in the file header.
+// ==========================================
+
+pub enum Spawn_error //< why a child could not be started
+    spawn_failed //< it could not start; `start_error` gives the OS's own number for why
+        //< The causes: no such program, no permission to run it, a working directory or output file
+        //< that cannot be opened, an argument holding a NUL, and the OS refusing a new process.
+        //< **On Windows alone, an argument that is not UTF-8 fails too**: `start_error` gives 1113.
+        //< **The count of arguments has no cap of its own.** The OS limits their total size:
+        //< `ARG_MAX` on POSIX, and on Windows a command line of 32,767 UTF-16 units, its NUL
+        //< counted.
+
+#cfg(!freestanding)
+pub fn start_error(): I32 //< the OS's error number for this thread's last start that failed
+    //< `errno` on POSIX, `GetLastError` on Windows; -1 where the OS gave none, and 0 after a start
+    //< that succeeded. **Read it right after the start fails**: the next start replaces it.
+    return kspl_proc_start_error()
+
+pub fn spawn_wait( //< runs one child with the standard I/O inherited, and waits for it
+    //< argv[0] is the executable's path or a name looked up in PATH alone. The current directory
+    //< is never searched unless PATH names it ("A bare program name is looked up in PATH alone"
+    //< in std/docs/DESIGN-system.md). **A relative path is read from `cwd`**, on every OS.
+    //< Caution: **Give a third-party tool its location with `cwd` and keep the paths relative**
+    //< ("Paths are UTF-8" in std/docs/DESIGN-system.md).
+    //< When argv's length is known only at run time, build a `List<|U8[]|>` and pass its `slice()`.
+    argv: U8[][], //< the executable and its arguments
+    cwd: U8[], //< the working directory; empty inherits the caller's
+): I32!Spawn_error //< the exit code, as `Run_result.exit_code`'s; fails only if it cannot start
+    handle: = start(argv, cwd, 0, "", "")
+    if handle == 0
+        throw .spawn_failed
+    return kspl_proc_wait(handle)
+
+pub enum Feed_error //< why a child handed its input gave no exit code that answers for all of it
+    spawn_failed //< it could not start; the causes are `Spawn_error.spawn_failed`'s
+    input_not_taken //< it stopped taking its input before all of it went, so it was stopped
+        //< It closed its standard input or ended early, or took none of it for `idle_ms`. Its
+        //< exit code would answer for part of the input, as if it were all.
+
+#cfg(!freestanding)
+pub fn spawn_feed( //< runs one child with the given bytes on its standard input, and waits for it
+    //< Its outputs are inherited, as `spawn_wait`'s are. Its standard input is closed once `input`
+    //< has gone, so the child reads to an end.
+    //< **The limit is idle time, as a `write`'s**: a child that stops reading fills the pipe, and
+    //< it is then stopped rather than waited for.
+    argv: U8[][], //< the executable and its arguments, as for `spawn_wait`
+    cwd: U8[], //< the working directory; empty inherits the caller's
+    input: U8[], //< what the child reads on its standard input
+    idle_ms: I32, //< how long the child can go without taking any of it
+): I32!Feed_error //< the exit code, as `Run_result.exit_code`'s, once it has taken all of `input`
+    handle: = start(argv, cwd, STDIO_IN, "", "")
+    if handle == 0
+        throw .spawn_failed
+    // Caution: **Stop a child that did not take it all, rather than wait for it.** One that stopped
+    // reading can never end, and its exit code would not answer for the input.
+    if kspl_proc_send(handle, input.ptr, input.len, idle_ms) != 0
+        kspl_proc_kill(handle)
+        throw .input_not_taken
+    kspl_proc_close_stdin(handle)
+    return kspl_proc_wait(handle)
+
+// Caution: **Call kill or wait**, as for spawn_redirect.
+#cfg(!freestanding)
+pub fn spawn_async( //< starts a child with the standard I/O inherited, without waiting
+    argv: U8[][], //< the executable and its arguments
+    cwd: U8[], //< the working directory; empty inherits the caller's
+): Child!Spawn_error //< the running child, to wait on; fails if it cannot start
+    handle: = start(argv, cwd, 0, "", "")
+    if handle == 0
+        throw .spawn_failed
+    return Child::{ .handle = handle }
+
+// ==========================================
+// A child kept running, and a child with two-way pipes
+// ==========================================
+
+// **There is no single function with options for each variant.** The functions are split by use.
+// Then a wait for the child while a pipe is still attached **cannot be written at all**. In any
+// language that wait fills the buffer and stalls ("Three ways to start a child process, by its
+// output" in std/docs/DESIGN-system.md).
+
+pub enum Write_end //< why a write to a child's standard input stopped
+    timed_out //< the child took nothing for that long; what went before stays written
+    closed //< the child closed its standard input, or ended
+
+pub enum Read_end //< why a read from a child returned no bytes
+    timed_out //< no byte arrived in time; the child can still be running
+    closed //< the child finished, so waiting again returns nothing
+    failed //< the read itself failed
+
+// **It has no read method.** The output goes only to a file, so "which one to read from" never
+// comes up (in Java, using redirectOutput makes getInputStream() silently return empty).
+#cfg(!freestanding)
+pub struct Child //< a child with inherited standard I/O or output going to files
+    handle: I64 //< the runtime's handle; 0 once `wait` or `kill` has given it back
+
+// **No console window is shown for it**; it is the only function that asks for that.
+// Caution: **Always call kill or wait.** Calling neither leaves a zombie process (on Windows a
+// process handle); a second call does nothing.
+#cfg(!freestanding)
+pub fn spawn_redirect( //< starts a child without waiting, with its outputs going to files
+    argv: U8[][], //< the executable and its arguments
+    cwd: U8[], //< the working directory; empty inherits the caller's
+    out_path: U8[], //< the file standard output is written to
+    err_path: U8[], //< the file standard error is written to
+): Child!Spawn_error //< the running child, to wait on; fails if it cannot start
+    handle: = start(argv, cwd, STDIO_NO_WINDOW, out_path, err_path)
+    if handle == 0
+        throw .spawn_failed
+    return Child::{ .handle = handle }
+
+// **Its child stays on this program's console**, so Ctrl+C there reaches both, on every OS.
+// `spawn_redirect`'s child has no console on Windows, so Ctrl+C does not reach it there.
+// Caution: **Use it only from a program with a console.** On Windows a console child of a program
+// with none gets a new, empty console window.
+#cfg(!freestanding)
+pub fn spawn_beside( //< starts a helper that runs while this program does, its outputs to files
+    argv: U8[][], //< the executable and its arguments
+    cwd: U8[], //< the working directory; empty inherits the caller's
+    out_path: U8[], //< the file standard output is written to
+    err_path: U8[], //< the file standard error is written to
+): Child!Spawn_error //< the running child, to wait on or kill; fails if it cannot start
+    handle: = start(argv, cwd, 0, out_path, err_path)
+    if handle == 0
+        throw .spawn_failed
+    return Child::{ .handle = handle }
+
+// Caution: **The runtime frees the child's record at `wait` or `kill`**: a copy would keep the
+// freed handle, and its own `wait` would read freed memory.
+#cfg(!freestanding)
+impl Child: Move_only //< copying it would reap one child twice
+    pub fn alive(r: Self@): Bool //< whether it is still running
+        //< **The call that returns false also reaps the child.** It stays false after that.
+        return kspl_proc_alive(r.handle)
+
+    pub fn wait(r: Self$@): I32? //< waits for it to finish, and returns the exit code
+        //< **After a `wait` or a `kill`, it is none at once**: the child is already reaped, and
+        //< its code is not kept.
+        if r.handle == 0
+            return .none
+        code: = kspl_proc_wait(r.handle)
+        r.handle = 0
+        return .some(code)
+
+    pub fn kill(r: Self$@) //< kills it and reaps it
+        //< It returns only once the child has stopped; after a `wait` or a `kill` it does nothing.
+        kspl_proc_kill(r.handle)
+        r.handle = 0
+
+// ==========================================
+// A child with a time limit, writing where the starter writes
+// **Its output reaches the screen as it comes.** `run_capture` holds it until the end. Past its
+// limit the child is stopped with all it started. `Child.kill` does not do that ("A time
+// limit stops the child and all it started" in std/docs/DESIGN-system.md).
+// ==========================================
+
+#cfg(!freestanding)
+pub struct Limited_child //< a child with a time limit, in a process group (a job) of its own
+    handle: I64 //< the runtime's handle; 0 once a wait has seen it end or stopped it
+    deadline_us: I64 //< the `sys.mono_us` reading its limit ends at
+
+pub enum Wait_end //< how a wait on a `Limited_child` came back
+    ended(code: I32) //< it ended within its limit; the code is as `Run_result.exit_code`'s
+    running //< the wait's own time passed first; the child runs on, within its limit
+    timed_out //< its limit passed: it was stopped with all it started, and reaped
+
+// Caution: **Wait on it until it comes back `ended` or `timed_out`.** Before that it is not
+// reaped (a zombie process, on Windows a handle); it has no `kill`, as its limit is its stop.
+#cfg(!freestanding)
+pub fn spawn_limited( //< starts a child that writes where the caller does, with a time limit
+    //< **Its standard input is empty**, read to an end at once. In a process group of its own, a
+    //< child that reads the terminal would be stopped by the OS until its limit.
+    argv: U8[][], //< the executable and its arguments, as for `spawn_wait`
+    cwd: U8[], //< the working directory; empty inherits the caller's
+    timeout_ms: I32, //< how long it can run, from now, before it is stopped with all it started
+): Limited_child!Spawn_error //< the running child, to wait on; fails if it cannot start
+    handle: = start(argv, cwd, STDIO_IN | STDIO_GROUP, "", "")
+    if handle == 0
+        throw .spawn_failed
+    kspl_proc_close_stdin(handle)
+    return Limited_child::{ .handle = handle,
+        .deadline_us = sys.deadline_after_ms(timeout_ms) }
+
+// The record is freed once a wait sees it end or stops it, as `Child`'s is at `wait`.
+#cfg(!freestanding)
+impl Limited_child: Move_only //< copying it would reap one child twice
+    pub fn wait( //< waits for it to end, for at most `wait_ms` and never past its limit
+        //< **Past its limit the wait stops it**, with every process it started. After it has come
+        //< back `ended` or `timed_out`, it is none at once: the child is reaped, and how it ended
+        //< is not kept.
+        r: Self$@,
+        wait_ms: I32, //< how long this call can wait; the limit holds however it is waited on
+    ): Wait_end?
+        if r.handle == 0
+            return .none
+        until: = sys.deadline_after_ms(wait_ms)
+        if code: = ended_by(r.handle, until if until < r.deadline_us else r.deadline_us)
+            r.handle = 0
+            return .some(.ended(code))
+        if sys.mono_us() < r.deadline_us
+            return .some(.running)
+        kspl_proc_kill(r.handle)
+        r.handle = 0
+        return .some(.timed_out)
+
+#cfg(!freestanding)
+pub struct Piped_child //< a child whose standard input and output are pipes, and its error too
+    //< Its standard error is the caller's own instead when `spawn_piped_shared_err` starts it.
+    handle: I64 //< the runtime's handle; 0 once `kill` has given it back
+
+// Caution: **Do not use this just to collect the output.** Waiting without reading fills the pipe
+// and stalls the child. To collect everything, use `run_capture`.
+#cfg(!freestanding)
+pub fn spawn_piped( //< starts a child for two-way communication over pipes
+    argv: U8[][], //< the executable and its arguments
+    cwd: U8[], //< the working directory; empty inherits the caller's
+): Piped_child!Spawn_error //< the running child and its three pipes; fails if it cannot start
+    handle: = start(argv, cwd, STDIO_IN | STDIO_OUT | STDIO_ERR, "", "")
+    if handle == 0
+        throw .spawn_failed
+    return Piped_child::{ .handle = handle }
+
+#cfg(!freestanding)
+pub fn spawn_piped_shared_err( //< starts a child as `spawn_piped` does, but sharing standard error
+    //< **For a helper that lives as long as the caller and tells only on standard error why it
+    //< fails.** Its standard error is the caller's own, so what it writes reaches the caller's log
+    //< as it comes, with nothing to read in between. A pipe left unread would stop the child once
+    //< full, and would hold its last words when it dies. `read_err` on this child fails as
+    //< `failed`.
+    argv: U8[][], //< the executable and its arguments
+    cwd: U8[], //< the working directory; empty inherits the caller's
+): Piped_child!Spawn_error //< the running child with two pipes; fails if it cannot start
+    handle: = start(argv, cwd, STDIO_IN | STDIO_OUT, "", "")
+    if handle == 0
+        throw .spawn_failed
+    return Piped_child::{ .handle = handle }
+
+// The record is freed at `kill`, as `Child`'s is.
+#cfg(!freestanding)
+impl Piped_child: Move_only //< copying it would reap one child twice
+    pub fn write( //< writes all of it to standard input, or fails saying why it stopped
+        //< **The timeout is required**, as a read's is: a child that stops reading fills the pipe,
+        //< and the write would wait for it for good.
+        r: Self@,
+        data: U8[], //< the bytes to send
+        timeout_ms: I32, //< how long the child can go without taking any of them
+    ): Void!Write_end
+        got: = kspl_proc_send(r.handle, data.ptr, data.len, timeout_ms)
+        if got == -1
+            throw .timed_out
+        if got != 0
+            throw .closed
+
+    pub fn read( //< reads from standard output
+        //< **The timeout is required**, so a stall returns as a value and can be diagnosed right
+        //< away.
+        r: Self@,
+        buf: U8$[], //< where the bytes go; an empty one fails as `failed`
+        timeout_ms: I32, //< how long to wait for the first byte
+    ): Sz!Read_end
+        return read_one(kspl_proc_read(r.handle, buf.ptr, buf.len, timeout_ms))!
+
+    pub fn read_err( //< reads from standard error, where the child says why it is silent
+        //< Caution: **Do not discard it.** Without it, nothing tells you why the response was
+        //< empty.
+        r: Self@,
+        buf: U8$[], //< where the bytes go; an empty one fails as `failed`
+        timeout_ms: I32, //< how long to wait for the first byte
+    ): Sz!Read_end
+        return read_one(kspl_proc_read_err(r.handle, buf.ptr, buf.len, timeout_ms))!
+
+    pub fn close_stdin(r: Self@) //< closes standard input, to signal the end of input
+        //< A child that answers only after reading all its input is waiting for this.
+        kspl_proc_close_stdin(r.handle)
+
+    pub fn close_stdout(r: Self@) //< stops reading standard output, as a reader that has enough
+        //< **The child's next write there meets a closed pipe**, as in `prog | head`. On POSIX it
+        //< gets SIGPIPE, on Windows a failed write. Its standard error stays readable, and a `read`
+        //< after this fails as `failed`.
+        kspl_proc_close_stdout(r.handle)
+
+    pub fn alive(r: Self@): Bool //< whether it is still running
+        return kspl_proc_alive(r.handle)
+
+    pub fn exit_code(r: Self@): I32? //< the exit code, or none while it is still running
+        //< The code is as `Run_result.exit_code`'s. **After `kill` it is none**: kill reaps the
+        //< child without keeping its code.
+        $code: I32 = 0
+        if kspl_proc_ended(r.handle, code@)
+            return .some(code)
+        return .none
+
+    pub fn kill(r: Self$@) //< kills it, reaps it, and closes the pipes
+        //< A second call does nothing, and every other call then answers as for a child gone.
+        kspl_proc_kill(r.handle)
+        r.handle = 0
+
+// Turns the C return value (>0 a byte count / -1 a timeout / 0 EOF / anything else a failure)
+// into the result type.
+#cfg(!freestanding)
+priv fn read_one(count: I32): Sz!Read_end
+    if count > 0
+        return Sz::count
+    if count == -1
+        throw .timed_out
+    if count == 0
+        throw .closed
+    throw .failed

@@ -1,0 +1,661 @@
+//< Generates LLVM IR for expressions
+//< The dispatcher, l-values, scalars and literals, binaries and unaries, and postfixes. Aggregate
+//< values are in expr_agg.kspl, calls in expr_call.kspl.
+import "ksplc/base/ast" { Ast_node, Loc }
+import "ksplc/base/ast_ext" as base_ast_ext
+import "ksplc/base/ast_spell" as base_ast_spell
+import "ksplc/base/c_name" // `is_made_temp`, `is_made_out`
+import "ksplc/base/core" as base_core
+import "ksplc/base/literal" as base_literal
+import "ksplc/gen/llvm/ctx" as gen_llvm_ctx + { Genllvm_ctx }
+import "ksplc/gen/llvm/expr_agg" as gen_llvm_expr_agg
+import "ksplc/gen/llvm/expr_call" as gen_llvm_expr_call
+import "ksplc/gen/llvm/types" as gen_llvm_types
+import "ksplc/sema/body/binary" as sema_body_binary
+import "ksplc/sema/body/large_value" as _sema_body_large_value // `is_callers_place`
+import "ksplc/sema/body/postfix" as sema_body_postfix
+import "ksplc/sema/decl/eval" as sema_decl_eval
+import "ksplc/sema/decl/fold_float" as sema_decl_fold_float
+import "ksplc/sema/decl/layout" as sema_decl_layout
+import "ksplc/sema/type/def" { Enum_def }
+import "ksplc/sema/type/display" // `display`
+import "ksplc/sema/type/env" as sema_type_env
+import "ksplc/sema/type/query" as sema_type_query
+import "ksplc/sema/type/scope" { Sema_symbol }
+import "std/chars"
+import "std/list"
+import "std/str" { Str }
+import "std/strnum"
+
+priv const I32_ID: I32 = I32::sema_type_env.Builtin_type_id.i32_type //< widens a narrow operand
+priv const I64_ID: I32 = I32::sema_type_env.Builtin_type_id.i64_type //< a run-time check's width
+
+impl Ast_node
+    fn emit_llvm_lvalue(r: Ast_node$@, cg: Genllvm_ctx$@): U8$[]
+        if r == null
+            return base_core.arena.dup_str("0")
+        switch r.kind_id
+        case .k_identifier, .k_expr_path, .k_type_path, .k_generic_path
+            def_node: = r.def_node
+            name: = r.get_path_or_ident_name()
+            // The place Lower writes a large returned value to is what the sret pointer points at,
+            // and so is a local that sema made the caller's place (`mark_callers_place`).
+            if name.is_made_out() || def_node.is_callers_place()
+                r.ice_assert(cg.current_ret_is_sret,
+                    "genllvm: the returned value's place is named in a function with no sret")
+                return base_core.arena.dup_str(gen_llvm_ctx.SRET_PARAM_NAME)
+            $is_global: = false
+            if def_node != null && !name.is_made_temp()
+                if def_node.sym_ptr != null
+                    sym: = Sema_symbol$@::def_node.sym_ptr
+                    is_global = sym.flags.is_global
+                    if sym.kind.is_function()
+                        is_global = true
+                else if def_node.is_fn_decl() || def_node.kind_id == .k_decl_impl
+                    is_global = true
+            if is_global
+                // The name is the C one `lower/abi.kspl` gave.
+                cg.clear_scratch().s("@").s(name)
+                return cg.take_scratch()
+            return cg.local_slot_name(name, def_node if def_node != null else r)
+        case .k_payload_access
+            // Lower's read of a payload field (build_payload_access in base/ast.kspl).
+            subject: = r.get_child(0)
+            variant: = cg.env.variant_at(subject.type_id, r.ival) catch
+                r.ice_panic("genllvm: a payload read names no variant")
+            return cg.payload_field_ptr(subject.emit_llvm_lvalue(cg), subject.type_id, variant,
+                r.get_child(1).ival)
+        case .k_expr_postfix
+            op_node: = r.get_postfix_op()
+            op: = op_node.text if op_node != null else ""
+            if op.equals(".")
+                recv: = r.get_postfix_receiver()
+                member: = r.get_postfix_member()
+                recv_ptr: = emit_recv_base_ptr(recv, cg)
+                base_id: = cg.env.receiver_base_id(recv.type_id)
+                if cg.env.is_result(base_id) || cg.env.is_option(base_id)
+                    // Lower's view of a Result's or an Option's payload (build_result_access in
+                    // base/ast.kspl).
+                    variant: = cg.env.caught_variant(base_id, member.text.equals("val"))
+                    return cg.payload_field_ptr(recv_ptr, base_id,
+                        cg.result_variant(base_id, variant), 0)
+                res_reg: = cg.next_reg()
+                cg.op_gep(res_reg, base_id, recv_ptr, 0, member.ival)
+                return cg.reg_str(res_reg)
+            if op.equals("$")
+                recv: = r.get_postfix_receiver()
+                return recv.emit_llvm_expr(cg)
+            if op.equals("[") || op.equals("[]")
+                recv: = r.get_postfix_receiver()
+                index: = r.get_postfix_member()
+                if op.equals("[]") || index == null || index.text.equals("]")
+                    return recv.emit_llvm_expr(cg)
+
+                // A receiver can be a pointer (`a[1]` with `a: I32[4]@`); it is classified with the
+                // pointers stripped (as receiver_base_id in sema/type/env.kspl).
+                recv_base_id: = cg.env.receiver_base_id(recv.type_id)
+                // **Only fixed-length arrays reach here** (as in genc's emit_postfix_array).
+                // A slice is a struct in `std/lang`, so `../../lower/expr.kspl` rewrites the
+                // subscript into an `at(…)$` call.
+                if !cg.env.is_array(recv_base_id)
+                    r.ice_panic("llvm index: indexing here is only allowed for fixed-size arrays")
+                idx_reg: = index.emit_llvm_expr(cg)
+
+                recv_ptr: = emit_recv_base_ptr(recv, cg)
+                arr_size: = cg.env.array_len(recv_base_id)
+
+                // A constant subscript inside the range gets no check (the same decision as genc's,
+                // from sema/body/postfix.kspl). If only one backend did this, the artifacts would
+                // disagree.
+                $idx_str: = cg.emit_numeric_coerce(idx_reg, index.type_id, I64_ID)
+                if !sema_body_postfix.index_is_static_in_range(cg.sema, index, arr_size)
+                    cg.clear_scratch().s("\{arr_size\}")
+                    bound_str: = cg.take_scratch()
+                    safe_idx_reg: = cg.next_reg()
+                    cg.s("    %\{safe_idx_reg\} = call i64 @kspl_bounds_check(i64 ").s(idx_str)
+                        .s(", i64 ").s(bound_str)
+                    emit_check_loc(cg, r.loc)
+                    idx_str = cg.reg_str(safe_idx_reg)
+
+                res_reg: = cg.next_reg()
+                cg.s("    %\{res_reg\} = getelementptr inbounds ")
+                cg.t_gep(recv_base_id).s(", ptr ").s(recv_ptr).s(", i32 0, i64 ").s(idx_str).s("\n")
+
+                return cg.reg_str(res_reg)
+        case .k_expr_primary
+            inner: = r.get_primary_inner_expr()
+            return (inner.emit_llvm_lvalue(cg) if inner != null
+                else base_core.arena.dup_str("0"))
+        default {}
+
+        val_reg: = r.emit_llvm_expr(cg)
+        ptr_str: = cg.get_or_alloc_tmp_slot(Void$@::r, r.type_id)
+        cg.op_store(r.type_id, val_reg, ptr_str)
+        return ptr_str
+    fn emit_llvm_expr(r: Ast_node$@, cg: Genllvm_ctx$@): U8$[] //<
+        //< A thin dispatcher that calls a dedicated method per expression kind
+        if r == null
+            return base_core.arena.dup_str("0")
+
+        switch r.kind_id
+        case .k_integer
+            // An integer literal is emitted from its text, as genc's emit_integer does: a U64
+            // literal past I64's range does not fold.
+            return r.emit_llvm_integer_literal(cg)
+        case .k_literal, .k_char, .k_expr_sizeof, .k_expr_offsetof
+            return r.emit_llvm_const_int(cg)
+        case .k_float
+            return r.emit_llvm_float(cg)
+        case .k_bool
+            return base_core.arena.dup_str("1" if r.text.equals("true") else "0")
+        case .k_null
+            return base_core.arena.dup_str("null")
+        case .k_string
+            return r.emit_llvm_string(cg)
+        case .k_identifier, .k_expr_path, .k_type_path, .k_generic_path
+            return r.emit_llvm_ident(cg)
+        case .k_expr_primary
+            inner: = r.get_primary_inner_expr()
+            return (inner.emit_llvm_expr(cg) if inner != null
+                else base_core.arena.dup_str("0"))
+        case .k_empty, .k_underscore
+            return base_core.arena.dup_str("0")
+        case .k_enum_init
+            return r.emit_llvm_enum_init(cg)
+        case .k_enum_init_call
+            return r.emit_llvm_enum_init_call(cg)
+        case .k_expr_upcast
+            return r.emit_llvm_upcast(cg)
+        case .k_struct_literal
+            return r.emit_llvm_struct_literal(cg)
+        case .k_expr
+            return r.emit_llvm_binary(cg)
+        case .k_expr_unary
+            return r.emit_llvm_unary(cg)
+        case .k_expr_postfix
+            return r.emit_llvm_postfix(cg)
+        case .k_payload_access
+            ptr_reg: = r.emit_llvm_lvalue(cg)
+            res_reg: = cg.next_reg()
+            cg.op_load(res_reg, r.type_id, ptr_reg)
+            return cg.reg_str(res_reg)
+        default
+            defer $msg: = Str()
+            msg.s("Genllvm ICE: Unhandled expr kind: ").s(r.get_kind_str())
+            r.ice_panic(msg.slice())
+    fn emit_llvm_integer_literal(r: Ast_node$@, cg: Genllvm_ctx$@): U8$[] //<
+        //< It emits an integer literal as decimal (the IR accepts no 0x/0b)
+        //< It does not use eval_constexpr, which is limited to I32.
+        //< Caution: **Keep a leading `-`.** In source `-1` is unary minus on `1`, but a const
+        //< generic's substituted value is one literal (`-3`, from replace_type_vars in
+        //< sema/decl/subst.kspl).
+        // Sema has already rejected an overflowing literal.
+        v: = r.text.parse_int_literal_u64().value
+        cg.clear_scratch().s("-" if r.text.starts_with("-") else "").s("\{v\}")
+        return cg.take_scratch()
+    fn emit_llvm_const_int(r: Ast_node$@, cg: Genllvm_ctx$@): U8$[] //<
+        //< It evaluates an expression as a compile-time constant, such as a character or a sizeof
+        //< **The fold keeps I64**: `sizeof(I32[1000000000])` is 4000000000, and a fold narrowed to
+        //< I32 fails on it and gave 0. A large-digit literal goes to emit_llvm_integer_literal.
+        val: = cg.sema.try_eval_constexpr_wide(r).unwrap_or(0)
+        cg.clear_scratch().s("\{val\}")
+        return cg.take_scratch()
+
+    priv fn emit_llvm_float(r: Ast_node$@, cg: Genllvm_ctx$@): U8$[]
+        real_id: = cg.env.get_real_type(r.type_id)
+        if real_id == (I32::sema_type_env.Builtin_type_id.f32_type)
+            // An F32 is always written in hexadecimal (the reason is at
+            // gen_llvm_ctx.format_f32_hex_literal).
+            return gen_llvm_ctx.format_f32_hex_literal(r.text)
+        cg.clear_scratch()
+        _stop: = r.text.append_clean_number(cg.scratch@, "Ff")
+        return cg.take_scratch()
+
+    fn emit_llvm_string(r: Ast_node$@, cg: Genllvm_ctx$@): U8$[]
+        str_id: = cg.get_or_add_str_literal(r.text)
+        // The length is computed as for constants (module.kspl); a mismatch would mix NULs in.
+        byte_len: = r.text.literal_span().byte_len
+
+        if cg.env.is_pointer(r.type_id)
+            cg.clear_scratch().s("@.str.\{str_id\}")
+            return cg.take_scratch()
+
+        res_reg: = cg.next_reg()
+        cg.s("    %\{res_reg\} = insertvalue ")
+        cg.t(r.type_id).s(" zeroinitializer, ptr @.str.\{str_id\}, 0\n")
+
+        res2_reg: = cg.next_reg()
+        cg.s("    %\{res2_reg\} = insertvalue ")
+        cg.t(r.type_id).s(" %\{res_reg\}, i64 \{I32::byte_len\}, 1\n")
+
+        return cg.reg_str(res2_reg)
+
+    priv fn emit_llvm_ident(r: Ast_node$@, cg: Genllvm_ctx$@): U8$[]
+        name: = r.get_path_or_ident_name()
+        is_mir: = name.is_made_temp()
+
+        $is_func_symbol: = false
+        if !is_mir && r.def_node != null
+            if r.def_node.sym_ptr != null
+                sym: = Sema_symbol$@::r.def_node.sym_ptr
+                if sym.kind.is_function()
+                    is_func_symbol = true
+            else if r.def_node.is_fn_decl() || r.def_node.kind_id == .k_decl_impl
+                is_func_symbol = true
+        ptr_reg: = r.emit_llvm_lvalue(cg)
+        if is_func_symbol
+            return ptr_reg // a function pointer is returned as it is, without a load
+        res_reg: = cg.next_reg()
+        cg.op_load(res_reg, r.type_id, ptr_reg)
+        return cg.reg_str(res_reg)
+
+    fn emit_llvm_shift_amount(r: Ast_node$@, cg: Genllvm_ctx$@, left_type_id: I32): U8$[] //<
+        //< The only place that emits a shift amount
+        //< Caution: **Do not emit a shift amount unchecked.** An amount at or beyond the width, or
+        //< negative, gives poison that changes with the optimization level. It is checked at run
+        //< time in i64, **widened from its own type** (a `U64` amount of 2^32 must not narrow to 0
+        //< first). It is returned at the left-hand side's width, which `shl` needs on both
+        //< operands.
+        amt_reg: = r.emit_llvm_expr(cg)
+        if !cg.env.is_integer(left_type_id)
+            return amt_reg
+        amt_type: = r.type_id
+        if sema_body_binary.shift_amount_is_static(cg.sema, left_type_id, r)
+            if cg.env.get_clean_real_type(amt_type) == cg.env.get_clean_real_type(left_type_id) ||
+                (amt_reg.len > 0 && (amt_reg.ptr + 0)$ != '%' && (amt_reg.ptr + 0)$ != '@')
+                return amt_reg
+            return cg.emit_numeric_coerce(amt_reg, amt_type, left_type_id)
+        wide_reg: = cg.emit_numeric_coerce(amt_reg, amt_type, I64_ID)
+        safe_reg: = cg.next_reg()
+        // The amount's own signedness says how a stop prints it.
+        unsigned_flag: = "true" if cg.env.is_unsigned(amt_type) else "false"
+        cg.s("    %\{safe_reg\} = call i64 @kspl_shift_check(i64 ").s(wide_reg)
+            .s(", i64 \{cg.env.get_portable_bit_size(left_type_id)\}, i1 \{unsigned_flag\}")
+        emit_check_loc(cg, r.loc)
+        return cg.emit_numeric_coerce(cg.reg_str(safe_reg), I64_ID, left_type_id)
+
+    fn emit_llvm_divisor(r: Ast_node$@, cg: Genllvm_ctx$@, value_type_id: I32): U8$[] //<
+        //< The only place that emits a divisor
+        //< Caution: **Do not emit a divisor unchecked.** Dividing by 0 gives poison that changes
+        //< with the optimization level. It is checked at run time in i64 and returned at the
+        //< original width.
+        div_reg: = r.emit_llvm_expr(cg)
+        if !cg.env.is_integer(value_type_id) ||
+            sema_body_binary.divisor_is_static(cg.sema, r)
+            return div_reg
+        return emit_checked_operand(cg, r, div_reg, value_type_id, "kspl_div_check", "")
+
+    fn emit_llvm_binary(r: Ast_node$@, cg: Genllvm_ctx$@): U8$[]
+        op: = r.get_binary_op().text
+        left_type_id: = r.get_binary_left().type_id
+        left_reg: = r.get_binary_left().emit_llvm_expr(cg)
+
+        if sema_body_binary.takes_signed_div(cg.sema, op, left_type_id, r.get_binary_right())
+            return emit_llvm_signed_div(cg, op, left_reg, left_type_id, r.get_binary_right(),
+                r.loc)
+
+        right_reg: =
+            (r.get_binary_right().emit_llvm_shift_amount(cg, left_type_id) if op.is_shift_op()
+            else r.get_binary_right().emit_llvm_divisor(cg, left_type_id) if op.is_div_op()
+            else r.get_binary_right().emit_llvm_expr(cg))
+
+        is_float: = cg.env.is_float(left_type_id)
+        // A simple enum orders as its base type: `enum E: U8` with `a = 200` is above `b = 10`.
+        is_unsigned: = cg.env.is_unsigned(cg.env.scalar_repr_id(left_type_id))
+        is_ptr: =
+            cg.env.is_pointer(r.get_binary_left().type_id) ||
+            cg.env.is_fn_ptr(r.get_binary_left().type_id)
+        is_cmp: = op.is_comparison_op()
+
+        if is_cmp
+            // SSA register numbers must match emission order, so allocate each register immediately
+            // before the instruction that produces it.
+            cmp_reg: = cg.next_reg() // allocated first, output first
+
+            cg.s("    %\{cmp_reg\} = ").s("fcmp " if is_float else "icmp ")
+                .s(llvm_cmp_pred(op, is_float, is_unsigned || is_ptr)).s(" ")
+            cg.t(r.get_binary_left().type_id).s(" ").s(left_reg).s(", ").s(right_reg).s("\n")
+
+            res_reg: = cg.next_reg() // allocated second, output second
+            cg.s("    %\{res_reg\} = zext i1 %\{cmp_reg\} to i8\n")
+
+            return cg.reg_str(res_reg)
+        left_type: = r.get_binary_left().type_id
+        right_type: = r.get_binary_right().type_id
+        left_is_ptr: = cg.env.is_pointer(left_type)
+        right_is_ptr: = cg.env.is_pointer(right_type)
+
+        if left_is_ptr && !right_is_ptr && op.is_additive_op()
+            return emit_llvm_ptr_step(cg, left_type, left_reg, right_type, right_reg,
+                op.equals("-"))
+        if left_is_ptr && right_is_ptr && op.equals("-")
+            base_id: = cg.env.strip_ptr(left_type)
+            elem_size: = cg.sema.type_layout(base_id).size
+
+            li: = cg.next_reg()
+            ri: = cg.next_reg()
+            cg.s("    %\{li\} = ptrtoint ptr ").s(left_reg).s(" to i64\n")
+            cg.s("    %\{ri\} = ptrtoint ptr ").s(right_reg).s(" to i64\n")
+            diff_reg: = cg.next_reg()
+            cg.s("    %\{diff_reg\} = sub i64 %\{li\}, %\{ri\}\n")
+
+            if elem_size > 1
+                res_reg: = cg.next_reg()
+                cg.s("    %\{res_reg\} = sdiv i64 %\{diff_reg\}, \{elem_size\}\n")
+                return cg.reg_str(res_reg)
+            return cg.reg_str(diff_reg)
+
+        res_reg: = cg.next_reg()
+        cg.s("    %\{res_reg\} = ")
+        instr: = llvm_arith_instr(op, is_float, is_unsigned)
+        cg.s(instr if instr.len > 0 else "fadd " if is_float else "add ")
+        cg.t(r.get_binary_left().type_id).s(" ").s(left_reg).s(", ").s(right_reg).s("\n")
+
+        return cg.reg_str(res_reg)
+
+    priv fn emit_llvm_unary(r: Ast_node$@, cg: Genllvm_ctx$@): U8$[]
+        op: = r.get_unary_op().text
+        target_reg: = r.get_unary_target().emit_llvm_expr(cg)
+
+        if op.equals("-")
+            is_float: = cg.env.is_float(r.type_id)
+            // A negated integer literal folds to `-N` (no `sub i32 0, N`).
+            if !is_float && target_reg.len > 0 && (target_reg.ptr + 0).is_digit()
+                cg.clear_scratch().s("-").s(target_reg)
+                return cg.take_scratch()
+            res_reg: = cg.next_reg()
+            if is_float
+                cg.s("    %\{res_reg\} = fneg ").t(r.type_id).s(" ").s(target_reg).s("\n")
+            else
+                cg.s("    %\{res_reg\} = sub ").t(r.type_id).s(" 0, ").s(target_reg).s("\n")
+            return cg.reg_str(res_reg)
+
+        res_reg: = cg.next_reg()
+        if op.equals("!")
+            cg.s("    %\{res_reg\} = xor ").t(r.type_id).s(" 1, ").s(target_reg).s("\n")
+        else if op.equals("~")
+            cg.s("    %\{res_reg\} = xor ").t(r.type_id).s(" -1, ").s(target_reg).s("\n")
+        return cg.reg_str(res_reg)
+    priv fn emit_llvm_postfix(r: Ast_node$@, cg: Genllvm_ctx$@): U8$[] //<
+        //< It dispatches the postfix operators (the address-taking @
+        //< [ $ :: and the calling `(`).
+        op_node: = r.get_postfix_op()
+        op: = op_node.text if op_node != null else ""
+
+        if op.equals("@")
+            recv: = r.get_postfix_receiver()
+            return recv.emit_llvm_lvalue(cg)
+        if op.equals(".") && r.get_postfix_member().text.equals("is_err")
+            // Lower's test of a Result's or an Option's tag (build_result_access in
+            // base/ast.kspl).
+            recv: = r.get_postfix_receiver()
+            recv_id: = cg.env.receiver_base_id(recv.type_id)
+            if cg.env.is_result(recv_id) || cg.env.is_option(recv_id)
+                return cg.holds_variant(recv_id, emit_recv_base_ptr(recv, cg),
+                    cg.env.caught_variant(recv_id, false))
+        if op.equals(".") || op.equals("[") || op.equals("[]") || op.equals("$")
+            ptr_reg: = r.emit_llvm_lvalue(cg)
+            res_reg: = cg.next_reg()
+            cg.op_load(res_reg, r.type_id, ptr_reg)
+            return cg.reg_str(res_reg)
+        if op.equals("::")
+            return r.emit_llvm_cast(cg)
+        if op.equals("(")
+            return r.emit_llvm_call(cg)
+        defer $msg: = Str()
+        msg.s("Genllvm ICE: Unhandled postfix op: ").s(op)
+        r.ice_panic(msg.slice())
+    priv fn emit_llvm_cast(r: Ast_node$@, cg: Genllvm_ctx$@): U8$[] //<
+        //< The '::' cast: slicing, and conversion between integers, floating points and pointers
+        recv: = r.get_postfix_receiver()
+        target_type: = r.type_id
+        recv_type: = recv.type_id
+
+        // Caution: **Recognize a slice by its spelling.** A `T[]` is a `Slice<|T|>` instance; going
+        // by the constructor builds no descriptor and stores a `[64 x i8]` into a `{ ptr, i64 }`.
+        is_target_slice: = cg.env.is_slice(target_type)
+        is_base_slice: = cg.env.is_slice(recv_type)
+        is_base_array: = cg.env.is_array(recv_type)
+
+        if is_target_slice && is_base_slice
+            recv_reg: = recv.emit_llvm_expr(cg)
+            real_target: = cg.env.get_real_type(target_type)
+            real_recv: = cg.env.get_real_type(recv_type)
+            if real_target == real_recv
+                return base_core.arena.dup_str(recv_reg)
+            ext_ptr: = cg.next_reg()
+            cg.s("    %\{ext_ptr\} = extractvalue ")
+            cg.t(recv_type).s(" ").s(recv_reg).s(", 0\n")
+
+            ext_len: = cg.next_reg()
+            cg.s("    %\{ext_len\} = extractvalue ")
+            cg.t(recv_type).s(" ").s(recv_reg).s(", 1\n")
+
+            res_slice: =
+                build_slice_value(cg, target_type, cg.reg_str(ext_ptr), cg.reg_str(ext_len))
+            return cg.reg_str(res_slice)
+        if is_target_slice && is_base_array
+            recv_ptr: = recv.emit_llvm_lvalue(cg)
+            cg.clear_scratch().s("\{cg.env.array_len(recv_type)\}")
+            len_operand: = cg.take_scratch()
+            res_slice: = build_slice_value(cg, target_type, recv_ptr, len_operand)
+            return cg.reg_str(res_slice)
+
+        $recv_reg: = recv.emit_llvm_expr(cg)
+        if def: = sema_body_postfix.enum_cast_needs_check(cg.sema, r)
+            recv_reg = emit_tag_check(cg, r, def, recv_reg)
+
+        is_ptr_src: = cg.env.is_pointer(recv_type) || cg.env.is_fn_ptr(recv_type)
+        is_ptr_dst: = cg.env.is_pointer(target_type) || cg.env.is_fn_ptr(target_type)
+
+        if is_ptr_src && is_ptr_dst
+            return base_core.arena.dup_str(recv_reg)
+        $cast_inst: = "ptrtoint" if is_ptr_src else "inttoptr"
+        if !is_ptr_src && !is_ptr_dst
+            real_src_id: = cg.env.scalar_repr_id(recv_type)
+            real_dst_id: = cg.env.scalar_repr_id(target_type)
+            is_f_src: = cg.env.is_float(real_src_id)
+            is_f_dst: = cg.env.is_float(real_dst_id)
+            if is_f_src && !is_f_dst
+                return r.emit_llvm_float_to_int(cg, recv_reg, real_src_id, real_dst_id)
+            if is_f_src == is_f_dst
+                widens: =
+                    cg.env.get_primitive_bit_size(real_src_id) < cg.env
+                    .get_primitive_bit_size(real_dst_id)
+                // Caution: A recv_reg that is neither %N nor @name is a constant's text. Passed
+                // through a zext/sext from the smaller type, LLVM truncates it (`sext i32
+                // 9223372036854775807 to i64`). **Extend its value here instead**, by the source's
+                // sign. The text of `U32::-1` is `-1`, which a zext must make 4294967295.
+                if !is_f_src && widens && recv_reg.len > 0 && (recv_reg.ptr + 0)$ != '%' &&
+                    (recv_reg.ptr + 0)$ != '@'
+                    return extend_constant_text(cg, recv_reg, recv_type,
+                        cg.env.is_unsigned(real_src_id))
+                return cg.emit_numeric_coerce(recv_reg, recv_type, target_type)
+            cast_inst = "uitofp" if cg.env.is_unsigned(real_src_id) else "sitofp"
+
+        // Caution: **Widen a narrow integer by its own sign before `inttoptr`**, which would
+        // zero-extend it. C sign-extends, so `U8@::x` with `x: I32 = -16` must give the same
+        // address in both backends.
+        $src_type: = recv_type
+        if is_ptr_dst && !is_ptr_src
+            src_type = I32::sema_type_env.Builtin_type_id.size_type
+            recv_reg = cg.emit_numeric_coerce(recv_reg, recv_type, src_type)
+        res_reg: = cg.next_reg()
+        cg.s("    %\{res_reg\} = ").s(cast_inst).s(" ")
+        cg.t(src_type).s(" ").s(recv_reg).s(" to ")
+        cg.t(target_type).s("\n")
+
+        return cg.reg_str(res_reg)
+
+    priv fn emit_llvm_float_to_int(r: Ast_node$@, cg: Genllvm_ctx$@, recv_reg: U8$[], src_id: I32,
+        dst_id: I32): U8$[] //<
+            //< A cast from floating point to an integer: a constant's value, else a saturating one
+            //< The saturating call is emit_float_to_int_sat's (gen/llvm/types.kspl).
+        switch r.float_cast_of(cg.sema)
+        case .fits(v)
+            cg.clear_scratch().s("\{v\}")
+            return cg.take_scratch()
+        case .out_of_range
+            r.ice_panic("genllvm: sema let through a constant float cast that does not fit")
+        case .not_constant {}
+        return cg.emit_float_to_int_sat(recv_reg, src_id, dst_id)
+
+priv fn emit_tag_check(cg: Genllvm_ctx$@, cast: Ast_node$@, def: Enum_def$@, recv_reg: U8$[]):
+    U8$[] //<
+        //< Passes a cast's operand through the tag check against the enum's tags
+        //< It returns the operand at its own width. Tags that run unbroken go to
+        //< `@kspl_tag_range_check` as their ends. Others go to `@kspl_tag_check` in a slot of the
+        //< alloca group, so a cast in a loop takes no more stack each time round.
+    src_id: = cg.env.scalar_repr_id(cast.get_postfix_receiver().type_id)
+    wide_reg: = cg.emit_numeric_coerce(recv_reg, src_id, I64_ID)
+    n: = def.variants_list.len
+    low: = def.run_low()
+    $slot: U8[] = ""
+    if low.is_none()
+        tags_id: = cg.env.make_array(I32::sema_type_env.Builtin_type_id.i64_type, I32::n)
+        slot = cg.get_or_alloc_tmp_slot(Void$@::cast, tags_id)
+        cg.s("    store ").t(tags_id).s(" [")
+        for i in Range(n)
+            cg.s(", " if i > 0 else "").s("i64 \{def.variants_list.get(i).tag_value\}")
+        cg.s("], ptr ").s(slot).s("\n")
+    name: = cg.get_or_add_raw_literal(cg.env.display(cast.type_id))
+    safe_reg: = cg.next_reg()
+    // A `U64` above INT64_MAX arrives negative in i64; the flag makes it no tag and prints it
+    // unsigned.
+    unsigned_flag: = "true" if cg.env.is_unsigned(src_id) else "false"
+    cg.s("    %\{safe_reg\} = call i64 @kspl_tag_").s("range_" if low.is_some() else "")
+        .s("check(i64 ").s(wide_reg).s(", i1 \{unsigned_flag\}, ")
+    if v: = low
+        cg.s("i64 \{v\}, i64 \{v + I64::(n - 1)\}")
+    else
+        cg.s("ptr ").s(slot).s(", i64 \{n\}")
+    cg.s(", ptr @.str.\{name\}")
+    emit_check_loc(cg, cast.loc)
+    return cg.emit_numeric_coerce(cg.reg_str(safe_reg), I64_ID, src_id)
+
+priv fn extend_constant_text(cg: Genllvm_ctx$@, text: U8[], src_type: I32, is_zext: Bool): U8$[] //<
+    //< A constant operand of a zext/sext, as the value the extension gives
+    //< A text that is no number, or a number wider than its source type, is kept as written.
+    bits: = cg.env.get_primitive_bit_size(cg.env.scalar_repr_id(src_type))
+    v: = text.to_i64() catch
+        return base_core.arena.dup_str(text)
+    if bits <= 0 || bits >= 64
+        return base_core.arena.dup_str(text)
+    lo: = -(1I64 << I64::(bits - 1))
+    hi: = (1I64 << I64::bits) - 1
+    if v < lo || v > hi
+        return base_core.arena.dup_str(text)
+    cg.clear_scratch().s("\{sema_decl_eval.wrap_to(v, bits, is_zext)\}")
+    return cg.take_scratch()
+
+priv fn build_slice_value(cg: Genllvm_ctx$@, target_type: I32, ptr_operand: U8[],
+    len_operand: U8[]): I32 //<
+        //< It builds a { ptr, len } slice value by two insertvalues into a zeroinitializer
+        //< emit_llvm_cast's two branches (slice->slice, array->slice) share it.
+    tmp_slice: = cg.next_reg()
+    cg.s("    %\{tmp_slice\} = insertvalue ")
+    cg.t(target_type).s(" zeroinitializer, ptr ").s(ptr_operand).s(", 0\n")
+
+    res_slice: = cg.next_reg()
+    cg.s("    %\{res_slice\} = insertvalue ")
+    cg.t(target_type).s(" %\{tmp_slice\}, i64 ").s(len_operand).s(", 1\n")
+    return res_slice
+priv fn emit_recv_base_ptr(recv: Ast_node$@, cg: Genllvm_ctx$@): U8$[] //<
+    //< A pointer to the value with the receiver's pointers stripped, one `load ptr` per level
+    //< `Foo@@` is included. `.` and `[]` share it (as receiver_base_id in sema/type/env.kspl). It
+    //< serves the shared code of a slice or array subscript (the index's i64 extension and the
+    //< bounds-check call).
+
+    is_ptr: = cg.env.is_pointer(recv.type_id)
+    $recv_ptr: = recv.emit_llvm_expr(cg) if is_ptr else recv.emit_llvm_lvalue(cg)
+    $cur_id: = recv.type_id
+    for cg.env.is_pointer(cg.env.strip_ptr(cur_id))
+        cur_id = cg.env.strip_ptr(cur_id)
+        next_reg: = cg.next_reg()
+        cg.op_load(next_reg, cur_id, recv_ptr)
+        recv_ptr = cg.reg_str(next_reg)
+    return recv_ptr
+
+fn emit_llvm_signed_div(cg: Genllvm_ctx$@, op: U8[], left_reg: U8$[], value_type_id: I32,
+    right_node: Ast_node$@, loc: Loc): U8$[] //<
+        //< It sends signed division and remainder to the helper of their width
+        //< `kspl_sdiv32` / `kspl_smod32` at 32 bits and fewer, `kspl_sdiv` / `kspl_smod` above.
+        //< Caution: **Allocate the SSA numbers in emission order**: right-hand side, width
+        //< conversion, call (the caller already emitted the left).
+    right_reg: = right_node.emit_llvm_expr(cg)
+    narrow: = cg.env.get_primitive_bit_size(value_type_id) <= 32
+    word: = "i32" if narrow else "i64"
+    word_id: = I32_ID if narrow else I64_ID
+    a_reg: = cg.emit_numeric_coerce(left_reg, value_type_id, word_id)
+    b_reg: = cg.emit_numeric_coerce(right_reg, right_node.type_id, word_id)
+    helper: = "kspl_sdiv" if op.equals("/") else "kspl_smod"
+    res_reg: = cg.next_reg()
+    cg.s("    %\{res_reg\} = call \{word\} @\{helper\}").s("32" if narrow else "").s("(\{word\} ")
+        .s(a_reg).s(", \{word\} ").s(b_reg)
+    emit_check_loc(cg, loc)
+    return cg.emit_numeric_coerce(cg.reg_str(res_reg), word_id, value_type_id)
+
+priv fn emit_checked_operand(cg: Genllvm_ctx$@, operand: Ast_node$@, val_reg: U8$[], type_id: I32,
+    check: U8[], extra_args: U8[]): U8$[] //<
+        //< It passes the operand through the run-time check `@<check>` in i64
+        //< It returns the checked value at type_id's width.
+    wide_reg: = cg.emit_numeric_coerce(val_reg, type_id, I64_ID)
+    safe_reg: = cg.next_reg()
+    cg.s("    %\{safe_reg\} = call i64 @").s(check).s("(i64 ").s(wide_reg).s(extra_args)
+    emit_check_loc(cg, operand.loc)
+    return cg.emit_numeric_coerce(cg.reg_str(safe_reg), I64_ID, type_id)
+
+priv fn emit_check_loc(cg: Genllvm_ctx$@, loc: Loc) //<
+    //< It closes a run-time check's call with the place it reports: the file and the line
+    //< Freestanding reports none (`ptr null, i32 0`).
+    //< Caution: **Do not emit the byte offset.** The check reads "file:line", and a byte position
+    //< would name a different place from genc's.
+    if base_core.config.is_freestanding
+        cg.s(", ptr null, i32 0)\n")
+        return
+    cg.s(", ptr @.str.\{cg.get_or_add_raw_literal(loc.file())\}, i32 \{cg.sema.line_of(loc)\})\n")
+
+fn llvm_arith_instr(op: U8[], is_float: Bool, is_unsigned: Bool): U8[] //<
+    //< The instruction (with its trailing space) of the arithmetic binary operator op
+    //< An operator it has none for gives "". `x op= y` asks with op's `=` removed.
+    if is_float
+        return ("fadd " if op.equals("+") else "fsub " if op.equals("-")
+            else "fmul " if op.equals("*") else "fdiv " if op.equals("/")
+            else "frem " if op.equals("%") else "")
+    return ("add " if op.equals("+") else "sub " if op.equals("-")
+        else "mul " if op.equals("*")
+        else ("udiv " if is_unsigned else "sdiv ") if op.equals("/")
+        else ("urem " if is_unsigned else "srem ") if op.equals("%")
+        else "and " if op.equals("&") else "or " if op.equals("|")
+        else "xor " if op.equals("^") else "shl " if op.equals("<<")
+        else ("lshr " if is_unsigned else "ashr ") if op.equals(">>") else "")
+
+priv fn llvm_cmp_pred(op: U8[], is_float: Bool, is_unsigned: Bool): U8[] //<
+    //< The predicate of the comparison op, for `fcmp` (is_float) or `icmp`
+    //< Each row is an operator, then its float, unsigned and signed predicate. `>=` is the last.
+    //< Caution: **Only a float `!=` is unordered (`une`)**. C's `!=` is true on a NaN (`f != f`
+    //< finds one), and `one` would differ from the generated C. The rest are ordered, as in C.
+    preds: = U8[][]::{ "==", "oeq", "eq", "eq", "!=", "une", "ne", "ne", "<", "olt", "ult", "slt",
+        ">", "ogt", "ugt", "sgt", "<=", "ole", "ule", "sle", ">=", "oge", "uge", "sge" }
+    $row: Sz = preds.len - 4
+    for $i: Sz = 0; i < preds.len; i += 4
+        if op.equals(preds[i])
+            row = i
+            break
+    return preds[row + 1] if is_float else preds[row + 2] if is_unsigned else preds[row + 3]
+
+fn emit_llvm_ptr_step(cg: Genllvm_ctx$@, ptr_type_id: I32, ptr_reg: U8[], amt_type_id: I32,
+    amt_reg: U8[], back: Bool): U8$[] //<
+        //< It moves the pointer ptr_reg by amt_reg elements, backwards where back is set
+        //< Caution: **Do not add bytes to the address.** `p + i` moves by i elements, as in C.
+        //< Caution: **Widen the amount to i64 first.** `getelementptr` reads its index as signed,
+        //< so a narrow unsigned amount (a U8 200) would move the pointer backwards.
+    $amt: = cg.emit_numeric_coerce(amt_reg, amt_type_id, I64_ID)
+    if back
+        neg_reg: = cg.next_reg()
+        cg.s("    %\{neg_reg\} = sub i64 0, ").s(amt).s("\n")
+        amt = cg.reg_str(neg_reg)
+    res_reg: = cg.next_reg()
+    cg.s("    %\{res_reg\} = getelementptr inbounds ")
+    cg.t_gep(cg.env.strip_ptr(ptr_type_id)).s(", ptr ").s(ptr_reg).s(", i64 ").s(amt).s("\n")
+    return cg.reg_str(res_reg)
