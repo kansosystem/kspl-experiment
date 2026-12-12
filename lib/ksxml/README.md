@@ -50,8 +50,7 @@ fn main(): I32
 | `r.position()` | The line and column where the last event or the error starts |
 
 * **What is not well-formed is refused** as an `Xml_error`, never read wrong. That covers a DTD, an entity other than XML's five, an encoding other than UTF-8, and each cap passed.
-* **The caps are `Limits`**: the document's size (64 MiB), nesting depth (256), attributes in one tag (256), declarations in scope (256), a name's bytes (1,024), and a value's bytes (16 MiB). Start from `xml.DEFAULT_LIMITS` and change a field.
-* **A tree has two more caps**: the elements in one tree (1,048,576) and the attributes of all its elements together (1,048,576). The reader alone does not count them.
+* **The caps are `Limits`**: the document's size, nesting depth, attributes in one tag, declarations in scope, a name's bytes and a value's bytes. A tree adds two, which the reader does not count: the elements in one tree, and the attributes of all its elements together. Start from `xml.DEFAULT_LIMITS` and change a field. The defaults and their reasons are "The caps" in [`lib/ksxml/docs/DESIGN-xml.md`](docs/DESIGN-xml.md).
 * **`xml.XML_NS`** is the URI of the `xml` prefix, as in `r.attr(xml.XML_NS, "space")`.
 
 ## Read it as a tree
@@ -155,15 +154,11 @@ Run `ksplc doc lib/ksxml/xml.kspl` and `ksplc doc lib/ksxml/tree.kspl` to list t
 
 ## Pitfalls
 
-**Compare names by `uri` and `local`, not by `qname`.** A writer chooses its own prefixes: one file says `w:t`, another `ns0:t`, and both mean the same element.
-
-**`text()` is the element's own text; `all_text()` takes in its descendants'.** A Word paragraph `w:p` holds its text in `w:t` elements below it, so its `text()` is empty.
-
-**Comments and processing instructions are not given.** Text on both sides of a comment comes as one `text`.
-
-**What the reader gives lives in the document's bytes or the reader's arena.** Keep both while a name or value is in use. The list `attributes()` gives is reused at the next start tag; copy an `Attr` to keep it.
-
-**A document in another encoding is refused, not converted.** Convert it to UTF-8 first, and remove its declaration's `encoding`.
+* **Compare names by `uri` and `local`, not by `qname`.** A writer chooses its own prefixes: one file says `w:t`, another `ns0:t`, and both mean the same element.
+* **`text()` is the element's own text; `all_text()` takes in its descendants'.** A Word paragraph `w:p` holds its text in `w:t` elements below it, so its `text()` is empty.
+* **Comments and processing instructions are not given.** Text on both sides of a comment comes as one `text`.
+* **What the reader gives lives in the document's bytes or the reader's arena.** Keep both while a name or value is in use. The list `attributes()` gives is reused at the next start tag; copy an `Attr` to keep it.
+* **A document in another encoding is refused, not converted.** Convert it to UTF-8 first, and remove its declaration's `encoding`.
 
 ## Further reading
 

@@ -47,8 +47,6 @@ Then:
 
 So with `hw.kspl` beside `main.kspl`, `main.kspl` writes `import "hw"`. `import "src/hw"` looks in `src/` and fails if nothing is there; the error lists every folder it looked in.
 
-**`as` changes only the name**: `import "hw"` alone lets you write `hw.say()`. `import "hw" as hw` means the same, and `ksplc lint` reports that the `as` adds nothing.
-
 A function used only inside its own folder needs no `pub`; only what another folder calls needs it.
 
 ## Making an executable

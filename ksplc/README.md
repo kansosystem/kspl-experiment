@@ -12,8 +12,6 @@ ksplc hello.kspl hello.c    # the C99 alone
 ksplc hello.kspl hello.ll   # then clang hello.ll with the runtime ksplc emit-runtime puts out
 ```
 
-The first line makes an executable `hello`. The second writes only the C. The third writes LLVM IR, which clang compiles together with the C runtime (the support code every program needs) that `ksplc emit-runtime` writes.
-
 Two `make` commands, run in this folder ([`ksplc/Makefile`](Makefile)), test and rebuild the compiler:
 
 | Command | What it does | What it needs |
@@ -72,10 +70,6 @@ Directly in this folder:
 
 It drives the grammar [`kspl.kspeg`](kspl.kspeg) through the engine in [kspeg](../lib/kspeg/README.md).
 
-```sh
-make test-notation   # a .kspl file reads the same saved with LF or CRLF, and the editor finds its lines
-```
-
 The design is "The Parse layer: from text to an AST (Desugar included)" in [`ksplc/docs/DESIGN-parse.md`](docs/DESIGN-parse.md).
 
 ### sema/ — the Sema layer
@@ -112,10 +106,6 @@ The design is "The Sema layer: it knows the types" in [`ksplc/docs/DESIGN-sema.m
 * [`prune.kspl`](lower/prune.kspl) — drops the functions and types nothing calls.
 * [`verify.kspl`](lower/verify.kspl) — checks that the tree's types mesh at the exit.
 
-```sh
-make test-equiv   # the C and the LLVM outputs of one program agree, so what lower hands down is backend-neutral
-```
-
 The design is "The Lower layer: a flat tree independent of backends" in [`ksplc/docs/DESIGN-lower.md`](docs/DESIGN-lower.md), and ARC's is "The rules for implementing ARC" in [`ksplc/docs/DESIGN-lower.md`](docs/DESIGN-lower.md).
 
 ### gen/ — what the two backends share
@@ -126,10 +116,6 @@ The design is "The Lower layer: a flat tree independent of backends" in [`ksplc/
 * [`entry.kspl`](gen/entry.kspl) — what the generated `main` does around `kspl_main`.
 * [`embed.kspl`](gen/embed.kspl) — reads the file an `embed` names.
 
-```sh
-make test-emit-runtime   # the runtime handed out whole, and one entry point whichever backend built the program
-```
-
 ### gen/c/ — the C99 backend
 
 **It turns the flattened AST into C99.** The `.c` file holds the C runtime too. Under `--library`, everything in it but the `extern` functions is `static`.
@@ -138,10 +124,6 @@ make test-emit-runtime   # the runtime handed out whole, and one entry point whi
 * [`ctx.kspl`](gen/c/ctx.kspl) — the context and its fluent output API (calls chained one after another).
 * [`decl.kspl`](gen/c/decl.kspl) the declarations, [`types.kspl`](gen/c/types.kspl) the types, [`stmt.kspl`](gen/c/stmt.kspl) the statements, and [`expr.kspl`](gen/c/expr.kspl) the expressions, with the postfix forms in [`expr_postfix.kspl`](gen/c/expr_postfix.kspl).
 * [`literal.kspl`](gen/c/literal.kspl) — turns KSPL's literals into C strings.
-
-```sh
-make test-ship   # two libraries built with --library link into one C program and one KSPL program
-```
 
 ### gen/llvm/ — the LLVM IR backend
 
@@ -165,10 +147,6 @@ Where the order is written is "From source code to a binary" in [`ksplc/docs/DES
 ### base/ — the foundation every layer stands on
 
 **The lowest tier, below the pipeline.** Every layer imports it; nothing here runs on its own.
-
-```kspl
-import "ksplc/base/ast" { Ast_node }
-```
 
 | Subject | Files |
 | :-- | :-- |
@@ -201,10 +179,6 @@ The design is "The compiler as a whole", "The rules for handling an AST, shared 
   * The outline, what a file declares, nested: [`outline.kspl`](lsp/outline.kspl).
   * The lines the editor can fold: [`fold.kspl`](lsp/fold.kspl).
   * Which files are in the workspace: [`workspace.kspl`](lsp/workspace.kspl).
-
-```sh
-make test-lsp   # starts the server once and drives every request against it
-```
 
 The design is [`ksplc/docs/DESIGN-tools.md`](docs/DESIGN-tools.md) from "The arena is rewound after each request (a worked example)" to "A URI is converted to the logical name and back". What the editor can rely on is "The language server (ksplc lsp)" in [`ksplc/docs/SPEC-tools.md`](docs/SPEC-tools.md).
 
@@ -279,10 +253,6 @@ Caution: **After any change under `ksplc/` (`ksplc/kspl.kspeg` included), update
 | [`tests/c_name_clash/`](tests/c_name_clash/) [`tests/extern_clash/`](tests/extern_clash/) [`tests/extern_decl/`](tests/extern_decl/) [`tests/extern_path/`](tests/extern_path/) [`tests/suite_reach/`](tests/suite_reach/) | Files a test or a fixture imports, which must stand in a file of their own. Each says in its opening comment who imports it |
 
 **The shared foundation is split by the reason for reading it**: `harness`, `harness_build`, `harness_expect`, `harness_markers` and `harness_grow`. `harness_build` is the only caller of the C compiler and the linker.
-
-## Adding a fixture
-
-The steps, the marks a fixture carries and the rules each fixture folder keeps are [`ksplc/docs/HOWTO-add-a-fixture.md`](docs/HOWTO-add-a-fixture.md).
 
 ## Splitting a file
 

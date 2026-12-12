@@ -82,8 +82,6 @@ Four words name the units that code is organized in. Every document and source c
 
 **Do not give a folder and a file beside it the same name** (a `verdict/` beside `verdict.kspl`): nothing refuses it, but `ls` shows two `verdict` entries.
 
-**A folder inside a package can share a name with one at the root** (`std/tests/` beside `tests/`). So code that reads a path takes its first folder from where the path begins, not from the first name it recognises.
-
 ## Document naming
 
 **Every document is one of six kinds, and its file name says which kind.** No document holds what belongs to another kind.
@@ -96,8 +94,6 @@ Four words name the units that code is organized in. Every document and source c
 | `SPEC-<subject>.md` | **Look up.** Rely on an agreement | Whoever relies on the subject and cannot change it, such as a tool's options | The rules others can rely on, which change only with care | The reason a rule was chosen; anything that does not exist yet |
 | `DESIGN-<subject>.md` | **Understand.** Change it without breaking what it protects | Whoever changes Kanso | Decisions, their grounds, and what each gives up, in the present tense | A rule's statement, a roadmap, a history |
 | `PLAN.md` | **See what is left.** Know what is not done, and in what order | Whoever changes Kanso | The stages ahead, what marks each as done, and what is undecided. **One for the repository** ([`PLAN.md`](PLAN.md)), a section per package with work left | Anything done: a done stage is deleted, and its result goes into the document of its kind |
-
-**A `TUTORIAL-<topic>.md` and a `HOWTO-<task>.md` differ by their reader.** A HOWTO does one task for someone who already knows the package. A `TUTORIAL-<topic>.md` takes a newcomer to the package from nothing to a first result.
 
 **The name is written in capitals. A subject follows every kind that can stand more than once in a folder** (`SPEC-programming-language.md`), even where the folder holds one. The subject is as many words as the reader needs ([`SPEC-local-server.md`](SPEC-local-server.md)). **A folder's design is split by theme**: each theme stands in one `DESIGN-<subject>.md`, with as few themes per file as stay readable. There is no entry document among them; the folder's `README.md` lists each one.
 
@@ -214,10 +210,7 @@ Caution: **Do not put a label on every assertion.** Then the reader cannot pick 
 
 **A trap (a mistake that is easy to make) is written in the present tense, as the reason it is dangerous.** It is never the story of how someone found it.
 
-| | Example |
-| :-- | :-- |
-| ✓ | "Walk inside the struct too. The outermost layer alone misses a slice buried inside" |
-| ✗ | The same content told as a past-tense experience |
+For example, write "Walk inside the struct too. The outermost layer alone misses a slice buried inside", not the same content told as a past-tense experience.
 
 ### Another product is named for its behavior, not judged
 
@@ -247,7 +240,6 @@ table cell  `Option<\|T\|>`
 ```
 
 * **A bare `|` inside a table splits the cell**, even inside backticks, and the text after it disappears from the rendered page.
-* **A backslash before it in prose shows up as a backslash**: inside a code span it is not an escape.
 * The check is `make test-conventions`, which also checks that a table row's number of columns agrees with the header.
 
 ### A heading holds no double quote
@@ -367,8 +359,6 @@ Note: `make test-docref` checks that what is named exists, so a deleted name can
 | A `PLAN.md`, in any folder | No |
 
 **Do not copy a rule into a design document.** State the rule in its specification and reference it from the design document.
-
-`make test-docref` checks reference directions. Reviewers check that a specification states all the rules its reader needs.
 
 ### Writing a reference
 

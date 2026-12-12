@@ -4,9 +4,7 @@
 
 ## Status
 
-**The reader and writer model every structure of the design, and the editing page edits one document in a browser.** It edits prose, calculating tables, charts, images, diagrams and includes, opened and saved through the local server. What each part does is in [`ksmd/docs/SPEC-editing-page.md`](docs/SPEC-editing-page.md).
-
-Markdown supplies familiar notation, but compatibility with `.md` is not a requirement. Presentations are outside ksmd's scope.
+**The reader and writer model every structure of the design, and the editing page edits one document in a browser.** It edits prose, calculating tables, charts, images, diagrams and includes, opened and saved through the local server. What each part does is in [`ksmd/docs/SPEC-editing-page.md`](docs/SPEC-editing-page.md). Markdown supplies familiar notation, but compatibility with `.md` is not a requirement. Presentations are outside ksmd's scope.
 
 **New to ksmd?** [`ksmd/docs/TUTORIAL-ksmd.md`](docs/TUTORIAL-ksmd.md) walks from nothing to a saved document. [`ksmd/docs/SPEC-editing-page.md`](docs/SPEC-editing-page.md) is the reference to look a task, a key or a function up.
 
@@ -19,9 +17,7 @@ From the repository root, `make ksmd` builds what a double-click needs: the page
 
 ## Check a file without a browser
 
-After `make ksmd` from the repository root, `out/ksmd.exe --check notes.ksmd` prints whether ksmd refuses the file, and what each formula calculates. It starts no server and no browser, so a person or a model that wrote the file sees the answer at once. "Checking a file" in [`ksmd/docs/SPEC-commands.md`](docs/SPEC-commands.md#checking-a-file) sets what it prints, and that document sets every command of the launcher.
-
-`out/ksmd.exe --markdown notes.ksmd` prints the document as Markdown, its tables showing their values, for a paste into a Markdown editor or a model's chat.
+After `make ksmd` from the repository root, `out/ksmd.exe --check notes.ksmd` prints whether ksmd refuses the file, and what each formula calculates. It starts no server and no browser, so a person or a model that wrote the file sees the answer at once. "Checking a file" in [`ksmd/docs/SPEC-commands.md`](docs/SPEC-commands.md#checking-a-file) sets what it prints, and that document sets every command of the launcher. `out/ksmd.exe --markdown notes.ksmd` prints the document as Markdown, its tables showing their values, for a paste into a Markdown editor or a model's chat.
 
 ## Start ksmd on a folder by hand
 
@@ -32,9 +28,7 @@ Without the launcher, start ksmd's server yourself. The folder you name is the w
 3. Open the whole URL it prints, `http://127.0.0.1:8090/#t=…`, in a browser. The part after `#` is the token; without it, the page reads no file.
 4. Choose File, Open (Ctrl+O), and choose a document in the dialog.
 
-To open a document at once, put `?doc=notes.ksmd` before the `#` in the URL. Ctrl+S saves, and Save as (Ctrl+Shift+S) chooses the folder and the name in a dialog. A new document asks where it goes at its first save.
-
-Use the same port each time: the browser keeps drafts per address. Ctrl+C in the server's terminal stops it, and each start prints a new token.
+To open a document at once, put `?doc=notes.ksmd` before the `#` in the URL. Ctrl+S saves, and Save as (Ctrl+Shift+S) chooses the folder and the name in a dialog. A new document asks where it goes at its first save. Use the same port each time: the browser keeps drafts per address. Ctrl+C in the server's terminal stops it, and each start prints a new token.
 
 ## Open the editing page without a server
 
@@ -45,17 +39,13 @@ The page starts with an empty document. To open a source, run `ksmd.load(text)` 
 
 ## Write your own functions
 
-A document can call functions you write in KSPL, as it calls `sum`. They need ksmd's server, so open the document through the launcher or a server started with `--builder` and `--allowed`. Nothing of a functions file is built or run until you allow that exact file.
-
-"Your own functions" in [`ksmd/docs/SPEC-editing-page.md`](docs/SPEC-editing-page.md#your-own-functions) gives the steps, what a parameter takes, and what a cell shows. The design and its reasons are "Your own functions" in [`ksmd/docs/DESIGN-ksmd.md`](docs/DESIGN-ksmd.md#your-own-functions).
+A document can call functions you write in KSPL, as it calls `sum`. They need ksmd's server, so open the document through the launcher or a server started with `--builder` and `--allowed`. Nothing of a functions file is built or run until you allow that exact file. "Your own functions" in [`ksmd/docs/SPEC-editing-page.md`](docs/SPEC-editing-page.md#your-own-functions) gives the steps, what a parameter takes, and what a cell shows. The design and its reasons are "Your own functions" in [`ksmd/docs/DESIGN-ksmd.md`](docs/DESIGN-ksmd.md#your-own-functions).
 
 ## Test the model, the editor and the page
 
 With `ksplc` installed, run `make test` in this folder; from the repository root, `make debug-ksmd` runs the same tests. They check the reader, the writer and their refusals, and includes, paths and saves in scratch folders under `out/tmp`. They check calculated values against results worked out by hand, and each editing action by the source it saves. Last, they start ksmd's server and check the endpoints of a page's own functions (`tests/server_main.kspl`).
 
-`make test-ksmd-browser` from the root, or `make test-browser` here, drives the page in a headless Chromium through its own input events. It checks the source the page gives back. It wants `node` and a Chromium, as `.devcontainer/Dockerfile` installs them.
-
-The same run then serves the page with ksmd's server on a scratch workspace, and checks each file step against the bytes on disk. From the root, the server is built and passed in. Here, run `make server` and pass `SERVER=out/ksmd_server.exe`, or that part reports itself skipped.
+`make test-ksmd-browser` from the root, or `make test-browser` here, drives the page in a headless Chromium through its own input events. It checks the source the page gives back. It wants `node` and a Chromium, as `.devcontainer/Dockerfile` installs them. The same run then serves the page with ksmd's server on a scratch workspace, and checks each file step against the bytes on disk. From the root, the server is built and passed in. Here, run `make server` and pass `SERVER=out/ksmd_server.exe`, or that part reports itself skipped.
 
 `make test-ksmd-fuzz` from the root, or `make test-fuzz` here, feeds the reader broken documents on a fixed seed. Each one that reads is calculated and written back, and must read back the same. It wants a C compiler, and the address sanitizer's runtime where it holds one.
 
@@ -91,11 +81,6 @@ flowchart BT
 
 | File | Purpose |
 | :-- | :-- |
-| [ksmd/docs/SPEC-file-format.md](docs/SPEC-file-format.md) | The file format: every form a `.ksmd` file holds, and its limits |
-| [ksmd/docs/SPEC-commands.md](docs/SPEC-commands.md) | The launcher's commands: opening, listing and stopping servers, `--check` and `--markdown` |
-| [ksmd/docs/SPEC-server.md](docs/SPEC-server.md) | ksmd's server: its command line, and the endpoints of a page's own functions |
-| [ksmd/docs/DESIGN-ksmd.md](docs/DESIGN-ksmd.md) | Why the format is as it is; the model, editor and file lifecycle |
-| [ksmd/docs/DESIGN-page.md](docs/DESIGN-page.md) | The editing page: input, menus, tables on the page and its tools |
 | [examples/](examples/) | Prose, calculating tables, includes and literal syntax |
 | [base/source.kspl](base/source.kspl) | Borrowed source views and diagnostic locations |
 | [base/marker.kspl](base/marker.kspl) | Which line starts a block, shared by the reader and the writer |

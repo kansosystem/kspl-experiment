@@ -26,9 +26,7 @@ pip install numpy gguf llama-cpp-python jinja2
 
 **You bring the borrowed model's weights yourself: they are not in this repository.** [`data/README.md`](../../../data/README.md) names the files to get. Only the procedures that read them are distributed here, so the [MIT](../../../LICENSE.md) notice does not cover the model.
 
-**Weights made from a borrowed model inherit its license.** To distribute them, meet its conditions (Qwen3 and Qwen3.5 are Apache-2.0, which requires attribution).
-
-The `lib/ksai/examples/llama_engine/mini_llama.safetensors` and `lib/ksos/demo/cortex_m/pilot_policy.safetensors` in the repository are tiny models made here, not borrowed ones.
+**Weights made from a borrowed model inherit its license.** To distribute them, meet its conditions (Qwen3 and Qwen3.5 are Apache-2.0, which requires attribution). The `lib/ksai/examples/llama_engine/mini_llama.safetensors` and `lib/ksos/demo/cortex_m/pilot_policy.safetensors` in the repository are tiny models made here, not borrowed ones.
 
 ## Checking against llama.cpp
 

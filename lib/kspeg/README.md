@@ -42,13 +42,11 @@ node: = t.parse_rule("program")!
 
 **`Target`s that borrow one grammar parse one at a time**, since they share its memo table (`Target.share_grammar_from`). Two at once would each empty the table under the other.
 
-**`make test` runs the tests from this folder** with only a `ksplc` ([`lib/kspeg/Makefile`](Makefile)). kspeg names itself in [`lib/kspeg/ksplc.toml`](ksplc.toml), so a copy of this folder alone runs them the same way.
+**`make test` runs the tests from this folder** with only a `ksplc` ([`lib/kspeg/Makefile`](Makefile)). kspeg names itself in [`lib/kspeg/ksplc.toml`](ksplc.toml), so a copy of this folder alone runs them the same way. The engine's two default rules, `_Space` and `_Boundary`, never run under a grammar that defines its own, so only [`lib/kspeg/tests/engine_test.kspl`](tests/engine_test.kspl) tests them.
 
 **`make test-fuzz` feeds broken grammars and broken input on a fixed seed** ([`lib/kspeg/tests/fuzz_main.kspl`](tests/fuzz_main.kspl)); `make test-kspeg-fuzz` runs it from the root. A grammar that loads is run on three inputs, and the JSON and scripting examples parse broken input. It wants a C compiler, and the address sanitizer's runtime where it holds one.
 
-The engine's two default rules, `_Space` and `_Boundary`, never run under a grammar that defines its own, so only [`lib/kspeg/tests/engine_test.kspl`](tests/engine_test.kspl) tests them.
-
-Three complete grammars sit in `lib/kspeg/docs/`: [`json.kspeg`](docs/json.kspeg) (the shortest; read it first), [`script.kspeg`](docs/script.kspeg) (a small scripting language), and [`kspeg.kspeg`](docs/kspeg.kspeg) (the notation written in itself, the normative grammar).
+Three complete grammars sit in `lib/kspeg/docs/`, described in "1. What KSPEG is" in [`lib/kspeg/docs/SPEC-notation.md`](docs/SPEC-notation.md). Read [`json.kspeg`](docs/json.kspeg), the shortest, first.
 
 ## What is here
 

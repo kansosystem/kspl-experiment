@@ -1,0 +1,233 @@
+//< What a freestanding build has in place of libc: a heap in one buffer, `memcmp` and `memchr`
+//< `std/mem` imports it on a freestanding build only, as it imports `std/libc` on a hosted one. Its
+//< `alloc` and `dealloc` call the heap here, which a program sets up with
+//< `mem.init_freestanding_heap()`; nothing else calls the heap. It stands apart from `std/mem`
+//< because it is read for another reason: what bare metal lacks, where `mem` holds what every
+//< build shares.
+
+struct Guard //< the heap guard `mem.set_heap_guard` set, which the lock enters and leaves
+    enter: fn(): Sz //< `mem.Heap_enter`; null where no guard is set, and then `leave` is null too
+    leave: fn(state: Sz): Void //< `mem.Heap_leave`
+
+priv struct Fh_block //<
+    //< The header before each block of the freestanding heap
+    //< Once the caller (normally the start-up code) passes one static buffer to
+    //< `mem.init_freestanding_heap()`, alloc/dealloc work. It is a free list in ascending address
+    //< order, first fit, and merges neighbours on dealloc.
+    //< Caution: The wait time is not deterministic, so a real-time path needs a configuration with
+    //< no Arc/Rc.
+    size: Sz //< The data region's size in bytes, not counting this header
+    next: Fh_block$@ //<
+        //< The next free block while in the free list, and **the block itself** while in use
+        //< Pointing at itself is the in-use mark that `dealloc` checks, and it costs no bytes.
+        //< Unlike a constant, its own address does not match arena content that happens to hold the
+        //< same value.
+
+// A remainder smaller than one header plus this is not split off, so tiny free blocks do not
+// fragment the heap.
+priv const FH_MIN_USEFUL_BYTES: Sz = 16
+
+priv struct _Fh_state
+    free_list: Fh_block$@
+    lock: Sz
+    ready: Bool
+    base: U8$@ //< The start of the buffer passed to init_freestanding_heap (never changes)
+    total: Sz //< The total size of the buffer passed to init_freestanding_heap (never changes)
+    used: Sz //< The bytes currently allocated, after rounding
+    peak_used: Sz //< the highest value used has reached
+    guard: Sz //< what the heap guard's `enter` returned, kept by the lock's holder for fh_unlock
+    leave: fn(state: Sz): Void //<
+        //< the guard's `leave`, which fh_unlock calls; null where none is set
+priv $_fh: _Fh_state = ::{}
+
+// The lock's two atomic operations, declared as `std/thread.kspl` does.
+extern fn kspl_atomic_cas(ptr: Sz$@, expected: Sz, new_val: Sz): Sz
+extern fn kspl_atomic_store(ptr: Sz$@, val: Sz)
+
+priv const FH_SPIN_LIMIT: Sz = 1 << 20 //< how many times `fh_lock` tries before it stops
+    //< **On one core, a lock that stays taken this long is never let go.** With no heap guard set,
+    //< an interrupt handler or a preempting task can allocate while the code it cut into holds the
+    //< lock. It spins with no end: that code cannot run again until it returns. The limit turns
+    //< that hang into a panic that says why. Another core holds the lock only for one walk of the
+    //< free list, far shorter. With a guard set, nothing on this core cuts into the lock's holder.
+
+priv fn fh_lock(guard: Guard) //< takes the heap's lock inside the heap guard `mem` passes in
+    // Caution: **Enter the guard before the lock, and leave it after the release.** Taken the
+    // other way, a switch could fall between the two, with the lock held.
+    state: = 0 if guard.enter == null else guard.enter()
+    $tries: Sz = 0
+    for kspl_atomic_cas(_fh.lock@, 0, 1) != 0
+        tries += 1
+        if tries >= FH_SPIN_LIMIT
+            panic("mem: heap locked; alloc from an interrupt handler, or from a preempting task \
+                with no heap guard set (mem.set_heap_guard)?")
+    _fh.guard = state
+    _fh.leave = guard.leave
+priv fn fh_unlock()
+    state: = _fh.guard
+    leave: = _fh.leave
+    // Caution: **Not a plain store.** It is the release: the writes made under the lock must be
+    // seen by the next core to take it, before it sees the lock free.
+    kspl_atomic_store(_fh.lock@, 0)
+    if leave != null
+        leave(state)
+// Rounds up to a multiple of sizeof(Fh_block), which meets the header's own alignment.
+priv fn fh_round_up(size: Sz): Sz
+    unit: = sizeof(Fh_block)
+    rem: = size % unit
+    return size if rem == 0 else size + (unit - rem)
+priv fn fh_data_ptr(hdr: Fh_block$@): Void$@
+    return Void$@::((U8$@::hdr) + sizeof(Fh_block))
+priv fn fh_header_of(ptr: Void$@): Fh_block$@
+    return Fh_block$@::((U8$@::ptr) - sizeof(Fh_block))
+priv fn fh_block_end(hdr: Fh_block$@): U8$@
+    return (U8$@::hdr) + sizeof(Fh_block) + hdr.size
+
+fn init( //< makes a buffer the whole heap; `mem.init_freestanding_heap` calls it
+    //< Caution: **The start must be aligned** (`mem`'s align_pad). fh_round_up rounds sizes to a
+    //< multiple of sizeof(Fh_block), so once the start is aligned, every block is aligned.
+    start: U8$@, //< the buffer's first aligned byte
+    len: Sz, //< its bytes from there
+)
+    assert(len > sizeof(Fh_block),
+        "mem.init_freestanding_heap: buffer too small for a single block header")
+    hdr: = Fh_block$@::start
+    hdr.size = len - sizeof(Fh_block)
+    hdr.next = null
+    _fh.free_list = hdr
+    _fh.ready = true
+    _fh.base = start
+    _fh.total = len
+    _fh.used = 0
+    _fh.peak_used = 0
+
+fn ready(): Bool //< whether `init` has run, so `alloc` and `dealloc` can work
+    return _fh.ready
+
+fn used(): Sz //< the bytes allocated now; 0 while there is no heap
+    return _fh.used
+
+fn peak_used(): Sz //< the most bytes ever allocated at once
+    return _fh.peak_used
+
+fn alloc(size: Sz, guard: Guard): Void$@ //<
+    //< a block of `size` bytes; out of memory stops the program
+    if size < 0
+        panic("alloc size must be non-negative")
+    need: = fh_round_up(size)
+    // A size the rounding wrapped would take the first free block and split it by a negative size.
+    if need < size
+        panic("mem.alloc: out of memory (freestanding heap)")
+    fh_lock(guard)
+
+    $prev: Fh_block$@ = null
+    $cur: = _fh.free_list
+    for cur != null && cur.size < need
+        prev = cur
+        cur = cur.next
+    if cur == null
+        fh_unlock()
+        panic("mem.alloc: out of memory (freestanding heap)")
+
+    leftover: = cur.size - need
+    if leftover >= sizeof(Fh_block) + FH_MIN_USEFUL_BYTES
+        // The first need bytes of cur are allocated; the rest takes cur's place in the free list.
+        new_hdr: = Fh_block$@::((U8$@::fh_data_ptr(cur)) + need)
+        new_hdr.size = leftover - sizeof(Fh_block)
+        new_hdr.next = cur.next
+        cur.size = need
+        if prev != null
+            prev.next = new_hdr
+        else
+            _fh.free_list = new_hdr
+    else if prev != null
+        prev.next = cur.next
+    else
+        _fh.free_list = cur.next
+
+    // Count cur.size, not need: without a split it is larger, and used/peak_used would be too low.
+    _fh.used += cur.size
+    if _fh.used > _fh.peak_used
+        _fh.peak_used = _fh.used
+    // Caution: **Set the mark after removing it from the free list.** Writing it before the branch
+    // above has read `cur.next` breaks the removed free block's links.
+    cur.next = cur
+    fh_unlock()
+    return fh_data_ptr(cur)
+
+fn dealloc(ptr: Void$@, guard: Guard) //< takes back a block that `alloc` handed out
+    // **Check where it came from before accepting it.** Linking in a bogus header **corrupts the
+    // free list with no report** (a later `alloc` hands out live data). Arena and static
+    // pointers share the type `T$@`. The address range detects a pointer outside the heap. The
+    // in-use mark detects one into the middle of a block.
+    p: = U8$@::ptr
+    if _fh.base == null || p < _fh.base || p >= (_fh.base + _fh.total)
+        panic("mem.dealloc: this pointer is outside the freestanding heap (an arena allocation, a \
+            static buffer, or automatic storage). Arena memory is released by Arena.free()")
+    hdr: = fh_header_of(ptr)
+    if hdr.next != hdr
+        panic("mem.dealloc: this pointer did not come from mem.alloc, or was already freed. A \
+            pointer into the middle of an allocation cannot be freed")
+    freed_size: = hdr.size // save the freed size before merging rewrites hdr.size
+    fh_lock(guard)
+
+    // Finds the insertion position (between prev and cur), keeping ascending address order.
+    $prev: Fh_block$@ = null
+    $cur: = _fh.free_list
+    for cur != null && (U8$@::cur) < (U8$@::hdr)
+        prev = cur
+        cur = cur.next
+
+    // If the next free block cur is directly after it in memory, cur is merged into hdr.
+    if cur != null && fh_block_end(hdr) == (U8$@::cur)
+        hdr.size += sizeof(Fh_block) + cur.size
+        hdr.next = cur.next
+    else
+        hdr.next = cur
+
+    // If the previous free block prev is directly before it in memory, hdr is merged into prev.
+    if prev != null && fh_block_end(prev) == (U8$@::hdr)
+        prev.size += sizeof(Fh_block) + hdr.size
+        prev.next = hdr.next
+    else if prev != null
+        prev.next = hdr
+    else
+        _fh.free_list = hdr
+
+    _fh.used -= freed_size
+    fh_unlock()
+
+// std/chars, std/list and std/str call libc.memcmp and libc.memchr, which freestanding lacks.
+// `extern` emits each under its C name. That satisfies libc.kspl's extern declaration without
+// changing the callers.
+#cfg(freestanding)
+pub extern fn memcmp( //< C's `memcmp`, written here so freestanding needs no libc
+    left: Void$@, //< one range
+    right: Void$@, //< the other
+    count: Sz, //< how many bytes to compare
+): I32 //< 0 when equal, else the first differing byte of `left` minus that of `right`
+    pa: = U8$@::left
+    pb: = U8$@::right
+    for i in Range(count)
+        da: = (pa + i)$
+        db: = (pb + i)$
+        if da != db
+            // Widened before subtracting: at U8's width `1 - 2` is 255, a "greater" answer.
+            return I32::da - I32::db
+    return 0
+#cfg(freestanding)
+pub extern fn memchr( //< C's `memchr`, written here so freestanding needs no libc
+    buf: Void$@, //< the bytes to search
+    byte: I32, //< the byte to find; only its low 8 bits count, as in C
+    count: Sz, //< how many bytes to search
+): Void$@ //< where the byte first appears, or null
+    p: = U8$@::buf
+    want: = U8::(byte & 0xFF)
+    for i in Range(count)
+        if (p + i)$ == want
+            return Void$@::(p + i)
+    return null
+// clang emits AAPCS runtime calls (__aeabi_memclr4 and similar) when it turns a struct's
+// zero-initialization or copy into a 4/8-byte aligned call. They are implemented in
+// ksplc/gen/runtime/freestanding.c (the C preamble always embedded into every freestanding
+// compilation).

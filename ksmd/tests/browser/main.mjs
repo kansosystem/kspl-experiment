@@ -72,7 +72,7 @@ const sections = {
     const mod = new WebAssembly.Module(bytes);
     const out = WebAssembly.Module.exports(mod).map((e) => e.name);
     // `memory` is the linker's. `memcmp` and `memchr` are std's freestanding stand-ins for C's
-    // (`std/mem.kspl`): written with C's names so libc's declarations find them, they go out too.
+    // (`std/freestanding.kspl`): written with C's names so libc's declarations find them, they go out too.
     const stray = out.filter((n) => !n.startsWith("ksmd_web_") && n !== "memory" && n !== "memcmp" &&
       n !== "memchr");
     check(stray.length === 0, "only the page's actions are exported", stray.join(" "));

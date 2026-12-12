@@ -155,7 +155,7 @@ Read from the bottom of the dependencies up, so each file's prerequisites come f
 
 ### Heap allocation and task management
 
-- `lib/ksos/kernel/heap.kspl` provides `heap_alloc` and `heap_free`, the freestanding heap of `std/mem.kspl` made safe from tasks and interrupt handlers.
+- `lib/ksos/kernel/heap.kspl` provides `heap_alloc` and `heap_free`, the freestanding heap of `std/freestanding.kspl` made safe from tasks and interrupt handlers.
 - `lib/ksos/kernel/dynamic.kspl` adds heap-allocated creation and deletion (`Task.create_dyn`, `t.delete_dyn()`; the full list is in [`lib/ksos/docs/DESIGN-rtos.md`](docs/DESIGN-rtos.md#what-sets-the-scheduler-apart)).
 - `enable_idle_task(stack, hook)` in `lib/ksos/kernel/task.kspl` adds a priority-0 task that calls `hook` when nothing else can run.
 - Task managers use `t.get_run_time()`, `task.idle_run_time()`, `task.total_run_time()`, `t.cpu_percent()`, `t.is_idle()`, `Task.get_prio`, `get_name`, `get_state`, `Task.count`, and `Task.at` (`make ksos-task-manager`). The run times are exact, in the port's counter units. A share over an interval comes from two readings ("Each task's share of the CPU" in [`lib/ksos/docs/DESIGN-rtos.md`](docs/DESIGN-rtos.md#each-tasks-share-of-the-cpu)). Heap usage comes from `heap_used_bytes` and `heap_peak_used_bytes` in `std/mem.kspl`.
@@ -178,7 +178,7 @@ The demos, one per feature with its make target, are listed in "The demos, one p
 
 #### How far CI looks, per port
 
-CI coverage differs by port, so deleting a demo can remove a check:
+CI coverage differs by port, so deleting a demo can remove a check. Keep one demo per feature: combined, a failure hides which feature broke.
 
 | Place | What CI does | Checking on the real board |
 | :-- | :-- | :-- |
@@ -189,8 +189,6 @@ CI coverage differs by port, so deleting a demo can remove a check:
 
 Every demo run by `make test-ksos-posix` or `make test-ksos-qemu` has two time limits in `lib/ksos/Makefile`. `KSOS_RUN_CAP` limits its CPU time, which stops a demo that spins. `KSOS_WALL_CAP` limits the clock, which stops one that waits for ever. Windows has no CPU-time limit, so there only the clock stops a demo. A hung demo fails with `[FAIL] ksos-<demo> did not finish in <N>s`, then what stopped it. On a slow machine, raise them with `make test-ksos-posix KSOS_RUN_CAP=120 KSOS_WALL_CAP=900`.
 
-Keep one demo per feature: combined, a failure hides which feature broke.
-
 **A demo passes only after all checks finish.** It must exit with status 0, print no failure marker, and print `RESULT: ALL PASS` once every check has run. `ksos_run_gate` in `lib/ksos/Makefile` enforces this; a message such as “OK” counts as no check.
 
 * A POSIX demo uses `assert` for unexpected results and ends `main` with `verdict.finish()`. A lost wake, deadlock, or missing timeout leaves the scheduler asleep, so the time limit fails the run.
@@ -200,47 +198,29 @@ Keep one demo per feature: combined, a failure hides which feature broke.
 
 Every RP2040 demo is a separate small firmware, so a fault can be narrowed down. The groups below follow the flashing order; stage 1 of [`lib/ksos/docs/TUTORIAL-bring-up.md`](docs/TUTORIAL-bring-up.md) explains flashing. `make ksos-rp2040` alone produces only the `.elf`.
 
-**The first step** confirms that ksos runs on the real chip.
+**The first step** confirms that ksos runs on the real chip. **Board checks** use USB with the car on the desk; repeat them when a fault occurs. **Combined checks** exercise the components together.
 
-| The make target | What it confirms |
-| :-- | :-- |
-| `make ksos-rp2040-buzzer` | that the flashed firmware starts running; the buzzer is the output device (semihosting is unavailable) |
-
-**Board checks** use USB with the car on the desk. Repeat them when a fault occurs.
-
-| The make target | What it confirms |
-| :-- | :-- |
-| `make ksos-rp2040-board` | USB CDC console, RTC, allocation, and atomics on the SIO spinlock. Flash log, battery, light, line, ultrasound and IR sensors, LED matrix (`ht16k33`) and WS2812. Each stage is a file in [`lib/ksos/demo/rp2040/board_probe/`](demo/rp2040/board_probe/) |
-| `make ksos-rp2040-motor` | PWM on all four wheels. Test with the wheels off the ground. |
-| `make ksos-rp2040-net` | USB Ethernet through CDC-NCM: ARP, then TCP and HTTP, while answering ARP and ping |
-
-**Combined checks** exercise the components together:
-
-| The make target | What it confirms |
-| :-- | :-- |
-| `make ksos-rp2040-car-pilot` | The car receives a policy and disconnects. It then makes decisions locally. |
-| `make ksos-rp2040-car-ir` | driving it with a remote |
-| `make ksos-rp2040-car-check` | Every part of the car in one run, with a verdict for each. Put the car on a stand first |
-
-The images link different code: `board` and `net` use LED matrix I2C, RTC, ARP/ICMP, atomics and 64-bit shift helpers, which `car-pilot` lacks. Only `car-ir` uses `__aeabi_llsr` and `__lshrdi3`. The link gate checks each image's symbol dependencies.
+| Group | The make target | What it confirms |
+| :-- | :-- | :-- |
+| First step | `make ksos-rp2040-buzzer` | that the flashed firmware starts running; the buzzer is the output device (semihosting is unavailable) |
+| Board check | `make ksos-rp2040-board` | USB CDC console, RTC, allocation, and atomics on the SIO spinlock. Flash log, battery, light, line, ultrasound and IR sensors, LED matrix (`ht16k33`) and WS2812. Each stage is a file in [`lib/ksos/demo/rp2040/board_probe/`](demo/rp2040/board_probe/) |
+| Board check | `make ksos-rp2040-motor` | PWM on all four wheels. Test with the wheels off the ground. |
+| Board check | `make ksos-rp2040-net` | USB Ethernet through CDC-NCM: ARP, then TCP and HTTP, while answering ARP and ping |
+| Combined | `make ksos-rp2040-car-pilot` | The car receives a policy and disconnects. It then makes decisions locally. |
+| Combined | `make ksos-rp2040-car-ir` | driving it with a remote |
+| Combined | `make ksos-rp2040-car-check` | Every part of the car in one run, with a verdict for each. Put the car on a stand first |
 
 ### Drivers, networking, and AI: `drivers/`, `net/`, `boards/`
 
 These components support embedded devices. They are optional for a first reading; [`lib/ksos/docs/DESIGN-rtos.md`](docs/DESIGN-rtos.md) describes each.
 
 - `lib/ksos/boards/` defines the wiring of a Freenove 4WD mecanum car with a Pico W, above the CPU ports and drivers. It carries the Edge AI loop. [`lib/ksos/docs/SPEC-board.md`](docs/SPEC-board.md) defines wiring, and [`lib/ksos/docs/TUTORIAL-bring-up.md`](docs/TUTORIAL-bring-up.md) explains how to connect and bring up the car.
-
 - `lib/ksos/drivers/` accesses memory-mapped (MMIO) registers directly: GPIO, PWM, clocks, ADC, I2C, USB CDC, and others.
-
 - `lib/ksos/net/` provides a minimal network stack: `lib/ksos/net/tcp_conn.kspl` implements TCP above `lib/ksos/net/mini_ipv4.kspl` (ARP and IPv4, without fragmentation).
-
 - `ksai` runs beside a control loop without `malloc`, as the Cortex-M AI demos show. [ksai](../ksai/README.md) introduces the engine.
-
 - A freestanding panic saves a crash record in `.noinit_panic`, RAM that the linker scripts (`lib/ksos/port/*/link.ld`) reserve without zeroing. After a warm reset, `take_panic_record` in `std/panic_record.kspl` reads the record once. It refuses a record whose lengths pass its buffers (`make ksos-cm-panic-record-bounds`). `make ksos-cm-panic-probe` tests a watchdog reset, a panic, and a soft reset (`system_reset()` in `lib/ksos/drivers/cortex_m/scs.kspl`).
 
 ## Pitfalls
-
-These errors can break a port or its synchronization:
 
 | The trap | What goes wrong | What to do |
 | :-- | :-- | :-- |
@@ -249,8 +229,6 @@ These errors can break a port or its synchronization:
 | **Shared state outside a critical section**, including task fields | Interrupts and preemption cause races, such as lost wakes. `block_current` and `block_and_rearm` require the caller to hold a critical section | Access shared state within `irq_save` and `irq_restore` |
 | **The POSIX signal mask** | Blocking `SIGALRM` for good stops preemption. A tick during a switch mixes the old stack with the new task, which can hang | Leave signal masks to `ksos_port_switch` and `ksos_task_start` in `lib/ksos/port/posix/ksos_port_posix.c` (“Preemption” in [`lib/ksos/docs/DESIGN-rtos.md`](docs/DESIGN-rtos.md)) |
 | **Cortex-M context frames** | A mismatch between saved and initial frames loads the wrong registers, `pc` included | Keep `ksos_port_ctx_create` consistent with `lib/ksos/port/cortex_m/switch.S` and `lib/ksos/port/cortex_m0/switch.S` (below) |
-
-On Cortex-M, `PendSV_Handler` saves 16 words on the task's stack: r4–r11, then the eight hardware-saved registers r0–r3, r12, lr, pc, and xPSR. `ksos_port_ctx_create` builds this same frame for a new task.
 
 ## What has been checked on real hardware
 
@@ -290,16 +268,6 @@ This table is the canonical record of checks on the real car: a Freenove 4WD car
 | The hardware watchdog (`lib/ksos/drivers/rp2040/watchdog.kspl`) | **not confirmed** (it is once "Checking the watchdog" in stage 9 of [`lib/ksos/docs/TUTORIAL-bring-up.md`](docs/TUTORIAL-bring-up.md) passes on the car) |
 | The calendar RTC ticking (`lib/ksos/drivers/rp2040/rtc.kspl`) | **not confirmed** (it is once `make ksos-rp2040-board`'s `[rtc]` line reads `ticking=yes` across rounds) |
 | Flash chip part number | **not confirmed**. [`lib/ksos/docs/SPEC-board.md`](docs/SPEC-board.md) names the expected part under “Flashing the firmware, and the debug output”. Boot does not require a particular chip |
-
-## Splitting a file
-
-Only code without shared state can move to another file unchanged. Here, state means top-level variables declared with `$`, such as `$halted: Bool = false`. Moving functions that share such variables means moving their state or passing it explicitly, so shared state, not line count, sets file boundaries. These sections remain together:
-
-| Range | Its file | The state it shares with the rest of the file |
-| :-- | :-- | :-- |
-| USB enumeration: the PC identifies the board through control endpoint EP0 | `lib/ksos/drivers/rp2040/usb_cdc.kspl` | `stage` tracks enumeration through `stage_*` values. `ncm_alt` records the selected network setting. `init`, `poll_once`, and network code also use these variables |
-| Safety limits for the remote and running time | `lib/ksos/demo/rp2040/rp2040_car_pilot_probe.kspl` | Stop state: `halted`, `halt_state`, and `halt_needs_remote`. Remote press counts: `ir_*`. Driving time: `driving_rounds`. The main loop also reads these, and the requests to dump or erase the log |
-| Single-line status report | The same file | Most running totals and latest values from the main loop, including `loops`, `decisions`, `steers`, and `last_lon`, plus stop state |
 
 ## Further reading
 

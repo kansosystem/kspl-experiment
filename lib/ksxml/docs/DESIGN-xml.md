@@ -7,7 +7,6 @@
 **A C parser is where most XML vulnerabilities live.** expat and libxml2 each had integer overflows and use-after-free errors in the last few years. Their DTD and encoding code is most of their size and most of their record. ksxml reads no DTD and one encoding, so a binding would carry all that code for nothing.
 
 * **Why a package of its own, not a file of `std`**: few programs read XML, and most that do read Office files, which `kszip` opens first. A program that needs neither then carries neither, and `std`'s published API stays as it is.
-* **What it gives up**: speed. A tuned C parser reads several hundred MiB a second; ksxml reads a byte at a time. An Office part of a few MiB reads in milliseconds either way.
 
 ## One event at a time
 
@@ -17,9 +16,7 @@
 
 **An element that closes itself (`<a/>`) gives a start and an end**, with `Reader.empty` set at the start. A caller then handles one shape for every element. `empty` is there for a caller that must tell the two forms apart.
 
-**Comments and processing instructions are skipped**, not given. Office files use neither for content, and a caller that wanted them would rarely be reading data. A comment is still checked: it must close, and hold no `--`.
-
-**Text outside the root element is not given.** Only spaces may stand there; anything else is refused.
+**Comments and processing instructions are skipped**, not given. Office files use neither for content, and a caller that wanted them would rarely be reading data. A comment is still checked: it must close, and hold no `--`. **Text outside the root element is not given.** Only spaces may stand there; anything else is refused.
 
 ## The tree: a separate layer, read only
 
@@ -30,7 +27,7 @@
 **Why a separate layer, not the reader's own result**: a tree's memory grows with the document. An Office part is a few MiB, and its tree fits easily. A sheet of millions of cells does not, and the reader reads it in the memory of one row.
 
 * **`read_from` builds the element at the reader's `start`**, and leaves the reader at its end. A program can then read a large sheet one row at a time, each row as a small tree.
-* **`read_from` takes the arena the tree is built in**, apart from the reader's. A program clears that arena before each row, so memory holds one row's tree, not every row's. With the reader's arena, every row's tree stayed until the part ended. A 3.5 MB workbook then peaked at about 1 GB.
+* **`read_from` takes the arena the tree is built in**, apart from the reader's. A program clears that arena before each row, so memory holds one row's tree, not every row's.
 * **The root is read on to the document's end**, so a tree is never built from a document the reader would refuse.
 
 **Why read only**: Office readers only take data out. A tree that cannot change needs no parent links or free lists. Its elements stand in one list in document order, and each element's inside is the run of elements after it. So `iter` walks a list, and `children` steps over each child's inside.
@@ -66,9 +63,6 @@
 
 **The decoded values are bounded by the document's size.** Each byte is decoded at most once, so the arena holds at most about as many bytes as the document, beside the lists.
 
-* **Each decoded value also costs about 32 bytes of the builder that wrote it.** A generated sheet of 28.8 MB and 200,000 rows, one decoded value each, took 8.1 MB above its bytes with the reader alone.
-* **The same sheet read row by row as trees** took 8.2 MB with the tree's arena cleared each row. With every tree in the reader's arena, it took 565 MB.
-
 ## The caps
 
 **Every cap is a field of `Limits`**, and `open_within` and `read_within` take one. The reader ignores the two caps of a tree. **Each tree counts its own elements and attributes**, so trees that `read_from` builds one after another never add up toward the caps. A caller starts from `DEFAULT_LIMITS` and changes a field, so a new cap changes no caller's call.
@@ -90,9 +84,7 @@
 
 ## What is refused
 
-**Every refusal is an `Xml_error`, and `Reader.position` gives its line and column.** The position is computed only when asked, so a document that reads whole pays nothing for it. A column counts characters, not bytes, as an editor does.
-
-**After an error, each `next` gives the same error again.** A caller that misses one cannot read on into a document already found broken.
+**Every refusal is an `Xml_error`, and `Reader.position` gives its line and column.** The position is computed only when asked, so a document that reads whole pays nothing for it. A column counts characters, not bytes, as an editor does. **After an error, each `next` gives the same error again.** A caller that misses one cannot read on into a document already found broken.
 
 | What | Error | Why |
 | :-- | :-- | :-- |

@@ -9,7 +9,6 @@ Start with the eight Development Principles. The design documents apply them one
 * **Each section opens with the decision in plain words**, then gives the details, the reasons, and what the decision gives up.
 * **This document holds only KSPL's decisions and their grounds**, not a survey of other languages. History is not written here (Principle 7).
 * **The headings carry no numbers.** A section is cited by its heading's words, since a number shifts whenever a section is inserted above it.
-* **A reference to "Principle N" names one of the eight Development Principles below.**
 * **New to KSPL?** The table below gives the notation the chapters use. Shared technical terms are defined in "Words used throughout" in [`SPEC-documents.md`](SPEC-documents.md#words-used-throughout). The tutorial is [`TUTORIAL-programming-language.md`](TUTORIAL-programming-language.md).
 
 ### The notation the examples use
@@ -23,7 +22,6 @@ KSPL reads like C written left to right. These are the forms the chapters use mo
 | `x@` / `p$` | The address of `x` / what the pointer `p` points at | `&x` / `*p` |
 | `I32@` / `I32$@` | A raw pointer to a read-only / writable `I32` | `const int*` / `int*` |
 | `U8[]` / `U8$[]` | A slice: a pointer plus a length, its elements read-only / writable | a `{ptr, len}` struct |
-| `U8[4]` | A fixed-length array of four bytes | `uint8_t a[4]` |
 | `List<\|I32\|>` | A generic type given the type argument `I32` | C++'s `List<int>` |
 | `I64::x` | Convert `x` to `I64` (a cast) | `(int64_t)x` |
 | `T!E` | A result: a `T` on success, an error `E` on failure | — |
@@ -65,7 +63,6 @@ Eight rules come first in every folder: in the language, the libraries, the tool
 
    * **Split where the parts are read for different reasons**, not at a line count ("Choosing where to split a file" below).
    * **Merge a small file into its only user**, unless it has a reason to stand alone ("When a small file stands alone" below).
-   * What `make test-conventions` counts, and its exceptions, are "What the convention checks count" in [`SPEC-gates.md`](SPEC-gates.md).
 
 4. **Following DRY — one canonical source, copies tied together by a check**
 
@@ -91,13 +88,11 @@ Eight rules come first in every folder: in the language, the libraries, the tool
    **A reader acts on what the text says**: where it tells a history, they have to work out which part still holds. This covers comments, READMEs, DESIGN and SPEC documents alike. History belongs in git commit messages.
 
    * **Write in plain language** ([`SPEC-plain-language.md`](SPEC-plain-language.md)), in documents, comments, diagnostic messages and reports alike. A text is read many more times than it is written. Many readers do not have its language as their first one, and a model reads each word as it stands.
-   * **Keep general writing rules independent of their field.** The plain-language specification keeps its core and English rules apart from its software and Kanso chapters, so another field can replace the local ones.
    * **Write** the decided facts and their reasons, and what breaks if the thing is changed. Write the traps the next person is likely to hit ("A trap is written as why it is dangerous" in [`SPEC-documents.md`](SPEC-documents.md)). Write the contract seen from outside.
    * **Do not write how it came to be**: no work log, investigation, rejected proposal, fixed bug, date, or experience told in the past tense.
    * **An absence is a present fact.** Where leaving something out is the decision, write what is absent and why, so the same proposal does not come back ("Notations not carried" below).
    * **Do not write a figure that changes while nobody touches the repository**, such as a measured time. Write the relation and the order of magnitude, and point at how to measure it again.
    * **Keep each comment short.** "Comment notation and limits" in [`SPEC-plain-language.md`](SPEC-plain-language.md) sets the limits; longer background belongs in a design document.
-   * **The comment-share limit applies to the repository, rather than each file.** Room under the limit is no reason to write more.
 
 8. **A check that can only be half kept is not made a guarantee**
 
@@ -124,16 +119,13 @@ Eight rules come first in every folder: in the language, the libraries, the tool
 | A name only the moved part calls | The moved part, still `priv` | A name opened from `priv` is open to the whole package |
 | Some of an `impl`'s methods | A second `impl` of the same type, in the new file | "9.3 Adding a method to another file's type" in [`SPEC-programming-language.md`](SPEC-programming-language.md) allows it, as `ksplc/base/ast_place.kspl` does for `Ast_node`. `make lint` names a missing import |
 
-**Three cases need care**:
+**Two cases need care**:
 
 * **Two parts that call each other** can import each other inside one folder, as `ksplc/gen/c/expr.kspl` and `ksplc/gen/c/expr_postfix.kspl` do. Neither file can then be read alone.
   * Caution: **Where a package keeps its imports running one way, an `impl` the original calls back cannot move alone.** Move the state it touches with it.
-* **A reader of text is not split by word order.** Two forms that put a name before or after a document are one reading, and kept apart, a fix to one leaves the other behind.
 * **Part of a test suite goes to a support file, not to a suite of its own.** Each suite starts its own copy of whatever it drives, such as a language server. Keep the part together by its fixture, not by its entry point.
 
 **After a cut, fix the documents that name what moved.** `make test-docref` fails even when only a call moved.
-
-**What this gives up**: one file can end well under the cap and the other near it. The line count is not the goal.
 
 ### When a small file stands alone
 
@@ -150,8 +142,6 @@ Eight rules come first in every folder: in the language, the libraries, the tool
 
 **Review takes "short" as 60 lines or fewer**, about one screen; no gate counts it. Two kinds of import are not a use: a link-only import (an `_` alias), and a package's test entry point (`all.kspl`).
 
-**What it gives up**: a file with one user today and several tomorrow is merged and later split out again. A merge is cheap to undo.
-
 ## One notation per purpose
 
 **If the same thing can be written two ways, one of them is withdrawn.** A *notation* is a way of spelling something in the source. With one notation per purpose, everyone writes the same source for the same job.
@@ -163,8 +153,6 @@ A notation is judged by three questions, in this order. *Sugar* means a short sp
 3. **Count actual use.** A notation the grammar accepts and nobody uses is a liability.
 
 **Sometimes both stay**: where each form has hundreds of real uses, and removing one would cost expressiveness or readability. Three pairs stay: compound assignment (`x += y` beside `x = x + y`), the block and expression forms of `catch`, and the named and positional forms of a struct literal.
-
-**A pair kept for a transition goes when the transition ends.** A static `new` has one spelling, the type call `T(...)` ("A type call selects its existing constructor" in [`DESIGN-programming-language.md`](DESIGN-programming-language.md)).
 
 **Symmetry does not save a form nobody uses.** **A declaration names one variable, and a loop's header holds one init and one step.** The short forms (`a: I32 = 1, b: I32 = 2`, or several inits and steps in a C-style loop) would each repeat what two declarations write. Withdrawing only one would make the two halves of a loop differ, so neither is carried.
 
@@ -237,8 +225,6 @@ What KSPL leaves out, and what to write instead, is "Appendix A: Features not ca
 
 **Nothing above U+FFFF and no surrogate is written with `\u`.** A surrogate half is UTF-16's, and in UTF-8 it is only an invalid byte sequence. Such a character is written directly into the UTF-8 source.
 
-**`\u` is expanded only where a literal's bytes are decided, never before lexing.** So comments and raw strings pass through untouched, and a `\u000A` inside a comment cannot break the file.
-
 #### There is no `Char` type
 
 **A character literal such as `'a'` holds exactly one byte (`U8`).** If accepted, `'あ'` (three bytes) would silently give its first byte, while the same character written with `\u` is rejected. One rule judges both forms (`literal_fault` in `ksplc/base/literal.kspl`).
@@ -248,8 +234,6 @@ What KSPL leaves out, and what to write instead, is "Appendix A: Features not ca
 **Only `U8` carries `fmt_char`** (`std/strfmt.kspl`), so `:c` on another type is refused (docs/SPEC-programming-language.md §3.6.2). `c` takes no width, padding or separators, since one character has nothing for them to apply to (`char_alone` in `ksplc/parse/format_spec.kspl`).
 
 **A character type can return, but not as eight bits.** It would be a text type that guarantees valid UTF-8 and gives a code point per step. Its name is undecided; `Char` is not the leading candidate.
-
-**No word is reserved for it.** A reservation works only once the name is decided, which is the design of the type. A word reserved later costs a compile error at the declaration, fixed by one rename. If one is reserved anyway, reserve it in sema's name check, not in the grammar, whose error would not say why.
 
 #### A declaration takes `defer` in front, and only to free
 
@@ -279,11 +263,8 @@ priv fn count(m: thread.Mutex<|I32|>$@)
 | :-- | :-- |
 | **It would carry on behind a closed level.** Under a `catch` block, a `defer .free()` back at the declaration's column would need an exception in the indentation reader | It starts the line, so a `catch` block under the declaration closes as usual ("How a column is read" in [`DESIGN-notation.md`](DESIGN-notation.md)) |
 | **It fills in a receiver.** Elsewhere a leading `.` names an enum value (`.ok`) | Nothing is filled in. The name is the declared one, and the call is the trait's |
-| **It is written nowhere else** | It has the shape of a declaration that frees what it binds, which a model reads at sight |
 
 **Nothing can come between an acquisition and its cleanup in the form in front.** A value declared with `defer` is freed when its block ends, so handing it over is refused. Declare it without `defer` to return or store it.
-
-**What holds it**: a `defer` behind a statement is refused, and for a `.free()` the message gives the form in front (`append_trailing_defer_hint` in [`../ksplc/parse/syntax_msg.kspl`](../ksplc/parse/syntax_msg.kspl)). A lone `defer .free()` is refused by name (`reject_receiverless_cleanup` in [`../ksplc/sema/body/stmt.kspl`](../ksplc/sema/body/stmt.kspl)).
 
 #### A decimal integer does not start with 0
 
@@ -320,8 +301,6 @@ C, C++ and Java read `0755` as octal (493), while Rust and Swift read it as deci
 * **A method can introduce a new type argument** (`fn select<|U|>`), bound at the call site (["A type argument with nothing to bind to is rejected" in [`DESIGN-programming-language.md`](DESIGN-programming-language.md)](DESIGN-programming-language.md#a-type-argument-with-nothing-to-bind-to-is-rejected)).
 * **A closure literal passed directly still fixes the type argument**, taken from the `Callable1` its environment declares (`implemented_trait_instance` in `ksplc/sema/type/env.kspl`).
 
-**The stage types nest, and every stage repeats `where` / `select` / `to_list`.** Why default method bodies cannot fold this is std's design: ["Why the chain's stages cannot be folded"](../std/docs/DESIGN-core.md#why-the-chains-stages-cannot-be-folded) in [`../std/docs/DESIGN-core.md`](../std/docs/DESIGN-core.md).
-
 #### Failure
 
 **There is one way to convey failure, `T!E`** (a `T`, or an error `E`). `std/io.kspl` uses `!Io_error` and `std/fs.kspl` uses `!Fs_error`, with no `Option` or `Bool` mixed in for failure. `exists` / `is_dir` stay `Bool`: "does not exist" is an answer, not a failure.
@@ -329,7 +308,6 @@ C, C++ and Java read `0755` as octal (493), while Rust and Swift read it as deci
 **A result is marked with `!`, in its type (`T!E`) and where its failure is passed on (`f()!`), and `?` marks nothing.** `!` marks a place where the function can stop and hand a failure back. `?` means absence, as Swift, Kotlin and C# spell an optional value ("`T?` is sugar for `Option<|T|>`" in [`DESIGN-programming-language.md`](DESIGN-programming-language.md)).
 
 * **Two rules make it parse without ambiguity.** A postfix `!` is read only where no `=` follows it, so `a!=b` compares. A `!` at a line's end ends the statement, and one at a line's start continues the line before.
-* **What is given up**: elsewhere `x!` reads as "assume it is present", and Rust's `?`, which means what KSPL's `!` does, is not shared.
 
 **A result is an ordinary value**: `T!E` is `std/lang`'s enum `Result<|T, E|>`, as `T?` is `Option<|T|>`. The rules are "8.3 Error handling" in [`SPEC-programming-language.md`](SPEC-programming-language.md). Why, and why a result nobody takes apart is a compile error, is "`T!E` is sugar for `Result<|T, E|>`" in [`DESIGN-programming-language.md`](DESIGN-programming-language.md).
 
@@ -343,7 +321,6 @@ C, C++ and Java read `0755` as octal (493), while Rust and Swift read it as deci
 * **A block that gave a value would repeat `opt catch v`.** So `fallback` is refused in it, and the note writes `opt catch v` (Principle 6).
 * **`opt catch v` is not a second spelling of `unwrap_or(v)`.** A method's argument is evaluated before the call, so `unwrap_or(v)` evaluates `v` every time. `catch` evaluates `v` only on `.none`. A substitute that a call makes would otherwise run for nothing, and leak what it owns where the value is present.
   * **`unwrap_or(v)` stays, for a value already at hand.** A lint ([W0701]) reports a call in its argument, and its note writes the `catch`.
-* **`.none` carries nothing, so the block names nothing.** A result's block can give a value, because its error can decide it.
 
 #### Translation-time conditions
 
@@ -357,11 +334,8 @@ C, C++ and Java read `0755` as octal (493), while Rust and Swift read it as deci
 | When it runs | Before declarations are gathered (`ksplc/parse/normalize.kspl`), with no names or types resolved | After types are attached (`ksplc/sema/body/infer.kspl`) |
 
 * **A mistake shows in opposite ways.** A rich condition on the silent one would erase the clue to the mistake.
-* **They run at different stages.** A comparison in `#cfg` would need arithmetic apart from the language, at a stage with no types: the C preprocessor's shape.
 
 **A translation-time condition has no warning form.** A warning that stays would hide the next one (Principle 2).
-
-**An attribute is either interpreted by both backends or explicitly rejected by one.** None is silently ignored under `--to=llvm` ("An attribute: interpreted in both backends, or refused in one" in [`../ksplc/docs/DESIGN-backends.md`](../ksplc/docs/DESIGN-backends.md)).
 
 #### Things that look like duplication and are not
 
@@ -381,8 +355,6 @@ C, C++ and Java read `0755` as octal (493), while Rust and Swift read it as deci
 | Typing an integer | The suffix `5I64` / the prefix cast `I64::5` | The suffix **checks the range** (`300U8` is an error); the cast **truncates** (`U8::300` passes) |
 | An enum variant | Implicit `.some(x)` / type-qualified `T.some(x)` | With no expected type (`y: = .some(1)` is refused), only the qualified form can be written |
 
-**Nor is a `const` inside a function.** Only a `const`, fixed at compile time and holding no memory, can size an array (`I32[n]`).
-
 **A raw pointer's `null` remains in three places only.** Elsewhere `T?` says whether a value is present, and lint [H0701] finds a raw pointer's `null` being returned. `T!E` is not the answer here: it says "it failed", not "there is no value".
 
 | Where it remains | Reason |
@@ -390,10 +362,6 @@ C, C++ and Java read `0755` as octal (493), while Rust and Swift read it as deci
 | `std/mem` and `std/libc` | Memory and C speak in raw pointers: a failed allocation and C's "none" are a null. The rest of `std` returns `T?` |
 | Functions published with `extern` | At the C boundary, `T?` does not match C's null convention in memory |
 | Tree walking in `ksplc/base` (`find_child` / `unwrap_top_level` / generating notation) | The same reason, suppressed with its grounds in the file-opening `##lint(H0701 = off)` |
-
-### Why `import` has no partner word for C
-
-**Naming and linking are separate axes, so `import` has no partner word such as `export`.** `pub` decides naming, and `extern` decides linking in both directions. The reasons are "Visibility and linkage are separate axes" and "`extern` is written on each declaration, in both directions" in [`DESIGN-programming-language.md`](DESIGN-programming-language.md).
 
 ## Models write it, and AI runs in it
 
@@ -406,14 +374,12 @@ C, C++ and Java read `0755` as octal (493), while Rust and Swift read it as deci
 | **A function can be judged from its text.** Nothing is allocated implicitly, and no failure is missing from a type | No knowledge of hidden run-time behaviour is needed |
 | **Generated code converges on one spelling**, through Principle 6 and one formatter (`ksplc fmt`) | No equivalent spellings to drift between |
 | **The verdict is mechanical.** No warning is let stand (Principle 2), `ksplc explain <code>` expands a code, and an error says what to write instead | A completion is judged by whether `ksplc` accepts it |
-| **An agent reads the verdict as fields.** `--diagnostic-format=json` writes one object per diagnostic ("2.11 Diagnostics a program reads" in [`../ksplc/docs/SPEC-tools.md`](../ksplc/docs/SPEC-tools.md)) | No reworded message breaks the reader |
 | **What a model reads stays true.** The API pages and records are generated from the source and held to it by checks | See "The reader can be a model" in [`DESIGN-repository.md`](DESIGN-repository.md) |
 
 ### AI runs in it
 
 * **The engine is KSPL alone** ([`lib/ksai/`](../lib/ksai/README.md)): tensors, inference, training, LoRA fine-tuning, the tokenizer and safetensors weights.
 * **The same code runs from a microcontroller to a server.** On bare metal it takes its weights through `embed` and needs no heap. On a server, one flag sends the matrix product to OpenBLAS.
-* **The model, its tooling and the checking are one language**, with one debugger and one set of rules.
 
 ### What it costs
 

@@ -456,7 +456,7 @@ def self_test():
     assert np.allclose(whole[:5], start, rtol=0, atol=1e-9), "a position sees no later token"
     print("[self-test] make_qwen_fixtures: the byte alphabet, and a reference that sees no later token")
     if not have_gguf:
-        print("[self-test] To write and read back the model file, install gguf.")
+        print("SKIP the model file written and read back: gguf is not installed")
         return
     with tempfile.TemporaryDirectory() as out:
         path = os.path.join(out, "tiny.gguf")

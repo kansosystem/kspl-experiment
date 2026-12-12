@@ -53,9 +53,7 @@
 
 ## Opening a document
 
-**`ksmd <file>` makes sure a local server runs for the file's workspace, and hands the document's page to the browser.** It then exits, and the server stays for the next document.
-
-**The workspace is the folder that ksmd reads and writes.** Every include and image of the document must stand inside it.
+**`ksmd <file>` makes sure a local server runs for the file's workspace, and hands the document's page to the browser.** It then exits, and the server stays for the next document. **The workspace is the folder that ksmd reads and writes.** Every include and image of the document must stand inside it.
 
 * **The workspace is the nearest folder at or above the file that holds a file named `.ksmd-workspace`.** Without one, it is the file's own folder.
 * **`--workspace=<folder>` names it for one run instead.**
@@ -78,9 +76,7 @@
 * **One place is kept for every workspace.** Removing the file opens the browser's own size again.
 * **A tab keeps no place**, since a browser does not let a page move its tab.
 
-**It prints the page's address without its token**, then how to open the page by hand where no browser shows it. The token is left out, since a double-click's output can reach others.
-
-**A server stops by itself five minutes after its last ksmd tab closes.**
+**It prints the page's address without its token**, then how to open the page by hand where no browser shows it. The token is left out, since a double-click's output can reach others. **A server stops by itself five minutes after its last ksmd tab closes.**
 
 **`--show` prints the whole URL instead, with the token after `#`, and starts no browser.** Paste the URL into a browser. The launcher then waits, and prints what the server prints, until Ctrl+C stops both.
 

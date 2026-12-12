@@ -89,7 +89,6 @@ Caution: **Nothing checks these four.** A state that ends early is read after it
 | `.window_follows` | It shrinks by the part's room as the part hides, and goes back to the size it had as the part shows. A change the person made meanwhile is kept. The room is its height, or its width in a row or a splitter whose panes stand side by side |
 
 * **A hidden part keeps its values and takes every call.** The person can neither see nor use it, nor the parts it holds. The window drops an event from the page that would use such a part.
-* **`fit` has no default.** A parameter's default must be a literal, and an enum's value is none. So each call says what the window does.
 * **A field hides with its label.**
 * **A hidden pane of a splitter hides the divider too**, and the other pane fills the splitter. Shown again, the pane takes its share back.
 * **The focus inside a part that hides moves on** to the next control in sight, or else to the one before.

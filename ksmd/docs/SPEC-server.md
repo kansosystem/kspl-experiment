@@ -23,9 +23,7 @@ The port and the root are **positional**. The port is a whole number from 0 to 6
 | `--builder=<program>` | **Names the program that builds a page's own functions**: ksmd's `ksmd_own_build`. It goes with `--allowed`, and the server does not start when the program cannot be run. Absent, `/api/allow` and `/api/build` do not exist (404) |
 | `--allowed=<file>` | **Names the file that records which functions files the person allowed to build.** It goes with `--builder`, and its folder must stand. **The server does not start with a file under `<root>`**, since anyone who can write the root could then allow their own file |
 
-**It prints the URL to open once, at start**: `kssrv: I: open http://127.0.0.1:<port>/#t=<token>`. The token is the part after `#t=`. The other lines it prints are the local server's ("What the console says" in [kssrv](../../lib/kssrv/README.md)).
-
-**A start it refuses exits with 1 and one line that says why.** Wrong arguments exit with 2 and the usage.
+**It prints the URL to open once, at start**: `kssrv: I: open http://127.0.0.1:<port>/#t=<token>`. The token is the part after `#t=`. The other lines it prints are the local server's ("What the console says" in [kssrv](../../lib/kssrv/README.md)). **A start it refuses exits with 1 and one line that says why.** Wrong arguments exit with 2 and the usage.
 
 ## The window's place
 
@@ -41,9 +39,7 @@ The port and the root are **positional**. The port is a whole number from 0 to 6
 
 ## Building a page's own functions
 
-A page whose document names a file of functions in KSPL asks the server to build it. The page then runs the result in the browser's sandbox, with no access to anything outside the page.
-
-**Nothing is built until the person allows that exact file.** The server keeps the allows, and refuses to build any other file, whatever the page asks.
+A page whose document names a file of functions in KSPL asks the server to build it. The page then runs the result in the browser's sandbox, with no access to anything outside the page. **Nothing is built until the person allows that exact file.** The server keeps the allows, and refuses to build any other file, whatever the page asks.
 
 | Request | Response |
 | :-- | :-- |
@@ -59,9 +55,7 @@ A page whose document names a file of functions in KSPL asks the server to build
 * **The server does not start with a record under the root.** Both paths are made absolute and compared step by step, with ASCII case ignored. A link is not followed, so whoever starts the server names no record that a link leads into the root.
 * **A record that cannot be read allows nothing.**
 
-**The server builds only through the builder named when it starts**, by whoever starts it, never by a request. With no builder named, the endpoints do not exist (404).
-
-**The builder gets the digest of the allowed bytes**, and builds only bytes that match it. A file changed between the server's check and the builder's read is refused, not built.
+**The server builds only through the builder named when it starts**, by whoever starts it, never by a request. With no builder named, the endpoints do not exist (404). **The builder gets the digest of the allowed bytes**, and builds only bytes that match it. A file changed between the server's check and the builder's read is refused, not built.
 
 **The build is closed**: it reads the one file named, the standard library, and the sources the builder ships. A path in that file that climbs out of its folder, or names anything else, fails the build. **So does any way to C in it**: `extern`, `##link`, assembler text and the attributes that hand text to the C side. The assembler and the linker would otherwise read files the paths never name. So a request reads nothing the token does not already reach, and the result is code for the page's sandbox, not for the machine.
 

@@ -27,7 +27,6 @@ The second leaves a call that compiles everywhere and does nothing until a build
 **What it gives up**:
 
 * **The bindings do not ship in the release zip.** It carries `ksplc` and `std`. `make install` puts `kscrypt` in the `lib/` beside `std`, where ksplc finds it with nothing set. Elsewhere, a program using `kscrypt` is told where the folder stands (`--pkg-src-dir`), as for any package ("Outside parts are not fetched; only their location is stated" in [`../../../docs/DESIGN-repository.md`](../../../docs/DESIGN-repository.md)).
-* **A program's import names the package** (`kscrypt/tls`, not `std/tls`), and its `ksplc.toml` lists `kscrypt` under `uses` where the program is a package.
 
 ### Each binding calls its library directly, holding no C
 
@@ -48,7 +47,6 @@ The second leaves a call that compiles everywhere and does nothing until a build
 **What it gives up**:
 
 * **OpenSSL before 1.1.0 is not bound**: `TLS_client_method` and `SSL_set1_host` begin there.
-* **A future OpenSSL renumbering a command would go unnoticed until a run.** The tests drive both `ctrl` calls on every connection, and a refused one fails the connection as `ctx_failed`.
 * **The MSVC toolchain does not link `kscrypt/tls`**: it names OpenSSL's libraries `libssl` and `libcrypto`. No `#cfg` names the toolchain ("The libraries a file needs are named in the file" in [`../../../docs/DESIGN-programming-language.md`](../../../docs/DESIGN-programming-language.md)).
 
 ### What each binding guards against
@@ -74,24 +72,18 @@ The second leaves a call that compiles everywhere and does nothing until a build
 * **A host given as an IP address is checked as an address**, against the certificate's IP entries. It is not sent as SNI, which takes only a name. OpenSSL before 3.0 checks a name only, so an address would fail against its own certificate there.
 * **The name to check can differ from the address connected to** (`server_name` of `Tls_stream.connect`). An example is a test server on `127.0.0.1` that holds the certificate for `192.168.0.10` or `example.test`. Empty, it is the host connected to. It is the only name checked, so the address connected to is never checked as well.
   * **SNI sends the same name.** A server that holds a certificate for each name it serves picks one by the SNI. If the SNI named something else, the server could answer with a certificate for another name, and the check would then refuse it.
-  * **No parameter turns the name check off.** A caller that cannot name the certificate's host has no way to know which server answered. The cost is one parameter more, and a name the caller must know.
 
-**The handshake has one deadline.** `Tls_stream.connect` gives it 10 seconds by default, or the budget `handshake_ms` sets; a non-positive budget expires at once. The TCP connection and certificate-store setup come before it. The deadline covers every handshake read and write, the final queued message included, so a peer sending occasional bytes cannot restart it.
-
-The socket is non-blocking during the handshake, and success restores blocking mode.
+**The handshake has one deadline.** `Tls_stream.connect` gives it 10 seconds by default, or the budget `handshake_ms` sets; a non-positive budget expires at once. The TCP connection and certificate-store setup come before it. The deadline covers every handshake read and write, the final queued message included, so a peer sending occasional bytes cannot restart it. The socket is non-blocking during the handshake, and success restores blocking mode.
 
 **`read_for` and `write_all_for` keep a deadline the same way**: the socket is non-blocking for the length of the call, and each wait counts toward the one deadline. They make `Tls_stream` a `std/net` `Byte_stream`, so `std/http` reads and writes HTTP over it with the waits it keeps over TCP. A failure there is a `Net_error`: `timed_out` past the deadline, `io_failed` otherwise. A failure frees the TLS state and closes TCP without a shutdown exchange, so cleanup cannot wait for the peer.
 
 **`tls`: the end of a stream.** A close_notify is the message a TLS peer sends to say "I am finished". Taking a dropped TCP connection as the end too lets whoever can drop it cut a reply short unnoticed (a truncation attack).
 
 * `read` knows the close_notify came when `SSL_get_error` says `SSL_ERROR_ZERO_RETURN`.
-* **A cut is not told apart from a reset**: both leave what arrived unconfirmed. Telling them apart would mean reading OpenSSL's error codes, laid out differently in 1.1.1 and 3.x.
 
 **`tls`: a peer that is gone.** `std/net` passes `MSG_NOSIGNAL` (or sets `SO_NOSIGPIPE`), so the rule lives there once. So OpenSSL is handed two memory buffers rather than the socket, and the binding moves the bytes between them and the `std/net` connection.
 
 * **The process's signal setting is never touched.** It belongs to the host program, and changing it, even for one call, would change it for every thread.
-* **Blocking SIGPIPE for the calling thread around each call is not used either.** It would wrap every OpenSSL call that can write: the handshake, a read answering the peer, the close. A blocked signal stays pending, and must then be drained without taking one owed to another thread.
-* **What it gives up**: each record is copied once more, through the memory buffer. A read or write drives OpenSSL in a loop of its own rather than letting it wait on the socket.
 
 ### The server half never waits
 
@@ -105,8 +97,6 @@ The socket is non-blocking during the handshake, and success restores blocking m
 * **0 from `read` means the peer has ended**, after a close_notify or a TCP close alike. A server reads requests, and a request's own length shows one cut short. The client keeps the stricter rule, since a cut reply has no such length.
 
 **TLS 1.3 alone is not required.** A client that speaks only TLS 1.2, such as a small device, would be shut out, and TLS 1.2 with the suites above has no known weakness.
-
-**A blocking server form with its own deadline is not offered.** Its one user would be a server with a thread per connection, and none exists.
 
 **A server can be held to TLS 1.2, and to the suites a device speaks** (`limit_to_tls12`, `use_tls12_ciphers`). A test bench then meets a small device's own handshake. **Only narrowing is taken**: a suite with no ephemeral key exchange or no AEAD cipher is refused (`cipher_refused`), and the suites stay as they were.
 
@@ -136,13 +126,9 @@ The client takes three calls where `Tls_stream.connect` takes one:
 * **The two halves are two types, not one type with a role.** Only the client has `step`, and only the server has `peer_subject`. With two types, the compiler refuses a call that means nothing for that half.
 * **Both halves give one error type** (`Tls_session_error`), so a loop that drives both handles one. The three certificate errors come only from the client, as `Tls_error` names them.
 * **The verification is the same as in `Tls_stream.connect`, never weaker.** `start` builds its context with the same code: TLS 1.2 or above, the default CA store or `ca_file`, and the name. No parameter turns it off.
-* **A name is looked up first.** `start_connect` takes an address only. A loop that knows only a name looks it up with `net.Resolve`, whose `poll` returns at once, then starts the connect to an address it gave. A program that may wait connects with `Tcp_stream.connect_for`.
-* **`start` reads the CA store, so it costs more than a step.** With the system's store, `start` took 15 ms here. A loop with a tight deadline calls `start` before that deadline counts.
 
 **One step holds the heavy work**: the step that takes the server's answer. It does the key exchange and checks the certificate chain and its signature. The first step only makes the hello with its key share, and each later step returns at once.
 
-* **Measured here**: the heavy step took 0.46 ms at worst over 300 handshakes, on an Intel(R) Xeon(R) Processor @ 2.30GHz. While another build shared the four cores, a single step took up to 16 ms. The test certificate is Ed25519, with an X25519 key exchange, under OpenSSL 3.0.13.
-* **A board's figure must be measured on that board.** A small CPU, an RSA key or a longer chain can make the heavy step many times longer. OpenSSL cannot split that step into smaller parts.
 
 ### The post-quantum algorithms
 
@@ -166,7 +152,6 @@ The client takes three calls where `Tls_stream.connect` takes one:
 **SLH-DSA is included, since it costs table rows and no code.** It goes through the same OpenSSL calls as ML-DSA. Its security rests on hash functions alone, so it holds even if a weakness in lattices is found.
 
 * **What it costs a program**: its signatures are 8 to 50 KB. An `s` set took 0.4 to 1.6 s to sign one message here, with OpenSSL 3.5.
-* Both its hash families are offered, SHA2 and SHAKE, as FIPS 205 names twelve sets.
 
 **The hybrid X25519MLKEM768 is offered as a KEM, and TLS uses it by default.** ML-KEM is young. A hybrid holds while either X25519 or ML-KEM holds. Its secret is 64 bytes: ML-KEM's 32, then X25519's 32.
 
@@ -188,15 +173,13 @@ The client takes three calls where `Tls_stream.connect` takes one:
 **What it gives up**:
 
 * **Only the pure signature form is offered**: no HashML-DSA, no message hashed by the caller first, and no deterministic signing. Each signature takes fresh randomness, as FIPS 204 recommends.
-* **No expanded private key is read or written.** Only the tests read one, to check NIST's decapsulation vectors.
 * **The hybrid has no seed form**, since OpenSSL keeps none for it. `seed` and `from_seed` answer `unsupported` for it.
-* **Other hybrids are not offered**, such as SecP256r1MLKEM768. X25519MLKEM768 is the one TLS agreed on first.
 
 **NIST's own vectors check the encodings.** A round trip cannot catch an encoding that both sides get wrong the same way. So the tests hold a few vectors per algorithm from NIST's ACVP server. They check key generation from a seed, ML-KEM decapsulation and ML-DSA verification. One decapsulation vector holds a changed ciphertext. NIST's data is in the public domain.
 
 ### The tests run only through this package's own `make test`
 
-**The tests link OpenSSL, so they run from this folder's own `make test`, not from the `make debug` every environment runs.** `make test-extract` runs that `make test` from a copy of the folder.
+**The tests link OpenSSL, so they run from this folder's own `make test`, not from the `make debug` every environment runs.** `make test-extract` runs that `make test` from a copy of the folder. The test of "do they link" is an empty program linked against the libraries the sources name (`--emit-libs`).
 
 | Situation | Result |
 | :-- | :-- |
@@ -204,8 +187,6 @@ The client takes three calls where `Tls_stream.connect` takes one:
 | OpenSSL is older than 3.5 | Each post-quantum test says `SKIP`, and names the version it needs. The TLS tests run |
 | A library is not installed, on Linux | The run fails (`KSCRYPT_REQUIRE_LIBS`), since the image the gates run in holds it |
 | A binding names a function wrongly | The run fails wherever the libraries are |
-
-The test of "do they link" is an empty program linked against the libraries the sources name (`--emit-libs`).
 
 **The TLS peer makes its keys and certificates in memory, through OpenSSL** (`lib/kscrypt/tests/cert.kspl`). No private key stands in the repository, and no `openssl` command is needed. The key is Ed25519, which needs no `ctrl` macro, but needs OpenSSL 1.1.1, one version later than the binding.
 

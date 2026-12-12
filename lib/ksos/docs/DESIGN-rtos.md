@@ -103,23 +103,17 @@ flowchart TD
 
 **`start_scheduler` returns when no task remains, or when the application calls `stop_scheduler()`.** A blocked or suspended task remains. While every remaining task is blocked with no deadline, the scheduler sleeps until an interrupt (`ksos_port_wait_irq`) and looks again (`make ksos-sleep`, `make ksos-nrf51-wfi`).
 
-* **Why it does not return when every task is merely blocked**: a task can wait on a semaphore that an interrupt handler gives. Once the scheduler has returned, that `give` cannot restart it. Looping instead would hold the CPU at full use for as long as the wait lasts.
-* **Why it still returns once every task has ended**: a program on a host goes on after its tasks. That is where a demo checks what they did.
 * **`stop_scheduler()` returns past tasks that remain**, for a program whose tasks never end. From a task it switches to `start_scheduler`'s caller at once, and the task stays ready. From an interrupt handler it takes effect as the handler returns. A later `start_scheduler` carries every task on. Called while no scheduler runs, it panics (`make ksos-stop-outside`).
 * Caution: **A task left waiting on something that never comes keeps the scheduler asleep for ever.** On a host, a demo's time cap reports it as hung ("How far CI looks, per port" in [ksos](../README.md)).
 
 * **Priority scheduling**: the runnable task with the highest priority runs, and equal priorities go round-robin. Among equals, the one chosen longest ago runs, so a higher task that wakes on every tick leaves every lower one its turn (`make ksos-share`). **The larger the number, the higher the priority** (`prio=0` is the idle task's alone; an application's tasks are 1 or more). Some RTOSes use the reverse direction, and `Task.create` checks nothing, so reading it the other way inverts the system silently.
   * **A task made ready that outranks the running one runs at once**, before the code that woke it goes on (`make ksos-wake-preempt`). From a Cortex-M interrupt handler the switch is taken as the handler returns (`make ksos-cm-isr-give`). A woken task of equal priority waits its turn.
-  * **It holds whether or not the timer runs.** `enable_preemption` adds time slicing and the tick, and nothing else. Otherwise, with no timer, a woken high-priority task would wait for the waker's next yield.
-  * **Nothing is asked of an interrupt handler.** `give` itself decides on the switch. A flag that the handler must pass on to a yield call is a step that can be forgotten without a diagnostic.
 
 ### Waiting and waking
 
 * **Blocking**: every primitive shares `block_current`/`wake`. By an argument, `wake` wakes the highest-priority waiter or every waiter. Checking the condition and blocking happen indivisibly inside a critical section, and a woken task checks again (*wake-and-recheck*).
   * Caution: **Do not pick by registration order when waking one.** A low-priority waiter that registered earlier would take the resource while the high-priority one keeps waiting: priority inversion again. Among equal priorities, the waiter earlier in the table would take every `give` while the other *starves*. So `wake` takes the longest waiter among the highest priority. `block_current` stamps each wait with a running count, and the lowest stamp wins a tie (`make ksos-kernel-check`).
   * **A wake one waiter has not acted on passes to the next if that waiter stops first.** Waking only makes the waiter ready; it takes the resource when it runs and rechecks. If it is deleted or suspended before then, the resource would stay given while the next waiter waits for ever. So the waiter keeps what it was woken from until its recheck runs (`woken_from` in `lib/ksos/kernel/task.kspl`). `Task.delete` and `Task.suspend` then wake the next waiter in its place. This covers `Sem`, `Queue` in both directions and `Mutex`. `Event.set` hands each waiter its answer as it wakes it, so it has nothing to pass on (`make ksos-wake-pass-on`).
-    * Why the wake is passed on, rather than the resource handed to the waiter: a hand-off would need `delete` and `suspend` to undo it. Only each primitive knows how to do that. Passing the wake on is one rule in the kernel core, served by every primitive's recheck. A hand-off would also leave the resource with a suspended task.
-  * **A woken task that finds the resource gone waits again at the back.** Wake-and-recheck lets a task that never waited take what was given before the woken one runs. The woken one's new wait gets a new stamp.
 * **The critical section** is code during which no interrupt can run (`irq_save`/`irq_restore`). On Cortex-M it is `cpsid/cpsie i`. On POSIX it blocks `SIGALRM` and `SIGUSR1` (the tick and the stand-in interrupt) through `sigprocmask`. Blocking releases it so the switch can happen, and waking takes it again. So the primitives are safe under preemption (`make ksos-cm-mq`, `ksos-cm-event` and `ksos-preempt`).
 * **Hold something exclusively with `Mutex`, never with `Sem`.** Inheritance assumes one known holder, so it cannot apply to a counting semaphore, and a binary semaphore used as a lock is open to inversion. `Sem` and `Mutex` are two types so that whether there is an owner is forced through the type.
 
@@ -145,12 +139,6 @@ sequenceDiagram
     Note over L: back to its own 1
 ```
 
-| How the lent priority is returned | What goes wrong |
-| :-- | :-- |
-| a priority saved per mutex, restored on its release | a priority lent through the mutex still held is dropped as the other is released |
-| kept until every mutex is released (FreeRTOS) | the holder runs high after nobody waits on what it holds |
-| recomputed from the mutexes held (ksos) | nothing above |
-
 **A chain is not followed.** When the holder itself waits on a mutex held by a third task, what it was lent does not pass on. Keeping one stage keeps a lock's cost a walk of the waiters.
 
 * **Every place reads a waiter's own priority**: the lend at `lock` and each recompute of a holder (`lent_prio` in `lib/ksos/kernel/task.kspl`). A recompute that read the waiter's present priority would pass a lend down the chain after all. Its answer would then depend on which holder the task table lists first (`make ksos-lend-chain` runs both orders).
@@ -175,14 +163,11 @@ All three break with no diagnostic. A returned error code gets forgotten, so kso
 
 **One `set` releases every waiter it satisfies, clear-on-exit or not.** `set` judges every blocked waiter on the flags as set, and hands each one it satisfies those flags. Only then does it clear the clear-on-exit bits of all of them together. If each waiter cleared as it ran, the first would clear the bit the others wait on (`make ksos-event` releases three listeners with one set). The waiter keeps what it asked for in `Event_wait` in `lib/ksos/kernel/sync.kspl`, on its own stack, reached through `wait_note` in `lib/ksos/kernel/task.kspl`.
 
-* **A suspended waiter is passed by**: it cannot act on the flags, so it does not consume them. Once resumed it looks at the flags itself.
 * **A waiter deleted between the set and its run loses what it was handed.** The others were handed theirs by the same `set`, so nobody waits in its place. **A wait on no bits stops the program.** Under OR it would wait forever, and under AND it would hold at once (`make ksos-event-no-bits`).
 
 ### Time: ticks, delays and timeouts
 
 * **With a tick running, idle sleeps until the next tick.** Once `enable_preemption` has started the timer, `g_tick` counts real ticks. Where no task is runnable, the scheduler sleeps (`ksos_port_wait_irq`), and each tick wakes the tasks whose time has come (`make ksos-isr-timeout`).
-  * Why not move the clock to the next deadline: an interrupt can end a wait before its deadline. A task waits with `take_for(ms_to_ticks(500))` on a semaphore that an interrupt gives 200 ms later. A jump would end that wait at once with `false`, and no time limit would measure real time.
-  * The cost: the CPU wakes on every tick while idle. Stopping the tick until the next deadline would save power, but that needs a timer the port can set to one deadline. No port has one yet.
 * **Tickless idle, with no tick running**: where no task is runnable, the kernel moves the logical time (`g_tick`) to the nearest `delay` expiry. It does not wait in real time. So `Task.delay` works with no timer, and a test ends in the same order every time without waiting. With no `enable_preemption`, this is the only path that advances `g_tick`.
   * **So, with no tick, `Task.delay(n)` counts logical ticks, not real time.** It never wakes before the expiry, but where no other task runs, it returns at once. A timed wait for an interrupt ends at once too, so give such a program a tick.
   * **`Task.delay(0)` yields, as `Task.delay_until` with a tick not after now does.** The task stays ready, so it gives way to a ready task of its own priority or higher, and to no other (`make ksos-kernel-check`). A delay that waited on the clock with no time to wait would let every lower-priority task run first.
@@ -210,14 +195,11 @@ All three break with no diagnostic. A returned error code gets forgotten, so kso
 
 **A task never waits with interrupts off either.** A wait between the application's own `irq_save` and `irq_restore` panics on every port (`make ksos-wait-masked`, `make ksos-cm-wait-masked`). The switch away happens only once interrupts are on again. So on Cortex-M the call would go on as if another task ran. It would mark each ready task blocked in turn, then stop with a wrong message or return a false timeout. On POSIX the same program would wait and work. Letting the wait open the section instead would break the application's critical section without a word. So the call is refused, and a program behaves alike on both ports.
 
-Only Cortex-M has a handler mode (`IPSR`), so only it detects the misuse. The POSIX stand-in interrupt, `SIGUSR1`, does only async-signal-safe work: `try_send` and a counter.
-
 ### A task's life, its stack and the idle task
 
 * **Pausing, resuming and deleting a task** (`make ksos-lifecycle`): the Task and the stack are static, so a delete reclaims neither. It returns the scheduler's slot and the port's context, so create and delete repeat without running out. A task whose entry returned is `done` but keeps both until deleted, so a task manager still lists it. **`Task.create` on a task still in the table panics** (`make ksos-create-again`): let through, each round would take one more slot, until the table is full.
 * **The stack-overflow canary**: `Task.create` writes a known byte run at the stack's lowest-address end, and every `schedule()` matches it. The demo damages it directly (`make ksos-stack-overflow`), since a real overflow depends on the optimization and can die as a SEGV first.
   * **A single task is checked by the tick.** It never yields, so without a tick no `schedule()` would run, and an overflow would write over the memory below its stack unseen. So `run_single_task` takes the tick's reload and starts the tick itself (`make ksos-stack-overflow-single`). On the RP2040 the reload is `clocks.TICK_1MS_RELOAD`. With one task, a tick switches nothing, so it costs only the check.
-  * Why not an MPU region below the stack: it would stop the write itself, not a tick later. But on the RP2040's Cortex-M0+ the fault's own entry writes to the same stack, and the core locks up. It stops with no message, and the panic hook that stops the wheels never runs. The nRF51 has no MPU at all.
   * Caution: **The canary is 16 bytes, and a frame larger than that can step over it.** The car's deepest frames are about 1 KB (`std/strnum`), so a canary alone cannot prove the stack is large enough. **Size each stack from its measured worst path**: the car firmwares say how theirs was measured, beside `stack_car`.
 * **The idle task (`enable_idle_task` in `lib/ksos/kernel/task.kspl`)** calls its hook between pauses. **With nothing ready and nothing waiting on the clock, it sleeps until an interrupt** (`make ksos-sleep`). Otherwise it pauses on `Task.delay(1)`, so the next tick, or tickless idle, still moves the time. `install_idle_reap` in `lib/ksos/kernel/dynamic.kspl` makes reclaiming deleted tasks its hook. It never ends, so `start_scheduler` returns only on `stop_scheduler`.
 
@@ -225,9 +207,7 @@ Only Cortex-M has a handler mode (`IPSR`), so only it detects the misuse. The PO
 
 **The kernel measures each task's run time exactly, not by sampling.** At every switch it reads the port's run counter (`ksos_port_run_counter`). It adds the advance since the last reading to the task that leaves. While no task runs, the advance goes to the idle time.
 
-* Why not count at each tick: a task that wakes on a tick and sleeps before the next is never found running. Its time goes to whichever task the tick finds. So per-tick work, such as handling a network link, shows 0%. `make ksos-cm-run-time` checks that such a task shows its 30%.
 * **The tick reads the counter too**, so two readings never lie more than a tick apart. A counter that wraps every half minute then stays exact. Without a tick, a task that runs a whole wrap period without a switch loses whole periods from its figure.
-* **An interrupt's time goes to the task it interrupted**, as FreeRTOS counts it. Counting a handler's time apart would need a reading at each entry and exit, in each port and each handler.
 * **The idle time is the time no task ran**: the scheduler asleep until an interrupt, and the idle task. `task.idle_run_time()` returns it, and `t.is_idle()` picks the idle task out of a task listing.
 * **The figures only grow, so a share over an interval is the difference of two readings.** Read `task.total_run_time()`, `task.idle_run_time()` and each `t.get_run_time()`, for example once a minute. Divide each difference by the total's difference. `print_cpu_line` in `lib/ksos/demo/posix/task_manager_demo.kspl` prints them as `CPU[%]: IDLE 15, heavy 61, light 23, monitor 0`. `t.cpu_percent()` gives the share since the start instead.
 * **The run times are in the port's counter units**: CPU cycles on Cortex-M, microseconds on POSIX. A share needs no rate. For seconds, divide by the rate, which the application knows, as it knows the tick's (`declare_tick_hz`).
@@ -235,10 +215,8 @@ Only Cortex-M has a handler mode (`IPSR`), so only it detects the misuse. The PO
 ### The heap
 
 * **The heap is safe from a task and an ISR, through std's own `alloc`/`dealloc`.** `std/mem.kspl`'s freestanding heap is a free list that joins neighbors. It has a CAS lock for several cores. On one core the lock alone is not enough. A task or an ISR that cuts into the lock's holder would wait for ever: the holder cannot run to let it go. So **`start_scheduler` hands std the kernel's critical section** (`mem.set_heap_guard`), and the heap does its own work with interrupts off. From then on every std type that allocates (`List`, `Arc`, `std/http`) is safe from any task. The POSIX port's `malloc` gets the same guard, since a task switched out inside it leaves it broken.
-  * Why the guard, and not "use `heap_alloc` on ksos": std's types allocate through `alloc` and cannot know about ksos. The rule would forbid most of std on a preemptive kernel. Only a rare panic or a corrupted heap would show a break of it.
   * `heap_alloc`/`heap_free` (`lib/ksos/kernel/heap.kspl`) take the critical section themselves, so they are safe before the scheduler starts too.
   * With no guard set, the lock tries a bounded number of times, then panics with `heap locked; alloc from an interrupt handler, or from a preempting task with no heap guard set`.
-  * `make ksos-cm-heap-tasks` and `make ksos-heap-tasks` run two tasks of different priority that allocate through `List` and `Arc`, the higher one waking inside the lower one's work. Without the guard, the first panics and the second breaks `malloc`. `make ksos-cm-heap-probe` checks independence, reuse and joining, and `Arc<|T|>` on a chip with no OS heap.
 * **Dynamic creation using the heap (`lib/ksos/kernel/dynamic.kspl`)**: an extension impl on each static type. This is the source for the list of names.
 
   | | the names |
@@ -255,8 +233,6 @@ Only Cortex-M has a handler mode (`IPSR`), so only it detects the misuse. The PO
   * free a self-deleting task that has marked itself but not yet left its stack.
 
   So a self-deleting task is reaped only once `Task.delete` has made it `.done`. An entry is claimed inside the critical section before its memory is freed outside it. Deleting another task claims its entry and runs `Task.delete` in one critical section (`make ksos-dyn-race`).
-
-  **Passing `null` as the receiver to mean "myself" is not taken**: the caller spells out `Task.current()`.
 
 ## A procedure as a table of steps
 
@@ -282,8 +258,6 @@ It runs the kernel core in Linux user space. `ksos_port_posix.c` does a real con
 
 **The run counter is the monotonic clock in microseconds**, cut to 32 bits. It wraps every 71.6 minutes. Time while the OS holds the process off the CPU goes to the task that was running, as a wall clock counts it.
 
-**It stays in C.** `makecontext` is variadic, and how it passes control is hidden behind the header's macros. KSPL's `extern` crosses only scalars and raw pointers, so it cannot declare that function ([`../../../docs/SPEC-programming-language.md`](../../../docs/SPEC-programming-language.md) lists the types it cannot cross).
-
 **A program takes the port by importing `port/posix/port.kspl`.** That file's `##compile` names `ksos_port_posix.c`, so `ksplc run`, a compile to an executable and the demos' Makefile compile the same file with no list of their own. The kernel does not name it: ksos's own tests build the kernel on Windows and macOS too, where `<ucontext.h>` does not build.
 
 #### Preemption
@@ -292,8 +266,6 @@ The timer is `SIGALRM` (`setitimer`, on a period of `reload` microseconds). **Th
 
 **The next tick cannot interrupt a task mid-switch.** `ksos_port_switch` blocks the interrupt signals before `swapcontext`, and gives a task its own mask back only once control has returned to it. So a task switched out inside the handler keeps `SIGALRM` blocked until it resumes and the handler returns. A new task unblocks them in `ksos_task_start`, as a Cortex-M task begins with interrupts enabled.
 
-**`swapcontext` alone would not give it.** It installs the next mask before it loads the next registers. So a pending tick would run on the old task's stack while the new task counts as current. Its switch would save that half-made state as the new task's context (`make ksos-tick-mid-switch`).
-
 **The port guards the switch; the kernel guards the moment before it.** Every path that chooses the next task and switches into it, `start_scheduler` included, does both inside one critical section. Otherwise a tick between the two would save the code still running as the chosen task's context, on either port.
 
 **The critical section blocks and restores `SIGALRM` with `sigprocmask`**, together with `SIGUSR1`. It nests as PRIMASK's save/restore does: a restore unblocks only what its own save blocked (`make ksos-isr`).
@@ -301,8 +273,6 @@ The timer is `SIGALRM` (`setitimer`, on a period of `reload` microseconds). **Th
 ### The Cortex-M port (`port/cortex_m/`)
 
 It runs the kernel core bare-metal on an ARMv7-M (`thumbv7m`) microcontroller. It differs from the POSIX port only in the context switch and the boot.
-
-**Its `.c` and `.S` stay in C and assembly.** The PendSV handler needs a variable bound to a register name (`register ... __asm__("r0")`), which KSPL's inline assembler cannot express.
 
 #### The design of the context switch
 
@@ -330,11 +300,8 @@ sequenceDiagram
 Three things keep it sound:
 
 * **PendSV alone records which thread is running** (`g_pendsv_running` in `port/cortex_m/ksos_port_cm.c`), and `ksos_port_switch` sets only the destination. Saving the running thread into the context of the task picked first would lose both.
-  * Caution: **Do not let a caller decide from "is PendSV pending" whether it names the source.** An interrupt above PendSV's priority can arrive after PendSV is active but before it masks interrupts. A `give` there would make PendSV save one thread into another's context. Neither QEMU nor a desk run hits that window on demand.
 * **PendSV runs with interrupts masked** from its first instruction, so no handler's `schedule()` can rewrite the destination it is reading.
 * **`ksos_tick` takes the critical section**, since an interrupt above SysTick's priority can `give` during it.
-
-Picking inside PendSV itself would also avoid the window. ksos keeps one `schedule()` for every port instead, and the POSIX port switches inside it directly.
 
 Caution: **The window reaches into a critical section an application holds itself.** A `give` inside one that wakes a higher-priority task has already made that task current, and the switch waits for `irq_restore`. Until then, `Task.current` and anything else that acts on the running task acts on the woken one. A delay, a yield, a lock or a take there is refused with a panic (see "Interrupt handlers" above). `irq_restore` in `lib/ksos/kernel/task.kspl` says so where it is called.
 
@@ -346,17 +313,8 @@ The timer is SysTick. PendSV is set to the lowest priority, so it *tail-chains* 
 
 * **Each wrap is counted once.** SysTick's COUNTFLAG records a wrap, and reading it clears it. A wrap between the two reads of the count shows as the count going up instead.
 * Caution: **Read the counter at least once per SysTick period**, or a second wrap hides behind the first. `SysTick_Handler` reads it on every tick for that reason.
-* **It reads 0 until `enable_preemption` starts SysTick**, so a program that only cooperates shows no run time.
-* **The RP2040 and the nRF51 use the same counter.** The RP2040's 1 MHz timer counts only after `clocks.init`, which a program can leave out. The nRF51's one 32-bit timer is `TIMER0`, which an application would lose.
-* **A port for another chip supplies its own counter.** A narrow timer, such as RX's 16-bit CMT, is combined with a count of its wraps in the same way.
 
-**QEMU (`qemu-system-arm`, `mps2-an385`) runs it as the real chip would.** The demos print through ARM semihosting (a debug channel that asks the emulator to print), and end QEMU through it. **The exit carries the verdict.** On a 32-bit core semihosting's exit takes a reason, and QEMU exits with 0 only for "the application ended". A run exits with 1 in three cases (`exit` and `on_panic` in `lib/ksos/demo/common/semihost_console.kspl`):
-
-* its checks failed;
-* it never reached its checks;
-* it panicked.
-
-**The emulator gets no terminal input or monitor**, since parallel runs sharing a terminal can suspend each other. Every run has a time limit, then a forced kill if shutdown stalls.
+**QEMU (`qemu-system-arm`, `mps2-an385`) runs it as the real chip would.** The demos print through ARM semihosting (a debug channel that asks the emulator to print), and end QEMU through it. **The exit carries the verdict.** On a 32-bit core semihosting's exit takes a reason, and QEMU exits with 0 only for "the application ended". A run exits with 1 where its checks failed, where it never reached them, or where it panicked (`exit` and `on_panic` in `lib/ksos/demo/common/semihost_console.kspl`).
 
 ### The Cortex-M0/M0+ port (`port/cortex_m0/`)
 
@@ -368,15 +326,6 @@ It runs the kernel core on Armv6-M (`thumbv6m`, Cortex-M0/M0+, inside the RP2040
 | `switch.S` | `stmia`/`ldmia` reaching past r0-r7 | r8-r11 go by way of r4-r7 with `mov` |
 
 The saved frame stays exactly `cortex_m/switch.S`'s.
-
-Caution: **A Cortex-M33 (Armv8-M Mainline) does not run on `cortex_m/` by switching `-mcpu` either.** With its FPU in use, an exception stacks the extended frame (s0–s15 and FPSCR), which EXC_RETURN's bit 4 records. `switch.S` neither saves s16–s31 nor keeps EXC_RETURN per task, so a task is restored with another task's frame shape. A port for it needs these:
-
-* in `switch.S`, saving EXC_RETURN with each task, and s16–s31 when that bit is clear, and returning with the incoming task's;
-* in `ksos_port_ctx_create`, an initial EXC_RETURN for a basic frame;
-* to use what Armv8-M adds, PSPLIM set per task (the hardware stack limit);
-* with TrustZone, the EXC_RETURN bits for the task's security state.
-
-Built with the FPU left off, the frames stay Armv7-M's, but nothing in the build enforces that.
 
 [`port/cortex_m/ksos_port_cm.c`](../port/cortex_m/ksos_port_cm.c) and [`port/cortex_m/semihost.c`](../port/cortex_m/semihost.c) hold no instruction the M0+ lacks, so they are recompiled with `-mcpu=cortex-m0plus`. `link.ld` sits with each chip's port ([`port/rp2040/link.ld`](../port/rp2040/link.ld), [`port/nrf51/link.ld`](../port/nrf51/link.ld)). This layer is built once and linked by both chips.
 
@@ -390,8 +339,6 @@ Caution: **Do not put a stand-in built on an interrupt mask into the runtime.** 
 |---|---|---|
 | RP2040 ([`port/rp2040/ksos_atomic_sio.c`](../port/rp2040/ksos_atomic_sio.c)) | ✅ the SIO's hardware spinlock plus PRIMASK | `alloc` / `Arena` / `Arc` / `Atomic_sz` / `std/http` |
 | any other Armv6-M | ❌ none | referring to those stops at `undefined symbol: kspl_atomic_cas`; not using them has no effect (`--gc-sections` drops the references) |
-
-Caution: **When starting a port for a new Armv6-M chip, look into that chip's locking between cores.** PRIMASK stops only its own core, so an interrupt mask alone must not replace the RP2040's spinlock. The top of `ksos_atomic_sio.c` says why it uses both.
 
 ### The nRF51 under QEMU (`port/nrf51/`)
 
@@ -412,15 +359,6 @@ Caution: **When starting a port for a new Armv6-M chip, look into that chip's lo
 
 Caution: **Keep the register check in `cortex_m_preempt.kspl`: it is the only demo that sees r8-r11 lost.** With the four restoring `mov`s taken out of `switch.S`, only `ksos-cm0-preempt` fails. C code built for Thumb-1 seldom keeps a value in r8-r11 across a switch.
 
-**The WFI demo shows the wake, not the sleep.** An interrupt that arrives while every task waits must still be taken and wake the task, or the run's cap fails it. Whether the CPU slept cannot be told here: the M0 has no cycle counter, and QEMU's clock follows the instructions run. `make ksos-sleep` measures it on the POSIX port.
-
-**What only the real RP2040 can show**:
-
-* the atomics: `port/rp2040/ksos_atomic_sio.c` takes the SIO's hardware spinlock, which no other chip has;
-* the boot: boot2, the flash's XIP mode and the vector table at flash+0x100 through VTOR;
-* the second core, which ksos does not start;
-* the RP2040's peripherals and its real timing (the drivers under `drivers/rp2040/`).
-
 ### The RP2040 port (`port/rp2040/`)
 
 The port layer for the **RP2040** (a Raspberry Pi Pico or Pico W). Its CPU layer is `lib/ksos/port/cortex_m0/`. This port adds the boot, the memory map, the atomics above and the tool that makes a UF2.
@@ -433,9 +371,7 @@ UF2 is the file format copied onto the Pico's USB drive (brought up by BOOTSEL) 
 
 Caution: If UF2's format is wrong (the 512-byte blocks, the magic, the family ID `0xe48bff56`), the boot ROM **silently ignores it**. So `elf2uf2.kspl` reads its output back before reporting success. It checks the block length, the magic, the family ID, `blockNo`/`numBlocks` and that the addresses are contiguous.
 
-**Reading back cannot catch a wrong destination.** An ELF whose `p_paddr + p_filesz` passes 32 bits would wrap targetAddr, perhaps onto boot2 at 0, and the chip would stop starting. So it is refused at the start as `load_address_out_of_range`.
-
-**A program-header stride (`e_phentsize`) other than ELF32's 32 bytes is refused too**, since the reader fixes field positions. The regression runs in `make debug-ksos`.
+**Reading back cannot catch a wrong destination.** An ELF whose `p_paddr + p_filesz` passes 32 bits would wrap targetAddr, perhaps onto boot2 at 0, and the chip would stop starting. So it is refused at the start as `load_address_out_of_range`. **A program-header stride (`e_phentsize`) other than ELF32's 32 bytes is refused too**, since the reader fixes field positions. The regression runs in `make debug-ksos`.
 
 #### How the RP2040 boots
 
@@ -474,7 +410,7 @@ make ksos-rp2040          # builds and links for the RP2040 and checks the layou
 
 Each demo checks one feature. Why, how CI runs them and what makes one pass are "How far CI looks, per port" in [ksos](../README.md).
 
-**The POSIX demos need no special tools.** `make test-ksos-posix` runs them all.
+**The POSIX demos need no special tools.** `make test-ksos-posix` runs them all. For a `panic_demo` target, the expected panic is the pass.
 
 | The demo | The make target | What it demonstrates |
 |---|---|---|
@@ -514,11 +450,7 @@ Each demo checks one feature. Why, how CI runs them and what makes one pass are 
 | `lib/ksos/demo/posix/heap_tasks_demo.kspl` | `make ksos-heap-tasks` | Two tasks of different priority allocate through `List` and `Arc`, one preempting the other inside `malloc` |
 | `lib/ksos/demo/posix/sequence_demo.kspl` | `make ksos-sequence` | A display's setup as a table of steps on one event loop: a lost answer retried, a cancel and a restart |
 
-For a `panic_demo` target, the expected panic is the pass.
-
-The Cortex-M demos need a cross compiler and QEMU, both in the development container. `make test-ksos-qemu` runs them all. `make ksos-cm` builds `cortex_m_min.kspl` and checks its vector table and PendSV with objdump; the other targets build and run together.
-
-Each runs on QEMU's `mps2-an385` (a Cortex-M3). Those that fit 16 KB of RAM and need no atomics also run on the Cortex-M0 layer, under QEMU's micro:bit. There each task has a 1 KB stack.
+The Cortex-M demos need a cross compiler and QEMU, both in the development container. `make test-ksos-qemu` runs them all. `make ksos-cm` builds `cortex_m_min.kspl` and checks its vector table and PendSV with objdump; the other targets build and run together. Each runs on QEMU's `mps2-an385` (a Cortex-M3). Those that fit 16 KB of RAM and need no atomics also run on the Cortex-M0 layer, under QEMU's micro:bit. There each task has a 1 KB stack.
 
 | The demo | Cortex-M3 target | Cortex-M0 target | What it demonstrates |
 |---|---|---|---|
@@ -536,6 +468,7 @@ Each runs on QEMU's `mps2-an385` (a Cortex-M3). Those that fit 16 KB of RAM and 
 | `lib/ksos/demo/cortex_m/cortex_m_stack_guard.kspl` | `make ksos-cm-stack-guard` | `make ksos-cm0-stack-guard` | A damaged canary panics at the next preempting switch (panic = pass) |
 | `lib/ksos/demo/cortex_m/cortex_m_panic_probe.kspl` | `make ksos-cm-panic-probe` | `make ksos-cm0-panic-probe` | a panic's crash record read back across a real soft reset (AIRCR, which Armv6-M has too) |
 | `lib/ksos/demo/cortex_m/cortex_m_panic_record_bounds.kspl` | `make ksos-cm-panic-record-bounds` | — | A crash record whose lengths pass its buffers is refused, not read past its end |
+| `lib/ksos/demo/cortex_m/cortex_m_mmio_bytes.kspl` | `make ksos-cm-mmio-bytes` | — | `mmio.read_bytes` and `mmio.write_bytes` move exactly the slice's bytes, over a RAM array standing in for a region |
 | `lib/ksos/demo/cortex_m/cortex_m_heap_probe.kspl` | `make ksos-cm-heap-probe` | — | The freestanding heap and `Arc<\|T\|>` with no OS; 120 tasks reuse the port's 33 contexts |
 | `lib/ksos/demo/cortex_m/cortex_m_heap_tasks.kspl` | `make ksos-cm-heap-tasks` | — | Two tasks of different priority allocate through `List` and `Arc`, one preempting the other inside the heap |
 | `lib/ksos/demo/cortex_m/cortex_m_ai_probe.kspl` | `make ksos-cm-ai-probe` | — | `ksai` inference (a whole `Transformer_block`) on bare metal, matching the host's numbers |
@@ -560,9 +493,9 @@ A driver reads and writes a piece of hardware's *registers*: fixed memory addres
 | `rp2040/` `nrf51/` `cortex_m/` | what hits that chip's or IP's registers directly |
 | directly under `drivers/` | what does not depend on a chip: an outside part (`ht16k33`), a class specification (`cdc_ncm`), and what every driver relies on (`mmio`) |
 
-Caution: **Do not repeat the folder's name in a file name** (`rp2040/gpio.kspl`, not `rp2040/rp2040_gpio.kspl`). An import's alias is the last name, so the caller would read `rp2040_gpio.set_dir(...)`.
-
 **`wait` in `lib/ksos/drivers/mmio.kspl` is the one home of the busy wait every driver shares** (`mmio.wait(addr, mask, want_set)!`). It waits until every bit of the mask has the state asked for, not any one. So a wait on two blocks leaving reset ends once both have. It gives up with `timed_out` after `POLL_TIMEOUT_ITERS` iterations, so hardware that does not answer cannot stall a driver forever. Do not copy the loop or the constant into a driver.
+
+**A run of bytes goes through `read_bytes` and `write_bytes`** (memory-mapped flash, USB's packet buffer). Each byte is one volatile access, so a region that takes only byte access is safe. The slice gives the length. There is no plain slice over the region: its reads would not be volatile, which the file forbids.
 
 **A driver's call that can fail returns `Void!Driver_error`** (`Driver_error` in the same file), not a `Bool`. A `Bool` said only "it did not work", and a caller could drop it unseen. Its kind (`timed_out`, `no_answer`, `not_found`, `out_of_range`) says why. A board passes a failure on; a demo decides what to leave out. Two kinds stay `Bool`: a question (`i2c.present`, `usb_cdc.is_configured`), and a try answered at once (`usb_cdc.write`, `flash.program_at`).
 
@@ -582,23 +515,17 @@ Making a GPIO line an output touches three blocks:
 
 Caution: Miss even one and **it does nothing, with no error**, so `init_out()` does all three together.
 
-The inputs and the pulls are described at each function in `lib/ksos/drivers/rp2040/gpio.kspl`.
-
 ### PWM (`pwm.kspl`) — real chip only
 
 **The RP2040's PWM has 8 slices of 2 channels (A/B). The period (DIV/TOP) is per slice, the duty (CC) per channel.** So two lines needing different periods cannot share a slice. The slice is the GPIO number / 2, mod 8; the channel is the GPIO number mod 2, 0 being A. Confirm it before choosing the pins. On the Freenove car, each motor's two pins are the A/B of one slice, which fits an H bridge unchanged.
 
 **`set_percent` takes the duty as a proportion, and TOP as an argument.** So TOP can grow without changing callers once DIV's 8-bit integer part overflows at 125MHz. The driving control is in [`boards/freenove_4wd_pico/motor.kspl`](../boards/freenove_4wd_pico/motor.kspl).
 
-Caution: **Write it with the wheels off the ground** (stage 3 in [`TUTORIAL-bring-up.md`](TUTORIAL-bring-up.md)).
-
 ### The clocks and the µs timer (`clocks.kspl` / `timer.kspl`) — real chip only
 
 Out of reset the RP2040 runs on the built-in ROSC (about 6.5MHz, varying with the unit and the temperature). **USB needs exactly 48MHz on clk_usb** (±0.25%), and on the ROSC it does not even enumerate. So `clocks.init()` starts the crystal (XOSC, 12MHz) and sets each clock through the two PLLs.
 
-**Calling it changes the scale of time about 19-fold.** A loop's iteration counts, SysTick's reload and PWM's divisors all need revisiting. Time is then taken from `rp2040/timer`'s real microseconds (`now_us`/`delay_us`/`delay_ms`).
-
-**That timer needs `clocks.init()` too.** TIMER counts a 1µs pulse from the watchdog's tick generator, which `clocks.init()` sets up. Without it, `delay_us` never returns.
+**Calling it changes the scale of time about 19-fold.** A loop's iteration counts, SysTick's reload and PWM's divisors all need revisiting. Time is then taken from `rp2040/timer`'s real microseconds (`now_us`/`delay_us`/`delay_ms`). **That timer needs `clocks.init()` too.** TIMER counts a 1µs pulse from the watchdog's tick generator, which `clocks.init()` sets up. Without it, `delay_us` never returns.
 
 Caution: **The same 1µs tick drives the watchdog's counter** ("The watchdog (`watchdog.kspl`)" below). Changing clk_ref or the tick's CYCLES changes every watchdog timeout with it. So keep `TICKS_PER_MS` in `drivers/rp2040/watchdog.kspl`, this section and the drawing below saying the same thing.
 
@@ -620,8 +547,6 @@ A composite device that offers **two functions** on one USB cable:
 | :-- | :-- | :-- |
 | **CDC-ACM** | a virtual serial port | text on the PC's Serial Monitor, with no SWD probe. Before it is up, the only output is the buzzer |
 | **CDC-NCM** | a USB LAN adapter | raw 802.3 frames, so it fills the `Link` in `lib/ksos/net/link.kspl` unchanged. With connection sharing on the PC, it reaches the internet |
-
-**The two live together so the network side can be narrowed down.** With NCM alone, the only clue left when something fails is the buzzer.
 
 **It runs by polling, not by interrupt**: a task calls `poll_once()` on a schedule, which keeps the scheduler out of interrupt priorities. Keep calling it while waiting too, since the host drops a device that does not answer.
 
@@ -659,15 +584,11 @@ The HC-SR04 is **an outside device**: two GPIO (TRIG out, ECHO in) and the µs t
 
 **"No reflection came back" and "the sensor does not answer" are returned apart** (`timed_out` / `ok`). The first means far away or absorbed; the second is the moment to suspect the wiring.
 
-**The pin numbers are the board definition's, not the driver's**, so the driver takes `trig`/`echo` as arguments.
-
 ### IR receive (`ir_nec.kspl`) — real chip only
 
 It receives an NEC infrared remote on one GPIO, an outside device like the ultrasound. The timings are at the code in `lib/ksos/drivers/rp2040/ir_nec.kspl`.
 
-**Only the command's inverse is checked.** Extended NEC uses the address's inverse byte as the top half of a 16-bit address, so checking it would refuse some remotes.
-
-**The tolerances are loose on purpose**: polling cuts off the start of the leader, and remotes' crystals vary.
+**Only the command's inverse is checked.** Extended NEC uses the address's inverse byte as the top half of a 16-bit address, so checking it would refuse some remotes. **The tolerances are loose on purpose**: polling cuts off the start of the leader, and remotes' crystals vary.
 
 **Mind the interval between calls.** One frame is only about 70ms, so a coarser watch drops it whole. The caller enters `try_receive()` only where `is_idle()` is false, and it blocks for at most 70ms.
 
@@ -676,15 +597,6 @@ It receives an NEC infrared remote on one GPIO, an outside device like the ultra
 The RP2040's I2C is a Synopsys DesignWare block (DW_apb_i2c). Its divisors and initialization follow pico-sdk's `hardware_i2c/i2c.c` and the example `bus_scan.c`.
 
 **Each byte goes into DATA_CMD with its control bits.** STOP and RESTART are those bits: forget the STOP on the last byte and it holds the bus. Pass the address as 7 bits (0x70 and the like); the hardware attaches the direction bit.
-
-Four more details are each written at the code in `lib/ksos/drivers/rp2040/i2c.kspl`:
-
-* the configuration takes effect only while ENABLE is down;
-* the built-in pull-ups;
-* `IC_SLAVE_DISABLE`;
-* a bus scan that waits on the abort as well as the receive.
-
-Caution: **Match not only the registers' values but "what to call in the initialization" against the implementation.** The pull-ups and `IC_SLAVE_DISABLE` can be right in value and still fail, and only the real board shows it.
 
 ### The LED matrix (`ht16k33.kspl`) — real chip only
 
@@ -712,8 +624,6 @@ A range spanning pages is written page by page, with 0xFF in the bytes not touch
 
 **A page is staged in RAM inside the same critical section that programs it** (`run_in_window`). The staging buffer is shared, and a task switched in could otherwise stage its own page over it. So no lock is needed, and a write can come from any task.
 
-**The ROM's `flash_enter_cmd_xip` is enough to put XIP back.** It sets up the same 03h 1-bit SPI read that `boot2_generic_03h.S` builds. If boot2 moves to a fast QSPI setting, call boot2 again from RAM here too, or Flash reads stay slow after a write.
-
 ### The watchdog (`watchdog.kspl`) — real chip only
 
 **Without a watchdog, a program that stops answering leaves the motors at their last duty.** A panic already stops them through the panic hook, but a hang does not panic. An endless loop, a lock-up, or a fault inside a Flash window all leave the car driving with nothing deciding. (In a Flash window, the fault handler, being in Flash, cannot even be fetched.) The watchdog resets the chip when the program stops feeding it. The reset puts every peripheral back in reset, so the PWM pins fall back to their reset state and the motors stop.
@@ -732,22 +642,12 @@ A range spanning pages is written page by page, with 0xFF in the bytes not touch
 * **WDSEL is 0 out of reset, which resets nothing.** It must include the RESETS block, so every peripheral (PWM among them) is held in reset after the watchdog fires.
 * **The counter goes down twice per 1µs tick** (erratum RP2040-E1), so LOAD holds twice the ticks. Without that every timeout is halved. LOAD has 24 bits, so the longest timeout is 8388 ms.
 * **REASON alone cannot tell a hang from a UF2 copy**: the boot ROM reboots through the watchdog too. The mark in SCRATCH4 tells them apart, since the boot ROM clears that register when it reboots the chip itself.
-* **It pauses while debugging.** A breakpoint then does not reset the chip under the person reading it. The PWM keeps its last duty meanwhile, so debug with the wheels off the ground.
 
-**On the car, the timeout is 1000 ms** (`CAR_WATCHDOG_MS` in `lib/ksos/demo/rp2040/common/bringup.kspl`). It has to be longer than the longest stretch between two feeds, and short enough that the car stops within a short roll:
-
-| Stretch between two feeds | How long |
-| :-- | :-- |
-| One lap of the control loop | 100ms, stretched by IR frames, the distance reading and a report line to about 300ms |
-| One Flash sector erase | At most 400ms (the 2MB flash's data sheet; typically 45ms) |
-| One line of the record's dump | At most 50ms waiting for the console, and one record read |
-| One append to the record | A read of at most the 64KB region, and page writes of at most 3ms each |
+**On the car, the timeout is 1000 ms** (`CAR_WATCHDOG_MS` in `lib/ksos/demo/rp2040/common/bringup.kspl`). It has to be longer than the longest stretch between two feeds, and short enough that the car stops within a short roll.
 
 **Who feeds it, and from where:** the control loop, once per lap. Each step the record takes feeds it too, once: an append and a sector erase (`lib/ksos/demo/rp2040/common/records.kspl`), and one line of the dump (`lib/ksos/demo/rp2040/common/sample.kspl`).
 
 * **Never from an interrupt or a timer.** They keep running while the loop is stuck, so a watchdog fed from there never fires when it matters.
-* **The record's steps feed because erasing while keeping the policy and printing the whole record take seconds.** Each step is short and bounded, so it proves the task is still moving. A timeout covering the whole operation would be several seconds, too long to stop the car.
-* **Not on each Flash read or page write.** A loop that keeps reading the record would then keep the watchdog fed while the control loop does not run. The motors would keep their last duty. A read of the whole 64KB region through XIP is far shorter than the timeout, so no read needs a feed of its own.
 
 **It is armed only where the wheels can first turn**, just before the control loop. Start-up can take tens of seconds, more than the longest timeout: it waits for the console and the link, and downloads. The wheels stay stopped meanwhile. Covering start-up would mean feeding inside its waits, which is the feeding that hides a stuck wait.
 
@@ -765,8 +665,7 @@ The WS2812 is one 800kHz line where **High's length is the bit's value**:
 | a 0 | High for 0.4µs |
 | a 1 | High for 0.8µs |
 | the end (latches the colors) | Low for 50µs or more |
-
-There are 24 bits per element, in G→R→B order.
+| one element | 24 bits, in G→R→B order |
 
 **The PWM counts the time.** It makes the waveform, and the driver rewrites the duty (CC) once per period (GPIO 16 is PWM slice 0, channel A). Counting CPU cycles would depend on the C compiler's output, so a change of optimization would break the colors.
 
@@ -775,15 +674,10 @@ There are 24 bits per element, in G→R→B order.
 * Interrupts are **stopped** while sending, since one getting in delays a bit.
 * The sending loop is **put in RAM** (`#section(".ram_text")` plus `#noinline`), since a Flash read stalls on XIP's cache. `make test-ksos-ramtext` checks it.
 * **The values written into CC are all made in `init`.** Arithmetic inside the loop lets the C compiler move it behind the wait, using up most of the grace.
-  * **After adding arithmetic to the loop, read the generated instructions again.**
 
 **PIO is not used.** PIO, the RP2040's programmable I/O engine, would remove the grace period. But it adds a block only the RP2040/RP2350 has, and a second means to one purpose (Principle 6). This holds as long as the grace period is kept.
 
 Caution: **Mind the current.** One element uses close to 60mA at most, so eight all white is 0.5A, and the low-voltage watch fires on their own light. The caller keeps the brightness down (`WS2812_LEVEL` in `lib/ksos/boards/freenove_4wd_pico/board.kspl`).
-
-**Only one line can be driven.** Once a second is needed, move the driver's state into a struct.
-
-**The verdict is the color seen by eye**, in the `[led]` stage of `make ksos-rp2040-board`.
 
 ## The network stack
 
@@ -802,7 +696,6 @@ flowchart TD
 
 * **The fields are written into and read out of the bytes directly in network byte order** (big endian). `put_u16_be` and the rest in `std/bytes` spell out the position, the width and the endianness per call.
 * The IP and TCP checksums are RFC 1071's one's-complement sum. TCP includes the pseudo header, so `checksum16_step`/`checksum16_finish` let the sum span several regions. The receiver does not check the checksum; an outside test harness recomputes the sender's independently.
-* **What ARP resolved (the gateway's MAC) is held by the caller**, not by `mini_ipv4.kspl`, which holds no hidden global state. The TCP sequence and ACK numbers are the caller's too.
 
 **The TCP is the smallest implementation**: a single connection with a fixed 20-byte header and no options. It has no retransmit timer, no congestion control, no handling of reordering and no concurrent connections. It is extended only as far as real use needs.
 
@@ -814,7 +707,7 @@ flowchart TD
 
 ### The receiver does not trust what the sender claims
 
-**What is received is bytes the peer chose.** `parse_tcp_segment` returns no content until it has confirmed these six. Let any one through, and it reads outside the buffer or passes on what must not be read.
+**What is received is bytes the peer chose.** `parse_tcp_segment` returns no content until it has confirmed these six (IHL is the IP header's own length field; the data offset is the TCP header's). Let any one through, and it reads outside the buffer or passes on what must not be read.
 
 | what is confirmed | what happens if it is let through |
 |---|---|
@@ -824,10 +717,6 @@ flowchart TD
 | the data offset is 20 bytes or more | the TCP header's own bytes are passed up as the payload |
 | it is not a fragment (MF / the fragment offset) | nothing reassembles it, so what is not a header is read as one |
 | as much has arrived as Total Length claims | a payload pointing outside the buffer is returned |
-
-(IHL is the IP header's own length field; the data offset is the TCP header's.)
-
-**We pad with zeros too when sending** (`pad_to_min`). That the padding lies outside Total Length is the one thing to rely on.
 
 #### Replies are checked just as strictly
 
@@ -841,9 +730,7 @@ flowchart TD
 
 Caution: **When passing a received frame as `(buf, len)`, keep `len <= buf.len`.** `mini_ipv4` does not check it: the checks look at `len` while the reads index `buf`. A link layer's `recv_frame` returns how many bytes it copied, which meets this. `cdc_ncm.datagram_at` checks it itself.
 
-**The assembling functions write nothing and return 0** for a frame that does not fit the buffer (`fits`). `copy_from` and `sub_mut` silently cut off what does not fit, so the caller would send a length that was never written. The 0 is also the answering functions' "not addressed to us", and the caller takes it as "nothing to send" (`net_client.send_now` rejects 0).
-
-The regressions are tested on a host by `lib/ksos/tests/net_test.kspl`.
+**The assembling functions write nothing and return 0** for a frame that does not fit the buffer (`fits`). `copy_from` and `sub_mut` silently cut off what does not fit, so the caller would send a length that was never written. The 0 is also the answering functions' "not addressed to us", and the caller takes it as "nothing to send" (`net_client.send_now` rejects 0). `lib/ksos/tests/net_test.kspl` tests the regressions on a host.
 
 ### Whether a send succeeded — `Link.send_frame` returns a `Bool`
 
@@ -852,8 +739,6 @@ The regressions are tested on a host by `lib/ksos/tests/net_test.kspl`.
 Caution: **Do not throw the outcome away.** A polling link (`rp2040/usb_cdc`) holds one send buffer, and drops a frame sent before the host read the previous one. With TCP, `our_seq` would then claim bytes the peer can never ACK, and with no retransmit the connection breaks without a word.
 
 **`tcp_stream_send` does not advance `our_seq` and returns 0** where it could not send, which in `mbedtls_ssl_send_t`'s contract means "call again with the same content". The signature is exactly mbedTLS's, so no adapter function is needed. The regression is `test_tcp_conn_send_failure_does_not_advance_seq` in `lib/ksos/tests/net_test.kspl`.
-
-Waiting for `usb.ncm_tx_busy()` to go down before sending is **for efficiency**, not correctness (`drain_tx()` plus `send_now()` in `lib/ksos/demo/rp2040/common/net_client.kspl`).
 
 ### Where a link layer is swapped in (`link.kspl`)
 
@@ -870,8 +755,6 @@ conn: = tcpconn.make(link, ...)
 
 **`net/mini_ipv4.kspl` holds not one import.** Only the three calls through `Link` in `net/tcp_conn.kspl` touch the hardware, so all of `ksos/net` is independent of the NIC.
 
-**`Link` takes the shape of ksdb's `Store`**: a struct of function pointers with no context pointer ("The place is swapped through a struct of function pointers" in [`lib/ksdb/docs/DESIGN-storage.md`](../../ksdb/docs/DESIGN-storage.md)). Add a context pointer only when two NICs of the same kind come up (Principle 5).
-
 ## The board: Freenove's 4WD car with a Pico W
 
 **This section covers what ksos puts on the one real board**: a toy car with four mecanum wheels and a Raspberry Pi Pico W. The hardware's own facts are in [`SPEC-board.md`](SPEC-board.md), and bringing it up stage by stage is in [`TUTORIAL-bring-up.md`](TUTORIAL-bring-up.md).
@@ -879,8 +762,6 @@ conn: = tcpconn.make(link, ...)
 ### What is in `boards/freenove_4wd_pico/`
 
 **Only the things attached to this board, and how they are handled.** It is the layer below the demos, using `lib/ksos/drivers/` and used by `lib/ksos/demo/`.
-
-Caution: Do not point at a demo from here. Once the board knows a particular demo, it cannot be reused for another.
 
 | File | What it holds |
 | :-- | :-- |
@@ -892,10 +773,7 @@ Caution: Do not point at a demo from here. Once the board knows a particular dem
 | `head.kspl` | The servo swinging the ultrasonic's head, held to its range of motion |
 | `status.kspl` | The states' names and how they are shown (the report's line, and WS2812) |
 
-**What differs from unit to unit is a table of constants that is always read**, in `board.kspl`. A commented-out `#define` does not show whether it is off or on (Principle 5). So `WHEEL_POLARITY` holds each wheel's direction, and `LINE_SENSOR_SWAPPED` corrects swapped outer line sensors. [`SPEC-board.md`](SPEC-board.md) gives the facts under two headings:
-
-* "The direction of rotation differs from unit to unit";
-* "Line tracking".
+**What differs from unit to unit is a table of constants that is always read**, in `board.kspl`. A commented-out `#define` does not show whether it is off or on (Principle 5). So `WHEEL_POLARITY` holds each wheel's direction, and `LINE_SENSOR_SWAPPED` corrects swapped outer line sensors. [`SPEC-board.md`](SPEC-board.md) gives the facts under "The direction of rotation differs from unit to unit" and "Line tracking".
 
 **Only `track.kspl` reads the line sensors**, so a left-right fix lands in one place. **Putting the parts together** belongs to the demos (`lib/ksos/demo/rp2040/common/`).
 
@@ -907,9 +785,7 @@ At start-up the car fetches one whole policy from kssrv (`GET /pilot_policy.safe
 
 The policy and the observations live in **the record inside the device** (the last 64KB of Flash). Where the link or kssrv is down, or the policy it sends is refused, the car decides with the policy it took last time. It stays put only when neither can be used, and the console says which policy it uses.
 
-**The car does not ask the PC on each observation**: it could then decide nothing once the link drops.
-
-**The policy is trained offline and kept as a file**, so the server needs no AI engine and starts at once. kssrv only serves the file; any server that hands out files serves the car.
+**The car does not ask the PC on each observation**: it could then decide nothing once the link drops. **The policy is trained offline and kept as a file**, so the server needs no AI engine and starts at once. kssrv only serves the file; any server that hands out files serves the car.
 
 **The safety timeouts are in the car, outside the policy.** They must hold whatever the policy answers, with no policy, and with no link. Which ones each firmware carries is in "The safety timeouts of each firmware" in [`TUTORIAL-bring-up.md`](TUTORIAL-bring-up.md).
 
@@ -920,9 +796,6 @@ The policy and the observations live in **the record inside the device** (the la
 * **The distance is read once per control lap (100ms), and the line every 10ms.** An HC-SR04 measurement blocks up to 36ms and needs 36ms before the next, while the line is three GPIO reads. When the line moves mid-lap, only the steering is redone, except during the close-range reverse or while stopped.
 * **The speed cap scales the triple as a whole** (the three numbers of a manoeuvre). Capped per component, a manoeuvre mixing forward and turning would turn harder than instructed.
 * **The policy gets the median of the last three distance readings** (`range.steady_mm`). Only the close-range timeout uses the raw reading (`EMERGENCY_MM`): a false alarm is safe, a miss is not.
-* **The wheels need no tighter timing than 10ms**: the motors' 500Hz PWM gives five periods per instruction.
-
-**Only the first run needs the PC**, to take the policy from kssrv (its stages 7 and 9, in [`TUTORIAL-bring-up.md`](TUTORIAL-bring-up.md)). A long press on the remote prints the kept record, with no PC.
 
 ### Why line following has the limits it has
 
@@ -931,10 +804,7 @@ The policy and the observations live in **the record inside the device** (the la
 * **A sharp curve has a speed ceiling.** A curve of radius R can be followed only while `v ≤ ω_max × R`, where `ω_max` is the turning rate at `motor.CAP`. On this unit `ω_max` is about 230 degrees per second. No tuning passes that ceiling. Moving sideways is not limited by it.
 * **The turning speed sets the line-reading interval, not the forward speed.** The sensors sit about 100mm from the centre of a turn, so a turn on the spot sweeps them across the line. The line must be read at least twice in each crossing. So `LINE_INTERVAL_MS` is at most half the crossing time. At this unit's settings a 20mm line takes about 75ms to cross.
 * **The line's width must lie between the sensor spacing and twice that spacing.** A narrower line never sits under two sensors, so the weak correction never appears. A wider line covers all three sensors, which reads as a junction or an end. With the sensors 20 to 25mm apart, that is about 25 to 45mm.
-* **The policy does not remember the side on which it lost the line.** That memory would let it follow a narrow line, but it adds a feature and raises the policy file's version. A line of the right width costs nothing.
 * **Nothing tells whether a wheel turns.** The motors connect straight to the H bridges with no encoder (a sensor that counts a wheel's turns). The battery's median voltage barely changes in a stall, the distance is often absent, and a steady line reading is normal on a straight. So none of them can stand in for an encoder.
-* **A standing car gets a short kick, not a higher speed cap.** Starting needs a harder push than rolling. A higher `motor.CAP` would push harder all the time, which adds overshoot and deepens the battery's dips. The kick multiplies the instruction, so it keeps the direction. Control does not return during it, so it stays short.
-* **The distance comes before the line.** Inside the dodging band the policy moves sideways even on the line, so that an obstacle wins over the route.
 
 ### Why the IR remote firmware drives as it does
 
@@ -955,8 +825,6 @@ It runs three stages, in this order. What each prints is stages 6a to 6c in [`TU
 | (c) The upper layers | asks 192.168.137.1 for its MAC over ARP, raises TCP, and sends an HTTP GET |
 | (b) Answering | keeps answering the ARP requests and ICMP echoes addressed to the car |
 
-**`ksos/net/tcp_conn`'s `tcp_stream_send`/`recv` have their one real run in (c).**
-
 **(c) comes before (b) because (c) ends once and (b) does not.** (c)'s result is repeated on (b)'s line every second, so a Serial Monitor opened late still shows it. With no server up, (c) reports TIMEOUT and (b) is unaffected.
 
 There is no DHCP, so **the addresses are fixed** (`net_client.init_addrs`).
@@ -975,8 +843,6 @@ There is no DHCP, so **the addresses are fixed** (`net_client.init_addrs`).
 **The car trains no net while it drives.** Each kind of learning on the car was weighed, and none pays its way:
 
 * **Training the policy on its own record learns nothing.** The record's manoeuvres are that net's choices, so the loss falls and the driving does not change.
-* **The record is no training set for the policy either.** Lines a safety timeout drove (`safety=1`) are not the policy's choices. Kept only where the triple changed, it over-weights the instants the car hesitated.
-* **A net that predicts the next line reading gains nothing on a real floor.** The position and heading that decide it are not among the car's inputs.
 
 Training on a microcontroller is checked apart from the car: `make ksos-cm-ai-train-probe` trains a LoRA adapter on bare metal and saves and restores it.
 
@@ -988,8 +854,7 @@ Training on a microcontroller is checked apart from the car: `make ksos-cm-ai-tr
 | **The `cfg(freestanding)` versions of `std/math`** (sqrt/exp/log/sin/cos/tan/pow) | Software implementations with no libm. `make test-freestanding-math` checks them against a real libm to a relative error under 1e-9 |
 | **`--gc-sections` (with `-ffunction-sections -fdata-sections`)** | removes at link time the libc references that the import graph brings in but never calls |
 | **`arm-none-eabi`'s `libgcc`** | joins the final link (the `nofp` build matching the core). F32/F64 arithmetic compiles to software floating point (`__aeabi_fadd` and the rest) |
-| **`memcmp`/`__aeabi_memclr*`/`__aeabi_memcpy*` in `std/mem`**, as pure algorithms | libgcc has no body for the `libc.memcmp` that `std/json` calls, or for the AAPCS calls clang generates |
-| **`std/list`'s bounds check is not split by `cfg`** | It builds the message with `Panic_msg`, so the same `index out of bounds in List.get (idx: 5, len: 1)` prints as hosted. `io.err()` would make the cycle `list → io → str → list` |
+| **`memcmp` in `std/freestanding`, and `__aeabi_memclr*`/`__aeabi_memcpy*` in the C runtime**, as pure algorithms | libgcc has no body for the `libc.memcmp` that `std/json` calls, or for the AAPCS calls clang generates |
 
 ## The guidance for adding an API or an implementation
 
@@ -1016,7 +881,6 @@ Training on a microcontroller is checked apart from the car: `make ksos-cm-ai-tr
 **The kernel's application interface is `pub`, and nothing else in ksos is.** Another package's firmware builds on `kernel/`: tasks, the scheduler, the clock, the primitives, the heap and the dynamic forms. An unmarked name is visible across ksos alone. `pub` is a promise to another package, so it covers only what an application calls.
 
 * **The kernel's helpers for the primitives stay unmarked**: `wake`, `block_and_rearm`, `open_wait`, `Holding` and the like. A primitive written outside ksos would have to keep their rules, which only the kernel checks.
-* **A struct's fields stay private.** A task, a semaphore or a queue is a zeroed top-level variable, set up by its `create` or `init`, so no application writes a literal.
 * **The drivers, the boards and the network stack stay unmarked** until a package outside asks for them, in the change that needs them. **`drivers/mmio` was asked for**: its reads, writes, `wait` and `Driver_error` are `pub`, so a driver in another package reaches a register only through them. `reached` and `POLL_TIMEOUT_ITERS` stay unmarked. On a POSIX host, an application chooses the port by importing `port/posix/port.kspl`, whose `##compile` brings in the port's C file ("Use ksos from another package" in [`../README.md`](../README.md)).
 * **Once given, a `pub` is not removed because nothing outside refers to it** ("Whether `pub` is needed is not settled by walking the references" in `std/docs/DESIGN-core.md`). `lib/ksos/SURFACE.txt` records the interface, and `make test-surface` fails when the two differ.
 * **`lib/ksos/demo/` has no `pub` either, and must keep none**, since no package imports it. `make test-conventions` watches it; why a diagnostic cannot is in "A test of a unit's inside goes inside that unit" in [`../../../docs/DESIGN-repository.md`](../../../docs/DESIGN-repository.md).
@@ -1035,11 +899,10 @@ Training on a microcontroller is checked apart from the car: `make ksos-cm-ai-tr
 
 ### WiFi (CYW43439) — not implemented in this design
 
-**This arrangement implements no wireless link: a decision, not a place in a queue.** (The CYW43439 is the Pico W's WiFi chip.) There are three reasons:
+**This arrangement implements no wireless link: a decision, not a place in a queue.** (The CYW43439 is the Pico W's WiFi chip.) There are two reasons:
 
 1. **The license conflicts with what this repository states** (below), and effort cannot buy that back.
 2. **Almost no reason for wireless is left.** The car holds its policy and runs on the battery alone (stage 9 in [`TUTORIAL-bring-up.md`](TUTORIAL-bring-up.md)). Reading the record afterwards (stage 8) gives what watching from a distance would.
-3. **It shows no more technique.** The USB device stack that exists is the harder thing to make; wireless is one more implementation of `Link` in `lib/ksos/net/link.kspl`, whose place is ready.
 
 **The license.** Over FFI, `cyw43-driver` would carry the firmware transfer (some hundreds of KB), the WiFi protocol and the CLM (the per-country table of channels and power). Only that lower driver would be taken: `pico_cyw43_arch` brings async_context, a second execution environment beside the scheduler. ksos would still need a PIO driver for the chip's half-duplex SPI, which it lacks. With `CYW43_LWIP=0`, raw 802.3 frames come up through `cyw43_cb_process_ethernet` and fit `mini_ipv4` unchanged. But `cyw43-driver` is dual-licensed. Its `LICENSE` says "for personal benefit only, not commercial", and its `LICENSE.RP` says "only in combination with Raspberry Pi-made silicon". The firmware blob comes under the same terms. **Neither can be shipped inside an MIT tree.**
 

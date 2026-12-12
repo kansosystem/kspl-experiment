@@ -53,23 +53,15 @@ Caution: **A next argument that starts with `-` is never taken as the value.** I
 
 **An option given with a subcommand that does not act on it is refused.** `p.only_for("--in-place", "fmt")` limits `--in-place` to `fmt`, and the refusal (`not_for_command`) names the subcommands that take it. Accepted, the option would do nothing while the writer believed it took effect. An option without `only_for` takes effect on every subcommand.
 
-**Where an option stands on the line does not matter**: `--std-dir=x info std-dir` and `info --std-dir=x std-dir` mean the same. The parser checks the scope once it has read the whole line, so nobody remembers which level of the line an option belongs to.
-
-**One subcommand can be the default** (`default_command`), chosen when the line names none, as `ksplc a.kspl a.c` compiles. Its name is never typed, since two ways to ask for one thing are two spellings to learn. The name still stands in the usage, in `command` and in `only_for`.
-
-**Each subcommand can carry its usage line** (`command_form`), and the usage lists the options each takes. `print_command_usage` writes one subcommand's line, for the refusal of its arguments. All of it comes from the declarations, so no copy kept by hand drifts.
+**Where an option stands on the line does not matter**: `--std-dir=x info std-dir` and `info --std-dir=x std-dir` mean the same. The parser checks the scope once it has read the whole line, so nobody remembers which level of the line an option belongs to. **One subcommand can be the default** (`default_command`), chosen when the line names none, as `ksplc a.kspl a.c` compiles. Its name is never typed, since two ways to ask for one thing are two spellings to learn. The name still stands in the usage, in `command` and in `only_for`.
 
 **A command can take the positional arguments alone** (`command_positional`), as `tool btn OK` names a button and `tool live` takes nothing. Without a `positional` for every command, a word in the command's place that names none is `unknown_command`. `tool strat` is a misspelt `start`, not a file's name. With `positional` declared, the parser cannot tell the two apart, so the word goes to `rest`.
 
-**`--help` after a command's name asks for that command alone** (`help_for`, `print_command_help`): its line, its help and the options that take effect on it. A tool of many commands then answers the one question asked.
-
-The price: a scope is a string of names, separated by spaces. A name no declaration knows stops the program at the declaration, at the first run rather than at compile time.
+**`--help` after a command's name asks for that command alone** (`help_for`, `print_command_help`): its line, its help and the options that take effect on it. A tool of many commands then answers the one question asked. The price: a scope is a string of names, separated by spaces. A name no declaration knows stops the program at the declaration, at the first run rather than at compile time.
 
 ### A program keeps its own output on an abnormal exit
 
-`panic` (`std/lang`) flushes standard output before `abort()`. But into a pipe (CI's log collection, `| tee`), the C library writes only when its buffer is full. An abnormal exit, death by a signal included, loses everything not flushed. So **the log's last line is not necessarily where the program died**.
-
-So a program whose main clue is how far it got, such as the test harness, calls `io.set_line_buffered()` (the next section).
+`panic` (`std/lang`) flushes standard output before `abort()`. But into a pipe (CI's log collection, `| tee`), the C library writes only when its buffer is full. An abnormal exit, death by a signal included, loses everything not flushed. So **the log's last line is not necessarily where the program died**. So a program whose main clue is how far it got, such as the test harness, calls `io.set_line_buffered()` (the next section).
 
 ### A freestanding panic leaves a record for the next start
 
@@ -83,7 +75,7 @@ Caution: **The code that keeps the record must not itself crash.** `kspl_get_sp`
 
 ### Standard output has one buffer, the C library's
 
-`io.out()` writes through the C library's stream (`stdout`). Nothing in `std/io` keeps a second buffer above it.
+`io.out()` writes through the C library's stream (`stdout`). Nothing in `std/io` keeps a second buffer above it. Standard error waits for nothing: each call is written at once.
 
 | Where standard output goes | When the bytes are written |
 | :-- | :-- |
@@ -91,8 +83,6 @@ Caution: **The code that keeps the record must not itself crash.** `kspl_get_sp`
 | A pipe or a file | When the buffer is full, at `flush()`, and at a normal exit |
 | Any of them, after `io.set_line_buffered()` | At each newline too |
 | Any of them, at a `panic` or before a child is started | All that waits is written first |
-
-Standard error waits for nothing: each call is written at once.
 
 **Each `Writer` call is one call into C, the cheapest that does the job**: `s` hands the whole string to `fwrite`, and `c` one byte to `fputc`. A `fprintf` per byte would make printing numbers about four times slower than C.
 
@@ -119,12 +109,9 @@ The OS, not a check of the language, stops a write through a null pointer or a r
 | Anywhere else | `crash: invalid memory access (SIGSEGV at address 0x…)`, or `crash: bus error (SIGBUS …)` |
 
 * **The exit code stays the fault's own.** POSIX puts the signal back to its default and raises it again, so a parent reads 139, and a core dump is written where enabled. Windows ends with the exception's code, read as 139 ("A child's end is one code on every OS" below).
-* **The prefix is `crash: `, not `panic: `.** A panic is the program's stop at a rule it checks ("Conditions that stop execution at run time" in [`../../docs/SPEC-programming-language.md`](../../docs/SPEC-programming-language.md)). A crash is the OS's stop, at an address.
 * **No trace is printed.** A walk of the stack inside a fault handler is safe only with an unwinder, which the runtime does not carry on every OS. A debugger on a build with `-g`, as a compile to an executable makes, says where.
 * **The handler calls only what is safe there** (write, signal, raise). It does not flush standard output, since the fault can strike while the C library holds its locks.
-* **A handler already in place is kept** (a sanitizer's, a host program's). A library takes none, since its host owns the signals.
 * **An overflow handler needs stack room reserved before the stack runs out.** POSIX uses a separate 64 KiB stack. Windows reserves 64 KiB on the thread's own stack with `SetThreadStackGuarantee`. The runtime prepares the main thread and each `std/thread` thread. A thread started by C code is not prepared, so its overflow can end with 139 and no line.
-* **Freestanding has no OS to stop the access**, so nothing here applies to it.
 
 The implementation is "A crash says what happened" in [`../../ksplc/gen/runtime/hosted.c`](../../ksplc/gen/runtime/hosted.c). The check is `make test-runtime` (the `crash_*` cases in `ksplc/tests/runtime/stops.kspl`).
 
@@ -134,7 +121,6 @@ The implementation is "A crash says what happened" in [`../../ksplc/gen/runtime/
 
 * **POSIX sets the handler with `sigaction`**, as glibc's and BSD's own `signal()` do by default. Windows has no `sigaction`, so the runtime sets the handler again before it calls the program's.
 * **A read or write that the signal cuts short goes on** (`SA_RESTART`). The runtime makes its own calls again after a signal, but C code that the program calls is out of its reach. Without it, a signal would make `fread` or a C library's read fail.
-* **`std/libc` does not publish C's `signal()`.** It would be a second way to set a handler, and the one that loses it.
 
 The implementation is "A handler the program sets stays set" in [`../../ksplc/gen/runtime/hosted.c`](../../ksplc/gen/runtime/hosted.c). The check is `test_signal_handler_stays` in [`../tests/net_test.kspl`](../tests/net_test.kspl), which `make debug` runs.
 
@@ -145,21 +131,13 @@ The implementation is "A handler the program sets stays set" in [`../../ksplc/ge
 | Tests one at a time | `start` / `pass` / `skip` | Yes, at `std/lang`'s panic | Ordinary unit tests |
 | **A run of checks** | `begin` / `check` / `finish` | No: it goes on past a `FAIL` line, and ends with one `RESULT:` line that names every check that failed | A run with something to stop before it ends, such as a server still on its port. Also many independent checks, where the first failure is not the only one worth reading |
 
-The exit code is the verdict.
-
-**The names on the `RESULT:` line are copied into the tally's own room** (`Names` in `std/verdict.kspl`). A caller often builds a name for `check` in its scratch arena and frees it straight after. An allocation instead would make the tally the one part of a failing run that can itself fail.
+The exit code is the verdict. **The names on the `RESULT:` line are copied into the tally's own room** (`Names` in `std/verdict.kspl`). A caller often builds a name for `check` in its scratch arena and frees it straight after. An allocation instead would make the tally the one part of a failing run that can itself fail.
 
 **A child's run is read here too** (`run_child` / `run_children`). Its stdout and stderr come back as one text, since a diagnostic appears on either. A run that could not start, or was killed, has no code, and says why in that text. `exited_with(code)` asks whether the run ended by itself with that code. Each run waits at most the limit the check passes, `DEFAULT_TIMEOUT_MS` where it has no reason for another. `run_children` runs `jobs()` children side by side, in the input's order, so the judging code is the same either way.
 
-**A finding is indented on the lines below its `FAIL` line**, since the gates read a line by its head (`FAIL `, `RESULT:`).
-
-Why a walk that walked nothing fails is at `check_list` in `std/verdict.kspl`. Why this stands in `std` is "What tests share stands in std" in [`../../docs/DESIGN-repository.md`](../../docs/DESIGN-repository.md). The check is `make debug`, which runs each shape as a child and holds its whole output.
-
 ### Fuzzing watches the program from outside
 
-*Fuzzing* feeds a program many broken inputs to find crashes.
-
-**A round of `std/fuzz` is one run of the program.** The driver judges it from outside by how it ended: its exit code, an announced stop, or no end within the wait. Nothing is built into the program: no coverage instrumentation, no entry point called in the fuzzer's own process.
+*Fuzzing* feeds a program many broken inputs to find crashes. **A round of `std/fuzz` is one run of the program.** The driver judges it from outside by how it ended: its exit code, an announced stop, or no end within the wait. Nothing is built into the program: no coverage instrumentation, no entry point called in the fuzzer's own process.
 
 **Why**: in another process, a crash is seen; inside the fuzzer's, it would take the tally down with it. With nothing built in, the same fuzzing runs on all three platforms with the C compiler as it is. `std/prng` is KSPL, so the same seed, seeds and count give the same rounds everywhere. A developer reproduces a gate's failure from the two numbers it prints.
 
@@ -203,15 +181,11 @@ Caution: **Do not stop at only ignoring it.** The output is then silently discar
 
 **A socket's write fails as a value even in a library**, where SIGPIPE stays with the host program. Otherwise a server library would kill its host the first time a client left. The runtime passes `MSG_NOSIGNAL` on each send, or sets `SO_NOSIGPIPE` where the OS has no such flag. A pipe's write stays the program's to handle.
 
-**Do not carry the ignoring setting over to a child.** It survives exec, so `git`, `clang` or a shell pipeline would not die either, and `yes | head -1` would never finish. The runtime restores it between the fork and the exec.
-
-The implementation is "Writing when nobody is left to read it" in [`../../ksplc/gen/runtime/hosted_io.c`](../../ksplc/gen/runtime/hosted_io.c). The check is `make test-broken-pipe`.
+**Do not carry the ignoring setting over to a child.** It survives exec, so `git`, `clang` or a shell pipeline would not die either, and `yes | head -1` would never finish. The runtime restores it between the fork and the exec. The implementation is "Writing when nobody is left to read it" in [`../../ksplc/gen/runtime/hosted_io.c`](../../ksplc/gen/runtime/hosted_io.c). The check is `make test-broken-pipe`.
 
 ### Standard output that cannot be written fails the exit
 
-**A program whose standard output was refused ends with 1 and one line on standard error**, even where `main` returned 0. A full disk under `prog > out.txt` refuses a write, and so does a removed device. A `Writer` call returns no failure, so without this the file stands empty or cut, and the caller takes it as whole.
-
-The runtime checks once, as the program ends: on a return from `main` and on `sys.exit`. It flushes standard output and asks the C stream whether any write failed.
+**A program whose standard output was refused ends with 1 and one line on standard error**, even where `main` returned 0. A full disk under `prog > out.txt` refuses a write, and so does a removed device. A `Writer` call returns no failure, so without this the file stands empty or cut, and the caller takes it as whole. The runtime checks once, as the program ends: on a return from `main` and on `sys.exit`. It flushes standard output and asks the C stream whether any write failed.
 
 | How standard output ended | What the program does |
 | :-- | :-- |
@@ -229,9 +203,7 @@ The implementation is "Standard output that could not be written fails the exit"
 
 `std/subproc`'s `run_each` and `run_many` start several children at once. They send each child's two output streams to files in the caller's directory, and read them once the child has ended and been reaped.
 
-**Why not pipes**: a pipe fills before the parent reads it, and the child stops. Watching every child's pipe at once needs a `poll` set or threads, which only the C runtime could hold. A file does not fill, so starting and waiting in order is enough, and the scheduling stays in KSPL. The cost is the trip through the disk.
-
-**Why not `run_capture` on threads**: each call copies its output into the caller's arena, which is not safe to share between threads.
+**Why not pipes**: a pipe fills before the parent reads it, and the child stops. Watching every child's pipe at once needs a `poll` set or threads, which only the C runtime could hold. A file does not fill, so starting and waiting in order is enough, and the scheduling stays in KSPL. The cost is the trip through the disk. **Why not `run_capture` on threads**: each call copies its output into the caller's arena, which is not safe to share between threads.
 
 **A child is reaped as it ends, whichever ends first.** Waiting on the oldest first would leave the slots that quicker children freed idle behind a slow one.
 
@@ -288,9 +260,7 @@ sequenceDiagram
 
 **Inherited and file-directed children share `Child`**, with `wait`, `alive` and `kill`. Neither needs its outputs drained before a wait, so one type serves one lifetime. `Child` has no read method: inherited output goes to the terminal, and redirected output to files. `Piped_child` stays separate and has no blocking `wait`, because its pipes can fill.
 
-**Both are `Move_only`, and a repeated `wait` or `kill` does nothing.** The runtime frees the child's record when it reaps the child, so each call clears its handle. A copy would still hold the freed record, so it is refused.
-
-**A child with a time limit is a type of its own, `Limited_child`, also `Move_only`.** Its limit is fixed at the start and holds however the caller waits. `wait(wait_ms)` comes back with one of three answers:
+**Both are `Move_only`, and a repeated `wait` or `kill` does nothing.** The runtime frees the child's record when it reaps the child, so each call clears its handle. A copy would still hold the freed record, so it is refused. **A child with a time limit is a type of its own, `Limited_child`, also `Move_only`.** Its limit is fixed at the start and holds however the caller waits. `wait(wait_ms)` comes back with one of three answers:
 
 * `ended(code)` when the child ended.
 * `running` when its own wait passes first.
@@ -298,13 +268,9 @@ sequenceDiagram
 
 After `ended` or `timed_out`, a wait gives none at once. It has no `kill`: its limit is its stop. `Child` takes no limit, since `spawn_redirect`'s child is meant to outlive its starter.
 
-**Why `spawn_redirect` alone asks for no console window**: on Windows, its child would otherwise get a new window showing nothing, since it writes to files. The functions that collect must not ask, since Ctrl+C does not reach a detached child.
+**Why `spawn_redirect` alone asks for no console window**: on Windows, its child would otherwise get a new window showing nothing, since it writes to files. The functions that collect must not ask, since Ctrl+C does not reach a detached child. **Why `spawn_beside` is a function of its own**: its child writes to files too, yet stays on the starter's console. Ctrl+C at that console then stops both, so a helper such as a model server never outlives the command that started it. `spawn_redirect`'s child has no console on Windows, so it outlives its starter there, as a server opened by a double click must. On POSIX the two start a child the same way.
 
-**Why `spawn_beside` is a function of its own**: its child writes to files too, yet stays on the starter's console. Ctrl+C at that console then stops both, so a helper such as a model server never outlives the command that started it. `spawn_redirect`'s child has no console on Windows, so it outlives its starter there, as a server opened by a double click must. On POSIX the two start a child the same way.
-
-**A child that does not take all its input has no exit code to give** (`spawn_feed`'s `Feed_error.input_not_taken`). Its code would answer for part of the input, as a compiler fed half a program would. So the child is stopped and the call fails when it closed its input, ended early, or took none of it for `idle_ms`.
-
-**Reading a finished child's output as one text is a way to read the result, not another function** (`Run_result.text`).
+**A child that does not take all its input has no exit code to give** (`spawn_feed`'s `Feed_error.input_not_taken`). Its code would answer for part of the input, as a compiler fed half a program would. So the child is stopped and the call fails when it closed its input, ended early, or took none of it for `idle_ms`. **Reading a finished child's output as one text is a way to read the result, not another function** (`Run_result.text`).
 
 **The split is on the KSPL side.** C starts a child one way, `kspl_proc_start`, given the arguments, the working directory, and a pipe or a file for each standard stream. The functions combine it in KSPL with `kspl_proc_poll` / `kspl_proc_read` / `kspl_proc_wait` / `kspl_proc_kill`, for the cap, the timeout and the kill.
 
@@ -329,15 +295,12 @@ Left to Windows, a `cc.exe` in a cloned repository would run in place of the com
 
 * **A name with no extension is tried with `.exe`, `.com`, `.bat` and `.cmd`**, in that order, in each folder before the next. These are the extensions `fs.can_run` accepts, so `npm` finds `npm.cmd`. `PATHEXT` is not read: whoever can change it could get something else started.
 * **A batch file found this way is refused arguments that `cmd.exe` would read as commands**, as one named in full is.
-* **A PATH entry in quotes can hold a `;`**: the entry ends at the first `;` outside quotes.
 
 ### A relative program path starts at the child's working directory
 
 **A relative path with a directory part (`./tool`, `bin/tool`) is read from the child's working directory**, where the start is given one. POSIX reads it so: the child changes directory, then execs. `CreateProcessW` reads it from the parent's directory, so on Windows `std/subproc` joins it onto the working directory itself. Otherwise one call would run a different program, or none, per OS. Rust leaves this case "platform specific and unstable"; Go joins it, as here.
 
 **On Windows, every program path reaches the OS full, with `\` alone.** `std/subproc` joins a relative one onto the child's working directory, then onto the parent's while it is still relative. Each `/` then becomes `\`. Left to `CreateProcessW`, a relative path is read by the OS's own rules: `out\tool.exe` started there, but `out/tool.exe` failed to start. A full path leaves the OS nothing to read or look up. **The child still reads its `argv[0]` as the caller wrote it**, as on POSIX. The full path goes to the OS beside the command line, not in it. `sys.script_path` compares `argv[0]`, and `sys.program_name` shows it. A batch file is the exception: cmd.exe reads the program from the line, so the line names its full path. **A program named with no extension takes `.exe`**, as the OS adds it to a program on the command line. MSYS2's `$(MAKE)` is `/usr/bin/make`. So a program path starts the same program with `/` or `\`, relative or absolute, with a working directory or without, as on POSIX. Every function that starts a child goes through this one place (`kspl_win_program_path` in [`../../ksplc/gen/runtime/hosted_spawn.c`](../../ksplc/gen/runtime/hosted_spawn.c)). It touches no OS, so its answers are checked on every OS.
-
-* **A rooted path (`\tool`) and a drive's relative path (`C:tool`) are left to the OS.** POSIX has neither, so no meaning there has to be kept.
 
 ### On Windows, an argument is quoted only where needed
 
@@ -369,7 +332,7 @@ Left to Windows, a `cc.exe` in a cloned repository would run in place of the com
 | `cmd.exe`, where the caller names it as the program | Reads `&`, `\|`, `<`, `>`, `^`, `(` and `)` as commands: `cmd /c echo a&b` would run `b` |
 | A program built on Cygwin, MSYS2 or mingw-w64, such as `git` and `sh` | Expands `*`, `?`, `[`, `{` and `'` into file names, and reads a leading `@` as a file of arguments |
 
-Inside quotes, each of the three takes these signs as they are. A list of the unsafe signs would miss the next reader's own. So an argument stays bare only where it holds nothing but the plain ones. A program that uses the C runtime's reader gets the same argument either way.
+Inside quotes, each of the three takes these signs as they are. A list of the unsafe signs would miss the next reader's own. So an argument stays bare only where it holds nothing but the plain ones.
 
 **A batch file (`.bat` / `.cmd`) refuses an argument that holds `"`, `%`, `!` or a line break.** Windows hands a batch file to `cmd.exe`, which parses the command line again. There, `\"` means nothing, so a `"` closes the quoting and the rest runs as a command, and `%` and `!` expand inside quotes. An escape would depend on settings the parent cannot see (delayed expansion is a registry switch). Without those characters, `cmd.exe` takes `&|<>^()` inside quotes as they are.
 
@@ -443,11 +406,8 @@ What this gives up:
 | Case | What happens |
 | :-- | :-- |
 | A child stopped at its limit asks something on the terminal itself (a password prompt that opens `/dev/tty`), or changes the terminal's modes | The OS stops it until the limit ends it. Its standard input is empty, so only a read of the terminal itself does this. A tool that must ask runs through `spawn_wait` |
-| The terminal is set to stop a background writer (`stty tostop`) | `spawn_limited`'s child is stopped at its first write until the limit ends it |
 | A process that the child started leaves the group on purpose (a daemon that calls `setsid`) | It is not stopped |
 | On POSIX, a process that the child started leads a group of its own. Its starter does not pass `SIGTERM` on (a shell's job control, another language's runner) | It runs until it ends. A KSPL starter at its default passes `SIGTERM` on. Windows nests a job inside the job, so there it is stopped either way |
-| A process in the group handles or ignores `SIGTERM` | It has the grace, half a second, and is then killed. A KSPL starter that handles `SIGTERM` itself passes nothing on, as it chose |
-| The members that ended are reaped late (a container whose first process reaps orphans slowly, or never) | An ended process counts as in the group until reaped, and nothing portable tells it from a live one. So the kill waits out the whole grace |
 | The child has ended and been reaped | Nothing is stopped. On POSIX, the group's number was the child's process ID, which the OS can hand to a stranger. Windows keeps the job but stops nothing either, so the two agree |
 
 **The job object does not kill on close.** With that setting, what the child left running at a normal end would die when the starter lets the job go, or crashes. On POSIX it runs on, so one call would end differently per OS.
@@ -464,13 +424,10 @@ What this gives up:
 
 * A server that started a helper could not bind its port again after it closed its listener.
 * The server's client would never see the connection close.
-* A reader would wait for a pipe's end until an unrelated child exits.
 
 **The mark is given in the call that opens** (`SOCK_CLOEXEC`, `accept4`, `pipe2`, `O_CLOEXEC`, `WSA_FLAG_NO_HANDLE_INHERIT`). Given afterwards, a child started from another thread in between would take the copy. Some opens have no such call: a socket or a pipe on macOS, and an accepted socket on Windows. There the mark is given right after. On macOS, the starts take turns from their first pipe to the fork, so one start's pipes never reach another start's child.
 
-**On Windows, each child is handed a list of exactly its three handles** (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`). Otherwise it would get every inheritable handle, such as another thread's start's pipe ends. A lock around the starts would make them wait on each other, and still pass a handle that some library made inheritable.
-
-**A start returns once the child has exec'd.** Until then, the forked copy holds every descriptor of the parent, so a listener closed right after the start could not be bound again.
+**On Windows, each child is handed a list of exactly its three handles** (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`). Otherwise it would get every inheritable handle, such as another thread's start's pipe ends. A lock around the starts would make them wait on each other, and still pass a handle that some library made inheritable. **A start returns once the child has exec'd.** Until then, the forked copy holds every descriptor of the parent, so a listener closed right after the start could not be bound again.
 
 **`std/io`'s `open` takes C11's mode letters alone** (`r`, `w`, `a`, then `+`, `b`, and `x` after `w`), and refuses any other. It builds the open flags itself to give the mark. A letter that one C library reads and another skips would mean two things.
 
@@ -478,7 +435,6 @@ What this gives up:
 
 * On POSIX, a descriptor that a foreign C library opens without the mark still reaches a child. Closing everything in the child would cost a walk over every possible descriptor per start, which is slow where the limit is high.
 * **On a POSIX system other than Linux, such as macOS, a socket can still reach a child.** The turns cover only the starts' pipes. A socket opened or accepted on one thread is marked right after. A start on another thread can fork between the two calls.
-  * What it costs: the child holds that socket until it ends. Until then, its peer does not see the connection close, or a closed listener's port cannot be bound again.
   * Why it is accepted: the window is two calls wide, and only a start on another thread at that moment meets it. To close it, every socket open and accept would have to take its turn with the starts. A server's accept waits for a connection, so it would hold up every start in the process for as long.
 
 ### The clock has separate functions for 'elapsed' and 'date-time'
@@ -490,15 +446,11 @@ What this gives up:
 
 Caution: **Do not measure elapsed time with the wall clock.** NTP or a user can set it back, which gives a negative difference. A timeout reads that as "not yet", and waits a whole round.
 
-**No function for CPU time is held.** CPU time does not advance during a wait, so as elapsed time it erases whole spans. If it is needed, add it under another name.
-
 ### A date and a time of day carry their offset
 
 **`std/time` turns a time into a year, a month, a day and a time of day, and back.** `civil_utc` reads it in UTC, and `civil_local` in the OS's zone. `seconds_of` goes back to seconds. A `Civil` is written as ISO 8601 (`2026-12-01T10:30:00+09:00`).
 
 * **Every `Civil` holds its offset from UTC**, 0 for UTC. A date with no offset cannot be made, so a local time is never read as a UTC one, nor the other way round. Python's "naive" times are the warning: `utcnow()` gave one, and was deprecated for it.
-* **Months count from 1**, as people write them. C's `tm_mon` and Java's first `Calendar` count from 0, and a date one month off was the result.
-* **The offset is worked out, not asked for.** The runtime gives the local fields (`localtime_r`, `_localtime64_s` on Windows). The offset is their difference from UTC. `tm_gmtoff` is in neither POSIX nor Windows.
 * **The arithmetic is Howard Hinnant's**, for every year, before 1970 and year 0 included. Its days are counted down for a negative time, so the second before 1970 is 23:59:59 on the last day of 1969.
 * Caution: **The local zone comes from `TZ` on POSIX**, read at each call. A C `setenv` in another thread at that moment can tear the read; Rust's `time` crate refused the local offset in threads for it. `sys.set_env` already stops while a thread runs, so only C code meets it. Windows's C runtime reads `TZ` once per process.
 
@@ -566,9 +518,7 @@ With only the outbound calls wide, `sys.args()[0]` is invalid UTF-8 on a child's
 | An environment value past 32,767 UTF-16 units | Taken. Linux then starts no child while one variable is past 128 KiB (`MAX_ARG_STRLEN`) | `sys.set_env` fails with `Env_error.refused` |
 | A program argument that is not UTF-8 | It reaches the child as bytes | The start fails with `spawn_failed`, and `subproc.start_error` gives 1113 (`ERROR_NO_UNICODE_TRANSLATION`) |
 
-The Windows answers come from `kspl_win_to_wide` / `kspl_win_wide_dup` in `ksplc/gen/runtime/hosted.c`, and `kspl_win_command_line` in `ksplc/gen/runtime/hosted_spawn_win.c`.
-
-**The C standard's path functions are not used.** `fopen` and `rename` are narrow, so `std/fs`'s `rename_path` and `std/io`'s `open` go through `kspl_rename_cstr` / `kspl_fopen_cstr`. `std/libc`'s `fopen` / `rename` carry a mark that says not to use them; they stay as companions of `fclose` / `fread`.
+The Windows answers come from `kspl_win_to_wide` / `kspl_win_wide_dup` in `ksplc/gen/runtime/hosted.c`, and `kspl_win_command_line` in `ksplc/gen/runtime/hosted_spawn_win.c`. **The C standard's path functions are not used.** `fopen` and `rename` are narrow, so `std/fs`'s `rename_path` and `std/io`'s `open` go through `kspl_rename_cstr` / `kspl_fopen_cstr`. `std/libc`'s `fopen` / `rename` carry a mark that says not to use them; they stay as companions of `fclose` / `fread`.
 
 **An OS function is not declared directly with `extern`, because its declaration differs per environment.** `shutdown` is `int shutdown(int, int)` on POSIX and `int shutdown(SOCKET, int)` on Windows, where `SOCKET` is 64-bit unsigned. A declaration that matches one fails to compile on the other (winsock2.h: `conflicting types for 'shutdown'`).
 
@@ -586,9 +536,7 @@ Note: One difference remains. POSIX renames a directory over an empty one, while
 
 **On Windows, a path that resolves to 248 UTF-16 units or more goes to the OS with the `\\?\` prefix** (`\\?\C:\…`, or `\\?\UNC\server\…` on a share). The prefix lifts Windows's usual limit of 260, and KSPL code never sees it. A build cache inside a OneDrive folder easily passes that depth, and clang and lld write such files themselves.
 
-**The OS's switch is not relied on.** It needs `LongPathsEnabled` for the whole machine, set by an administrator, and a manifest in every program.
-
-**A long path that names a short one goes in its resolved form**, with no prefix. Windows measures the path as written, so a folder's name followed by thousands of `/` fails, though it names that folder.
+**The OS's switch is not relied on.** It needs `LongPathsEnabled` for the whole machine, set by an administrator, and a manifest in every program. **A long path that names a short one goes in its resolved form**, with no prefix. Windows measures the path as written, so a folder's name followed by thousands of `/` fails, though it names that folder.
 
 **The prefix goes on in the one place where a path becomes UTF-16 for the OS**, so no function can miss it. The path is resolved first, and the form never comes back to KSPL (Rust's `fs::canonicalize` returns it, which not every tool reads). The rules are at `kspl_path_to_wide` in `ksplc/gen/runtime/hosted_fs_win.c`.
 
@@ -627,17 +575,13 @@ Note: **A child's working directory stays under 260**, since the OS keeps a proc
 | `io.read_file`, `io.open` to read | `file_not_found`, naming the path |
 | `io.write_file`, `io.open` to write | `write_failed`, naming the path |
 
-**Why no variant of its own:** the runtime hands std a yes or no, not the OS's error number. The reason is at `Fs_error` in `std/fs.kspl`.
-
-**A path the runtime cannot convert names no file.** No OS call can take it, so `kspl_is_link` answers "not a link" and `kspl_copy_file` "no source" on both sides of the runtime.
+**Why no variant of its own:** the runtime hands std a yes or no, not the OS's error number. The reason is at `Fs_error` in `std/fs.kspl`. **A path the runtime cannot convert names no file.** No OS call can take it, so `kspl_is_link` answers "not a link" and `kspl_copy_file` "no source" on both sides of the runtime.
 
 **`fs.is_link` gives false for a name too long where nothing stands.** `lstat` fails with `ENAMETOOLONG`, so the runtime cannot tell. The rule is in "A path stays under the root by refusal, not comparison", below.
 
 ### A path from outside goes through one door
 
-**`fs.join_under(root, rel, dots, arena)` is the one way a path from outside reaches the file system.** Such a path is a URL's path, a query's `?path=`, or a path that a model or a document names. It returns `root/rel`, or the reason it refuses (`filepath.Path_refusal`). The text half is `filepath.outside_path_refusal`; the link check is `stays_under`'s, below.
-
-**Every form is refused on every OS**, so a test on Linux holds for Windows as well. Each row is a way that Windows, or the file system, reads the text as another name:
+**`fs.join_under(root, rel, dots, arena)` is the one way a path from outside reaches the file system.** Such a path is a URL's path, a query's `?path=`, or a path that a model or a document names. It returns `root/rel`, or the reason it refuses (`filepath.Path_refusal`). The text half is `filepath.outside_path_refusal`; the link check is `stays_under`'s, below. **Every form is refused on every OS**, so a test on Linux holds for Windows as well. Each row is a way that Windows, or the file system, reads the text as another name:
 
 | Refused | Example | Why |
 | :-- | :-- | :-- |
@@ -662,9 +606,7 @@ Note: **A child's working directory stays under 260**, since the OS keeps a proc
 
 Caution: **Do not check the path's parts again in the caller.** A second check drifts from this one, and each caller then fixes each hole again. A form found later is added here once.
 
-**`fs.lookups()` counts each time the process asks the OS what stands at a path**: a `stat`, a link check, a long name or a listing. So a test holds the door's cost to the path's names by a count, which is the same on every machine. A time is not.
-
-`stays_under` keeps the milder text rule (`filepath.is_safe_relative`) for a path that the program's user writes, such as a file named on the command line. There a `\` separates on Windows, and an empty step is a slip.
+**`fs.lookups()` counts each time the process asks the OS what stands at a path**: a `stat`, a link check, a long name or a listing. So a test holds the door's cost to the path's names by a count, which is the same on every machine. A time is not. `stays_under` keeps the milder text rule (`filepath.is_safe_relative`) for a path that the program's user writes, such as a file named on the command line. There a `\` separates on Windows, and an empty step is a slip.
 
 ### A path stays under the root by refusal, not comparison
 
@@ -689,15 +631,12 @@ The LLVM backend's degenerate case is -1 too. Made 0, it would land on the unsaf
 **A step longer than the file system holds is the one exception: it names nothing.** The OS cannot look it up, so `kspl_is_link` cannot tell. `fs.is_link` then asks whether anything stands there, and where nothing does, it answers false. So the path goes on, as absent, and a web server answers 404 for such a name, not 403. Every step below it names nothing either, and is passed the same way.
 
 * **Each OS counts in its own unit** (`fs.name_too_long_on`): 255 bytes on Linux and macOS, 255 UTF-16 units on Windows. 100 kana are 300 bytes, too long on Linux but not on Windows. The count takes the OS as a parameter, so a test on Linux checks both answers.
-* **The length alone does not let a step through.** A file system that holds longer names finds the link, and it is refused as before.
 
 **`filepath.lies_under(root, path)` answers another question**: whether a path the program itself holds, such as a file named in its settings, lies in a folder. It compares the steps and follows no link, so it is no door for a path from outside.
 
 ### A hidden name is found by its long name too
 
-`fs.join_under` with `dots` set to `.refused(shown)` is the one check that a path under a root names a hidden file: a segment whose name starts with a dot. A root that is a checkout or holds settings has `.git/` and `.env`, so a program that serves or reads a root for others keeps them back. The caller names the dot names it lets through in `shown`. A web server passes `.well-known` (RFC 8615), since certificate issuance reads under it.
-
-**Each segment's long name is checked too** (`fs.long_name`), because Windows opens `.git` by its short name `GIT~1`. The name as written starts with no dot.
+`fs.join_under` with `dots` set to `.refused(shown)` is the one check that a path under a root names a hidden file: a segment whose name starts with a dot. A root that is a checkout or holds settings has `.git/` and `.env`, so a program that serves or reads a root for others keeps them back. The caller names the dot names it lets through in `shown`. A web server passes `.well-known` (RFC 8615), since certificate issuance reads under it. **Each segment's long name is checked too** (`fs.long_name`), because Windows opens `.git` by its short name `GIT~1`. The name as written starts with no dot.
 
 * **A `\` and an empty segment never reach the check.** The text rule above refuses both first. Windows opens `sub\.env` as `sub/.env`, and reads no long name for `a/`.
 * **A long name that cannot be read hides what stands there.** Only where nothing stands is the path not hidden, and the walk ends there, since nothing deeper can stand. So a file that a program is about to write is not refused.
@@ -730,8 +669,6 @@ Caution: **Do not substitute `stat`.** It follows a link, and answers "a directo
 **Removing a tree is not offered.** Several removers were attacked through a check of whether an entry is a link, followed by a descent into it:
 
 * Rust's `remove_dir_all` (CVE-2022-21658)
-* libc++'s `remove_all`
-* Python's `rmtree` before 3.3
 * Go's `RemoveAll` (golang/go#52745)
 
 Between the check and the removal, an attacker swaps a directory for a link, and the removal runs outside the tree. Each fixed it by removing relative to a directory it holds open, refusing to follow links. That needs the runtime to remove relative to a handle, on POSIX and Windows alike. Until then, removing is the caller's job, over a tree it made and nobody else writes into.
@@ -754,9 +691,7 @@ Between the check and the removal, an attacker swaps a directory for a link, and
 * `kept` gives the result the replaced file's permission bits, and a new file the bits that a plain write gives one.
 * `owner_only` gives 0600, for a file that holds a secret.
 
-The part is 0600 while it is written, and takes its bits once its content is in. On Windows, the folder's ACL decides under either choice, as for `write_unique`, and `kept` carries the read-only mark.
-
-**The part's name is new on every call** (`<name>.<16 hex digits>.part`), and the creation decides that it is new. Two replacements at once each write their own part, and the later rename wins whole. A link planted at the name is not followed.
+The part is 0600 while it is written, and takes its bits once its content is in. On Windows, the folder's ACL decides under either choice, as for `write_unique`, and `kept` carries the read-only mark. **The part's name is new on every call** (`<name>.<16 hex digits>.part`), and the creation decides that it is new. Two replacements at once each write their own part, and the later rename wins whole. A link planted at the name is not followed.
 
 **`io.write_file` and `fs.rename_path` wait for no disk**, since what a build writes is made again after a crash. A file that someone was told is saved goes through `replace_file`. A file written in pieces, or by another program, is flushed the same way with `File_stream.sync_to_disk()` before the caller renames it.
 
@@ -767,32 +702,23 @@ What this gives up:
 | The folder's flush fails, after the rename | The new content stands, but the call fails: nobody knows that it is on the disk |
 | A crash between the creation of the part and the rename | The part stays beside the file; nothing removes it |
 | The replaced file's owner, group, ACL, extended attributes | Not carried: the result is a new file, owned by whoever wrote it |
-| A second hard link to the replaced file | It keeps the old content |
-| A link at the path | It is replaced by the file, not followed |
-| A drive that reports a flush it has not done | Nothing a program calls can help |
 | A crash itself | Not tested. The tests check the result: the content, the mode, no part left. A test cannot make a power cut, nor see the flushes from inside one |
 
 ### A path's metadata names three kinds: file, directory, other
 
 `fs.stat` reports what stands at a path as `File_kind`: `file`, `dir` or `other`. **What a caller decides is whether it can read the thing through to its end**, which only a regular file allows. A FIFO's read waits for a writer that may never come, and a device's read never ends. A server that served a FIFO would stop there silently. So `other` holds every kind not read as a file (a FIFO, a device, a socket), and no caller has to list them.
 
-**Not taken: a variant per kind that the OS knows.** The kinds differ per OS, and no caller acts on one apart from the rest.
-
 ### A path is made absolute by its spelling alone
 
 `filepath.absolute` joins a relative path onto the working directory and changes nothing else but the separators. `..` and links stay as written. A fold of `a/link/..` into `a` would name another place wherever `link` points elsewhere. Python's `os.path.abspath` does that fold, which is why Rust's `std::path::absolute` keeps `..` on Unix.
 
-**On Windows the answer writes `/` throughout**, the working directory's `\` included. `filepath.join` writes `/` at each join, so an answer that kept the working directory's `\` held two separators: `c:\Work\x/out/a.obj`. A compiler keeps such a path in its debug information, and a tool that compares paths as text sees two spellings of one file.
+**On Windows the answer writes `/` throughout**, the working directory's `\` included. `filepath.join` writes `/` at each join, so an answer that kept the working directory's `\` held two separators: `c:\Work\x/out/a.obj`. A compiler keeps such a path in its debug information, and a tool that compares paths as text sees two spellings of one file. On POSIX a `\` is a byte of a name, so it stays.
 
 | On Windows | Becomes | Why |
 | :-- | :-- | :-- |
 | `c:\Work\x` and `out/a.obj` | `c:/Work/x/out/a.obj` | Windows reads `/` as `\` |
 | A share, `\\srv\sh\x` | `//srv/sh/x` | Windows reads `//srv/sh` as the share |
 | `\\?\C:\x` or `\\.\pipe\x` | Unchanged | Windows reads the rest of a `\\?\` path as it stands, so a `/` there would be part of a name |
-| A drive letter's case | Unchanged | Windows compares paths without case, and Python, Go and Rust leave it too |
-
-On POSIX a `\` is a byte of a name, so it stays.
-
 ### A pattern of names finds files
 
 `fs.glob(pattern, arena)` lists the files whose paths match a pattern, such as `src/*.c` or `src/**/*.h`. A build tool otherwise writes the walk itself over `fs.read_dir` and `fs.walk_files`.
@@ -804,17 +730,13 @@ On POSIX a `\` is a byte of a name, so it stays.
 | Any other name | That name, as written |
 | No `*` at all | The one file it names, where a file stands there |
 
-**The walk keeps `fs.walk_files`' rules.** A wildcard enters no link to a folder, so `**` cannot loop or leave the tree. A folder is never listed, and a link to a file is. The paths come back sorted by their bytes, so two runs over one tree give one list.
-
-**A name that starts with a dot matches only a pattern name that starts with one**, and `**` does not enter such a folder. So `**/*.c` keeps out of `.git`, as Python's `glob` does by default.
+**The walk keeps `fs.walk_files`' rules.** A wildcard enters no link to a folder, so `**` cannot loop or leave the tree. A folder is never listed, and a link to a file is. The paths come back sorted by their bytes, so two runs over one tree give one list. **A name that starts with a dot matches only a pattern name that starts with one**, and `**` does not enter such a folder. So `**/*.c` keeps out of `.git`, as Python's `glob` does by default.
 
 **Each path starts with the pattern's text before its first wildcard, as written.** The rest follows as `filepath.join` writes it. A pattern with no folder before its wildcard lists bare names, with no `./` in front. A missing folder matches nothing.
 
 **`?`, `[` and `{`, and `**` inside a name, fail the pattern as `invalid_path`.** Read as text, a pattern written for a shell would quietly find nothing. Read as wildcards, each adds a second syntax to learn for a case the build tools did not ask for. A name holding such a character is reached through `fs.read_dir`.
 
-**On Windows `\` separates as `/` does, and ASCII case is ignored**, as Windows ignores it when it opens a file. On POSIX a `\` fails the pattern, since std splits at it while POSIX reads it as a byte of a name. The match takes the OS as a parameter, so a test on Linux checks both answers.
-
-**It is `fs.glob`, beside `walk_files`**: a pattern is one more way to walk the tree on disk, and it keeps the walk's rules.
+**On Windows `\` separates as `/` does, and ASCII case is ignored**, as Windows ignores it when it opens a file. On POSIX a `\` fails the pattern, since std splits at it while POSIX reads it as a byte of a name. The match takes the OS as a parameter, so a test on Linux checks both answers. **It is `fs.glob`, beside `walk_files`**: a pattern is one more way to walk the tree on disk, and it keeps the walk's rules.
 
 ### A cache folder that others can write is refused
 
@@ -827,9 +749,7 @@ On POSIX a `\` is a byte of a name, so it stays.
 | `shared` | Its group or everyone can write it |
 | `unchecked` | Windows: not looked at (below) |
 
-A link is followed, so a cache moved to another disk by a link is judged by the folder it reaches.
-
-**Group write counts as shared**, since a group can hold other users; OpenSSH refuses a key folder by the same rule. `std/fs` makes directories with `0755`, so only a folder made by hand under a loose `umask` trips it. The refusal names the `chmod` that fixes it.
+A link is followed, so a cache moved to another disk by a link is judged by the folder it reaches. **Group write counts as shared**, since a group can hold other users; OpenSSH refuses a key folder by the same rule. `std/fs` makes directories with `0755`, so only a folder made by hand under a loose `umask` trips it. The refusal names the `chmod` that fixes it.
 
 **Windows answers `unchecked`.** Who can write there is an ACL (a per-file list of who can do what). `dir_trust` does not read it, and a guess either way would mislead.
 
@@ -845,23 +765,13 @@ A link is followed, so a cache moved to another disk by a link is judged by the 
 | `unchecked` | Windows: not looked at, as for `dir_trust` |
 | `missing` | It is not a regular file, or cannot be read |
 
-**Group read counts as shared**, by the rule OpenSSH applies to a private key. A key file that a group shares with the server's account fails too. A copy that the server's account owns, with mode `600`, passes.
-
-**It is a separate question from `dir_trust`'s**: a folder is judged by who can write in it, a secret also by who can read it.
+**Group read counts as shared**, by the rule OpenSSH applies to a private key. A key file that a group shares with the server's account fails too. A copy that the server's account owns, with mode `600`, passes. **It is a separate question from `dir_trust`'s**: a folder is judged by who can write in it, a secret also by who can read it.
 
 ## Threads, networking and the data formats
 
 ### A mutex makes the lock and its data one thing
 
-The only public lock is `thread.Mutex<|T|>`, which holds the data it protects. `value` is `priv`, so `lock()`'s return value is the only way to the content. The OS's lock itself (`Raw_mutex`) is a `priv` part of `std/thread`.
-
-**Why**: with the lock and the data apart, the compiler cannot notice a caller who forgets `lock()`. Publishing the plain lock beside it would make that bypass writable again.
-
-| Rust | KSPL |
-| :-- | :-- |
-| `Mutex<T>` (the lock plus the data) | `thread.Mutex<\|T\|>` |
-| `MutexGuard<'a, T>` (the RAII guard) | None |
-| The lock on its own (not in std) | `Raw_mutex` (priv) |
+The only public lock is `thread.Mutex<|T|>`, which holds the data it protects. `value` is `priv`, so `lock()`'s return value is the only way to the content. The OS's lock itself (`Raw_mutex`) is a `priv` part of `std/thread`. **Why**: with the lock and the data apart, the compiler cannot notice a caller who forgets `lock()`. Publishing the plain lock beside it would make that bypass writable again.
 
 **`lock()` and `unlock()` take a read-only pointer (`Self@`)**, as do `Atomic_sz`'s methods. So threads share a lock through an `Arc`, whose `get()` gives a read-only pointer (`Arc<|Mutex<|T|>|>`). `lock()` casts its receiver to reach the data writable; the lock is what makes that write safe. Why an `Arc`'s value is read-only is "An `Arc` shares a read-only value" in [`../../docs/DESIGN-programming-language.md`](../../docs/DESIGN-programming-language.md#an-arc-shares-a-read-only-value).
 
@@ -871,27 +781,16 @@ The only public lock is `thread.Mutex<|T|>`, which holds the data it protects. `
 
 `thread.Counter_sz` holds a count that threads add to and that is only read, such as the steps a tokenizer took. Its `add` and `load` are relaxed atomics: no count is lost, but no other access is ordered. std's own counters work the same way: the heap's usage, `fs.lookups()` and the count of running threads.
 
-**Why not an `Atomic_sz`**: each of its operations is sequentially consistent, so it orders the two threads. Under ThreadSanitizer, two threads that both add to it look ordered, and a race between them goes unseen. Every `mem.alloc` adds to the heap counters, so with ordered counters the race gate missed most races.
-
-| Rust | KSPL |
-| :-- | :-- |
-| `AtomicUsize` with `Ordering::SeqCst` | `thread.Atomic_sz` |
-| `AtomicUsize` with `Ordering::Relaxed` | `thread.Counter_sz` (`add` and `load` only) |
-
-A type of its own, not an ordering argument, keeps one meaning to each type: a `Counter_sz` cannot guard data by mistake.
+**Why not an `Atomic_sz`**: each of its operations is sequentially consistent, so it orders the two threads. Under ThreadSanitizer, two threads that both add to it look ordered, and a race between them goes unseen. Every `mem.alloc` adds to the heap counters, so with ordered counters the race gate missed most races. A type of its own, not an ordering argument, keeps one meaning to each type: a `Counter_sz` cannot guard data by mistake.
 
 ### A mutex is locked once, by one thread
 
-A second lock of a `Mutex<|T|>` on the thread that already holds it stops the program with a message, on every OS. So does an unlock, or a wait, signal or broadcast on a `Cond_var` with it, from a thread that does not hold it. So does any of them on a zero `Mutex` or `Cond_var`, a global never given `new()`. It holds no lock, so two threads would change the data at once.
-
-A second lock on the holding thread is a bug: the second would see the first holder's change half-done. The OS's plain locks answer it differently, which is worse than either answer:
+A second lock of a `Mutex<|T|>` on the thread that already holds it stops the program with a message, on every OS. So does an unlock, or a wait, signal or broadcast on a `Cond_var` with it, from a thread that does not hold it. So does any of them on a zero `Mutex` or `Cond_var`, a global never given `new()`. It holds no lock, so two threads would change the data at once. A second lock on the holding thread is a bug: the second would see the first holder's change half-done. The OS's plain locks answer it differently, which is worse than either answer:
 
 | A second lock on the thread that holds it | What happens |
 | :-- | :-- |
 | POSIX's default mutex | Deadlocks, with nothing said |
 | Windows's `CRITICAL_SECTION` | Lets the second lock through, so the half-done data would be read on Windows alone |
-| Rust's `std::sync::Mutex` | Promises only that such a lock never returns |
-| Go | Stops a program whose goroutines all wait |
 | KSPL's `Mutex<\|T\|>` | Stops the program with a message, on every OS |
 
 **How**: the runtime keeps the holding thread beside the lock, on every OS, and checks it before each unlock and wait. POSIX's `PTHREAD_MUTEX_ERRORCHECK` mutex reports the second lock as `EDEADLK`. Windows's `SRWLOCK` reports nothing, so the kept holder is checked before each lock too. **No POSIX call asks whether this thread holds a lock**, which a check on a signal needs ("A wakeup is given under the lock" below). The price is an atomic read and write of the holder per call.
@@ -902,9 +801,7 @@ A second lock on the holding thread is a bug: the second would see the first hol
 
 ### The lock and the condition variable are value types
 
-`Raw_mutex` and `Cond_var` hold one number (`I64`) that names the OS-side object, so they need not stay at one address. `new()` returns a value with no heap allocation, and `Mutex<|T|>` holds it by value too (`Mutex<|I32|>()` adds 0 bytes to the heap). **Their owner destroys the OS-side object with `free()`.** A `Mutex<|T|>`'s `free()` destroys the lock; what its value owns is the owner's to free before. **As a value type, a copy could free twice**, so both conform to `Move_only`, and a `Mutex<|T|>` is move-only through its lock.
-
-A lock kept in memory that the program allocated by hand is freed by hand too, before the block is given back.
+`Raw_mutex` and `Cond_var` hold one number (`I64`) that names the OS-side object, so they need not stay at one address. `new()` returns a value with no heap allocation, and `Mutex<|T|>` holds it by value too (`Mutex<|I32|>()` adds 0 bytes to the heap). **Their owner destroys the OS-side object with `free()`.** A `Mutex<|T|>`'s `free()` destroys the lock; what its value owns is the owner's to free before. **As a value type, a copy could free twice**, so both conform to `Move_only`, and a `Mutex<|T|>` is move-only through its lock. A lock kept in memory that the program allocated by hand is freed by hand too, before the block is given back.
 
 ### A thread is a value that `free()` waits for
 
@@ -914,13 +811,11 @@ A lock kept in memory that the program allocated by hand is freed by hand too, b
 | :-- | :-- | :-- |
 | `spawn` returns a pointer to a heap block | A value holding the OS handle | Nothing to allocate, as with the lock ("The lock and the condition variable are value types") |
 | A `join_and_free()` beside `free()` | `free()` alone waits for it | `defer` in front of a declaration and the free tracking call `free()` by the `Manual_free` contract. A second name for the same end would be two ways to do one thing (Principle 6) |
-| The wait hands back the thread's result | `free()` returns nothing | `Manual_free`'s `free` returns nothing. The argument already goes both ways: the thread writes its result there, and `free()` makes the write visible |
 
 * **A copy is refused** (`Move_only`): two copies would wait for one OS thread twice, which is undefined.
 * **A zero value, or a thread already waited for, frees as nothing.** So an array or a list slot of threads can be freed whole.
 * **Not offered: a thread that is never waited for** (a *detached* thread). A thread that runs to the program's end, as a pool's worker does, keeps its `Thread` in a field that nothing frees.
   * Inside std, only `net.Resolve` lets its thread go. Its caller can give up while the OS still looks a name up ("Looking a name up, with a wait or without" below).
-* Caution: **The entry still returns `Void$@`**, because the OS's thread entry has that shape. Return `null`; the value is not read.
 
 ### A thread's number is never given twice
 
@@ -938,43 +833,30 @@ A lock kept in memory that the program allocated by hand is freed by hand too, b
 | Not taken | Why |
 | :-- | :-- |
 | The OS's own identifier (`pthread_self()`, `GetCurrentThreadId()`) | The OS gives a thread's identifier to a later thread once the first has ended. The same kept value would then name two threads |
-| A type of its own, with only a comparison | It needs a second call to write it to a log. A plain number compares with `==`, and a log line shows it as it is |
 | A fixed number for the main thread, or `is_main()` | The thread a library belongs to need not be the main one. A program that needs the main thread's number reads it at the start of `main` |
-| A method on `Thread` that answers the number of the thread it started | The thread can write its number to the argument it was handed. A second way would add nothing (Principle 6) |
 
 * Caution: **The number is not the OS's.** A debugger or the OS's tools show another number for the same thread.
-* Caution: **The numbers do not show the order the threads started in.** A thread takes its number when it first asks.
-* **A freestanding build has none**, as it has none of `std/thread`: the OS it runs on names its own tasks.
 
 ### The environment changes only while no spawned thread runs
 
-`sys.set_env` and `sys.unset_env` stop the program with a message while a thread that `Thread.spawn` started has not been waited for. `Thread` counts the threads it started and `free()` waited for. **A thread is counted before it starts**, so a thread that changes the environment at once is stopped too.
-
-**Why**: the C library does not order a change of the environment against another thread reading it. A reader can then read memory the change has just freed, and the crash comes far from its cause. A lock inside `std` would cover only `std`'s own readers, not a C library's `getenv`.
+`sys.set_env` and `sys.unset_env` stop the program with a message while a thread that `Thread.spawn` started has not been waited for. `Thread` counts the threads it started and `free()` waited for. **A thread is counted before it starts**, so a thread that changes the environment at once is stopped too. **Why**: the C library does not order a change of the environment against another thread reading it. A reader can then read memory the change has just freed, and the crash comes far from its cause. A lock inside `std` would cover only `std`'s own readers, not a C library's `getenv`.
 
 * **Set it before the threads start, or after `free()` has waited for them.**
-* **A pool's worker that runs to the program's end counts for good.** A program that starts such a pool sets the environment before it.
 * Caution: **A thread a C library starts is not counted.** Changing the environment while one runs is still undefined.
 
 ### A wakeup is given under the lock
 
-`Cond_var.signal(m)` and `broadcast(m)` take the lock the waiters take, and stop the program with a message when the calling thread does not hold it.
-
-**Why**: a wakeup given without the lock can come between a waiter's check of its condition and its wait. That waiter misses it and sleeps on, with nothing said. A test finds this only when the timing falls just so. Holding the lock costs one lock per wakeup, and the code that changed the condition usually holds it already.
+`Cond_var.signal(m)` and `broadcast(m)` take the lock the waiters take, and stop the program with a message when the calling thread does not hold it. **Why**: a wakeup given without the lock can come between a waiter's check of its condition and its wait. That waiter misses it and sleeps on, with nothing said. A test finds this only when the timing falls just so. Holding the lock costs one lock per wakeup, and the code that changed the condition usually holds it already.
 
 **Why the lock is an argument, not stored in the `Cond_var`**: both are values that move. A pointer to the lock, kept inside, would dangle after a move. The argument also names, at each call, the lock it is under, as `wait(m)` does.
 
 ### A bounded condition wait names how it ended
 
-`Cond_var` wakes one waiter (`signal`) or all of them (`broadcast`). It waits for good (`wait`) or up to a limit (`wait_for(m, timeout_ms)`). The limited wait returns `Cond_wait.woken` or `.timed_out`, and holds the lock again either way.
+`Cond_var` wakes one waiter (`signal`) or all of them (`broadcast`). It waits for good (`wait`) or up to a limit (`wait_for(m, timeout_ms)`). The limited wait returns `Cond_wait.woken` or `.timed_out`, and holds the lock again either way. `broadcast` is for a change that every waiter must see, such as a queue that closes; with `signal` alone, the others sleep on past it.
 
 * **Why an enum, not a `Bool`**: Java's `await` and Python's `wait` give true when woken, and Rust's `timed_out()` gives true when the time ran out. A `Bool` read the other way round makes a timeout look like a wakeup.
 * **Why the limit is on the monotonic clock**: POSIX times waits by the wall clock by default, so setting the date back stretches them. The runtime creates each condition variable on `CLOCK_MONOTONIC`. macOS cannot set that clock, so it waits by a relative time, as Windows does.
-* **The limit is read as every wait in std reads it** ("A wait's sign means one thing everywhere" above): 0 or less looks once.
 * Caution: **Check the condition whatever comes back.** `woken` can be a spurious wakeup, and the condition can come true just as the limit passes.
-
-`broadcast` is for a change that every waiter must see, such as a queue that closes. With `signal` alone, the others sleep on past it.
-
 ### A channel is bounded, and its close is a value
 
 `channel.Channel<|T|>` passes values between threads. Any number of threads send, and any number receive. Each value goes to one receiver, in the order sent. It is built from one `Mutex` and two `Cond_var`s, so it adds nothing to the runtime. It stands in `std/channel`, apart from `std/thread`, so that a program using threads alone does not bring `std/mem` along.
@@ -987,21 +869,15 @@ A lock kept in memory that the program allocated by hand is freed by hand too, b
 | `close()` | Ends sending, and wakes every waiter | Never; a second close does nothing |
 | `free()` | Releases what is left, then the slots and the OS objects | Never |
 
-**Why it is always bounded**: a queue with no limit lets a fast sender fill memory while a slow receiver falls behind. Nothing reports it until the program runs out. A full channel makes the sender wait, so the slow side sets the pace. A program that wants room for a burst names the size.
+**Why it is always bounded**: a queue with no limit lets a fast sender fill memory while a slow receiver falls behind. Nothing reports it until the program runs out. A full channel makes the sender wait, so the slow side sets the pace. A program that wants room for a burst names the size. **Why the capacity is at least 1**: with no slot, every send waits for a receiver at that moment. A thread that sends and then receives on its own channel waits for ever, with nothing said.
 
-**Why the capacity is at least 1**: with no slot, every send waits for a receiver at that moment. A thread that sends and then receives on its own channel waits for ever, with nothing said.
-
-**Why the slots are taken once, in `new`**: a send never allocates, and the memory a channel uses is known when it is made. The arena follows "A null arena is the heap, for every function" in [`DESIGN-core.md`](DESIGN-core.md#a-null-arena-is-the-heap-for-every-function). Only the creating thread touches it, so an arena that is not thread-safe still serves.
-
-**Why the end is a `close()`, not the last sender's drop**: no KSPL type frees itself, so nothing can notice that the last sender has gone. The program says when sending ends.
+**Why the slots are taken once, in `new`**: a send never allocates, and the memory a channel uses is known when it is made. The arena follows "A null arena is the heap, for every function" in [`DESIGN-core.md`](DESIGN-core.md#a-null-arena-is-the-heap-for-every-function). Only the creating thread touches it, so an arena that is not thread-safe still serves. **Why the end is a `close()`, not the last sender's drop**: no KSPL type frees itself, so nothing can notice that the last sender has gone. The program says when sending ends.
 
 * **Any thread can close it, and closing again does nothing.** A receiver can close it to stop the senders. A crash on a second close would make each side ask who closed first, which no check can answer before the next line runs.
 * **A send after the close fails, and gives the value back.** A value that owns something is not lost on the way, and the sender decides what to do with it. A crash would turn a race between a close and a send into a stop.
 * **A receive takes what is left before it fails as `closed`.** So a worker's loop ends when the work is done, with no marker value sent once per worker: `v: = ch.receive() catch` and then `break`.
 
 **Why the timed forms are separate calls**: `send` and `receive` wait for good, as `Cond_var.wait` does, since the other side is a thread of this program. `send_for` and `receive_for` read their limit as every wait in std does ("A wait's sign means one thing everywhere" above), so 0 looks once. There is no third `try_` form for that. The limit is on the monotonic clock, as `wait_for`'s is.
-
-**Why `closed` and `timed_out` share one enum for both forms**: the file then fails in one shape. A blocking call never answers `timed_out`, and its summary says so.
 
 **What it may hold**:
 
@@ -1014,20 +890,15 @@ A lock kept in memory that the program allocated by hand is freed by hand too, b
 **Not offered**:
 
 * **A `select` over several channels.** It needs a waiter that more than one condition variable can wake, which the OS's condition variable does not give. Several producers can share one channel instead.
-* **A count of values in flight beside the queue** (a `task_done` / `join` pair). One call too many or too few corrupts it with nothing said. Joining the workers, or a second channel for the answers, says the same.
-* **`len()` for a decision.** Another thread can change the length at once, so it suits a report.
 
 ### Threads and the reactor are both kept
 
-The *reactor* (`std/reactor.kspl`) is one thread that watches many non-blocking sockets, and runs the code for whichever is ready.
+The *reactor* (`std/reactor.kspl`) is one thread that watches many non-blocking sockets, and runs the code for whichever is ready. Both can work together: the reactor accepts, and a worker thread takes heavy work from a `channel.Channel`.
 
 | | `std/thread.kspl` | `std/reactor.kspl` |
 | :-- | :-- | :-- |
 | Where it suits | CPU-bound parallel work. A call of a blocking API as it is. Few connections, a thread for each | Many connections (hundreds or more), without a stack for each. Waiting that is almost all I/O |
 | The cost | A stack per connection. Shared state needs a lock | One thread, so no synchronization. But the caller must make the socket `set_nonblocking()`. Its failure comes back as `!Net_error`, which the compiler refuses to see dropped |
-
-Both can work together: the reactor accepts, and a worker thread takes heavy work from a `channel.Channel`.
-
 ### A deep walk asks where its stack ends
 
 Some walks recurse deeply, such as parsing nested JSON or compiling a regular expression. Such a walk checks how close it is to the end of its thread's stack, and refuses the input before the stack runs out.
@@ -1036,8 +907,6 @@ Some walks recurse deeply, such as parsing nested JSON or compiling a regular ex
 | :-- | :-- | :-- |
 | A count of levels | Kept, together with the next | The same on every target, which the guaranteed depth needs. Alone, it fits only the build that it was measured on |
 | Asking where the stack ends (`std/stack_limit`) | Taken | Works whatever one level costs |
-| Growing the stack | Not taken | Needs a way of switching stacks the language lacks |
-| A thread with a chosen stack size | Not taken | The size must still be guessed |
 
 **A count of levels guards a recursion only on the build that it was measured on.** One level's stack cost moves with the backend, the toolchain, the optimization and the thread. A walk that fits in 8 MB from clang's C spends about twice that from the LLVM backend or MSVC's toolchain. A thread other than the main one can hold far less.
 
@@ -1081,38 +950,28 @@ Caution: **Do not wait for one candidate's reply before you try the next.** Wher
 
 **RFC 8305's §3 is not taken.** It overlaps the queries themselves, A and AAAA apart, which needs a resolver asked per family; `getaddrinfo` answers both in one call. Name resolution itself has no timeout: glibc's default is 5 seconds twice, and a lookup in progress cannot be cancelled.
 
-**Do not decide a connection's failure by `poll`'s reply.** Windows's `WSAPoll` does not report a failed connection, and curl does not rely on it either. The socket's own answer (`SO_ERROR`) decides a failure, checked every round. The wait is taken in slices, never with an infinite timeout.
-
-**A success needs both answers**: the wait reported the socket writable, and `getpeername` succeeds on it. On Windows, an attempt still in flight can pass the socket's answer alone, and would win over the one that connected.
+**Do not decide a connection's failure by `poll`'s reply.** Windows's `WSAPoll` does not report a failed connection, and curl does not rely on it either. The socket's own answer (`SO_ERROR`) decides a failure, checked every round. The wait is taken in slices, never with an infinite timeout. **A success needs both answers**: the wait reported the socket writable, and `getpeername` succeeds on it. On Windows, an attempt still in flight can pass the socket's answer alone, and would win over the one that connected.
 
 **Failures are split into "the name does not resolve" and "it resolved but does not connect".** Only the reasons per candidate are folded, into a fixed number of entries that allocate no buffer.
 
 Caution: **Do not fold across that line.** It decides whether the caller fixes the name or checks the peer.
 
 **`connect_for` takes one wait for all the attempts together, not one per candidate.** A wait given to each candidate in full would grow with their number; Go divides one timeout among them. `connect` gives 30 seconds.
-* Why a caller sets it: a tool that tries several hosts in turn waited 30 seconds on each one that drops the packets.
-* **The wait ends each round early, at the deadline**, so a wait shorter than the 250ms between attempts is kept too. The name's lookup is outside the wait, as above.
 
 **An empty string is not a name, so the side that connects refuses it** as `resolve_failed`, before the OS sees it. Windows returns every address that the machine holds for it, so a program that forgot its destination would connect to itself. On the side that listens, an empty string still means "all interfaces".
 
-**The side that listens takes only one candidate**, the one that the resolver put first. Whether a socket that listens on `"::"` accepts IPv4 clients differs per environment: Linux accepts them, Windows and OpenBSD do not. So the socket is fixed to IPv6 alone, and a server that needs both opens two sockets.
-
-**A listening socket's options are chosen by meaning, per OS.** After a connection closes, its port stays reserved for a while (the TCP state TIME_WAIT).
+**The side that listens takes only one candidate**, the one that the resolver put first. Whether a socket that listens on `"::"` accepts IPv4 clients differs per environment: Linux accepts them, Windows and OpenBSD do not. So the socket is fixed to IPv6 alone, and a server that needs both opens two sockets. **A listening socket's options are chosen by meaning, per OS.** After a connection closes, its port stays reserved for a while (the TCP state TIME_WAIT).
 
 | OS | The option | What it does |
 | :-- | :-- | :-- |
 | POSIX | `SO_REUSEADDR` | Lets a new run bind despite a previous run's TIME_WAIT. Never takes over a socket that somebody else listens on |
 | Windows | `SO_EXCLUSIVEADDRUSE` | Cannot be taken over. Windows's option named `SO_REUSEADDR` instead lets a later socket cut in on one that somebody else listens on. After that, nobody knows which socket an incoming connection reaches |
 
-**Do not pass the same option everywhere for uniform code.** It would share the socket on Windows. The exclusive option sometimes cannot bind again until accepted connections have fully closed, which is visible and fixable.
-
-**KSPL caches no resolver answers**: each `connect` resolves its name again, so a changed address is not missed. An address buffer shorter than `ADDR_TEXT_MAX` is refused rather than truncated, since `2001:db8::1` cut short looks like another address.
+**Do not pass the same option everywhere for uniform code.** It would share the socket on Windows. The exclusive option sometimes cannot bind again until accepted connections have fully closed, which is visible and fixable. **KSPL caches no resolver answers**: each `connect` resolves its name again, so a changed address is not missed. An address buffer shorter than `ADDR_TEXT_MAX` is refused rather than truncated, since `2001:db8::1` cut short looks like another address.
 
 ### A connect that returns at once
 
-**A program with one event loop cannot call `connect`.** It waits until a candidate answers, for up to 30 seconds. The same loop serves every other connection, as on a small board, so they all stop meanwhile.
-
-`Tcp_stream.start_connect` starts the connect and returns at once. Its stream is non-blocking and still connecting. `finish_connect` answers without a wait:
+**A program with one event loop cannot call `connect`.** It waits until a candidate answers, for up to 30 seconds. The same loop serves every other connection, as on a small board, so they all stop meanwhile. `Tcp_stream.start_connect` starts the connect and returns at once. Its stream is non-blocking and still connecting. `finish_connect` answers without a wait:
 
 | Where the connect stands | What `finish_connect` gives |
 | :-- | :-- |
@@ -1124,7 +983,6 @@ The loop calls `finish_connect` when `std/reactor` reports the stream writable, 
 
 * **It takes an address, never a name.** A lookup through `getaddrinfo` waits and cannot be cancelled, as the section above says. A call that returns at once would hide that wait. So a name is refused as `resolve_failed`, before any lookup.
   * A program that knows only a name connects with `connect_for`, which waits up to the time it is given. A loop that must not wait looks the name up with `Resolve` first ("Looking a name up, with a wait or without" below).
-* **One address gets one attempt.** The overlapped attempts are for a name's several candidates; one address has nothing to overlap.
 * **No wait bounds it.** A peer that drops the packets leaves the connect in flight until the OS gives up, after minutes. The caller keeps its own deadline and frees the stream after it.
 * **`connect` is built from the same two pieces.** Each of its attempts starts through the same call as `start_connect`. Each is settled by the same rule as `finish_connect`: the wait reported it writable, and the socket's own answer agrees. So that rule, which Windows's `WSAPoll` makes necessary, is written once.
 
@@ -1134,9 +992,7 @@ Caution: **Free the stream after `connect_failed`; do not ask again.** Reading `
 
 ### A datagram goes whole, to an address
 
-**A program that asks a time server for the time sends one datagram and waits for one answer.** SNTP works so, as do DNS and many device protocols. TCP's streams do not fit: SNTP's server takes no connection.
-
-`std/net`'s `Udp_socket` sends and receives datagrams:
+**A program that asks a time server for the time sends one datagram and waits for one answer.** SNTP works so, as do DNS and many device protocols. TCP's streams do not fit: SNTP's server takes no connection. `std/net`'s `Udp_socket` sends and receives datagrams:
 
 | Call | What it does |
 | :-- | :-- |
@@ -1149,16 +1005,12 @@ Caution: **Free the stream after `connect_failed`; do not ask again.** Reading `
 **The socket is non-blocking from `bind` on.** A receive that waits for good would stop a program with one event loop, as the section above says of `connect`. A program that waits uses `recv_from_for`, whose wait is bounded. So no `set_nonblocking` step can be forgotten.
 
 * **Both calls take an address, never a name**, as `start_connect` does. A lookup waits and cannot be cancelled, and the socket promises not to wait. A name is refused as `resolve_failed`, before any lookup. `net.resolve` or `Resolve` turns a name into addresses (the next section).
-  * An empty text is refused too, since `"0.0.0.0"` already says "every IPv4 interface".
 * **The socket keeps the family of its address.** A socket on `"::"` takes IPv6 alone, for the reason under "Connecting by name tries the candidates overlapped". A send to an address of the other family fails as `io_failed`.
 * **A datagram goes whole or not at all.** One longer than a datagram can carry fails as `datagram_too_large`, and nothing is sent. Over IPv4 the limit is 65507 bytes, and an OS can set a lower one.
 
-**A datagram longer than the receive buffer fills it, and the result says `truncated`.** The rest of that datagram is lost; the next receive takes the next datagram. POSIX's `recvfrom` cuts the datagram with nothing said, so the runtime reads the cut from `recvmsg`'s `MSG_TRUNC` mark. Windows fails the receive with `WSAEMSGSIZE` after it fills the buffer, and the runtime turns that into the same result.
-
-**The sender's address comes back inside the result** (`Udp_received`), in a buffer of `ADDR_TEXT_MAX` bytes held inline.
-* An arena would grow with each receive in a loop.
-* A buffer from the caller, as `Tcp_stream.peer` takes, adds a parameter and an error for a short buffer to every receive.
+**A datagram longer than the receive buffer fills it, and the result says `truncated`.** The rest of that datagram is lost; the next receive takes the next datagram. POSIX's `recvfrom` cuts the datagram with nothing said, so the runtime reads the cut from `recvmsg`'s `MSG_TRUNC` mark. Windows fails the receive with `WSAEMSGSIZE` after it fills the buffer, and the runtime turns that into the same result. **The sender's address comes back inside the result** (`Udp_received`), in a buffer of `ADDR_TEXT_MAX` bytes held inline.
 * An address in text form never exceeds `ADDR_TEXT_MAX` bytes, so the copy is small, and the answer goes back with `send_to(data, got.address(), got.port)`.
+* **The text keeps a link-local sender's scope** (`fe80::1%eth0`), written as name resolution writes it. Without the scope, `fe80::1` names no interface, and the answer cannot reach the sender. A stream's `peer` keeps the scope too.
 
 Caution: **Windows reports an earlier send's failure on a later receive, unless told not to.** A datagram to a port that nobody holds draws an ICMP "port unreachable" message. By default, Windows then fails the socket's next `recvfrom` with `WSAECONNRESET`. An SNTP client would read the server's answer as a failure. So the runtime turns that report off (`SIO_UDP_CONNRESET`) on each UDP socket. POSIX reports nothing to a socket with no fixed peer, so both OSes give the same answer.
 
@@ -1174,13 +1026,8 @@ Caution: **Windows reports an earlier send's failure on a later receive, unless 
 | `Resolve.start(name)`, then `poll()` | Asks the OS on a thread of its own. `poll` returns at once: `would_block` while the OS works, then what `resolve` gives |
 
 * **The answer is `net.Addresses`**, held inline, so no arena is needed. It holds up to 8 addresses as text, in the resolver's order, each with its scope. `count` says how many, and `get(i)` gives one.
-* **An address given as text comes back as itself.** So a program that reads either from its settings takes one path.
-* **`Tcp_stream.connect` looks the name up through `resolve`**, so the lookup is written once.
-* **`Resolve.start` fails only where the OS cannot start the thread**, as `Thread_error`. A name that does not resolve fails at `poll`.
 
 **Why a thread**: the OS's lookup (`getaddrinfo`) waits, and no call cancels it. glibc waits 5 seconds per try, twice per server, by default. A loop that called it would stop every other connection meanwhile.
-* A DNS client inside std could be cancelled, but it would read the OS's settings itself. It would then miss what the OS adds, such as nsswitch's sources and mDNS, and answer differently from the other programs on the machine.
-* The thread is one per lookup, not a shared pool. In a pool, one slow name holds up every lookup queued behind it, and a program looks a name up rarely: once per new server.
 
 **What happens when the caller gives up**: the caller keeps the deadline, as with `start_connect`, and calls `free()` once it passes. `free()` never waits. The OS's lookup cannot be cancelled, so the thread runs on until the OS answers.
 * The caller and the thread share one block: a copy of the name, the answer, and two atomic counts. `done` says the answer is written. `holders` starts at 2, and each side takes one away as it leaves.
@@ -1193,7 +1040,6 @@ Caution: **Windows reports an earlier send's failure on a later receive, unless 
 | Not taken | Why |
 | :-- | :-- |
 | A wait inside `resolve` | The OS's call takes none, so the thread would run on past it anyway. The caller's deadline is the one that matters |
-| `send_to` and `start_connect` taking a name | They promise not to wait, and a lookup waits |
 | A list of addresses in the caller's arena | A small board then needs an arena for each lookup. Eight addresses inline cost under 1 KiB, as `Udp_received` holds its address inline |
 
 ### A response's body is read piece by piece
@@ -1229,9 +1075,7 @@ Content-Length: 17\r\n
 {"jsonrpc":"2.0"}
 ```
 
-`std/jsonrpc` holds the frame and JSON-RPC's id. **It starts no process and reads no pipe.** Whatever carries the bytes calls it, so the frame's rules hold over a pipe or a socket alike.
-
-**Why a broken frame is returned as a value**: from "nothing comes back", nobody can tell slow from dead from broken.
+`std/jsonrpc` holds the frame and JSON-RPC's id. **It starts no process and reads no pipe.** Whatever carries the bytes calls it, so the frame's rules hold over a pipe or a socket alike. **Why a broken frame is returned as a value**: from "nothing comes back", nobody can tell slow from dead from broken.
 
 Caution: **Drop the broken header from the buffer then.** Kept, it makes every later read return the same failure forever.
 
@@ -1240,9 +1084,7 @@ Caution: **Drop the broken header from the buffer then.** Kept, it makes every l
 * **A head's limit counts the head's own bytes**: its end is looked for only within `MAX_HEAD_BYTES`. Otherwise a head past the limit would be read when it came in one read, and broken a byte at a time.
 * **Two lengths that differ give no length.** Readers differ on which `Content-Length` line counts, so the peer could cut the frame elsewhere. The frame is `broken`, as `std/http` refuses the same head. The same length named twice is read.
 
-**Why a frame's body is bound by a size**: otherwise a peer that declares 4GB starts an endless wait. A short timeout on each read does not prevent that.
-
-**No second frame, writable by hand, is held.** KSPL assembles the frame in KSPL too (`frame_into`), so its tests need none.
+**Why a frame's body is bound by a size**: otherwise a peer that declares 4GB starts an endless wait. A short timeout on each read does not prevent that. **No second frame, writable by hand, is held.** KSPL assembles the frame in KSPL too (`frame_into`), so its tests need none.
 
 ### JSON's numbers hold integers and decimals separately
 
@@ -1266,9 +1108,7 @@ KSPL holds no option to loosen these. A loose reader lets the sender's broken ou
 
 * A number equals only one of its own kind, since the reader keeps `1` and `1.0` apart.
 * A decimal equals only the same F64, bit for bit, since `==` would take `-0.0` for `0.0`.
-* An object equals one with the same members in any order, as RFC 8259 has it. A repeated key counts each time it appears.
-
-`dump` still writes the members in the order read.
+* An object equals one with the same members in any order, as RFC 8259 has it. A repeated key counts each time it appears. `dump` still writes the members in the order read.
 
 **A write takes the shortest representation that reads back as the same F64**, the `F64`'s own `fmt`. An integral value keeps its `.0`, so it does not come back as the integer variant. The switch to the `1e+21` shape sits where JS's `Number::toString` puts it, so a round trip through JS does not move the text.
 
@@ -1280,12 +1120,7 @@ KSPL holds no option to loosen these. A loose reader lets the sender's broken ou
 
 **An object is walked once, each key with its value** (`for m in v.obj_members()`, then `m.key` and `m.val`). `get` is a linear scan, so a walk of the keys that then calls `get` for each key is quadratic. A safetensors header or a request body holds keys from outside, and a few MB of them took minutes. The walk hands out the members where they stand, so it allocates nothing and takes no arena. It is the one way to walk an object: a separate list of the keys would only offer the quadratic walk again.
 
-**An array's chain is hidden as an object's is.** `array_val` carries a `json.Array` whose chain is private, read through `arr_list` and `get_at`. A payload that held the first node would hand every `switch` a pointer that is null for `[]`.
-
-**An array of strings is read in one call**: `v.get("srcs").str_list(arena)` gives `List<|U8[]|>?`. It is the shape of a configuration's list of names or flags.
+**An array's chain is hidden as an object's is.** `array_val` carries a `json.Array` whose chain is private, read through `arr_list` and `get_at`. A payload that held the first node would hand every `switch` a pointer that is null for `[]`. **An array of strings is read in one call**: `v.get("srcs").str_list(arena)` gives `List<|U8[]|>?`. It is the shape of a configuration's list of names or flags.
 
 * **It refuses rather than skips.** A value that is not an array, or an array with one element of another kind, gives `.none` (Principle 5 in [`../../docs/DESIGN-principles.md`](../../docs/DESIGN-principles.md)). A skipped name would be a file left out of a build with no message.
 * **An option, not an error, since one reason covers every refusal.** The caller handles it in one line, as for `as_str`: `srcs: = v.get("srcs").str_list(arena) catch { throw .bad_config }`.
-* **The strings are the document's own**, as `as_str` gives them: not copied, so they live as long as the document. Only the list is allocated.
-* **A refusal allocates nothing.** It checks every element before it makes the list, so a caller given `.none` has nothing to free.
-* **An empty array gives an empty list**, which is a value, not a refusal.

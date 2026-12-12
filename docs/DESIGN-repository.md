@@ -16,23 +16,16 @@ The six kinds, what each holds, and how a document is named are "Document naming
 
 **One of the kinds is Kanso's own: a `PLAN.md` holds what is left to do.** A plan changes with every step, and a rationale only when a decision changes. Inside the slower document, a plan reads as done.
 
-**There is one plan for the repository, with a section per package**, so what is left reads on one page. A package copied out alone does not carry its plan; what is left is the repository's work.
-
-**What is done is deleted from the plan, not marked**, so the plan is never read against the code. The list of what was achieved is `git log`'s.
-
-**"One file, one kind" is a judgment, gated only where a count decides it** ("Document naming" in [`SPEC-documents.md`](SPEC-documents.md)). Whether a paragraph of why belongs in a how-to is a person's call, and Principle 8 names the rest as a gap.
+**There is one plan for the repository, with a section per package, and what is done is deleted from it, not marked.** What is left then reads on one page, and the plan is never read against the code. A package copied out alone does not carry its plan; what is left is the repository's work. The list of what was achieved is `git log`'s.
 
 **The grounds are edited in place, not appended**, so the reader reads the current state rather than replaying records. The kind carries a decision's state: what is not done stands in a `PLAN.md`, and what stands is the `DESIGN-<subject>.md`'s. The path to that state is git's.
 
 **A package's entry point is its own `README.md`, and the root one is the front door.** One README holding every package would cost every reader a page nobody reads through. A seam between packages gets its own document, such as [`SPEC-local-server.md`](SPEC-local-server.md). So the root `README.md` holds what Kanso is, how far it works, one way to start, and where everything is.
 
-**A README's headings come from one skeleton** ("What every README contains" in [`SPEC-documents.md`](SPEC-documents.md)), so the same part stands under the same heading in each. The skeleton is offered rather than required, so no folder grows an empty section.
-
 **The kind carries the reader, so no second axis is added.** Inside a package, a `SPEC-` is for whoever relies on the subject from outside, and a `DESIGN-<subject>.md` for whoever changes it. The documents that belong to no package share no subject. So their entry point's table names the reader ("A column, not a folder, says who reads a document" below).
 
 **A specification's reader needs a complete agreement without reading maintainer explanations.** So references go from design to specification ("What a SPEC can point at" in [`SPEC-documents.md`](SPEC-documents.md)), and the README connects the two reading paths. This gives up a direct link from each rule to its rationale.
 
-* **The reader is not marked per file.** A document serving two readers would need one label, and the argument would move to which one.
 * **The kind makes one misplacement visible**: facts about something outside Kanso in a document for whoever changes Kanso. A board's pin table belongs in [`../lib/ksos/docs/SPEC-board.md`](../lib/ksos/docs/SPEC-board.md), not in ksos's rationale.
 
 **What the reader must already have is said where the kind cannot say it.** It stands in the first sentence of a `HOWTO-` or a `TUTORIAL-<topic>.md`, or in a README table's column where the documents differ ("Document naming" in [`SPEC-documents.md`](SPEC-documents.md)). The reader needs a checklist (a terminal, a toolchain, a board on the desk), not a persona.
@@ -42,14 +35,6 @@ The six kinds, what each holds, and how a document is named are "Document naming
 ### A column, not a folder, says who reads a document
 
 **The documents that belong to no package all sit flat in `docs/`, with no folder inside it** ("Where documents sit" in [`SPEC-documents.md`](SPEC-documents.md)). Whom each is for is the last column of the table in `docs/README.md`, the one place that question is answered.
-
-**The column says what a folder cannot.** It names two readers where a document serves two, and what the reader must already have (a C compiler for the build how-to). Folders cut by reader beside the column would answer one question twice (Principle 6).
-
-**The column names the reader, not the subject.** A subject splits again once one document covers two; a reader does not split.
-
-**No folder needs an exception.** GitHub finds `CONTRIBUTING.md` and `SECURITY.md` in `docs/` ("Documents whose name is fixed from outside" in [`SPEC-documents.md`](SPEC-documents.md)).
-
-**What it gives up is the reader's name in the path.** A reader who does not know the kinds finds them in `docs/README.md`. Every name carries its kind from a closed set, so documents are told apart before either is opened.
 
 **The rules for the documents are a document of their own.** A document that routes cannot also be canonical for a rule. So `docs/README.md` routes, and the rules are [`SPEC-documents.md`](SPEC-documents.md), held up by `make test-docref` and `make test-conventions`.
 
@@ -88,10 +73,7 @@ flowchart LR
 **No attribute or directive tying a symbol to a design document is attached to the symbol.**
 
 * **It is derivable.** The document names the symbol, so a check can build the reverse index (Principle 6).
-* **There would be many**, and the source's reader would skip them.
 * **It breaks weakly.** A forgotten marker is lost quietly, while a link fails a check the moment its target disappears.
-
-**Visibility already says which symbols a design document shows**: `pub` marks them.
 
 #### A running example is obtained by pointing at a test
 
@@ -100,10 +82,6 @@ flowchart LR
 **An explanatory fragment, its surrounding context left out, is written in the document**, and `make test-docsnippet` compiles it. Whether a piece runs on its own decides which side it is on.
 
 **Every block is compiled, and a line meant to be refused says so on that line.** A whole program must compile and pass the lint gate. A line ending in `// error` must draw an error, and nothing else can draw one. The marks are "A code block compiles, or says why not" in [`SPEC-documents.md`](SPEC-documents.md). A mark on the whole block would let an error on another line pass. A mark hidden in the fence's info string would not show on the rendered page.
-
-**What compiling every block gives up**: a fragment that leans on the prose is not compiled to any verdict. So a fragment that carries a mark carries its context too.
-
-**What linking this way gives up**: code cannot be fixed from the design document. Renaming a symbol fails the document until it is edited by hand, and that failure is the point.
 
 #### A comment that points is checked as a document is
 
@@ -120,8 +98,6 @@ flowchart LR
 | A name naming no file, in a document | The document check, against every declaration of the tree |
 | A name introduced as another product's ("Python's `` `json.dumps` ``") | Nobody |
 
-**What is given up**: the check reads literal text, so a pointer worded another way escapes it, and is still a violation (Principle 8). The editor's single document can also call stale a method added by a file it does not import. The pointer naming its file answers that.
-
 #### A specification's rows can stand in a ksmd document
 
 **A specification can be a `.ksmd` file whose tables are its rows, and the module's own test checks each row against the code.** The first is [`../tools/docs/SPEC-opener-aim.ksmd`](../tools/docs/SPEC-opener-aim.ksmd), checked by [`../tools/tests/aim_rows_test.kspl`](../tools/tests/aim_rows_test.kspl). A person opens it in ksmd and reads it as a page.
@@ -132,16 +108,13 @@ flowchart LR
 | **One table per function, named after it, with the answers in the last columns** | The reader finds the function from the table. The test needs no other mark to bind a row |
 | **The test binds each table in plain code**: the table's name and header choose one call | A step matched by a pattern is a second language to keep. A plain call stops the build when the function changes |
 | **A table the test does not bind fails, and so does a bound table that is gone** | Otherwise a row looks checked while nothing reads it |
-| **A failure names the row as `<file>:<line>`, then the table, the input and both answers** | The reader goes from the message to the row in one step |
 | **The test changes each table's first answer, and expects that row to fail** | A binding that compares nothing would pass every row |
 | **An answer that differs on Windows gets a column per OS**, where the function takes the OS | Both answers are then checked on every run. A function that asks the OS itself keeps its case in the test |
-| **The cases that rows hold are removed from the test** | One rule stands in one place |
 
 **What is given up**:
 
 * **A row holds text alone.** A rule that needs files on disk, such as the nearest marked folder, stays a case in the test.
 * **Only a leaf may read a `.ksmd` file.** A package may not import ksmd unless the reference directions allow it. So the test that reads the rows of `std` or `ksplc` stands in `tests/` or `tools/`.
-* **GitHub shows the file as plain text**, not as the page ksmd shows.
 
 ### The reader can be a model
 
@@ -164,8 +137,6 @@ flowchart LR
 * the tutorial ([`TUTORIAL-programming-language.md`](TUTORIAL-programming-language.md));
 * the grammar, the API pages, and each diagnostic's section (`ksplc explain <code>`).
 
-**What is given up**: one file to give a model that cannot read the repository. Such a model is given the specification and the tutorial instead.
-
 ### The tutorial is a program, one declaration per step
 
 **The tutorial is one program, and each step is one of its declarations with its `//<` comment, in an order chosen for teaching.** How the page is written and checked is the head of [`TUTORIAL-programming-language.md`](TUTORIAL-programming-language.md).
@@ -173,11 +144,6 @@ flowchart LR
 **The motive is a tutorial that cannot drift.** A newcomer reads it before they can tell that it is wrong. Generated from a program the gates compile and run, the code and its explanation sit in one file and are checked together.
 
 **A generated page still needs an order chosen for the learner**, or it reads as a reference. So the declarations stand in teaching order, smallest first, one idea each. **The page ends by naming where to go next.**
-
-**What it gives up**:
-
-* **A step can teach only what one declaration of a running program shows.** Splitting a program over files belongs to [`HOWTO-set-up-a-project.md`](HOWTO-set-up-a-project.md).
-* **A step's prose is a comment, held to a comment's limit** (Principle 7). A longer step is split, or points at the specification.
 
 **A reader who knows C gets a tutorial of their own, written the same way.** That reader learns fastest from what they already write, so each step shows the C first. The C stands in a fenced block inside the step's `//<` run. The page shows it before the step's KSPL, and the rest of the run after. One generator writes both pages, so they cannot drift apart in shape.
 
@@ -196,16 +162,9 @@ flowchart LR
 | The top | The programs (`ksplc/`, `ksmd/`, `ksagent/`), `std/`, and the folders that serve the whole repository (`docs/`, `tests/`, `tools/`, `mk/`, `data/`) |
 | `lib/` | The libraries (`lib/ksai/`, `lib/ksdb/`, `lib/kspeg/`, `lib/kscrypt/`, `lib/ksimage/`, `lib/kszip/`, `lib/ksxml/`, `lib/kssrv/`, `lib/ksgui/`, `lib/ksos/`) |
 
-**`ksos` is a library although no package here imports it.** A firmware imports its kernel, drivers and ports, and builds them into one image. Its demos are such firmware, kept inside it.
-
 **The folder does not change a name.** A library's files are still imported as `ksai/…`, since a package names itself ("A package names itself, and names what it uses" below). The compiler finds a library in the `lib/` beside `std`'s folder with nothing set. `make install` puts the same `lib/` beside the installed `std/`, so a program outside the repository imports `ksai/…` the same way. The release zip carries `std/` alone. A file in `lib/ksai/` owes a notice, and the zip holds no such file ("What recipients are owed: one table, held by a gate" below).
 
 **The motive**: with every package beside the folders that serve the repository, a reader could not tell which ones a program can import. The split shows it, and the compiler takes the same split as the place a library is found. So the layout and the lookup cannot drift apart.
-
-**What it gives up**:
-
-* **A path is one step longer** (`lib/ksai/tensor.kspl`), and a link from a library's document to the top climbs one more `..`.
-* **A tool that lists the packages reads two folders**: `*/` and `lib/*/` (`OWN_MAKE_PKGS` in `mk/test.mk`, `group_of` in `tests/suite/docref_test.kspl`).
 
 ### What stands in `std`, and what under `lib/`
 
@@ -221,8 +180,6 @@ flowchart LR
 
 **The motive**: everything in `std` reaches every program and its reader, so `std` takes only what has proved itself in more than one place. A library kept outside can still change its shape freely.
 
-**What it gives up**: a library that moves changes every import of it, here and in programs outside. A library that groups by technique, such as one `parser` package for PEG, JSON and XML, is not made. Its files would share their unmarked names, and its users want a format, not a technique.
-
 ### A test of a unit's inside goes inside that unit
 
 **A test that looks at a package's private parts lives in a `tests/` folder under that package.** (A *unit* here is a package: the extent a name with no visibility mark is visible in.) There it reaches what it inspects without making one name `pub`, and it stays out of the shipped artifact. `package_of` in `ksplc/base/locate.kspl` takes a file's unit from the first separator of its logical path, so `ksmd/tests/tables.kspl` is in unit `ksmd`. From the root's `tests/`, the same test would need its target `pub`, and [I0402] (the lint for an unneeded `pub`) could not tell that `pub` from an unnecessary one.
@@ -230,17 +187,13 @@ flowchart LR
 | The test | Where it goes | Why |
 | :-- | :-- | :-- |
 | Inspects the inside of one package | `<package>/tests/` | Same unit, so no `pub` is needed |
-| Looks at two packages | The `tests/` of the one that imports the other | The other way would add an import direction that is not allowed |
+| Looks at two packages | The `tests/` of the one that imports the other | The other way would add an import direction that is not allowed. A test of `std/prng` and `ksai/sampler` sits in `lib/ksai/tests/` |
 | Inspects the compiler's answers | `ksplc/tests/`, importing nothing from `ksplc/` | It drives the built compiler as a child process |
 | Stands on what walks the repository or builds a child process | The root `tests/` | It uses things from outside every unit |
-
-**A test looking at two packages goes to the one that imports the other.** A test of both `std/prng` and `ksai/sampler` in `std/tests/` would make std depend on ksai. So it sits in `lib/ksai/tests/token_test.kspl`.
 
 **`ksplc/tests/` imports nothing from `ksplc/`.** Its suites run the compiler this folder builds as a child process. A test of an internal function would bring the whole compiler into that executable, so measure `make debug`'s translation time before adding one.
 
 **What is used from outside a unit stays in `tests/`.** That is the tests that stand on what walks the repository root and git (`tests/support/harness.kspl`), and on what starts a child process to build (`harness_build.kspl`). Those tools must not move into `std/` ("What tests share stands in std" below).
-
-**Do not bring in what the destination does not depend on.** A test that does leaks into the distributed unit; `make test-docref`'s direction check watches for it.
 
 #### Where the entry points are
 
@@ -257,8 +210,6 @@ flowchart LR
 #### Where an unneeded `pub` is reported
 
 **[I0402] can be enabled for `ksmd/`, `ksagent/` and `tools/` as well as `ksplc/`, but not for the units distributed and used elsewhere (`std/`, `lib/ksdb/`, `lib/ksai/`, `lib/kscrypt/`, `lib/ksimage/`, `lib/kszip/`, `lib/ksxml/`, `lib/kssrv/`, `lib/ksgui/`, `lib/ksos/`).** Their `pub` is a contract with outside users that references inside the repository cannot judge. Read the header of `all.kspl` before adding.
-
-**The diagnostic is turned off in one file, with its reason beside the switch.** In `ksplc/tests/prog/equiv.kspl`, `main`'s error type is seen from outside as the entry point's.
 
 **Inside `tests/` itself it is the reverse.** No package imports that leaf, so a `pub` there has no user outside the unit, and the diagnostic is enabled (`tests/ksplc.toml`). A `pub` inside the materials (`negative/`, `lint/`, and forms held in `"""…"""`) is not reported, since they are written to make a visibility diagnostic fire.
 
@@ -286,10 +237,6 @@ flowchart LR
 **What it gives up**:
 
 * **Someone else's part is brought over by hand**, and which version was brought is yours to note.
-* **A dependency's own dependencies are followed by hand.**
-* **Fewer parts are available than anywhere else.**
-
-**What was brought over can still be read.** A part shipping a `SURFACE.txt` shows what disappeared against the previous version ("The published API is recorded in the repository" above). This is revisited when KSPL packages people want by name appear outside this repository; until then a fetcher would have nowhere to fetch from.
 
 ### A package names itself, and names what it uses
 
@@ -298,11 +245,6 @@ flowchart LR
 **The motive**: a package found as a folder of its name, under the folder the compiler runs in, compiles only from the repository's root. From its own folder, its import of itself is looked for one level too deep. A name with no place in it avoids that: nothing in `ksdb/log` says where ksdb stands.
 
 **Naming what it uses lets a reach be refused where it is made.** An import past the list is a compile error at the `import`, caught here rather than in a copy where the package is missing.
-
-**What it gives up**:
-
-* A new dependency is written twice, in the `import` and in `uses`.
-* **A used package is still found as a folder of its name**: locally, under `--pkg-src-dir`, or in the `lib/` beside `std`.
 
 ### A package can limit which folders may import each folder
 
@@ -314,22 +256,17 @@ flowchart LR
 
 * **The whole layer graph is read in one place**, and the reviewer of a new arrow sees it as one changed line.
 * **It is checked by the compiler, at the import line**, in a build and in the editor alike. A check run apart, after the build, finds a crossed layer only after the code that crosses it is written.
-* **The limit sits on the import, not on each declaration.** The three levels of visibility stay as they are, and a folder is opened to another as a whole.
 * **What is not listed is refused.** A folder missing from `order` is an error, so a new folder cannot slip past it. A list of what is forbidden would let it pass.
 
 **Why an order, and rows that list who may import**:
 
 * **Most arrows follow the layers**, so the order says them once. A row is written only where a folder is imported by fewer folders, or by one below it.
 * **A new lower layer is one entry in `order`.** Every folder above it may import it at once. With a list per importer, each row above would need the new name.
-* **A row names who reaches into a folder**, which is what the folder's owner reviews. A shared lower folder sees its users in one line.
-
-**Why the order is an array, not the order of the keys.** TOML gives the keys of a table no order, and a formatter or another tool can sort them. A layer order kept in key order would change its meaning when a tool sorts it. An array keeps its order in every reader.
 
 **What it gives up**:
 
 * A new arrow that the order does not give is written twice, in the `import` and in the folder's row, as a new package is in `uses`.
 * **The limit is per folder, not per file or per name.** A folder that holds two layers is split first.
-* **A row that is too wide is not an error.** `ksplc info folders` marks a folder that a row names but that imports nothing from it. Only the whole package shows that, and a compile reads one file and what it imports.
 
 ### The standard library reaches only itself
 
@@ -337,11 +274,7 @@ flowchart LR
 
 **The motive**: `std` is found by its place, so no `uses` list holds it ("A package names itself, and names what it uses" above). Without the rule, a `std` file importing another package would compile clean here and fail inside another package's copy. `std/../x` would let an outside file be read as `std`'s.
 
-**Why a rule and not a name**: naming `std` would state a second time what its place states, and its list would always be empty. A settings file can be widened by editing it, where a rule of the language cannot.
-
 **Nor does `std` bind a C library from outside the toolchain.** It is plain KSPL over the runtime every program carries, so it builds anywhere. A binding to an outside library stands in its own package: OpenSSL in `kscrypt`, zlib in `ksimage` and `kszip` (why is [`../lib/kscrypt/docs/DESIGN-bindings.md`](../lib/kscrypt/docs/DESIGN-bindings.md)).
-
-**What it gives up**: a `std` passed with `--std-dir` cannot import the user's packages.
 
 ### What tests share stands in std
 
@@ -358,11 +291,7 @@ flowchart LR
 
 **Why `std` and not a package of test helpers**: such a package would need a test-only `uses`, and `std`'s own tests could not use it. A harness in the standard library gives every package's tests the one shape the gates read. This repository's own suites run on it, so it does not stay too thin to use.
 
-**What it gives up**: `std`'s published API grows by names a program testing nothing never calls. And the shape of a verdict line becomes `std`'s API to keep.
-
 **The helpers for a test's scratch files stay in `std/tests/` and are shared from there: `std/tests/scratch.kspl`.** It shows a file's permissions as `ls -l` does, sets them with `chmod`, makes a symbolic link with `ln -s`, and removes a scratch tree without following a link. Every package's tests import it, as std's own do. It knows no repository, so the root `tests/` is the wrong place for it. It does not join `std`'s published API either. It asks the system's own tools, so its answers are their text. On Windows it shows no permissions and makes no link. Published, that text would become `std`'s API to keep, for names only a test calls. Removing a tree stays out of `std/fs` for a second reason. It checks a folder, then enters it, and that race is harmless only in a tree the test made. It holds no test, so a test of another package imports it without taking std's tests in.
-
-**What it gives up**: a test outside `std` imports a file that `ksplc doc std` does not list. A change to that file can break another package's tests, and that package's own `make debug-<name>` is where that shows.
 
 ### A path's `..` is resolved by its spelling
 
@@ -373,28 +302,20 @@ flowchart LR
 | `pkg/../other/x.kspl` | `other`'s folder, never `pkg`'s | `other/x` |
 | `sub/../lib/n` | `lib`'s folder | `lib/n` |
 
-**The motive**: a walk cutting off one name at a time steps from `pkg/..` back into `pkg`. Three things would go wrong:
+**The motive**: a walk cutting off one name at a time steps from `pkg/..` back into `pkg`. Two things would go wrong:
 
 * **A file would pass for another package's**, and be held to that package's lint levels.
-* **`#line` would show a wrong folder**, such as `pkg/probe/..`.
 * **One file would be two.** Reached as `lib/n` and as `sub/../lib/n`, a file would compile twice, as two modules with a counter each.
 
 **By spelling, not by asking the filesystem.** The filesystem's way needs the file to exist. The fold by spelling has one documented caveat, a symbolic link followed by `..`, the price Python's `normpath` and Go's `filepath.Abs` also take.
 
 **A `..` that climbs out of a package read from a place of its own stays.** Such a package is `std`, one that names itself, or one found under `--pkg-src-dir` or `lib/`. That folder need not stand at its name, so `ksdb/../x` folded to `x` would name the wrong file.
 
-**What it gives up**: a file reached through a symbolic link followed by `..` is read at the spelling's place, not where the link points.
-
 ### A package's examples and benchmarks stand inside it
 
 **An example program or a benchmark that uses only one package lives inside that package** (`lib/ksai/examples/`, `lib/ksai/benches/`). The package's own `make test` builds the examples and holds them to what they print. A program that needs more than one package and `std` stays a tool (`tools/`).
 
 **The motive**: kept in a leaf of their own, `ksai`'s examples would travel apart from the engine. A copy of `ksai` would carry none of them. And `ksos`, which embeds the weights one of them trains, would need an arrow from implementation to leaf; here it uses `ksos→ksai`, one the direction table has. Examples outside the library's build are found broken only by whoever runs them.
-
-**What it gives up**:
-
-* **The examples take the package's lint settings**, so I0402 stays off for them, as for `ksai` ("Where an unneeded `pub` is reported" above).
-* **The package's `make test` needs a C compiler**, to build the examples it runs.
 
 ### What recipients are owed: one table, held by a gate
 
@@ -405,7 +326,6 @@ flowchart LR
 **What it gives up**:
 
 * **Code rewritten from another's without its words is not caught.** The gate sees a license's words, not an origin told in prose.
-* **The release's contents are named twice**, in `.github/workflows/release.yml` and in the gate's list. Adding a bundled folder means adding it to both.
 
 ### A page asks the local machine through one protocol
 
@@ -434,7 +354,6 @@ sequenceDiagram
 **The transport is built on what `std` already has.**
 
 * **No program is started, except one closed build.** Debugging and plugins serve a code editor, which the page is not. A started program reads beyond the root and reaches the network, with the token as the whole defence (Principle 1). A document's own functions need a build, and a page cannot build them alone. So the server may start one builder, named when it starts, and only for a file whose exact bytes the person allowed. That build reads only the file named, the standard library and the builder's own sources. The file's code also reaches no C symbol, linker or assembler, which would read past those (`--closed`). Its result runs in the browser's sandbox, not on the machine.
-* **`HEAD` is not carried.** Watching already returns the size and whether the file exists (Principle 6).
 * **The type is not guessed, and the encoding is UTF-8 only.** A wrong guess shows only where it misses.
 
 **Watching is the page asking, not the OS telling.** OS notification needs one implementation per OS. Asking loses how many times a file changed, but always returns the final state. Watching a whole large folder cheaply is given up.
@@ -447,8 +366,6 @@ Where else the token must not travel, and why, is "How the token gets across" in
 * **Not on the command line**: `ps` shows it to anyone on the machine.
 
 **What it gives up**: a person opens one URL once per start-up. `history.replaceState` keeps the token out of the browser's history.
-
-**The page named at launch can sit outside the root** (`--page=<file>`). The document is in the person's folder, and the page is with the server.
 
 **The server stops when no page holds a connection open.** A server opened by a double-click has no console to stop it from. Closing the tab closes the held connection, which carries nothing to parse.
 
@@ -465,12 +382,6 @@ Where else the token must not travel, and why, is "How the token gets across" in
 * **Not by process number**: a number outlives its process, so a stale record would end an unrelated program.
 * **Not by a signal**: Windows has none to send.
 * **Through the same guard as every request**, so a page from another site cannot end it.
-* **The answer goes out first**, so the asker knows the stop took effect.
-* **What it gives up**: a server that has stopped answering is left to the operating system's own tools.
-
-**Whether the server is there is asked, not guessed.** The server says whether it is local-facing, rather than leaving a page to guess from refusal codes.
-
-**What it gives up**: the protocol serves one machine only, and refuses use from another.
 
 ### The reference is rendered when asked, not committed
 
@@ -478,7 +389,6 @@ Where else the token must not travel, and why, is "How the token gets across" in
 
 * **A committed rendering is a second copy of every description**, and every change to the rendering rewrites thousands of lines that publish nothing new.
 * **An entry point returning one piece serves a person and a model alike** (the chapter "Models write it, and AI runs in it" in [`DESIGN-principles.md`](DESIGN-principles.md)). `ksplc doc std/mem.Arena.alloc` returns that entry and nothing else, at once, wherever `ksplc` runs.
-* **On a repository host the source is the reference**, since a description stands on the line of what it describes.
 
 **What it gives up**: a rendered, linked reference to browse without a toolchain. `make surface` writes one under `out/docs/` for whoever has the toolchain. A link from one file's reference to another file's entry stays text.
 
@@ -512,15 +422,9 @@ flowchart LR
 
 Caution: **Get the order wrong and the seed is left holding a stale `std`.** `make self-host` then fails for the next person who pulls.
 
-**There is no cycle in the import direction** (the table in [`SPEC-documents.md`](SPEC-documents.md)). The seed and the volume of crossing changes keep the packages together.
-
 ### No split is designed
 
-**No way of splitting is designed, and no tool for it exists.** A way would be designed on the day a split is decided. What a split would need is kept anyway, because each is worth having in one repository too:
-
-* A package's tests sit inside it ("Where the entry points are" above).
-* Its published API is recorded (`make surface`).
-* `make test-extract` builds and tests a package from a copy of its folder alone ("A package names itself, and names what it uses" above).
+**No way of splitting is designed, and no tool for it exists.** A way would be designed on the day a split is decided.
 
 ## The build and the gates
 
@@ -543,17 +447,12 @@ Caution: **Get the order wrong and the seed is left holding a stale `std`.** `ma
 
 **A new output goes into one of these folders.** It goes at the top only when a person runs it, since its path then becomes part of what the documents promise. `make debug-file` (VS Code's F5) is such a case: its program stands at the top, where the debugger looks. A benchmark goes into `out/benches/`, though a person runs it: an executable's C and libraries stand beside it, and would fill the top. `make clean` removes `out/` whole, so a folder needs no cleaning rule of its own.
 
-**What it gives up**: a gate's program is one folder deeper to type, as `./out/test/test_debug.exe`.
-
 ### A recipe that fails leaves no target
 
 **Every Makefile that writes a file target declares `.DELETE_ON_ERROR:`.** Make then deletes a target that a failed recipe changed. Without it, a file cut short by a full disk or a crash is newer than its sources. The next `make` takes it as current and builds on it. ksmd's page is such a file: its bundle writes the page straight onto its name.
 
 * **The root `Makefile` declares it for `mk/` too**, since make reads those files as one.
 * **A package's own `Makefile` declares it again** where it writes files (`ksmd/`, `lib/ksos/`), since it stands alone.
-* **A log that must outlive a failed gate is not a target.** A gate writes its log inside a recipe whose target is the gate's name, so make deletes nothing there.
-
-**What it gives up**: a failed target cannot be looked at afterwards. A file worth reading after a failure, such as a gate's log, is written beside the target, not as it.
 
 ### A shipped executable is optimized; the development cycle is not
 
@@ -564,7 +463,6 @@ Caution: **Get the order wrong and the seed is left holding a stale `std`.** `ma
 | Built | On every change | Once per install or release |
 | C compiler options | `-O0` | `SHIP_CFLAGS` (`-O2`), as `out/ksplc_ship.exe` |
 | Who uses it | Whoever changes the compiler | Whoever runs `make install`, and the release (`.github/workflows/release.yml`) |
-| Compared with the development build | — | It translates ksplc itself in roughly half the time, and is roughly half the size |
 
 **The generated C does not change by one byte.** `make self-host-ship` translates ksplc with the shipped build and compares the result with stage2's C. Where it runs is its row in "What each platform runs" in [`SPEC-gates.md`](SPEC-gates.md).
 
@@ -579,9 +477,7 @@ Caution: **Do not drop `-g`.** When a shipped executable dies, that is the only 
 **A rule about how KSPL source is written is checked by `ksplc lint`, never by a check under `tests/` that reads the text.** The lints read the parsed tree, its comment runs and its resolved names. A check under `tests/` reads text only for a rule of this repository, such as the words a document uses.
 
 * **Each reader of its own reads strings and comments a little differently**, while the compiler reads them once, for every check.
-* **A line-by-line reader misses what spans lines**, such as a wrapped signature or a type behind a `typedef`.
 * **The lint answers where the code is written**: in the editor, and through `ksplc explain` ("Static analysis and the linter" in [`../ksplc/docs/SPEC-tools.md`](../ksplc/docs/SPEC-tools.md)).
-* **What it gives up**: the lint sees only the files the lint gate's entry points read, so a fixture compiled alone (`ksplc/tests/negative/`, `ksplc/tests/lint/`) is not measured. **The lint of one entry point checks every file it reads**, so an unused `priv` in an imported file is reported too ([W0206]).
 
 ### A run target writes every option out
 
@@ -609,13 +505,9 @@ chat: $(KSAGENT_EXE) $(KSSRV_EXE) $(KSAGENT_PAGE) $(KSAGENT_CHAT_EXE)
 
 **One local command, `make ci`, runs every gate the host can answer, and starts no container**, so one command means one machine. What it runs on each platform, and how a skip passes, is "How the gates are arranged" in [`SPEC-gates.md`](SPEC-gates.md).
 
-**The shared jobs divide the compiler's extraction suites too**, so the heavy suites do not collect in one job. The split is in "How the gates are arranged" in [`SPEC-gates.md`](SPEC-gates.md). Each share repeats the bootstrap, since each job needs a compiler of its own. That costs less than one more job.
-
 **Do not write the seconds here** (Principle 7). Each run lists its seconds per gate at its tail ("How a run is read" in [`SPEC-gates.md`](SPEC-gates.md)), and `make ci-summary` prints the last list again. **The regression suites cost the most by far** (`test-suites`, dealt out as `suites_a`, `suites_b` and `suites_text`). Next come the gates that redo work under another build, largest first: `test-ksmd-browser`, the debug build through LLVM (`LLVM=1 debug`, off Linux), `test-sanitize` and `test-race`. On a round that starts with nothing built, self-host ×2 joins them.
 
 **GitHub's runners for this repository have two cores.** So the only routes to faster gates are less total work and less time a core sits idle. The reproduction is `taskset -c 0,1 make -j2 <gate>`: `sys.cpu_count` follows the affinity, so the suites' own side-by-side runs drop to two as well. **Point `KSPLC_CACHE_DIR` at an empty folder too**: a job starts with no cache, so every `ksplc run` and every parse is paid in full there.
-
-**The same gate can take three times as long on one runner as on another**, with the same code, and `test-race` varies most. So one slow round does not show slow code. Each Linux job names its processor and memory first ("Name the machine" in `ci.yml`), so a slow round can be laid beside its machine.
 
 | Stage | Can it be shrunk |
 |---|---|
@@ -623,17 +515,8 @@ chat: $(KSAGENT_EXE) $(KSSRV_EXE) $(KSAGENT_PAGE) $(KSAGENT_CHAT_EXE)
 | perf-log | **Measure both times**: on an empty cache (cold), then on the same cache (warm). One alone leaves half unchecked. The cache sits in a dedicated location, so the shared cache is not erased. **Count instructions on a small program, not on ksplc's own build**: Cachegrind runs a program dozens of times slower, so the build would take minutes. kssrv's count takes about 3 s more on two cores, and building kssrv about 7 s where no gate built it before. The language server's count takes about 47 s more on two cores: stage1 is built at `-O0`, and the session analyses three documents ten times |
 | test-suites | With the cores full, **the total amount of work** fixes it. **No job is added for them**: each job pays its own start-up and billing ("How CI runs" in [`SPEC-gates.md`](SPEC-gates.md)). `SUITES` is kept longest first (the grounds are at `SUITES` in `mk/test.mk`) |
 | test-race / test-sanitize | **They run in two Linux-only jobs, one each** (`Shard.linux_race` and `Shard.linux` in `tools/ci_gates.kspl`). Each builds again what the shared jobs build once, under a sanitizer, and each keeps both cores busy. Together in one job, they made that job end long after the others. `test-race` builds its programs side by side, then runs them side by side, the longest first. A run that mostly waits on its own server, started last, would run alone. **A program whose build costs more than its run is built at `-O0`** (`OPT_FOR_BUILD` in `tests/suite/race_test.kspl`) |
-| self-host-ship | **Not a CI gate** ("What each platform runs" in [`SPEC-gates.md`](SPEC-gates.md)). `make install` and the release still catch a difference only the shipped build shows, before anything ships. In CI it would pay an `-O2` build of ksplc in every round, and take cores from `test-race` |
-| test-ksos-qemu | The demos that grab a fixed resource are serial ("How the gates are arranged" in [`SPEC-gates.md`](SPEC-gates.md)) |
-| test-ksmd-browser / test-ksmd-open / test-ksagent-chat | **The server and the page are files that list their sources.** So the second gate to want one builds nothing (`kspl_dep_rules` in `mk/programs.mk`; the page's in `ksmd/Makefile`). The browser's checks run alone, as every gate does ("How the gates are arranged" in [`SPEC-gates.md`](SPEC-gates.md)). **`test-ksmd-browser` and `test-ksgui-browser` run in job b, and the other two in job a** (`Gate.shard` in `tools/ci_gates.kspl`). Together, the two browser gates of ksmd and ksagent were job a's longest after its suites, and job a ended minutes after job b. `test-ksgui-browser` came later, and went to job b, which ended first. Windows runs the three browser gates, and `test-ksmd-open` stays on Linux (`Gate.linux_only`) |
-
-**With `STOP=1`, a gate that falls often for its time runs early** (`Gate.early` in `tools/ci_gates.kspl`), so a round that ends at it ends sooner. Over the recorded rounds, `suites_text` and `lint` fell more often than any other gate. `surface` fell less often, but takes only seconds.
 
 **Do not merge fine-grained suites "because there are many of them".** Merging runs not one byte less, and a fine-grained name points straight at the cause. Only the same property inspected in two places can be merged.
-
-**A gate that only Linux runs can stand in any of the four Linux jobs.** Each job pays its start-up already, so a move between them costs nothing. The one exception is `test-race` and `test-sanitize`, kept in two jobs (the table above).
-
-**A test that waits for something that must not come waits only until it can no longer come.** A stand-in server holding a reply for a request too many stops waiting once its asker has returned (`done_asking` in `ksagent/tests/stub.kspl`). A fixed wait there costs every job that runs the test, on every backend.
 
 **When reducing the total, look at the heavy individuals, not the count.** `ksplc/tests/negative/` is mostly a handful of cases that exceed the 1000 levels the compiler's type walks allow (`MAX_TYPE_UNWRAP_DEPTH` in `ksplc/sema/type/query.kspl`). They cost quadratically in the level count.
 
@@ -643,12 +526,10 @@ chat: $(KSAGENT_EXE) $(KSSRV_EXE) $(KSAGENT_PAGE) $(KSAGENT_CHAT_EXE)
 
 * **The causes are the gate's own lines.** A gate's marks (`FAIL`, `panic:`, `RESULT:`) are spelt the same on every machine, while make's message is in the machine's language (`Error 1` reads `エラー 1` in Japanese). So make's line is read by its `*** [` alone, and shown after the gate's own.
 * **An expected SKIP is counted, not copied, and a green round prints one line per gate**, so neither buries the line that fails.
-* **Where no line names the cause, the log's last lines stand in** (a C compiler's error, a crash).
 
 **The rows are held against the tree before a round meets them.** Otherwise a reason one platform alone prints is first seen after that platform's whole round. `make test-conventions` refuses a reason no row of `tools/ci_gates.kspl` holds:
 
 * **A reason built at run time must carry, in one literal, the piece a row names.** A constant of the same file is read as its text. A reason bound to a name in the same function is read where it is written.
-* **A call written inside a string is not read**; it is a test's child program.
 * **A reason that no platform must let through stays out of every row**, listed with its reason (`HELD_BY_NONE` in `tests/support/conventions_skip.kspl`).
 
 ### 'Supported' means someone uses it
@@ -684,8 +565,6 @@ Caution: **Do not raise a level because a CI job went green.** A new job places 
 
 * **What ships is what is used** ("'Supported' means someone uses it"). Otherwise the downloaded file would be the one Windows build nobody runs day to day.
 * **It needs nothing installed beside Windows.** The executable imports only DLLs Windows carries (the `api-ms-win-crt-*` set, `KERNEL32`, `SHELL32`, `WS2_32`), and uses Windows threads, not `winpthreads`. The release refuses an import found under MSYS2's tree (`.github/workflows/release.yml`, "Refuse a DLL that only MSYS2 carries").
-* **Building it needs no Visual Studio.** MSYS2 installs from its own packages.
-* **Nothing it links calls for MSVC.** That target's usual reason is linking with software Visual Studio built, and ksplc links no C++.
 
 **MSYS2 holds two kinds of tool, and the build uses both.**
 
@@ -702,7 +581,6 @@ Built by the POSIX tools instead, `ksplc.exe` would depend on `msys-2.0.dll`. `M
 * **A list written twice drifts, and the drift shows only on a fresh machine**, midway through `make ci` (without `diff`, the self-host cannot compare its stages).
 * **The source is a plain file, not the workflow**, since a person cannot run a workflow's YAML. `make test-conventions` refuses a workflow that sets MSYS2 up by itself.
 * **It holds what CI's Windows job needs and nothing more.** What `make ci` adds, for the gates CI runs on Linux alone, is a second list, `tools/msys2-packages-full.txt`. A tool only some work uses (`clang-format`, `lldb`) is named in the guide beside that work. The gates that skip without one are named per platform in `tools/ci_gates.kspl`.
-* **`git` comes before the list**, by a command of its own, to clone the repository holding it.
 
 **What is given up**: the MSVC target is not what ships, and no CI job builds it, so it is untested. Kanso's own build refuses it (`-dumpmachine` in the root `Makefile`). A user's program can still be compiled for it, since ksplc answers its link words per target. Debug information is DWARF, read with LLDB (as the release's bundled `.vscode/` does), not with Visual Studio's debugger.
 

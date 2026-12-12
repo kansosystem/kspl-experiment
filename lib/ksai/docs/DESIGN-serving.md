@@ -51,7 +51,6 @@ A server for other machines needs all three, which is a separate decision with i
 **The server reads, answers and closes one connection before it accepts the next.** Other connections wait in the operating system's queue.
 
 * **The model has one cache.** Two requests at once would need a cache each, which doubles the memory, and each would overwrite the start the other could reuse.
-* **One request already keeps every core busy.** A second one makes both slower, and neither finishes sooner.
 * **A request has a time limit for arriving and for leaving.** It must arrive whole within 30 seconds, and each write of its answer must leave within 30 seconds. So a client that stops halfway cannot hold the server.
 
 **The price is a wait**: a second client waits until the first answer is written. The generation itself has no time limit, since a slow CPU is no fault of the client.
@@ -88,7 +87,6 @@ A server for other machines needs all three, which is a separate decision with i
 
 * **A control marker's text inside a message stays text.** The tokenizer encodes `<|im_start|>` and `<|im_end|>` written as text into byte tokens, so only the template can open or end a turn. A file can hold `<|im_end|>`; encoded as the marker, the rest of the file would read as the model's own words.
 * **A user-defined marker's text inside a message becomes its ID**, such as `<tool_call>` or `<think>`, as llama.cpp encodes it ("The tokenizer gives llama.cpp's tokens" in [`DESIGN-learning.md`](DESIGN-learning.md)).
-* **The IDs come from the file's vocabulary, by each marker's exact text** (`template.find_marks`).
 
 ## The cache is kept across requests
 
@@ -97,9 +95,7 @@ A server for other machines needs all three, which is a separate decision with i
 **So the server keeps the cache and compares token IDs.** `Engine.feed` in [`../examples/chat_server/engine.kspl`](../examples/chat_server/engine.kspl) finds the longest start that the new prompt shares with the tokens the cache holds. It computes only the tokens after that start.
 
 * **At least the last token is computed again.** The cache holds its keys, but its scores are not kept.
-* **The new tokens are read 64 at a time** (`PROMPT_PIECE`), so a long prompt reads several times faster than token by token.
 * **A kept row is the very row a fresh run computes**, since each position's keys depend only on the tokens before it. So the scores match a fresh run bit for bit, and the test compares them that way.
-* **The answer reports what was kept**, as `usage.prompt_tokens_details.cached_tokens`.
 * **A turn written back differently breaks the reuse at that point, not the answer.** The client can encode the model's earlier answer differently from the tokens the model generated. The server then computes again from the first differing token.
 
 **A Qwen3.5 model also keeps a running state, which cannot go back** ("Qwen3.5's linear layers keep a state" in [`DESIGN-learning.md`](DESIGN-learning.md)). A prompt that shares all the cache holds reads on from the state as it stands. Any other needs the state as it was at an earlier position.
@@ -107,7 +103,6 @@ A server for other machines needs all three, which is a separate decision with i
 * **So the server copies the state where the answer's turn opens**, at the prompt's last `<|im_start|>`. It keeps the four latest copies (`CHECKPOINTS` in [`../examples/chat_server/engine.kspl`](../examples/chat_server/engine.kspl)), and writes over the oldest.
 * **A prompt that shares only part of the cache goes back to the latest copy at or before the parting.** With no such copy, it starts afresh. A copy past the parting goes, since the cache rows it needs are written over next.
 * **Why that place**: the next prompt shares the text before it. With tools, the next round goes on after this answer. With a new question, the template writes this answer back without its thinking, so the next prompt parts inside the turn. Either way, only the turn's few opening tokens are computed twice.
-* **Why copies, not a run from the start**: a conversation of a few thousand tokens takes minutes to read on a CPU. A copy takes milliseconds.
 * **A kept state gives a fresh run's scores, bit for bit.** The tests compare a follow-up, the same prompt again, a longer one and one that parts at once with fresh runs ([`../tests/examples_chat35.kspl`](../tests/examples_chat35.kspl)).
 
 ## Generation and its stops
@@ -131,12 +126,8 @@ A server for other machines needs all three, which is a separate decision with i
 
 * **Why at its start, not at its end**: ksagent's answer is a tool call, `answer`, whose text is what the person waits for. Read at its end, it would show nothing until its block closes.
 * **A call cut short keeps its arguments as far as they came**, which is then no whole JSON. A stream has sent those pieces already, and the answer sent whole gives the same. The answer finishes with `"length"`, so the client can tell. A client must check the arguments before it runs a tool anyway, since a model can write arguments that are no JSON. The call's name is whole, so no tool runs that the model did not name.
-* **Qwen3-Instruct-2507's arguments go out as the model wrote them**, spaces included. Written back on the next round, they are the very tokens the model wrote, so the cache is kept to there.
 * **A Qwen3.5 parameter is read by the `type` the request's tools give it**, as `llama-server` reads it. Text grows as it arrives; any other type is read as JSON once its closing tag comes.
 * **A Qwen3.5 block closed by `</tool_call>` always gives a whole JSON object**, since the server writes it. A value with no `</parameter>` runs to that tag, and text between parameters belongs to no argument.
-* **A block whose start reads as no call stays in the content, as written.** A Qwen3-Instruct-2507 block with its members in another order is read once it closes.
-
-How `reply.kspl` handles the remaining cases, such as a parameter given twice, is in its comments.
 
 ## An answer streams as it is written
 
@@ -160,7 +151,6 @@ How `reply.kspl` handles the remaining cases, such as a parameter given twice, i
 
 * **`"stream"` is applied: `true` streams the answer** ("An answer streams as it is written" above). `stream_options` is refused without a stream, where it would change nothing, and its `include_usage` is applied.
 * **Each field in `UNAPPLIED` is refused unless it holds the value that changes nothing**, such as `"n": 1` or `"tool_choice": "auto"`.
-* **The request's `model` names nothing to choose.** The server holds one model, so any name picks it, and the answer names the model the server holds.
 
 Caution: **A field in neither list goes unseen.** The reader asks only for the names it knows.
 

@@ -118,8 +118,6 @@ In the generated C, `ksplc` adds the suffix `_kw` to such a name. Only local var
 
 Lowercase names only OS headers define (`st_mtime`) are usable too, and get no suffix.
 
-**A debugger shows such a variable with its suffix** (`int` becomes `int_kw`), since it shows the generated C's names.
-
 ### 2.3 Literals
 
 A literal is a value written directly into the source. There are these seven kinds and no others.
@@ -172,6 +170,12 @@ The type a position calls for is the *expected type*: a variable declaration's a
 * **A subnormal**, below the type's smallest normal number (`1.0e-45` in an `F32`): it keeps fewer digits, but stays the nonzero number written.
 
 An infinity is the result of arithmetic (`1.0e308 * 10.0`, `1.0 / 0.0`), never a literal.
+
+**`==` and `!=` between an `F32` and a floating-point literal that no `F32` holds exactly are a compile error** (`x == 0.1` with `x: F32`). The literal can stand on either side, and a minus before it counts as part of it (`-0.1 != x`).
+
+* **Why**: a comparison gives its literal no expected type, so `0.1` stays an `F64`, and `x` widens to `F64`. No `F32` widens to the `F64` nearest 0.1, so `==` is always false and `!=` always true.
+* **Fix**: write `0.1F32`, which compares in `F32`. A literal past the range of `F32` (`1.0e39`) has no such spelling: no `F32` reaches it, and the comparison is never true.
+* **Accepted**: a literal an `F32` holds exactly (`0.5`, `-1.5`, `0.0`), and `<`, `<=`, `>` and `>=`, whose answer still depends on `x`.
 
 **The expected type is not propagated into a numeric binary operation**, as a rule: operands of differing types are promoted to the wider one ([6.4](#64-type-conversion--and-implicit-casts)). With `x: I8` holding `100`, `y: I32 = x + 100` keeps the `100` at `I32` and gives `200`, not an 8-bit `-56`.
 
@@ -231,8 +235,6 @@ holds exactly `"one two"`, however deeply its block is indented. **The indentati
 
 Note: **Diagnostics name the lines as written.** A carried string is still open where the line ends, so the line below keeps its own number. The indentation notation reads the same line ends ([2.5](#25-blocks-and-statement-ends)).
 
-`ksplc fmt` (the formatter) uses the mark to bring a line that runs past the file's width back inside it.
-
 ### 2.4 Trailing commas
 
 A comma can also follow the last element of a comma-separated list: a function's arguments, struct and array compound literals, a variant's payload, generic arguments.
@@ -266,7 +268,6 @@ Note: **Declarations inside `{ … }` are not a comma-separated list.** A struct
 
 **A line that rule 3 joins only by its leading operator must stand deeper than the statement's first line.** At that line's column, it is a compile error with no code, and the message quotes both lines. Rule 2 and brackets are not limited: `a +` or `(a` still continue onto a line at the same column.
 
-* **The reason**: `ksplc fmt` always indents a continuation deeper, so a line at the statement's column was most likely meant as a statement of its own. In a `catch` handler, a last line `-I32::e` under `note(1)` would silently subtract from the call. The type error would then name the line above.
 * **A `.` or a closing bracket at the statement's column still continues it.** No statement begins with one, so the line has no second reading.
 
 In the handler below, `-I32::e` stands at the column of `note(1)`. It is refused with `this line continues line 2 ('note(1)'), because it begins with '-'`, and the message names the two ways to fix it.
@@ -670,8 +671,6 @@ A specifier that breaks one of these rules is a compile error, reporting the fir
 | **`c` stands on its own** | A `+`, a width, zero padding, `,` or `.N` beside `c` |
 | `c` is written only on a `U8`; pass a multi-byte character as text (`U8[]`) | `\{n:c\}` on an `I32`: `format spec: type 'I32' does not take 'c'` |
 | **`+` is written only on a signed integer or floating point** | `\{u:+\}` on a `U32`: `format spec: type 'U32' does not take '+'` |
-
-**An unsigned value takes no `+`**: it is never negative, so the `+` would stand on every value. A difference computed in an unsigned type wraps below zero, and `+4294967295` would hide that. Use a signed type, or write the `+` in the text.
 
 **Under `+`, the sign is the one the value writes without it, and only a non-negative value gains a `+`.** Zero is `+0` and `+0.0`. A floating-point value's sign bit decides: `-0.0` stays `-0.0`, and so does `-0.04` at `.1`. Infinity is `+inf`. **A NaN takes no sign**: it is neither above nor below zero, and `nan` is written without one already ([3.6.1](#361-the-default-notation-for-primitives)).
 
@@ -1320,10 +1319,7 @@ The table lists every operator and its *precedence*. A smaller number binds more
 | Text | KSPL reads it as | Go reads it as |
 | :-- | :-- | :-- |
 | `a \| b + c` | `a \| (b + c)` | `(a \| b) + c` |
-| `a + b & c` | `(a + b) & c` | `a + (b & c)` |
 | `a << b + c` | `a << (b + c)` | `(a << b) + c` |
-| `a & b << c` | `a & (b << c)` | `(a & b) << c` |
-| `a \| b ^ c` | `a \| (b ^ c)` | `(a \| b) ^ c` |
 
 The warning `ksplc explain W0112` reports a shift inside `&`, `|` or `^` without brackets.
 
@@ -1626,8 +1622,6 @@ Cast one side to say which reading is meant (`I64::a < I64::b`). A shift is outs
 | `a[i()][j()] = v()` | `v()` → `i()` → `j()` |
 | `m[k()] = v()`, through `Index_mut.set` ([6.1.1](#611-operator-overloading)) | `v()` → `m` → `k()` → `set` |
 
-**The value comes first** because a call in it can move the place's memory: in `nodes[i].left = grow()`, `grow()` can grow `nodes`.
-
 Caution: **KSPL must leave no order to the C implementation**, where gcc and clang differ, so that its C and LLVM backends agree.
 
 The short-circuiting operators (`&&` / `||`) and the conditional expression (`x if c else y`) add to this rule: the left is evaluated, and depending on the result the right is **not evaluated** ([7](#7-control-flow)).
@@ -1892,7 +1886,6 @@ for item in list // 4. for-in
 In both shapes the call target is fixed at compile time.
 
 ```kspl
-
 // a type naming `Iter` is walked, from the writer's point of view, in the same notation as a `List`.
 impl Countdown: Iter<|I32|>
     fn next(r: Self$@): I32?
@@ -2102,14 +2095,11 @@ priv fn source_files(arena: Arena$@): List<|U8[]|>!fs.Fs_error
 
 **It captures no outer names (it is not a closure).** The body is lifted to a top-level function, so it sees only its own arguments and the file's top-level declarations. Referring to the enclosing function's locals, parameters or type parameters, or to an `impl`'s receiver, is a compile error; pass the values as arguments.
 
-Name a function called from two or more places; an anonymous function keeps a predicate used at one call site close to it.
-
 #### 8.1.3 Closures
 
 A *closure* is an anonymous function that can also use values from the code around it. You list those values in a **capture list**, written after a `;` that follows the arguments. The body refers to a captured name as it is.
 
 ```kspl
-
 priv fn count_over(xs: I32[4], pred: Callable1<|I32, Bool|>): Sz
     …
 
@@ -2429,6 +2419,10 @@ For these APIs, see [Appendix B](#appendix-b-the-standard-library).
 #### 8.4.3 Arenas (`Arena`)
 
 An arena is one large block of memory that hands out pieces of itself and lets all of them go at once. Allocation only advances a pointer. `save()` notes a position and `restore()` rewinds to it, for throwaway data inside a loop.
+
+**An arena keeps the file and line where it was made**, from the caller's position ("The caller's position" in [8.1.1](#811-default-arguments)). Each panic of an arena names that place. `arena.report(w)` writes one line about the arena: the place, the bytes it hands out now and at its peak, its chunks, and its limit. On a hosted build, `mem.arena_report(w)` writes that line for each growing arena not yet freed. **With `KSPL_ARENA_REPORT=1` in the environment, a hosted program writes them to standard error at exit**, each marked `never freed`.
+
+**`Arena(chunk_size, limit)` caps the bytes its chunks may hold**, headers included. An allocation that would take the chunks past the limit stops the program, naming the arena. A `limit` of 0, the default, sets none.
 
 #### 8.4.4 What may be handed to `dealloc`
 
@@ -2857,8 +2851,6 @@ The table lists the attributes, what each can stand before, and which backend ho
 error: unknown attribute '#inlne'. The compiler would silently ignore it
 ```
 
-The table is the single canonical source: a new attribute goes into the table and the compiler alike.
-
 **An attribute in a position its "Target" column does not list is a compile error too**, such as an `#inline` on a field.
 
 ```
@@ -2884,7 +2876,6 @@ fn process_helper()
 #cfg(debug)
 fn print_debug_info()
     ...
-
 ```
 
 ### 10.1 Dropping in bulk with `#cfg`
@@ -3185,8 +3176,6 @@ There are only these two categories. **There is no "unspecified" category**, whe
 | A `struct`'s size, alignment, and field offsets | [3.3](#33-structs-struct): laid out as the target's C compiler lays it out ([6.7](#67-built-in-operators)) |
 | The byte order of a multi-byte value (endianness) | [3.1](#31-primitive-types) |
 | Which notations touching hardware directly can be used | `__kspl_asm_volatile` carrying values is for the C backend only ([11.4](#114-bare-metal-primitives)) |
-
-A program can rely on the value on its target.
 
 Caution: **Do not burn it into the source.** An expression assuming `Sz` is 8 bytes breaks silently on a 32-bit target; ask with `sizeof` ([6.7](#67-built-in-operators)).
 

@@ -82,8 +82,6 @@ Its steps, and how to take them apart, are in [`ksplc/docs/SPEC-tools.md`](../ks
 
 **A project that names itself is found from any folder.** Put a `ksplc.toml` holding `[package]` and `name = "myapp"` at its top, and `import "myapp/hw"` finds its `hw.kspl`. `ksplc info package` names the current folder's package ("A package that names itself (`[package]`)" in [`ksplc/docs/SPEC-tools.md`](../ksplc/docs/SPEC-tools.md)).
 
-Note: **A library can also be handed over without its KSPL source.** Build it with `--library=`, and use it through the C interface that the compiler writes beside it ("Shipping a library and using it" in [`ksplc/docs/SPEC-tools.md`](../ksplc/docs/SPEC-tools.md)).
-
 ## VS Code (syntax highlighting, the Language Server, debugging)
 
 **VS Code builds and debugs in the unpacked folder without setup**, through its `.vscode/` (build tasks, LLDB settings) and `kspl_lldb.py`. That LLDB pretty printer makes slices, lists, maps, strings, `Option` and `Result` values readable in the debugger, and stops the program where it panics. An enum shows its case's name, which an executable ksplc builds keeps in its debug information. A program built another way may show the case's number instead. The Kanso extension adds `.kspl` syntax highlighting and the Language Server (jump to definition, hover, diagnostics).
@@ -193,8 +191,6 @@ ie4uinit.exe -show
 * **`make install PREFIX=<folder>` writes under `<folder>/share` instead**, and sets no default program: each user runs `xdg-mime default ksmd.desktop application/x-ksmd`. A system folder such as `/usr/local/share` needs `sudo`.
 * **The entry holds the launcher's path.** After `make install`, that is `$PREFIX/lib/kspl/ksmd`, which stays when you move or clean the repository. After `make install-desktop` alone, it is this folder's `out/`: run it again after you move or clone the repository.
 
-**Each `.ksmd` file shows its icon**, a white page with the iron-oxide red K, perhaps only after you log in again.
-
 ### Windows
 
 **On Windows the tie is made by hand, once**: only Windows's own "Open with" dialog can choose the default program.
@@ -204,8 +200,6 @@ ie4uinit.exe -show
    * Caution: **A double-click shows a refusal nowhere.** This run shows it in the terminal.
 3. **Right-click a `.ksmd` file**, and choose "Open with ▸ Choose another app ▸ Look for another app on this PC".
 4. **Pick `out\ksmd.exe`**, or the installed one, `lib\kspl\ksmd\ksmd.exe` under `make install`'s PREFIX, and tick "Always use this app". The `.ksmd` files then show the launcher's icon, the page with the K.
-
-**No gate runs these steps.** They were checked once by hand on a Windows PC.
 
 **macOS**, by hand as well: make an Automator "Application" that runs `out/ksmd.exe "$1"`, and tie `.ksmd` to it with Finder's "Get Info ▸ Open with ▸ Change All".
 
@@ -250,5 +244,3 @@ update-desktop-database ~/.local/share/applications
 | **`out/ksmd.exe --check <document>`** | It starts nothing, and prints whether ksmd refuses the document and what each formula gives |
 | **`out/tmp/ksmd.browser.log`** | What the browser printed when the launcher started it |
 | **`out/ksmd.exe --show <document>`** | It prints the whole URL; paste it into a browser. If the document opens, only the hand-over to the browser failed |
-
-**What each command prints is in [`ksmd/docs/SPEC-commands.md`](../ksmd/docs/SPEC-commands.md).**

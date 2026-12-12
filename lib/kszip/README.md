@@ -56,15 +56,11 @@ Run `ksplc doc lib/kszip/zip.kspl` to list the published API.
 
 ## Pitfalls
 
-**A name is bytes, not a path.** kszip writes nothing to the disk, so a name such as `../x` or `C:\x` does no harm here. A program that writes entries to files must check each name itself. kszip does not offer that step today.
-
-**`utf8` says only what the zip claims.** Without flag bit 11, the name's encoding is unknown: old tools wrote CP437, Japanese Windows Shift_JIS. An ASCII name, as every Office part has, reads the same either way.
-
-**What `read` gives lives in the arena it was given.** The names, by contrast, are views into the zip's bytes, so keep those bytes while the names are in use.
-
-**Each read counts against the total cap**, a refused one too. A program that reads one large part twice spends the cap twice. The count is shared by the zip's entries and has no lock, so read one zip's entries from one thread.
-
-**A missing zlib fails at the link, after compilation.** The linker's message names `-lz`. If the library is outside the search path, set `LIBRARY_PATH`.
+* **A name is bytes, not a path.** kszip writes nothing to the disk, so a name such as `../x` or `C:\x` does no harm here. A program that writes entries to files must check each name itself. kszip does not offer that step today.
+* **`utf8` says only what the zip claims.** Without flag bit 11, the name's encoding is unknown: old tools wrote CP437, Japanese Windows Shift_JIS. An ASCII name, as every Office part has, reads the same either way.
+* **What `read` gives lives in the arena it was given.** The names, by contrast, are views into the zip's bytes, so keep those bytes while the names are in use.
+* **Each read counts against the total cap**, a refused one too. A program that reads one large part twice spends the cap twice. The count is shared by the zip's entries and has no lock, so read one zip's entries from one thread.
+* **A missing zlib fails at the link, after compilation.** The linker's message names `-lz`. If the library is outside the search path, set `LIBRARY_PATH`.
 
 ## Further reading
 

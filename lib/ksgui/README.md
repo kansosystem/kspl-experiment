@@ -129,9 +129,7 @@ controls.toggle("Hide log").on_change(state@, fn(state, on) {
 })
 ```
 
-* **`fit` says what the window does**: `.window_stays` keeps its size, and `.window_follows` shrinks it by the part's room and gives it back its size. Only a window of the browser's own changes its size.
-* **A hidden pane of a splitter takes the divider with it**, and the other pane fills the splitter. Shown again, the pane takes its share back.
-* **The focus in a part that hides moves on to the next control.**
+**`fit` says what the window does**: `.window_stays` keeps its size, and `.window_follows` shrinks it by the part's room and gives it back its size. The other rules, for a splitter's pane and the focus among them, are "A part that hides" in [`lib/ksgui/docs/SPEC-api.md`](docs/SPEC-api.md).
 
 ### Menus, a question, a file and a copy
 
@@ -189,7 +187,7 @@ if !panel.win.post(panel, fn(pump) { pump.show_answer() })
     break
 ```
 
-Join every thread that posts before the window is freed. Declared with `defer` before the threads, the window is freed after them.
+Join every thread that posts before the window is freed. Declared with `defer` before the threads, the window is freed after them. A handle too is good only until its window is freed.
 
 ### Testing with no browser
 
@@ -205,51 +203,9 @@ page.advance(500I64) // moves the window's clock; timers fire, and nothing sleep
 
 **A part's name is its text**: a button's, a checkbox's, or the label of a field, an image, a table or a log. A part whose text changes takes a name of its own with `named()`, as the label `count` does in the program above.
 
-**A test reads and uses the larger parts by name too:**
-
-```kspl
-// bench_test.kspl (a fragment; the whole test is tests/bench_test.kspl)
-page.press_cell("Valves", 1, 3) // the button in row 1, column 3
-page.await_post()
-assert(page.cell_text("Valves", 1, 2).equals("●") && page.cell_tint("Valves", 1, 2) == .yellow,
-    "the lamp is lit")
-assert(page.pixel("Device screen", 0, 12) == 0x9be8b0U32, "the screen is drawn")
-assert(page.lines("Traffic").len == 4, "the log holds what was sent and answered")
-```
-
-**The same page answers a question and reads a copy:**
-
-```kspl
-// asks_test.kspl (a fragment; the whole test is tests/bench_test.kspl)
-page.choose_tab("Screens", "Device")
-page.pick_menu("Device", "Close all valves…") // the menu's title, then the item's text
-assert(page.dialog().equals("Close all valves?"), "the command asks first")
-page.answer("Close all")
-page.pick_context("Traffic", "Save log…") // the menu of the part named Traffic
-page.choose_file("/tmp/bench.log") // a name, as written in the dialog's name field
-page.pick_menu("Edit", "Copy screen")
-assert(page.copied_image().equals("Device screen"), "the clipboard holds the screen's picture")
-```
-
 ### A program for Windows with no console window
 
-Build the executable with the C compiler's flag for a GUI program:
-
-```sh
-ksplc --cflags=-mwindows counter.kspl counter.exe
-```
-
-Double-clicked, such a program shows only its browser window. It has no console, so it prints nothing; run it from a terminal without the flag to read what it says.
-
-### Where no browser starts
-
-**`run` starts Chrome or Edge with a window of the page's own.** Where neither is found, it opens a tab of the default browser. Where that fails too, it prints one line and goes on waiting:
-
-```
-counter: could not start a browser. Open /tmp/counter-0123456789abcdef.html in one yourself
-```
-
-**With `KSGUI_SHOW` set in the environment, `run` starts no browser and prints the page's URL**, token included. Use it on a machine reached from elsewhere, and in a test that drives a real browser.
+Build the executable with the C compiler's flag for a GUI program: `ksplc --cflags=-mwindows counter.kspl counter.exe`. Double-clicked, such a program shows only its browser window. It has no console, so it prints nothing; run it from a terminal without the flag to read what it says.
 
 ## What is here
 
@@ -271,16 +227,12 @@ Run `ksplc doc lib/ksgui/gui.kspl` to list the published API of one file. Each o
 
 ## Pitfalls
 
-* **A handler's state that ends before the window is read after it is gone.** Nothing checks this. Keep the state in `main`, or on the heap for the program's whole run.
 * **A long handler stops the window.** Timers, posts and the page's events all wait for it. Hand long work to a thread, and bring the result back with `post`.
 * **`text()` on a line edit is the last text the page sent.** The page sends after a short pause, so a handler that runs within that pause still reads the older text.
 * **Two parts with one text have one name.** The test page then stops and says so. Name each with `named()`.
-* **A handle is good only until its window is freed.**
-* **A text from `win.text()` is gone after the turn.** Keep it in the program's own `Str` where it must last.
 * **A row's place changes when a row above it is removed.** Keep what a row stands for in the program's state, and find the row from it.
 * **A tint alone tells some people nothing.** Change the text with it, as `●` and `○`.
 * **A variable named `table` or `log` hides a file imported under that name.** Import with braces, `import "ksgui/table" { Table }`, and the name stays free.
-* **`ask` returns before the person answers.** Put what follows the answer into the function that `ask` takes.
 * **A copy that follows no press is refused by the browser.** A timer's function cannot copy. `on_done` then hears false.
 * **In a grid, the cells after a hidden part move up into its place.** Hide a whole field, or a whole row of the grid.
 * **A group's name is its title, and a tab's is its title.** Where a table inside has the same label, give one of them another name with `named()`.

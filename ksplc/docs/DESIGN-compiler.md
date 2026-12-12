@@ -108,8 +108,6 @@ The *grammar* (`ksplc/kspl.kspeg`) is the file of rules the parser reads. Each n
 
 Caution: **Do not make them kinds of their own.** Every stage that skips `kind_id == .k_literal` would need three more cases, and one that misses a case misreads silently (the `Stmt_end` that ends `##lint(I0307 = off)` taken as its argument).
 
-`kspl.kspeg`'s header lists which rule plays which role, and `make test-notation` recounts it from the grammar.
-
 ### The parts that are not in the pipeline: `base` / `lsp` / `fmt` / `tools`
 
 **`base/` stands below the pipeline**: it holds the primitives every layer depends on. **`lsp/` drives the pipeline from outside**, once per editor request ("The language server runs as two processes: supervisor and worker" in [`DESIGN-tools.md`](DESIGN-tools.md)). **`fmt/` and `tools/` stand beside it**, built on what it produces. "What is here" in [`ksplc/README.md`](../README.md) says what each folder holds.
@@ -123,8 +121,6 @@ Caution: **Do not make them kinds of their own.** Every stage that skips `kind_i
 | `pools.ast_kinds` (`intern_kind`) | The AST kind names (`decl_fn`, `expr_postfix` …), with the built-in ones registered at start-up ("Keeping the grammar and the AST node kinds in step"). `Ast_node.new` / `set_kind` (`base/ast.kspl`) use it to turn each node's kind string into its `kind_id`. | **Parse**: every path that makes a node, and "Keeping the grammar and the AST node kinds in step"'s drift check |
 | `pools.source_files` (`intern_file` / `get_file_str`) | the sources' logical names, the counterpart of `Loc` (`base/ast.kspl`): a node holds this number, not the name | **Parse**: building a node and restoring one from the disk cache |
 | `pools.symbol_names` (`intern_name`, `name_text`) | The symbol names in a scope (`sema/type/scope.kspl`) and the instance names monomorphization makes (`Vec_I32`; `sema/decl/mono.kspl`). It also holds the one copy of each name built from parts (an FQN, a path's segments joined), which `name_text` hands out. | **Sema**: name resolution, and monomorphization making no instance twice |
-
-**`source_files` exists to shrink the tree's nodes**: a name held per node costs 16 bytes ("A tree node's size is fixed by rule and guarded").
 
 **The pools are shared across the layers.** There is one global, `pools` (`base/core.kspl`), made by `Global_pools.init()` when compilation begins and released at the end. So the same string is always the same ID, which dispatching on `kind_id` and the symbol table's identity checks depend on.
 
@@ -151,32 +147,13 @@ Caution: **Do not compare the sizes as a ratio.** A ratio to a baseline lets one
 
 * **A detail table prints only when its phase takes at least 5% of the compile time** (`DETAIL_SHARE_PERCENT` in `compile/pipeline.kspl`). `[KSPEG Rule]` follows KSPEG Parse's time, and `[Sema Body]` follows Infer's. With a warm AST cache, parsing takes a few ms of several seconds. Its table then ranks rules that nobody would tune, since even a free parse would save under 5%.
 * **A table left out leaves one line in its place**, such as `[KSPEG Rule] left out: parsing took 4 ms, under 5% of the compile time`. A block that is only missing leaves the reader guessing whether it broke.
-* **A part of a stage that took under 1 ms is left out**, such as `Constraints` or `AST Norm` on a warm run. `Other` prints once it reaches the same 5% of the time or of the arena.
 
 **`[AST Cache]` shows the disk cache's hits and misses** ("The normalized AST's disk cache (`ksplc/parse/ast_cache.kspl`)" in [`DESIGN-parse.md`](DESIGN-parse.md)). Without it, a cache that stops hitting only slows things, unnoticed.
 
-**`[Short Fn]` shows what the function literals that leave out types cost on the program translated** ("A function literal's types come from its place" in [`DESIGN-sema.md`](DESIGN-sema.md)). Its head line counts the literals as written. Its rows count typings:
-
-| row | what it counts |
-| :-- | :-- |
-| `Typed at the place` | a literal typed at once, from the type its place expects |
-| `Waited in a generic call` | a literal typed after another argument fixed a type parameter |
-| `Typed by a first use` | a literal bound to a name, typed where the name is first read |
-| `Most rounds in one call` | the rounds the longest generic call took to type its literals |
-| `Trial readings` | bodies read on a copy to find a result type, with the arena bytes and the time of the readings |
-| `All rounds` | the time of every round, its trial readings included |
+**`[Short Fn]` shows what the function literals that leave out types cost on the program translated** ("A function literal's types come from its place" in [`DESIGN-sema.md`](DESIGN-sema.md)). Its head line counts the literals as written, and its rows count the typings.
 
 * **A row counts typings, not literals.** A literal in a generic function is typed once per instance of that function, and one in a function nothing uses is not typed. So the rows need not add up to the head line.
 * **The rows print only where a literal leaves out a type.** The head line always prints.
-* **The times are in microseconds**, as those of `[Sema Body]` are. On most programs the rounds take under a millisecond.
-* **No time of the whole mechanism is printed.** Two of its parts run inside code that every generic call uses. One is the test whether an argument waits. The other is the instantiation of the generic each literal is lifted as. A clock read there would cost every translation, with `--stats` or without.
-* **Without `--stats` a counting site costs one test of the option**, and each site stands where a function literal is handled (`Short_fn` in `base/stats.kspl`).
-
-**`Generic impls: N read by M asks`, under Sema, counts the generic impls the instances were handed** (`Impl_reads` in `base/stats.kspl`). Each instance of a generic type asks for the impls of its own template. `tests/suite/cli_test.kspl` holds the count in proportion to the closures that leave out types. It counts work, since a time measures the machine.
-
-**One place lays them out: `print_stats_report` in `compile/pipeline.kspl`**, from what `base/stats.kspl` held. The summary goes last, since a terminal shows the last screen.
-
-**A profiler reset builds a fresh value, so every counter starts at zero together.** Sema recreates its collections on the request arena, since old buffers would point at freed memory after an editor rewind.
 
 **Each `[Layer]` row gives the time and the arena bytes side by side** (`Parse: N ms, M bytes`), so the log alone says which stage grew. The bytes are printed even on a target with no clock. **The remainder is printed as `Other`** (start-up, the CLI parse, what comes after the stages), so an unmeasured stage cannot grow unseen.
 
@@ -255,7 +232,6 @@ flowchart LR
 * **Freeing all at once**: `free()` `dealloc`s each chunk once; `base_setup.fin()` calls it when the compilation ends.
 * **A static buffer (`from_buffer`)**: a buffer the caller prepares is the only chunk, so no `malloc` is needed (`ksai` on bare metal, for one). When it runs out, `alloc()` panics.
 * **Save and restore (`save` / `restore`)**: `save` snapshots the head chunk and its `used`. `restore` frees any chunks added since and winds back, as if nothing after the snapshot was allocated. The LSP's use is "The arena is rewound after each request (a worked example)" in [`DESIGN-tools.md`](DESIGN-tools.md).
-* **Usage**: `get_total_used()` / `get_total_allocated()` sum every chunk's `used` / `cap`, which `--stats` prints as `AST Arena usage : X / Y bytes`.
 
 ### The three-tier allocation strategy
 
@@ -271,10 +247,8 @@ flowchart LR
   * **Collections keep references**: `Map` and the other internal collections do not deep-copy a key, so a slice passed to them must point at arena memory.
   * **The standard idiom is scratch → `dup_str`.** Build a string in a `Str` on tier C, then copy only the finished string to the arena with `base_core.arena.dup_str(...)`.
   * Caution: **A name built from parts goes to `base_core.pools.name_text`, not to `dup_str`** (an FQN from `build_mod_fqn`, `join_dotted_name`, a path's segments joined). Such a name is rebuilt on every read, and a copy per read filled about 10 MB of a cold self-host's `AST bytes`. `name_text` keeps one copy of each, on tier C, until the pools are freed.
-* **B. Reference counting (`Rc<|T|>` / `Arc<|T|>` in `std/mem`)**, for memory shared by several owners. The types conform to `Ref_counted`, and the compiler inserts `retain` on a copy and `release` at scope exit (`lower/arc.kspl`). `Rc<|T|>` is for one thread, `Arc<|T|>` (atomic) for sharing between threads; `Weak_rc<|T|>` / `Weak_arc<|T|>` cut reference cycles. The chapter "The rules for implementing ARC" in [`DESIGN-lower.md`](DESIGN-lower.md) says what counts as an owning position.
+* **B. Reference counting (`Rc<|T|>` / `Arc<|T|>` in `std/refcount`)**, for memory shared by several owners. The types conform to `Ref_counted`, and the compiler inserts `retain` on a copy and `release` at scope exit (`lower/arc.kspl`). `Rc<|T|>` is for one thread, `Arc<|T|>` (atomic) for sharing between threads; `Weak_rc<|T|>` / `Weak_arc<|T|>` cut reference cycles. The chapter "The rules for implementing ARC" in [`DESIGN-lower.md`](DESIGN-lower.md) says what counts as an owning position.
 * **C. Raw memory (`alloc` / `dealloc`)**, for data whose whole life is in one place: `String_pool`'s internal buffer, and `Str`'s scratch buffer. The pools are never wound back, so a name from `name_text` outlives every arena that holds it as a key.
-
-**The base session owns the diagnostics and the ranges excluded by `#cfg`.** Its shared arena being present says the session is active. Its heap containers allocate lazily, an editor rewind clears them, and ending the session frees them before the arena.
 
 Caution: **The shared arena is wound back, so nothing that lives as long as the process can go on it.** The LSP discards each request's allocations with `base_core.arena.save()` / `restore()`. A global table made once on it is left pointing at freed memory: `ksplc.toml`'s per-directory cache (`base/config_file.kspl`), say, or the CLI's level settings (`base/lint_codes.kspl`). It works until a later allocation overwrites it, and then every query returns null. Take what lives across requests from `base_core.perm_arena`, which is never wound back.
 
@@ -290,7 +264,6 @@ Making and discarding things take one name **per role**, with no dialects such a
 
 **`free` and `dealloc` are the only names that carry an effect.** Sema's use-after-free and double-free tracking counts `x.free()` on a type that conforms to `Manual_free`, and `dealloc`. A wrapper around either is followed one level, whatever its name. A type that frees under another name gets [W0107]. The rule is "8.4.5 Tracking a free with `Manual_free`" in [`../../docs/SPEC-programming-language.md`](../../docs/SPEC-programming-language.md); what the tracking costs is "Measuring what suppression costs" in [`DESIGN-diagnostics.md`](DESIGN-diagnostics.md).
 
-* **`Arena.create<|T|>` copies an existing value onto an arena** and returns a permanent `T@` (`base_core.arena.create(Foo::{...})`). It is a typed `alloc`, apart from `new`, which constructs.
 * **One `init()` / `fin()` pair per layer**, in the layer's entry file, gathers its globals, and `main` calls only those pairs. `base_setup`'s covers the shared arena, the pools, the AST's shared state and the diagnostics; `parse_load`'s covers the Profiler and the kspeg arena.
 * **`g_` marks only a non-public global.** A public global is recognizable by its namespace (`base_core.config`, `base_core.arena`).
 
@@ -330,8 +303,6 @@ The compiler analyses every file in one space, so **without the import ledger th
 Caution: **Ask the ledger (`sema/session/import_table.kspl`) and nothing else.** Asking whether the symbol resolves lets through a file that happens to be in the same compilation.
 
 **A built-in type's owner is `std/lang`** (`LANG_FILE_PATH` in `sema/session/import_table.kspl`), used where no declaration names the receiver's type (`is_declared_type` in `sema/body/dot.kspl`). The ledger is asked as for any type, and a hit marks the import used. Otherwise whether the call holds would depend on the rest of the program's imports, and [I0401] would call the needed import unused.
-
-**A format spec's method is reported at the item written** (`reject_unimported_spec`), and its import is checked before the type is judged. A file that does not import `FMT_METHOD_FILE` (`base/core.kspl`) may not have loaded the methods.
 
 **During a generic's instantiation the error is withheld, but the ledger is still asked.** "No diagnostic that depends on a generic's type argument" in [`DESIGN-diagnostics.md`](DESIGN-diagnostics.md) explains why.
 
@@ -387,6 +358,7 @@ The compiler's own terms, by the part of the compiler they belong to. **A term t
 | **MIR** (mid-level intermediate representation) | the flat, backend-neutral tree that Lower's first walk leaves. ksplc keeps it in the same `Ast_node`s, not in a type of its own | "The internal flow: flatten, add vtables, mangle, prune, verify" in [`DESIGN-lower.md`](DESIGN-lower.md) |
 | **Name mangling** | transforming a symbol name by a regular rule to avoid collisions | "The internal flow: flatten, add vtables, mangle, prune, verify" in [`DESIGN-lower.md`](DESIGN-lower.md) |
 | **Drop glue** | the helper generated once per aggregate type that retains or releases every ARC value it owns | "The chaining is gathered into a per-type drop-glue function" in [`DESIGN-lower.md`](DESIGN-lower.md) |
+| **Weak reference** | a handle (`Weak_rc` / `Weak_arc`) that watches a value without owning it, used to break reference cycles | "The three-tier allocation strategy" |
 
 **The backends and C**
 
@@ -397,12 +369,6 @@ The compiler's own terms, by the part of the compiler they belong to. **A term t
 | **Aggregate** | a value made of several parts: a struct, an array, a slice, an enum with a payload (a Result among them), a trait value | "Passing an aggregate is an explicit internal ABI" in [`DESIGN-backends.md`](DESIGN-backends.md) |
 | **SSA** (static single assignment) | the IR form in which each register is assigned once. genllvm numbers its registers per function and keys a local's slot on its symbol | "The limits on building an AST, and linking `def_node`" in [`DESIGN-lower.md`](DESIGN-lower.md); "Genllvm (LLVM IR): why the structure differs, and managing SSA" in [`DESIGN-backends.md`](DESIGN-backends.md) |
 | **sret** | LLVM's mark for a hidden pointer through which a function returns an aggregate. genllvm passes such a pointer without the mark | "Passing an aggregate is an explicit internal ABI" in [`DESIGN-backends.md`](DESIGN-backends.md) |
-
-**Memory**
-
-| Term | What it means | Where |
-| :-- | :-- | :-- |
-| **Weak reference** | a handle (`Weak_rc` / `Weak_arc`) that watches a value without owning it, used to break reference cycles | "The three-tier allocation strategy" |
 
 **The tools**
 

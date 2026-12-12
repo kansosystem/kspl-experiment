@@ -19,6 +19,7 @@ The terminal view omits parenthetical document references and Markdown link targ
 | a division or remainder by `0` | changes what runs |
 | a bit shift by the left side's type width or more, or by a negative amount | changes what runs |
 | an integer literal outside its range (`U8 = 300` and the like) | changes what runs |
+| a comparison with a fixed answer: an integer against a constant outside its type (`x == -1` with `x: U8`), or `==` / `!=` between an `F32` and a literal it cannot hold (`x == 0.1`) | written but does nothing: the answer is the same for every value |
 | a carriage return (`\r`) with no line feed after it, anywhere in the source | an editor ends a line there and the compiler would not, so they would number the lines below differently |
 | a line in the indentation notation whose column matches no block | the reader and the compiler would disagree. `ksplc fmt` rebuilds the columns from the tree, so no formatted source meets it |
 | `extern` on a `priv` definition (`priv extern fn …`) | written but does nothing: `priv` makes the generated C `static`, so the published name still links to nothing outside |
@@ -34,8 +35,7 @@ The language rules are "2.3 Literals" and "6.8 Integer arithmetic: folding, over
 
 * **Another language's name gets KSPL's spelling**: `True` gets `true`, `print` gets `io.out().s(…)`, and the type `int` gets `I32`.
 * **A name one typo away from one in scope is offered** (`Hint: did you mean 'count'?`). One typo is at most one edit per three characters: an insertion, a deletion, a change or a swap of two neighbours. **Where two names are equally near, neither is offered.** A misspelled field or method offers the type's member the same way.
-* **`x = 5` with no `x` declared names the declaration**, `x: = 5`.
-  * **Where a name one typo away is in scope, that name is offered instead**: `cuont = 4` with `count` in scope is a misspelling.
+* **`x = 5` with no `x` declared names the declaration**, `x: = 5`. A name one typo away in scope is offered instead: `cuont = 4` with `count` in scope is a misspelling.
 * **An undefined type is one error.** Its uses add no type mismatch.
 
 ## 2. The list of warnings (W)
@@ -43,7 +43,7 @@ The language rules are "2.3 Literals" and "6.8 Integer arithmetic: folding, over
 ### [W0101] An out-of-bounds array access
 A constant index lies outside a fixed-length array (`a[5]` on an `I32[3]`, or `a[-1]`).
 * **Every compile prints it**, `ksplc run` and a compile to an executable included, not `ksplc lint` alone: the index panics at run time.
-* **Fix**: correct the index, or it panics at run time.
+* **Fix**: correct the index.
 
 ### [W0102] A side effect lost in an array length
 An array's `.len` is evaluated at compile time, so its subject expression never runs, and a side effect there is discarded.
@@ -58,8 +58,7 @@ A loop builds a number digit by digit, or multiplies into it, and never checks a
 
 ### [W0104] A pointer from an arena handed to a free
 A pointer from `arena.alloc()` / `arena.create(v)` is passed to `mem.dealloc()`. An arena's memory is freed all at once, not piece by piece.
-* **Only the free function counts**: the method form (`x.free()`) releases `x`'s contents, and is not reported.
-* **Only a binding that is never reassigned is tracked.**
+* **Only the free function counts**: the method form (`x.free()`) releases `x`'s contents, and is not reported. **Only a binding that is never reassigned is tracked.**
 * The verdict goes by the receiver's type (`std.mem.Arena` itself), so another type with a method of the same name is not caught.
 * **Fix**: free the whole arena with `arena.free()`, or roll back with `arena.save()` / `arena.restore()` to discard part of it early.
 
@@ -92,8 +91,7 @@ The result of `&` / `|` / `^` is compared without brackets, as in `a & b == c`. 
 
 ### [W0109] A value made here that some path leaves unfreed
 A value whose type conforms to `Manual_free` is made here (its initializer is a call or a struct literal), and some path leaks it. It is ended where it is freed, or handed on: returned, thrown, stored whole, passed by value, `take()` or `keep()`. A call ends it too where its body frees it at its top level, outside any branch. A helper that frees it only inside a `switch` or an `if`, even on every path, is not followed. Three shapes are reported:
-* **It is never freed** before its block ends. The finding sits on the declaration.
-* **It is not freed on every path.** The finding sits on the declaration.
+* **It is never freed** before its block ends, **or not on every path.** The finding sits on the declaration.
 * **A way out leaves before it is ended**: a `!`, `return`, `throw`, or a `break` / `continue` out of its block. The finding sits on the way out. Where a later `defer` in the block frees it, the message names that line.
 
 A pointer to such a value (`Arena(…)`'s result) is read only up to a `defer` later in its block that frees it. A call does not say whether a pointer it returns owns what it points at (`arena.create(…)`).
@@ -106,8 +104,7 @@ A pointer to such a value (`Arena(…)`'s result) is read only up to a `defer` l
   * an exit inside a closure, which leaves only the closure;
   * in a generic body, a value whose type is a type argument itself (`v: T`): in one instance it can be an `I32`.
 * **An arena passed to the call does not exempt a value that keeps none.** Its `free()` has no arena to give its memory back to, so the value is on the heap. Example: a function that takes an arena for its scratch work and returns a `Str`.
-* **A generic body is checked in each instance the program uses.** A finding is printed once, at the line written.
-* **Not seen**: a field or a value reached through a pointer, a generic body no instance uses, or an arena variable `null` at run time.
+* **A generic body is checked in each instance the program uses.** A finding is printed once, at the line written. **Not seen**: a field or a value reached through a pointer, a generic body no instance uses, or an arena variable `null` at run time.
 * **Fix**: put `defer` in front of the declaration (`defer $b: = Str()`), which frees it on every way out. Where the value is handed on along some paths, free it by hand on the others.
 
 ### [W0110] A container keeps a pointer into a block
@@ -117,8 +114,7 @@ A value that points into a block is handed to a method that takes its receiver a
 
 It is reported where the container is behind a pointer, in a global, or in a local of an outer block.
 * **A container in a local of the same block or a deeper one is not reported.** It dies no later than the value. For a trait value, returning it, or storing it where it outlives the frame, is a compile error instead ("8.4.5 Tracking a free with `Manual_free`" in [`../../docs/SPEC-programming-language.md`](../../docs/SPEC-programming-language.md#845-tracking-a-free-with-manual_free)).
-* **It is a warning, not an error**: the signature does not say whether the method keeps what it is handed.
-* **Every compile prints it**, `ksplc run` and a compile to an executable included, not `ksplc lint` alone: what it warns of reads freed memory at run time.
+* **It is a warning, not an error**: the signature does not say whether the method keeps what it is handed. **Every compile prints it**, `ksplc run` and a compile to an executable included, not `ksplc lint` alone: what it warns of reads freed memory at run time.
 * **Fix**: keep what it points at as long as the container. For a trait value, make it in the container's arena (`arena.create(Sq::{ … })`) and pass that pointer, or let the container hold the concrete type (`List<|Sq|>`). For a slice, push the elements into a `List` made with the container's arena, and keep its `slice()`.
 
 ### [W0111] A view used after its owner moved its memory
@@ -186,8 +182,7 @@ An `if` or `for` condition is a boolean literal, as in `if true` / `if false` or
 ### [W0206] An unused private symbol
 A `priv` function, struct or the like is never referred to within its file.
 * **Fix**: delete it, or, where it is kept on purpose for later, start its name with `_`.
-* **Every file the compile reads is checked**, an imported one too. So a lint of one entry point finds a dead helper in any file it imports.
-* **A call from its own body is no use.** A function or method that only calls itself is reported, since nothing else can start it.
+* **Every file the compile reads is checked**, an imported one too. So a lint of one entry point finds a dead helper in any file it imports. **A call from its own body is no use**: nothing else can start a function that only calls itself.
 * **Not reported**:
   * a helper that only a generic's body names, although no caller instantiates the generic;
   * a method that a conformance (`impl T: Trait`) requires, called or not.
@@ -208,7 +203,6 @@ A line holding only a `//<` and its text continues the `//<` above it, as part o
 ### [W0210] A `//<` anchor with nothing continuing it
 A `//<` behind a declaration can carry no text and leave the description to the `//<` lines below it (the anchor shape in [2.1 of `SPEC-programming-language.md`](../../docs/SPEC-programming-language.md#21-comments)). Where no such line follows, the entry is published with no description.
 * **Fix**: write the description on `//<` lines under the mark, or behind the mark where it fits the line. Where there is nothing to say, remove the `//<`.
-* **It is reached by deleting**: remove the continuations and the anchor is left with nothing under it.
 
 ### [W0211] A name a comment points at leads nowhere
 A dotted name in backticks in a comment (`` `Map.entry_list` ``, `` `io.out()` ``) is read as the code beside it would read it. The head is resolved through the enclosing function's names, the file's declarations, its imports and the prelude. Each later part is a member of the one before. Where the owner lacks the member (a method renamed, say), a reader finds nothing, and a model believes the name exists. **The lines of one comment are read as one text**, so a line break that `ksplc fmt` puts between "Python's" and the name it introduces changes nothing.
@@ -386,14 +380,12 @@ A C-style loop only counts (`for $i: = 0; i < xs.len; i += 1`): a constant start
   * From another constant: `for i in Range.from(start, bound)`.
 
   The index of a `Range` is an `Sz`; cast it where the body needs another type (`I32::i`). An index the body never reads takes a leading `_` (`for _i in Range(n)`).
-* **Not reported**, since the three parts are then the only way to say it:
+* **Not reported**, since the three parts are then the only way to say it, nor where the check cannot tell:
   * a body that may write the index or a variable the bound reads (an assignment, `x@`, a `Self$@` method, a hand-over as a pointer or slice). Writing an element of the measured sequence (`xs[k] = v`) does not count;
   * a bound that reads a global variable or calls a function;
   * a body holding a closure, whose captures are not followed;
   * a step other than `+= 1`, a comparison other than `<`, or a start that is not an integer literal;
   * an index typed other than `Sz` (`$i: I32 = 0`), or a bound that does not widen to `Sz` by itself (a `U32`, an `I64`).
-
-  Where the check cannot tell, it says nothing.
 
 ### [I0401] An unused import
 Something an `import` brought in is never used in that file: a whole file's alias (`import "path" as name`), or one symbol of a selective import (`import "path" { A, B }`, `docs/SPEC-programming-language.md` §9).
@@ -534,14 +526,10 @@ A type written where the line, or the place the value goes, already says it. It 
   * an annotation doing work: a literal taking its type from it (`$i: Sz = 0`), a conversion it drives (`wide: I64 = small`), or a right side typed by it (`::{ … }`, `.small`);
   * another name for the type (`spot: Spot = Point::{ … }`, `Spot` a typedef);
   * a cast [I0301] calls unnecessary, which is left to [I0301];
-  * a call through a type inside a generic (`b: Box<|T|> = Box<|T|>.make(v)`).
-
-  An `impl Box<|I32|>` can give `make` another return type, so there the annotation can be needed.
+  * a call through a type inside a generic (`b: Box<|T|> = Box<|T|>.make(v)`): an `impl Box<|I32|>` can give `make` another return type.
 * **Not reported at a variant**:
   * a declaration whose annotation is reported (`k: Kind = Kind.small` loses the annotation, so the line has one fix);
-  * every place outside that list, where the name stays.
-
-  Outside it are, for example, `k: = Kind.small`, `same(Kind.small)` for a generic, `mode == Mode.on` and `+=`. A struct literal keeps its type there too.
+  * every place outside that list, where the name stays, such as `k: = Kind.small`, `same(Kind.small)` for a generic, `mode == Mode.on` and `+=`. A struct literal keeps its type there too.
 
 ### [H0303] A free written on the line after its declaration
 `defer x.free()` is the statement right after the declaration of `x`, whose type conforms to `Manual_free`. `defer` in front of the declaration says the same in one line (`defer $x: = …`).

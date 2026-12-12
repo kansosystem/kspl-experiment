@@ -28,11 +28,9 @@ A green run with a job unticked covers only the jobs that ran. A scheduled run r
 
 **Every job in `.github/workflows/ci.yml` and `.github/workflows/release.yml` states `timeout-minutes:`.** Without one, GitHub waits 360 minutes, so one hung test bills six hours of the runner. Each value is about three times the job's longest recent run, so a slow runner or the image's rebuild still fits. Raise it when a job's runs grow toward it. **Each value in `ci.yml` also stays above a gate's own cap (below) by about the time the job's other gates take.** So a hung gate is stopped and named before the job is cancelled.
 
-Caution: **When adding a job, give it `timeout-minutes:` too.** One left out falls back to the 360 minutes silently.
-
 **Every gate has a time cap of its own, inside the job's** (`CI_GATE_CAP` in `mk/ci.mk`, in seconds; its comment gives its value and why). A gate past its cap is stopped with every process it started, and its log ends `# gate <gate> ran over <N> s and was stopped`. The round goes on unless `STOP=1` ends it. On a slow machine, raise it (`make ci CI_GATE_CAP=3600`).
 
-Caution: **When adding a job, add an input of the same name and an `if:` that reads it.** Either one alone breaks silently: the input alone is a checkbox with no effect, and the job alone runs whatever is ticked. `make test-conventions` checks that they match.
+Caution: **When adding a job, give it `timeout-minutes:`, an input of the same name, and an `if:` that reads that input.** Without `timeout-minutes:`, the job falls back to the 360 minutes silently. The input alone is a checkbox with no effect, and the job alone runs whatever is ticked. `make test-conventions` checks that the inputs and the jobs match.
 
 ## How a run is read
 
@@ -110,7 +108,7 @@ A gate that did not run is never shown as `PASS`, and the round returns failure.
 
 ## How the gates are arranged
 
-**Which gates run, and in which job, is one table: `GATES` in `tools/ci_gates.kspl`.** Each make target below only names its set, and the seed runs the table, so a compiler under check never decides what is checked.
+**Which gates run, and in which job, is one table: `GATES` in `tools/ci_gates.kspl`.** Each make target below only names its set, and the seed runs the table, so a compiler under check never decides what is checked. So to change which gates run, fix the table, not `ci.yml`.
 
 | Target | What it runs |
 | :-- | :-- |
@@ -119,8 +117,6 @@ A gate that did not run is never shown as `PASS`, and the round returns failure.
 | `ci-shard-linux` | Most of the gates that only Linux runs, `test-sanitize` among them; it refuses to run elsewhere |
 | `ci-shard-linux-race` | `test-race`, and the rest of the gates that only Linux runs; it refuses to run elsewhere |
 | `ci-macos` | The macOS set, run by hand on a Mac: what differs on macOS. No CI job runs it |
-
-The workflow only calls the targets, so **to change which gates run, fix the table**, not ci.yml.
 
 **`make ci` needs no Docker anywhere.** The Linux-only section's tools (the sanitizers, QEMU and the rest) are in the dev container's image, with a browser. Off Linux, `make ci` uses the ones the machine has. macOS also needs GNU make 4 (`brew install make`); the runner selects `gmake` when available.
 
@@ -153,8 +149,6 @@ flowchart TD
 
 **The common gates run as two sections, in parallel, as separate jobs.** The two hold no difference in importance; their gates are dealt so they take about as long. The Linux column of "What each platform runs" names each gate's section. Why each browser gate stands where it does is "Where CI's time goes, and what shrinks it" in [`DESIGN-repository.md`](DESIGN-repository.md). `SUITES_B` in `mk/test.mk` assigns the root suites. The compiler's extraction checks deal its suite list between the jobs, longest first, in opposite directions for successive pairs. They use separate copies and scratch folders, and `make test-extract-ksplc` runs both shares. std's copy (`extract-std`) runs in job b, and every other package's copy (`extract-rest`) in job a. The number of sections is set by the job start-ups that can be paid for.
 
-**Always measure the usage time before adding a section**; choosing which jobs run is cheaper.
-
 **"Everything ran" rests on a chain of three checks**, since a job sees only its own section:
 
 1. Every set refuses to start while a gate of the table is in no set.
@@ -172,8 +166,6 @@ flowchart TD
 * it exits with 0;
 * its log holds no failure mark (`[FAIL]`, `RESULT: SOME FAILED`);
 * **its log holds a `RESULT: ALL PASS` line**, which a demo prints only once its checks have run.
-
-The last catches a demo whose checks were never reached, such as a kernel bug that leaves a task waiting for ever.
 
 **Items that hold a fixed resource are listed as serial** (`KSOS_QEMU_SERIAL_DEMOS` / `KSOS_POSIX_SERIAL_DEMOS` in `lib/ksos/Makefile`; their comments say which resources).
 
@@ -277,9 +269,7 @@ The suite a note names says what it checks in its opening comment; a note adds w
   * Before widening it, confirm **both directions** on the platform's real hardware: the name appears with `-g` and disappears without. Without that contrast the check goes green while inspecting nothing.
 * **note 11**: `ksplc/tests/suite/split_test.kspl` has no platform branch (`harness_build.build_exe` asks `ksplc info link-libs` for the libraries). Splitting is C-backend-only.
 * **note 12**: `ksplc/tests/suite/ast_cache_test.kspl` has no platform branch. It checks that the C matches with and without the cache, and that a changed source rebuilds. A corrupted entry must be discarded, and old generations must not pile up.
-  * **Check "changing only the contents rebuilds it" by rewriting the file at the same path.** A copy under another name changes the key's file name, so a key that ignores the contents would pass too.
 * **note 14**: `test-broken-pipe` checks POSIX's handling of SIGPIPE. **Windows has nothing to check**: a write to a closed named pipe merely fails. The suite reads the C compiler's target triple (`-dumpmachine`) and prints a `SKIP` line there. Only its check "a launched child holds SIGPIPE's default" reads `/proc/self/status`, so it runs only on Linux.
-  * Note: The decision's canonical source is "Writing when nobody is left to read it" in `ksplc/gen/runtime/hosted_io.c`.
 * **note 15**: `make test-blas` runs ksai's unit tests with `BLAS=1`; ksai is the one package holding `#cfg(blas)`. It needs libopenblas, which the windows-ucrt64 runner lacks; `ci-macos` leaves it out too. **`make lint` cannot replace it**, since only a real build shows whether the FFI is right: argument order, types, the library linked. So this is also where a library named by `##link` is seen linked.
 * **note 16**: `tests/checkers/perf_baseline.json` holds baselines (with tolerance factors) taken on the Linux CI's hardware, which would mislead elsewhere.
   * The verdict rests on the peak memory, the exact sizes of `Ast_node` and its list of children, and three counts of instructions. The build time is only recorded, as a ratio to the baseline (`tests/checkers/perf_guard.kspl` says why).
@@ -320,16 +310,12 @@ The suite a note names says what it checks in its opening comment; a note adds w
 * **note 34**: `test-holes` checks that each known way to break memory or threads keeps its verdict today (`tests/suite/holes_test.kspl`). It needs the same sanitizers as `test-sanitize` and `test-race`, so only Linux runs it.
 * **note 35**: `make test-random-equiv` builds programs written from fixed seeds with clang, gcc and LLVM, and checks that every build runs alike (`ksplc/tests/suite/random_equiv_test.kspl`).
   * **No CI job runs it, and neither does `make ci`: it is run by hand**, as `make fuzz-long` is.
-    * Why: it found three compiler faults when it came, and none since. A shape that only generated code reaches stays out of the compiler, so a fault it finds now seldom reaches a person.
-  * **The default seeds take a little over a minute on four cores.** `RANDOM_EQUIV_ARGS="--n=400 --seed=7"` writes more programs, from another start.
   * **Where gcc is missing**, as in an ucrt64 setup with clang alone, gcc's builds give a `SKIP` line, as in `test-equiv`.
 * **note 33**: `test-ksagent-chat` checks the launcher's model server with no browser (`tools/tests/chat_launch.mjs`), then drives ksagent's chat page in a headless Chromium (`tools/tests/chat_page.mjs`). Without a browser, only the second half is skipped. **Linux and Windows run the gate**, in the browser of note 31; macOS does not.
   * axe-core runs on the chat page as on ksmd's (note 31): with its planted failure first, then empty, then with a checked answer and its source.
   * **On Windows, the launcher's cases that start a model server say `SKIP`**: their stand-in is a shell script, which Windows does not start as a program. A real `llama-server` checks them by hand.
 * **note 37**: `test-ksgui-browser` builds ksgui's two examples and a fixture, runs each as a program, and uses its window in a headless Chromium. `tools/tests/ksgui_page.mjs` uses the panel. `tools/tests/ksgui_bench.mjs` uses the valve bench, and the fixture `lib/ksgui/tests/flood.kspl` for a full log and a large table. `tools/tests/ksgui_commands.mjs` holds the bench's checks of tabs, menus, dialogs and the clipboard. Each program prints its URL and starts no browser of its own (`KSGUI_SHOW`). **Linux and Windows run the gate**, in the browser of note 31; macOS does not.
   * **Every part is used by the browser's own presses and keys.** An input method's composition is made through the DevTools protocol, since no real input method runs there.
-  * **The valve bench runs in a folder that the gate makes**, so its file dialog lists known names. The gate reads back the log that the bench saves there.
-  * **What the bench copies is read back from the browser's clipboard.** The gate allows the page to use it, and then forbids it, to check a copy that the browser refuses.
   * axe-core runs on the window's page as on ksmd's (note 31), with its planted failure first.
   * **It waits once for the grace time**: the program must end by itself once its last page has gone.
 * **note 36**: `test-server-claims` builds kssrv's tests' server, and starts the run `claims` (`kssrv/tests/claims.kspl`) on `docs/SPEC-local-server.md`, then on kssrv's own specification ("kssrv — what a client can ask for").
@@ -408,11 +394,6 @@ Caution: **Put the code that reads a marker in the table too.** Otherwise, the d
 
 **`make debug`'s tests take the same shape**, assembled in [`../std/verdict.kspl`](../std/verdict.kspl) (the comments at `start` / `pass` / `skip`).
 
-```
-pass NCM: it can assemble the byte run the specification says.
-SKIP Net: connecting over the IPv6 loopback and peer() test: this machine has no IPv6 at all
-```
-
 * **This family has no failing marker**: a failure is `std/lang`'s panic, and `panic: <reason> at <file>:<line>` names the test.
 * Caution: **To skip, go through `verdict.skip`.** A silent skip looks exactly like a pass, and a degraded environment then looks like "everything passed".
 * **A SKIP says this machine lacks something, and nothing else.** A check that cannot run because an earlier check failed fails too, naming that check.
@@ -427,13 +408,9 @@ SKIP Net: connecting over the IPv6 loopback and peer() test: this machine has no
 
 Caution: **Do not edit a record by hand.** The next `make surface` overwrites the edit.
 
-**The reference to read is rendered from the same walk when asked**, not committed: `ksplc doc <file>`, or the copy `make surface` writes under `out/docs/`.
-
 **Adding, changing or removing a `pub` shows in the record's diff.** A declaration split by `#cfg` appears for both branches, since the record reads the raw syntax tree.
 
 ## What the convention checks count
-
-Review checks what the gate cannot measure.
 
 ### Executable scripts
 

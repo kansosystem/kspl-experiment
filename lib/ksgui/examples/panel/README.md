@@ -40,8 +40,6 @@ A browser window opens with the panel. The steps below use every part of it.
 
 **The worker stands in for a device.** It takes a job from a channel, writes its answer into a second channel, and calls `Window.post`. A program that talks to a real device puts its socket calls where `answer` builds the text. The rest stays as it is.
 
-**The answer crosses in a `Note`**, a short text held by value. A channel copies what it carries, so the two threads share no memory that needs a lock or a free.
-
 ## Testing it with no browser
 
 `tests/panel_test.kspl` in `lib/ksgui/` drives this panel as a person would, by each part's name:

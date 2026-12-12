@@ -1,8 +1,6 @@
 # Your first ksmd document
 
-**This walk takes about twenty minutes. You need a browser, and a clone of this repository that builds** ([`docs/HOWTO-build.md`](../../docs/HOWTO-build.md)). It ends with a saved document that holds a heading, a table that calculates, a chart and a diagram.
-
-On Windows, run the commands in the UCRT64 terminal that the build uses.
+**This walk takes about twenty minutes. You need a browser, and a clone of this repository that builds** ([`docs/HOWTO-build.md`](../../docs/HOWTO-build.md)). It ends with a saved document that holds a heading, a table that calculates, a chart and a diagram. On Windows, run the commands in the UCRT64 terminal that the build uses.
 
 ## 1. Build ksmd
 

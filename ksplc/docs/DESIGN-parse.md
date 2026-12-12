@@ -139,12 +139,6 @@ Caution: When adding an accessor, confirm that the kind really comes at that ind
 
 *Syntactic sugar* is a shorter way to write something the language could also say in plain syntax. Desugar walks the normalized AST in one post-order recursion through `desugar_node`. It rewrites the sugar that the tree's shape alone can rewrite, and later layers check the result like any code. ["Which sugar belongs to which layer (the list)"](#which-sugar-belongs-to-which-layer-the-list) lists what it rewrites.
 
-**It is a file of its own (`parse/desugar.kspl`) but a step of the Parse layer**, knowing what Parse knows ("From source code to a binary" in [`DESIGN-compiler.md`](DESIGN-compiler.md)).
-
-**Little work fits this layer**: most candidate sugars need to know what a name refers to, so they belong to Sema.
-
-`parse/format_spec.kspl` reads a format specifier's SPEC (`\{value:SPEC\}`) and builds its call (`build_call`); the desugaring code reports.
-
 **Why it is called at a separate timing rather than from `parse_file`**: it runs once over the whole of `root_file`, at the head of `Compiler.run_semantic_analysis` (`compile/pipeline.kspl`). **There are two reasons.** The editor's workspace walk calls `parse_file` once per file (`build_workspace_state` in `lsp/worker.kspl`), while Desugar runs once over the whole tree. The other is the diagnostics: Desugar reports a mis-written format specifier or a failed closure synthesis. Run per file, the report would sit inside the disk cache (`parse/ast_cache.kspl`), and a cache hit would print nothing. (The `loaded_files` guard already runs each file once, and a lifted closure is `priv`, made unique per file by `write_priv_prefix_to` in `lower/abi.kspl`.)
 
 Caution: **To move it, first make sure that a file which emitted a diagnostic is not cached.** Otherwise a mistake shows red on the first run alone.
@@ -173,12 +167,6 @@ A *closure* is a function value that keeps the local variables it uses (its *cap
 **So the synthesis stays here whole.** Writing the found types in as text would move it to Sema. Sema would then register a new struct and impl after all the declarations are gathered, and insert a declaration into the enclosing block.
 
 Caution: **Do not move half of it.** Parse and Sema would each have an entry point that synthesizes, and one thing would have two sources.
-
-**The captures' types alone could be omitted while staying in this layer.** Make them type arguments of the synthesized declarations, taken as `C@` by the function that makes the environment. `C` is then bound from `env_new(lo@)`'s actual argument. This does not conflict with writing out the enclosing type arguments above.
-
-**The same shape does not work for the parameter and return types.** They would appear only in the impl for `Callable`, so no argument supplies them, and inference by position breaks. `env_new(lo@)` for `Env<|P, C|>` gives `Env_I32_Const_C`, with `C` unbound. Filling them needs a way back from the expected type to the value's type arguments, the reverse of monomorphization. The Sema layer rejects a blanket impl for the same reason ("Impls of generic types" in [`DESIGN-sema.md`](DESIGN-sema.md)).
-
-**The body is not the obstacle**, since a generic's body is checked per instantiation. **The tools it would need are generic instantiation's** (["Where the instantiation queue is drained"](DESIGN-sema.md#where-the-instantiation-queue-is-drained)). They would have to drain between statements.
 
 #### Which sugar belongs to which layer (the list)
 
@@ -277,8 +265,6 @@ Caution: **When adding a seam, put its name in `base/`, in exactly one place** (
 | reject `for x in` on an `Iter` | it would keep it inside the parse layer | a trait it declares could not be used |
 | widen `if v: =` to two-variant enums in general | Sema's rejection | a branch that passes silently the day a variant is added (`desugar_if_bind` in `parse/desugar.kspl`) |
 
-**The first two are already rejected** ("Make the index side the default" in `sema/body/for_in.kspl`, and Principle 5 in `docs/DESIGN-principles.md`).
-
 **Gathering the desugaring into one stage would cost in the diagnostics**, which then show synthesized names. KSPL keeps them out with `is_anon_fn_name` and `append_anon_fn_capture_note` (`sema/session/ctx.kspl`) and "do not put a synthesized name out" in `sema/body/stmt_escape.kspl`.
 
 ### Synthesizing an `enum`'s members
@@ -339,15 +325,11 @@ Caution: **Infer only the new argument.** The writer is a chain already inferred
 
 **It must not decide on the name `put` alone either.** A user's own `put` would have its body ignored. It matches only a `put` whose body is `std/lang`'s.
 
-**The price**: the generated C grows slightly. `--gc-sections` drops an unused synthesized method and array, so a freestanding artifact's size does not change.
-
 ### What each rule takes (`--stats`'s `[KSPEG Rule]`)
 
 KSPEG is a *PEG* parser: for each rule it tries the alternatives in order and takes the first that matches. It also *memoizes* (a *packrat* parser): a second try of a rule at the same position is a lookup, a *memo hit*.
 
 The report as a whole is "Measuring the compiler: `--stats` and the performance guard" in [`DESIGN-compiler.md`](DESIGN-compiler.md). It prints four numbers per rule: **calls / memo hits / read and succeeded / read and failed** (`Rule_prof` in `lib/kspeg/engine.kspl`). They are counts, not times, so a grammar change can be compared before and after under any load.
-
-**"Read and failed" is derived, not counted**: it is `calls - memo hits - succeeded`. A counted one could lie while every column adds up. `lib/kspeg/tests/engine_test.kspl` matches all four on a small grammar with a known answer.
 
 | what you see | what it means |
 | :-- | :-- |
@@ -357,13 +339,6 @@ The report as a whole is "Measuring the compiler: `--stats` and the performance 
 **Many failures are not waste in themselves**: most alternatives fail on a one- or two-character comparison. A miss is costly only where the rule reads another rule whole first. `expr_cast` (`type_expr "::" expr_unary`) and `expr_compound` (`( type_expr &"::{" )? …`) both read `type_expr` at one position, and the memo makes the second a hit.
 
 Caution: **Do not avoid it by moving `expr_cast` behind `expr_postfix`.** The reason is written above that rule in `ksplc/kspl.kspeg`.
-
-**Two of kspeg's devices pay off on this grammar** (both in [`../../lib/kspeg/docs/DESIGN-engine.md`](../../lib/kspeg/docs/DESIGN-engine.md)):
-
-* **Folding a run of keywords into one lookup** takes `Primitive_type`'s thirteen names, otherwise tried millions of times in a cold compile of `ksplc/main.kspl`.
-* **Skipping a rule that cannot begin with the next byte** catches most failures before they are entered.
-
-**Together they remove about two fifths of the parse's work.** The way to retake the figure is callgrind on that cold compile.
 
 ### The normalized AST's disk cache (`ksplc/parse/ast_cache.kspl`)
 
@@ -386,16 +361,10 @@ Caution: **Always mix ksplc's own identity into the key** (`base/cache.append_se
 
 **A broken or old-format file is silently discarded, and the file is parsed.** The cache is for speed alone. The checks (the magic, the format's version, the key, the length, the range of `kind_id`) run before reading, and restored nodes pass the same `validate_layout()`.
 
-**A buffer being edited is not cached** (the reason is in [`SPEC-tools.md` §2.7](SPEC-tools.md#27-the-cache-of-the-parse-result)); a saved file's bytes are cached as usual.
-
 **Split the directories per generation (ksplc's identity), and sweep old generations**, or every rebuild of ksplc strands its entries and the cache grows without bound.
 
 * Keep enough alive for self-hosting's ksplcs (seed / stage1 / stage2, and the LLVM version), or they erase each other unnoticed.
 * A generation in use is not spared the sweep, unlike `ksplc run`'s slots (`RUN_SLOT_SPARE_SECS` in `tools/run.kspl`). Every write into a generation is a rename that is allowed to fail, so a swept run only misses.
-
-`--stats`'s `[AST Cache]` line shows whether the cache hits ("Measuring the compiler: `--stats` and the performance guard" in [`DESIGN-compiler.md`](DESIGN-compiler.md)).
-
-**Digest text is a fixed-size value**: `base/cache.Hash_hex` holds its 64 hexadecimal bytes, and `hash_hex` returns them without allocating.
 
 ### What a syntax error names
 
@@ -429,7 +398,6 @@ The list of expectations (`expected …`) holds **only words the user can type, 
 
 * The brackets are a call's or a signature's `(` after a name or a closing bracket, and a value's `::{`.
 * Grouping parentheses hold one value, so nothing is said there (the case `laid_group_holds_one_value` in `tests/negative/laid.kspl`).
-* The Note says "may", because two values side by side can need an operator instead.
 
 **A missing `;` in braces inside a bracket is named where it goes.** Inside a bracket a line's end ends no statement, so an anonymous function's body over several lines needs a `;` after each statement. Without it, the parse stops on the first word of the next line, often its `})`.
 
@@ -446,8 +414,6 @@ The list of expectations (`expected …`) holds **only words the user can type, 
 | `i++`, `i--` | `append_step_hint` |
 
 * **A Note fires only where the failure stands at or after the habit.** A line that fails before it fails for another reason.
-* **A line that opens with `if` or `else` is a branch.** The postfix `if`'s Note ("KSPL has no postfix condition") is not given there.
-* **The words stay names.** A Note only explains an error the line already has (the cases in `tests/negative/habits.kspl`).
 
 ### Every place a source enters reads it the same way
 
@@ -473,5 +439,3 @@ Fixed at one place only, the others answer about a different program. A language
 **What each backslash escape in a string means (`\n`, `\uXXXX`) is decided in one place, and every other place asks it**: `is_known_escape` in `base/literal.kspl` rejects an unknown one. Beside it, `literal_escape_byte` decides the byte, and `literal_fault` gives `\uXXXX`'s three rejections one answer (too few digits, a surrogate, too wide for a character literal).
 
 **`\uXXXX` is not one byte**: UTF-8 stores a character in one to four bytes. So the place it is counted (`byte_len` in `literal_span` of `base/literal.kspl`) and the two places it is emitted (`gen/c/literal.kspl` and `gen/llvm/ctx.kspl`) must agree. One pair holds the mapping to UTF-8: `codepoint_len` / `codepoint_byte` in `std/chars`, the counterpart of the reader's `next_codepoint`.
-
-**A character literal's bytes are counted in one place**, `byte_len` in `literal_span`, so `char_literal_byte` never sees more than one.

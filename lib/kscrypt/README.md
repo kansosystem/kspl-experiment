@@ -51,54 +51,26 @@ fn agree(): Void!crypto.Crypto_error
     crypto.clear(U8$[]::got)
 ```
 
-**A signer signs with `sign`, and anyone holding its public key verifies:**
-
-```kspl
-import "kscrypt/crypto"
-import "kscrypt/sign" { Sign_key, Sign_kind }
-
-fn sign_and_check(message: U8[]): Bool!crypto.Crypto_error
-    kind: = Sign_kind.ml_dsa_65
-    defer $key: = Sign_key.generate(kind)!
-    $public: U8[1952] = ::{} // kind.public_key_len()
-    key.public_key(U8$[]::public)!
-    $signature: U8[3309] = ::{} // kind.signature_len()
-    key.sign(message, U8$[]::signature, "example.org release v1")!
-    return kind.verify(U8[]::public, message, U8[]::signature, "example.org release v1")
-```
-
 * **Use ML-KEM-768 and ML-DSA-65 where nothing decides otherwise.** Other sets are for a rule that names one, or for keys that must stay small or strong.
 * **Every byte string has one length per set**, which `public_key_len`, `ciphertext_len`, `secret_len`, `signature_len` and `seed_len` give. A buffer of another length is `bad_input`, and nothing is written.
 * **OpenSSL before 3.5 answers `unsupported`.** `kind.supported()` tells in advance, so a program can fall back or say so. The TLS files still work on 1.1.0 and later.
 
 ## Pitfalls
 
-**`read` and `write` have no deadline; `read_for` and `write_all_for` do.** `Tls_stream.connect` opens the TCP connection with the wait of `std/net`'s `Tcp_stream.connect`. It then gives the handshake `handshake_ms` milliseconds, and fails with `handshake_timed_out` past that time. `read`, `write` and closing the stream wait for the peer for as long as it takes, so a silent peer can hold the caller. Where every move must end in time, use `read_for` and `write_all_for`, which `std/net`'s `Byte_stream` names. `std/http` speaks HTTP over a `Tls_stream` through them.
-
-**The client trusts the system's CAs, or only those in `ca_file`.** `Tls_stream.connect` takes a PEM file of CAs for a server the system's CAs do not vouch for. An example is a server a person set up on their own network. Given, the file replaces the system's CAs.
-
-**The certificate's name can differ from the address connected to.** `Tls_stream.connect` checks the certificate against `host`, unless `server_name` names another. Use it for a server reached at an address its certificate does not hold, such as a test server on `127.0.0.1` that holds the certificate for `192.168.0.10`. The name is also sent as SNI. No parameter turns the check off.
-
-**The server half never waits, so its caller keeps every deadline.** Each call on a `Tls_session` returns `would_block` where the socket is not ready. The caller waits for the socket, and closes a connection whose handshake takes too long.
-
-**A client in one event loop uses `Tls_client_session`, not `Tls_stream`.** Connect the socket, make it non-blocking, then call `start` with the certificate's name. Call `step` until the handshake finishes, and keep the deadline in your loop. It verifies as `Tls_stream.connect` does. `start` reads the CA store, so it takes longer than any `step`.
-
-**A server can ask clients for their certificates, and be held to TLS 1.2.** `require_client_cert` takes the CAs a client's certificate must come from. `limit_to_tls12` and `use_tls12_ciphers` meet a device that speaks one version and one suite. The client sends its own certificate through `own_cert_file` and `own_key_file` of `Tls_stream.connect`.
-
-**A changed ciphertext decapsulates without an error.** It gives a secret unrelated to the sender's (FIPS 203's implicit rejection). So derive keys from the secret and check the first message under them, rather than trusting the secret itself.
-
-**Sign and verify with the same context string, and choose one per purpose.** The context names what a signature is for, so a signature made for one purpose does not verify for another. It is a parameter of each call, never defaulted, so a caller cannot forget it without writing `""`.
-
-**Store a private key as its seed, and clear the seed's buffer after use.** `seed` writes the smallest form a key is made from again: 64 bytes for ML-KEM, 32 for ML-DSA. `crypto.clear` overwrites a secret in a way the C compiler cannot leave out. The keys themselves stay inside OpenSSL, which clears them when `free` runs.
-
-**TLS takes the hybrid on its own.** With OpenSSL 3.5 or later, a kscrypt client and server agree on X25519MLKEM768 with no setting. An older peer, or an older OpenSSL, falls back to X25519.
-
-**The server half never asks for a passphrase.** `Tls_server.load` refuses a key protected by one as `key_encrypted`, so no start waits for a person at the keyboard.
+* **`read` and `write` have no deadline; `read_for` and `write_all_for` do.** `Tls_stream.connect` opens the TCP connection with the wait of `std/net`'s `Tcp_stream.connect`. It then gives the handshake `handshake_ms` milliseconds, and fails with `handshake_timed_out` past that time. `read`, `write` and closing the stream wait for the peer for as long as it takes, so a silent peer can hold the caller. Where every move must end in time, use `read_for` and `write_all_for`, which `std/net`'s `Byte_stream` names. `std/http` speaks HTTP over a `Tls_stream` through them.
+* **The client trusts the system's CAs, or only those in `ca_file`.** `Tls_stream.connect` takes a PEM file of CAs for a server the system's CAs do not vouch for. An example is a server a person set up on their own network. Given, the file replaces the system's CAs.
+* **The certificate's name can differ from the address connected to.** `Tls_stream.connect` checks the certificate against `host`, unless `server_name` names another. Use it for a server reached at an address its certificate does not hold, such as a test server on `127.0.0.1` that holds the certificate for `192.168.0.10`. The name is also sent as SNI. No parameter turns the check off.
+* **The server half never waits, so its caller keeps every deadline.** Each call on a `Tls_session` returns `would_block` where the socket is not ready. The caller waits for the socket, and closes a connection whose handshake takes too long.
+* **A client in one event loop uses `Tls_client_session`, not `Tls_stream`.** Connect the socket, make it non-blocking, then call `start` with the certificate's name. Call `step` until the handshake finishes, and keep the deadline in your loop. It verifies as `Tls_stream.connect` does. `start` reads the CA store, so it takes longer than any `step`.
+* **A server can ask clients for their certificates, and be held to TLS 1.2.** `require_client_cert` takes the CAs a client's certificate must come from. `limit_to_tls12` and `use_tls12_ciphers` meet a device that speaks one version and one suite. The client sends its own certificate through `own_cert_file` and `own_key_file` of `Tls_stream.connect`.
+* **A changed ciphertext decapsulates without an error.** It gives a secret unrelated to the sender's (FIPS 203's implicit rejection). So derive keys from the secret and check the first message under them, rather than trusting the secret itself.
+* **Sign and verify with the same context string, and choose one per purpose.** The context names what a signature is for, so a signature made for one purpose does not verify for another. It is a parameter of each call, never defaulted, so a caller cannot forget it without writing `""`.
+* **Store a private key as its seed, and clear the seed's buffer after use.** `seed` writes the smallest form a key is made from again: 64 bytes for ML-KEM, 32 for ML-DSA. `crypto.clear` overwrites a secret in a way the C compiler cannot leave out. The keys themselves stay inside OpenSSL, which clears them when `free` runs.
+* **The server half never asks for a passphrase.** `Tls_server.load` refuses a key protected by one as `key_encrypted`, so no start waits for a person at the keyboard.
 
 Linking combines the compiled program with its libraries:
 
 * A missing library causes a link failure after compilation, and the linker message names `-l<name>`. If the library is outside the search path, such as Homebrew's OpenSSL on macOS, set `LIBRARY_PATH`.
-* The binding links OpenSSL as `ssl` and `crypto` on Linux, macOS, and MSYS2. The MSVC toolchain uses `libssl` and `libcrypto`, so it cannot link this binding.
 
 ## Further reading
 

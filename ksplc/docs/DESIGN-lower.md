@@ -28,8 +28,6 @@ flowchart LR
     D --> E["lower_verify.run<br/>verifying the types mesh"]
 ```
 
-*MIR* ([the glossary](DESIGN-compiler.md#the-glossary)) is the flat tree the first walk leaves; ksplc keeps it in the same `Ast_node`s.
-
 **A vtable and a thunk** build the *dynamic dispatch* C lacks. A trait value is a fat pointer to the object and to its type's vtable of thunks. A thunk casts the `Void@` receiver back to the concrete type and calls the real method. The layout is "The runtime memory layout and the ABI specification" in [`DESIGN-backends.md`](DESIGN-backends.md).
 
 ```mermaid
@@ -65,7 +63,6 @@ The steps, one by one:
     | a generic function's or method's instance | `kspl_` and the instance's mangled name |
     | a type | the type's mangled name (`mangle_type_id_to`), which every use of the type also writes |
     | an `extern` declaration or definition, or what Lower synthesized | its name as written: it is already the C name (`uses_verbatim_c_name`) |
-  * A reference takes the same name from its declaration's symbol (`get_c_identifier_for_sym_to`).
   * **A local that hides another of its name takes a made name** (`name_hiding_local`, spelled by `hiding_local_name` in `base/c_name.kspl`). In C, `I32 x = x + 1;` reads the new `x`, and a local named like a parameter is a redefinition. In KSPL, the initializer reads the outer one. Sema counts how many names a local hides (`Sema_symbol.hidden_count`, set by `define_symbol`), and the made name comes from that count. So a node Lower cloned takes the same name.
   * **A local spelled as a global's C name takes a made name the same way** (`global_c_names` in `lower/abi.kspl`). A local `Slice_U8` would hide the core slice type of `std/lang`, and the C compiler would refuse the next use. The set holds every type's C name and the names written as they stand. Every other global's C name opens with `kspl_`, so that prefix is tested by spelling.
 * **Desugaring a method call (`obj.method(arg)` → `Struct_method(&obj, arg)`) is done in `lower_abi.run`, the third pass.** `transform_postfix_call` fires on each postfix call Sema resolved into `.k_method_access` / `.k_generic_method`. It flattens the receiver to the first argument and swaps in the mangled name. `lower/expr.kspl` only assembles the operator-overloading sugar (`a + b`, `a[i]`) into a method-call node with `build_linked_method_call`.
@@ -77,16 +74,13 @@ The steps, one by one:
   * A place its consumer reaches by address (a receiver taking `Self@`) fixes only its address. So the callee still sees the writes that the later arguments make.
   * Caution: **Count everything Lower hoists as acting** (`&&`, a conditional, `catch`, `!`, a user operator). Hoisted, it runs ahead of the expression around it.
   * **Only inside a function body.** A temporary moved out of a top-level initializer would land at file scope.
-  * `tests/suite/equiv_test.kspl` builds `tests/prog/equiv.kspl`'s C under gcc as well as clang, since only the two together show an order C left open.
 * **A slice that a branch makes from an array literal points into a temporary at the statement's level** (`lower_lasting_array` in `lower/expr.kspl`).
   * The branches are a ternary's, a catch's substitute and a `fallback`. Each assigns its value inside a block of its own.
   * Written in place, the array is a C compound literal, and C ends its life with that block. A read after the branch is then undefined.
-  * clang keeps such storage for the whole function, so only gcc shows it, mingw's at `-O1` among them.
   * Where the branch is inside another branch, the outer one's level holds it (`lasting_decls` in `lower/ctx.kspl`). `branch_array_lines` in `tests/prog/equiv_shapes.kspl` reads each shape after the branch.
 * **Verifying the types (`lower/verify.kspl`)** ends the order. One pass confirms that `x$`'s and `x@`'s types agree in pointer depth, and a mismatch stops with an ICE. Why lower needs it is the file's opening comment. A mistake can otherwise break only on Win64 (["Stores and arguments are emitted at 'the receiver's type'"](DESIGN-backends.md#stores-and-arguments-are-emitted-at-the-receivers-type)).
   * Caution: **Keep it at the end of the order.** At the end of `lower_root.run` it would miss the types vtable and abi write.
   * **Where a generic's template arrives, stop; do not skip it.** `lower_prune` drops every uninstantiated template, so an arrival is announced with an ICE. It also shows the check is misplaced.
-  * Types are compared normalized (aliases resolved, const marks dropped) to a fixed point, since the marks nest (`const_of(alias Meters)`).
 
 #### An upcast, not conformance, decides what gets a vtable
 
@@ -132,11 +126,7 @@ Caution: **Call it after the functions have been dropped.** A type named only in
 
 **Key it by the type ID passed through `Env.c_repr_type_id`.** In C, bodies that differ only in immutability fold into one struct ("Immutability marks in a type, and the API that asks" in [`DESIGN-sema.md`](DESIGN-sema.md)). Keyed on the plain ID, the other is dropped, and C stops with `unknown type name`.
 
-**What is walked is `Env`'s declarations, not the tree.** The field types the C emits come from `Struct_def` / `Enum_def`.
-
 **A composite type naming a dropped instance is dropped with it.** C declares every array and function type Sema met (`Env.complex_types`) ahead of its use. One naming a dropped instance (`fn(Box_I32*)`, `Cell_I64[2]`) names a struct C never sees. So `drop_orphan_complex_types` removes every composite naming one at any depth. A `T!E` is an instance of `Result`, and goes with the instances.
-
-**Here a mistake is never silent.** Too little leaves an unused typedef, still correct C; too much stops the C compiler with `unknown type name`.
 
 ### The limits on building an AST, and linking `def_node`
 
@@ -163,8 +153,6 @@ Caution: **Call it after the functions have been dropped.** A type named only in
 **A `switch` reaches the backends resolved.** Lower groups each arm and records the variant each label names. It declares the payload bindings as ordinary locals ("A switch reaches the backends grouped, its subject named" in [`DESIGN-backends.md`](DESIGN-backends.md)).
 
 **Copying a node copies its complete value.** Deep cloning then replaces the child list and clones each child. A snapshot beneath an implicit conversion keeps the original children and adjusts the source type. So no hand-kept list of annotations is needed.
-
-**A syntactic question belongs below Sema.** `has_side_effect` walks node kinds and children only, so it lives in `base/ast_place.kspl`, where Sema and Lower both ask it.
 
 ## The rules for implementing ARC
 
@@ -282,14 +270,12 @@ A call's result, a literal, and a field read off one arrive counted once. Whoeve
 * **A value that is only read lives to the end of its block** (`arc_hoist_owned`), so a view read off it stays valid that long. A statement throwing it away releases it at once (`arc_release_now`). A statement's `catch` releases the Result after the branch.
 * **A field or an element read off such a temporary is a place in it** (`lower_arc_part_of_fresh`). A taker retains it once lowered; a read alone borrows it.
 * Caution: **Some temporaries are hoisted where the statements move into a block of their own. Declare each at the statement's own level with a flag** (`stmt_decls`, `relocating`). Those blocks are a ternary's branch, `&&`'s right side, a loop's condition, an `else if`'s condition and a catch's substitute. Declared inside, it is out of scope where the cleanups run. Unflagged, a branch not taken releases garbage, and a loop's condition leaks the previous turn's value.
-* A cleanup is lowered as a block of its own (`lower_and_wrap_cleanup`), so a temporary it hoists ends inside it.
 
 ### The chaining is gathered into a per-type drop-glue function
 
 **For a struct that holds counted values, the compiler generates one helper per type that retains or releases all of them.** Expanded at each call site, the walk would repeat per copy position and per exit path.
 
 * **Always make the parameter a pointer.** Passed by value, the cleanup's lowering would insert a `retain` on the argument. A pointer type has `type_is_managed` false.
-* **An array takes a pointer to its element.** `@` on an array gives a pointer to the first element, and no expression has type `T[N]$@`.
 * **The pointer is read-only, and there is one helper per type whatever its immutability.** `retain` and `release` take `Self@`. A writable parameter would discard C's `const` where `for x in` copies a read-only array (`-Wdiscarded-qualifiers`).
 * **Register the helper before building its body**, or a type that comes back round to itself recurses forever.
 

@@ -158,8 +158,6 @@ fn main()
 
 **A child process gets an argument list, never a shell line**, so no quoting is needed and none can go wrong. A time limit is required: past it, the child and all it started are stopped.
 
-**Removing a tree is not offered, for safety.** A remover that checks for a link and then descends can be sent outside the tree by a link swapped in between. "Creating refuses a taken name, and trees are not removed" in [`../std/docs/DESIGN-system.md`](../std/docs/DESIGN-system.md#creating-refuses-a-taken-name-and-trees-are-not-removed) gives the reasons.
-
 ```kspl
 import "std/filepath"
 import "std/fs"

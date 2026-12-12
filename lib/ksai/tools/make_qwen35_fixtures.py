@@ -453,7 +453,7 @@ def self_test():
     print("[self-test] make_qwen35_fixtures: a reference that sees no later token, and a state "
           "carried across two pieces")
     if not have_gguf:
-        print("[self-test] To write and read back the model file, install gguf.")
+        print("SKIP the model file written and read back: gguf is not installed")
         return
     with tempfile.TemporaryDirectory() as out:
         path = os.path.join(out, "tiny.gguf")

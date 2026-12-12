@@ -21,13 +21,9 @@ The rules are "2.5 Blocks and statement ends" in [`SPEC-programming-language.md`
 2. **Actual use is all indentation.** Braces are left only in parser test material.
 3. **A second public notation costs on every side.** It needs a converter both ways and a gate holding the round trip. It needs an `import` that probes the disk for either file, and an editor that tells two languages apart.
 
-**A test can need to show what the parser alone does**, such as a diagnostic naming a `{`. Such a test hands brace text to the parser directly, through a program of its own in `ksplc/tests/prog/`.
-
 ### What disappears, and what does not
 
 **Only the braces around a block and the `;` that ends a statement (blocks and terminators) disappear.** Every other brace or `;` (in a struct literal, for example) stays as written. The table is in "2.5 Blocks and statement ends" of [`SPEC-programming-language.md`](SPEC-programming-language.md).
-
-Note: **The grammar names them too**: `Block_open` / `Block_close` / `Stmt_end`, listed in the header of [`../ksplc/kspl.kspeg`](../ksplc/kspl.kspeg). How that list is kept in step is "Keeping the grammar and the AST node kinds in step" in [`../ksplc/docs/DESIGN-compiler.md`](../ksplc/docs/DESIGN-compiler.md).
 
 **No mark (`:`) is placed on a block's heading.** KSPL's `:` already serves type annotations and labels. A wrapped line and a block are told apart by how they are written. Python's rule "a line wraps only inside brackets" is not enough, because the formatter also wraps outside brackets (a line starting `.s(…)`).
 
@@ -48,8 +44,6 @@ Note: **The grammar names them too**: `Block_open` / `Block_close` / `Stmt_end`,
 By the heading's column alone, the line at 4 would join the block, while a person reads it as outside. **So it is refused.** KSPL compares the line with the block's own members. Wrapping stays free, since a continuation line is folded into its logical line first.
 
 * **The refusal carries no diagnostic code.** A code can be switched off, and what would go quiet is a difference in what runs ("1. Diagnostic codes, and the errors that have none" in [`../ksplc/docs/SPEC-diagnostics.md`](../ksplc/docs/SPEC-diagnostics.md)).
-* `ksplc fmt` rebuilds the columns, so no formatted source meets it.
-* The compiler prints it once, with every other diagnostic ("Every place a source enters reads it the same way" in [`../ksplc/docs/DESIGN-parse.md`](../ksplc/docs/DESIGN-parse.md)).
 
 **Only a space counts as a column** ("2.5 Blocks and statement ends" in [`SPEC-programming-language.md`](SPEC-programming-language.md)). A tab's width is an editor setting, so a line could line up on screen while the columns differ. The tab gets no diagnostic code, since a syntax error comes first; `ksplc/tests/layout_test.kspl` pins that.
 
@@ -59,29 +53,20 @@ Note: **Japanese input most easily slips in the ideographic space** (U+3000). Th
 
 | Question | Answer |
 | :-- | :-- |
-| **Why not a word-keyed rule for each?** | Three such rules would be needed, and a writer would have to know which break points are read back. Products that key exceptions on a line's leading word keep adding to the list |
-| **Why does the value still come first?** | A condition-first form (`if c then a else b`) would put `if` at a line's head, the misreading this rule removes |
 | **Who writes the parentheses?** | `ksplc fmt`, which breaks between the choices, never between an `if` and its condition (`paren_spans` in [`../ksplc/fmt/printer.kspl`](../ksplc/fmt/printer.kspl)) |
 | **What if a writer breaks outside the brackets?** | It is refused, and the message names the parentheses (`append_split_value_hint` in [`../ksplc/parse/syntax_msg.kspl`](../ksplc/parse/syntax_msg.kspl); cases `laid_choice_split_*` in `ksplc/tests/negative/laid.kspl`) |
 
 ### The forms whose notation is fixed
 
-The rules are "2.5 Blocks and statement ends" in [`SPEC-programming-language.md`](SPEC-programming-language.md); this section holds why.
-
-**A bare block carries a label**, because a block with no heading cannot be told from a continuation of the previous statement. A bare block exists so that something runs on exit, and that becomes the name (`release_on_exit` / `while_locked`). A meaningless name (`scope1`) hides the reason. `stmt` does not use `stmt_block` (`ksplc/kspl.kspeg`), so the message names the label to add (the cases `bare_block_without_label` in `ksplc/tests/parse/syntax.ksplb` and `break_to_no_name_label` in `ksplc/tests/negative/control.kspl`).
+**A bare block carries a label**, because a block with no heading cannot be told from a continuation of the previous statement. The rules for this section's forms are "2.5 Blocks and statement ends" in [`SPEC-programming-language.md`](SPEC-programming-language.md). A bare block exists so that something runs on exit, and that becomes the name (`release_on_exit` / `while_locked`). A meaningless name (`scope1`) hides the reason. `stmt` does not use `stmt_block` (`ksplc/kspl.kspeg`), so the message names the label to add (the cases `bare_block_without_label` in `ksplc/tests/parse/syntax.ksplb` and `break_to_no_name_label` in `ksplc/tests/negative/control.kspl`).
 
 **Why two forms keep their braces:** inside a call's arguments, a newline inside brackets does not become a block. An empty block has nothing that indentation could show, and no word such as Python's `pass` is added, since the braces already say it (Principles 1 and 6).
-
-**Why a one-line block needs no `;` on its last statement:** the heading word tells it apart from a value such as `T::{ … }`. The reader supplies the `;` before a `}` on the same line (`supply_block_end` in [`../ksplc/parse/layout.kspl`](../ksplc/parse/layout.kspl)), so no line break changes what a statement means. `ksplc fmt` leaves the `;` out.
 
 ### Statements sharing a line
 
 **A `;` outside every bracket ends a statement, so one line holds any number of statements and declarations, a whole program included** (`import "std/io"; fn main() { … }`). A program sometimes has to fit where no line break can go: a command-line argument, a JSON string, an HTML attribute, a chat message.
 
 * **It is not a second notation.** The `;` is the separator the notation already had, and `ksplc fmt` puts each statement back on a line of its own.
-* **One-line blocks nest**, so a loop inside a condition inside a function fits on one line.
-* **The heading is the last statement's** (`seg_from` in [`../ksplc/parse/layout.kspl`](../ksplc/parse/layout.kspl)).
-* **A C-style loop header keeps its `;`** until the loop's block has closed, even where the header is continued onto a line of its own.
 
 **Why a `;` right after a one-line block's `}` is refused:** the `}` already ended the statement, so `};` would be a second spelling (Principle 6). Writers from C or JavaScript, and models, type it by habit, so the message names the cause and the fix.
 
@@ -94,8 +79,6 @@ The rules are "2.5 Blocks and statement ends" in [`SPEC-programming-language.md`
 **Do not make a block under `switch`.** `switch` carries no braces (its `case` and `default` do), so every arm stands at the `switch`'s column. **The first arm goes below the `switch`, not on its line**:
 
 * **The arms line up**, so a search for `^ *case` finds each.
-* **A change to one arm touches that arm's lines alone**, so a diff shows only the arms that changed.
-* **A long subject and a long first pattern do not share a line.**
 
 **So the `switch`'s line takes no terminator and goes on into a `case` at its own column** (`arms_follow` in [`../ksplc/parse/layout.kspl`](../ksplc/parse/layout.kspl)). A comment written over the first arm stays there.
 
@@ -126,10 +109,6 @@ Note: `make test-notation` watches that a CRLF file is the same program as with 
 
 **`ksplc fmt` rewrites indentation from scratch, from the syntax tree, so formatting erases raggedness.** Unintended raggedness shows as a diff, lined up the way the compiler understood it. `make test-fmt-tree` formats every tracked source and fails where one byte would change.
 
-Note: So the ragged column's test material (the case `laid_ragged_sibling` in `../ksplc/tests/negative/laid.kspl`) sits where the formatting gate does not reach (`mk/lint.mk`).
-
-**A comment behind a block's last line stays inside the block.** The reader puts a block's `}` behind that line's code, so the comment is passed back to the line it follows (`pull_trailing_comment` in [`../ksplc/fmt/trivia.kspl`](../ksplc/fmt/trivia.kspl)).
-
 ## How the source text is written
 
 **Nothing this chapter decides changes what a program does**, and a gate, not habit, holds each rule.
@@ -148,8 +127,6 @@ Write `io.out()` when `out` alone would be unclear, and plain `Arena` when the n
 
 **A name's spelling is fixed once per name, not per file.** `mod.Name` in one place and `Name` in another is one thing written two ways ("One notation per purpose" in [`DESIGN-principles.md`](DESIGN-principles.md)). The conditions apply to types and functions alike.
 
-**What is given up**: an unprefixed name loses its origin at the use site; the reader finds it on the file's `import` lines. Condition 2 breaks when the spelling appears elsewhere, always as a compile error.
-
 ### The spelling of reserved words is taken from C
 
 **Where a keyword does C's job, it uses C's word (`switch`, `for`, `typedef`), even when it behaves a little differently.** `switch` does not fall through, and `for` covers C's `for` / `while` / `do-while` and sequence iteration in one word (`docs/SPEC-programming-language.md`, 7.1 and 7.2).
@@ -157,16 +134,11 @@ Write `io.out()` when `out` alone would be unclear, and plain `Arena` when the n
 1. **The names left to a writer do not shrink.** C's reserved words are usable as identifiers in KSPL (`docs/SPEC-programming-language.md`, 2.2), so C's spelling takes no new word. `match` and `loop` are nouns a writer needs.
 2. **The reader does not look it up again.** A reader of C reads `switch` and `for` on sight.
 
-**Being one word and being spelled `for` are separate decisions.** The first follows from "every repetition serves the same purpose" (`docs/SPEC-programming-language.md`, 7.2), as Go's single `for` does.
-
 **One word costs the checks nothing.** Whether a loop ends is read from its shape: a `for` with no condition that no `break` leaves never ends (`docs/SPEC-programming-language.md`, 7.2). The missing-return check and the unreachable-code warning read one judgement (`is_endless_loop` in `ksplc/base/ast_place.kspl`), so they cannot disagree.
 
 * **A constant `true` is a condition.** `for true` gets a warning, whose fix is the bare `for`.
-* **The shape spares the writer a dead `return`** after an endless loop.
 
 **Another name for a type is `typedef`, name first** (`typedef Id = I32`; `docs/SPEC-programming-language.md`, 3.5). The job is exactly C's: a KSPL typedef is only another name (["A typedef is only another name"](DESIGN-programming-language.md#a-typedef-is-only-another-name)). C puts the name where a variable's name would stand (`typedef int Id;`). KSPL writes a type whole, so it puts the name first, as Rust, Swift and Go do. `alias` and `type` stay free for a writer.
-
-**What is given up**: `typedef` reads as "define a type" and defines none. A C writer's `typedef I32 Id;` fails with a note writing KSPL's order (`append_typedef_spelling_hint` in `ksplc/parse/syntax_msg.kspl`).
 
 Caution: **Where the spelling is the same but the behavior differs, the specification must say so by name.** Silence lets the reading "presumably the same" through (`docs/SPEC-programming-language.md`, 7.1 names that `switch` does not fall through).
 
@@ -187,14 +159,11 @@ Caution: **Where the spelling is the same but the behavior differs, the specific
 **Every other parameter gets a word that says what it holds**: `node` for a syntax node, `count` for a count, `left` and `right` for two values of one kind. A name that is only the type's first letter becomes the type's word (`a: Answer@` becomes `answer`). Where the same thing already has a name in the package, the parameter takes that name.
 
 * **Do not make a new abbreviation instead.** `nd`, `nm` and `val` save nothing over the word, and the reader must learn them ("When an abbreviation is useful").
-* **An unused parameter keeps its `_` in front of the word** (`_node`).
 * **A field's established notation keeps its letters**, as "When an abbreviation is useful" admits. BLAS's matrix product writes `C = A·B` with `A` of `m` by `k`, so a GEMM kernel's `a`, `b`, `c`, `m`, `k` and `n` stay. Such a file turns the hint off with `##lint(H0501 = off)` and a comment that names the notation.
 
 **Why**: a reader who meets `n` in the middle of a long body must go back to the signature to learn what it is. A model, which reads one part of a file at a time, often cannot go back at all. A word answers the question where the name stands. Field names, locals and generic type parameters are left to the writer, since their declaration is usually close by.
 
 **The hint [H0501] holds the rule** ([`SPEC-diagnostics.md`](../ksplc/docs/SPEC-diagnostics.md#h0501-a-parameter-named-with-one-letter)). It cannot tell a coordinate from another value, so it lets every `x` and `y` through, and a writer decides those.
-
-**What is given up**: a signature grows longer, and a short body written in the style of a formula (`fn lt(a: Num, b: Num)`) reads less like the formula.
 
 ### Why the size type is named `Sz`
 
@@ -205,8 +174,6 @@ Caution: **Where the spelling is the same but the behavior differs, the specific
 ### Why constants are uppercase and enum variants lowercase
 
 **An uppercase constant name states its role where it is used**, so `MAX_BUFFER_SIZE` reads as a constant without its declaration. Ordinary immutable bindings stay lowercase, since immutability is the default. An enum variant's context already identifies it, so `.not_found` and `.some(value)` need no second mark.
-
-**What is given up**: changing a value between a constant and a binding renames it. The rules are "2.2 Identifiers and naming rules" in [`SPEC-programming-language.md`](SPEC-programming-language.md#22-identifiers-and-naming-rules).
 
 ### The line terminator is the file's spelling, not the program's
 
@@ -227,8 +194,6 @@ flowchart LR
 
 **Every place a source enters takes this step**, through one function, `settle` in [`../ksplc/parse/source_fix.kspl`](../ksplc/parse/source_fix.kspl). The places are listed in "Every place a source enters reads it the same way" in [`../ksplc/docs/DESIGN-parse.md`](../ksplc/docs/DESIGN-parse.md).
 
-**What a program writes is the output half of the same question** ("Standard output carries the bytes a program writes" in [`DESIGN-programming-language.md`](DESIGN-programming-language.md)).
-
 ### Carrying a long string literal across lines
 
 End a line inside a string with `\` to continue the string on the next line. The `\`, the line break and the next line's indent add no bytes ("2.3.4 A `\` at a line's end continues a string" in [`SPEC-programming-language.md`](SPEC-programming-language.md)).
@@ -242,8 +207,6 @@ priv const HELP: U8[] = "usage: tool [options] <file>, \
 
 **A mark, not two literals side by side.** With adjacent literals joined (`"a" "b"`), a forgotten comma in `::{ "a"` / `"b" }` would compile as a one-element array. In KSPL it is a syntax error. Turning a refusal into a silent merge is what Principle 8 refuses.
 
-**Nor is `+` the spare path.** `"one" + "two"` is refused (*slices have no arithmetic or ordering*). Reopening it for literals would give `+` two meanings (Principle 6).
-
 **The space at the seam cannot be seen**, so only the formatter writes a seam. One edited by hand makes `make test-fmt-tree` show the file as changed.
 
 **KSPL formats around what it cannot narrow rather than going quiet.** What stays over the width has no seam ("The formatting settings" in [`../ksplc/docs/SPEC-tools.md`](../ksplc/docs/SPEC-tools.md)):
@@ -252,8 +215,6 @@ priv const HELP: U8[] = "usage: tool [options] <file>, \
 * a literal whose only spaces are inside a `\{ … \}`;
 * a word longer than the line;
 * an overrun that is not a literal.
-
-**The formatter counts bytes and the width check counts display columns**, so a line of CJK text breaks early. That is safe, since a character never takes more columns than bytes. The one measure is what `write_raw` in [`../ksplc/fmt/printer.kspl`](../ksplc/fmt/printer.kspl) counts.
 
 ### The documentation a declaration carries
 
@@ -267,20 +228,13 @@ priv const HELP: U8[] = "usage: tool [options] <file>, \
 
 **A wrapped head's run hangs off its closing line**, or it would read as the last parameter's.
 
-**Length alone decides between the two shapes, so it is one rule.** `ksplc fmt` moves a description that does not fit into the anchor shape, never the reverse ("The formatting settings" in [`../ksplc/docs/SPEC-tools.md`](../ksplc/docs/SPEC-tools.md)).
-
-**The run is joined onto one line** in the record of the published API ("The published API is recorded in the repository" in [`DESIGN-repository.md`](DESIGN-repository.md)). The record and the hover read the same words whichever shape the source has. A full stop is put in after a summary that does not already close a sentence.
-
 **A continuation that continues nothing, and an anchor with nothing under it, draw a warning.** The first reaches neither the hover nor the record, and the second publishes an empty entry (Principle 5). Both are asked through the reader's own function (Principle 4).
-
-**No third marker is added for a description below the code.** Written the wrong way round, a "the code above me" mark attaches the description to the neighbouring field, and nothing reports it (Principle 8).
 
 **`///` is refused rather than read, and `//<` is not respelled `///` either.** Every product with `///` points it at the thing *after* it, so a writer from Rust, Swift, C# or Zig types it before the declaration. Read as the contents, the sentence would land on the wrong thing. Read as nothing, it would vanish. Given `//<`'s meaning, the same spelling would point the opposite way. So the compiler warns about `///` and does not read it.
 
-**Three things hold this up, none of them new grammar.**
+**Two things hold this up, neither of them new grammar.**
 
 * **`//<` is an ordinary line comment**, so editors and `grep` keep working on it.
-* **`fmt` keeps the shape.** A signature broken one parameter per line stays broken, the trailing comma deciding it.
 * **One reader serves four consumers.** The record (`ksplc doc --emit-surface`'s fourth column), a library's interface (`--library=`), the hover and the completion list all read `ksplc/base/ast_doc.kspl` (Principle 6).
 
 ```mermaid
@@ -307,8 +261,6 @@ Caution: **Count against the current shape, not against the record.** A declarat
 | A caller | What is in here, what it costs, what it refuses | The `//<` run |
 | Someone editing the file | Which import must not be added, which shape must not be folded; any table or worked example | The banner (ordinary comments) below the run |
 
-The run does not restate the file's name, which `ksplc doc` already shows beside it.
-
 ### A function of one enum is its method
 
 **A function whose first parameter is an enum declared in the same file is written as that enum's method, taking `Self`.** So you call `state.text()`, not `state_text(state)`. What an enum does is found where the enum is, and the call reads in the order the value flows.
@@ -333,8 +285,4 @@ struct Point {
 }
 ```
 
-**`,` keeps its own job**: it separates the items of a list within one notation. So the trailing `,` rule ("2.4 Trailing commas" in [`SPEC-programming-language.md`](SPEC-programming-language.md)) applies only to lists.
-
 **The C family's shape is not taken.** There, `,` separates names inside an `enum` that is one declaration closed by `;`. KSPL's `enum` sits at the level of `struct`, with no closing `;`. The formatter never keeps two items on one line, so a `,` has no job there either.
-
-**The rejection of a `,` between enum values or after a struct field carries a Note stating the rule** (`forbidden_spelling_hint` in [`../ksplc/parse/syntax_msg.kspl`](../ksplc/parse/syntax_msg.kspl)).

@@ -21,8 +21,6 @@ Words used here: the *root* is the one folder whose files ksagent reads. A *sour
 
 **An end with no source, before any reading tool, is sent back once to look** (`REMIND_LOOK`). A small model often skips the files: it greets back, or copies the not-found answer of an earlier turn. An `answer` call with no sources is then refused as the call's result, and plain text gets this reminder in place of `REMIND_ANSWER`. **An answer with sources is checked at once**, since its quotes are checked against the files anyway. A second end without looking stands, so the loop never circles.
 
-**English and Japanese are the two languages of the lines ksagent adds.** A question holding kana or kanji is Japanese, and the chat file records the language with the question.
-
 ## The caps
 
 **Every loop ends.** A cap that is reached ends the question with a line that names the cap.
@@ -62,10 +60,8 @@ Words used here: the *root* is the one folder whose files ksagent reads. A *sour
 
 * **A line matches when it holds every word, in any order**, ASCII case ignored. A model writes its own phrase, which a document almost never holds word for word.
 * **A word is found inside a longer one**, so `quote` finds `quoted`. The other way round does not work, so the model is told to give each word in its shortest form.
-* **With no line holding every word, the lines holding the most words come first**, under a line that says so. The model then sees where the closest text stands.
 * **An Excel line is matched by its cells**, not by its head (`excel.cells_of`). Every line of a sheet names the sheet, so a word of the name would match each one. A sheet named `休暇一覧` would fill the list before the lines that hold `休暇`.
 * **Japanese has no spaces, so a Japanese text is one word**, matched as it is written. Words are split at the ideographic space too, the one a Japanese keyboard types.
-* **When a search finds nothing, the system prompt says what to do next.** The model searches for one key word alone, then reads the README and the documents `list` shows. A small model otherwise gives up with the answer one file away.
 
 ## The citation check
 
@@ -90,19 +86,14 @@ Caution: **The check shows that the words stand at those lines, not that they ba
 
 * **The path must stay under the root, in a form every OS reads alike.** `fs.join_under` refuses an absolute path, a `..` step and a link anywhere on the path. It also refuses every form Windows reads as another name, such as a `\`, a name shaped like a short name (`PROGRA~1`) or a wildcard. The refusal names its reason, so the model can give the path again. kssrv's static serving uses the same check. The forms are "A path from outside goes through one door" in `std/docs/DESIGN-system.md`.
 * **A name that starts with a dot is hidden.** A root that is a checkout holds `.git/` and `.env`. `fs.join_under` checks each segment, by its long name too, because Windows opens `.git` by its short name `GIT~1`.
-* **A listing and a search offer only what a read takes.** They pass each name through the same check, so the model is never shown a name that a read then refuses.
 * **Only text is read.** A file with a NUL byte, or one that is not valid UTF-8, is skipped by a search and refused by a read. A Word or Excel file is read as its text view ("Word and Excel files" below).
-* **The tools only read.** The files ksagent writes are "Limits" in [`ksagent/docs/SPEC-commands.md`](SPEC-commands.md#limits).
 
 ## Word and Excel files
 
 **A Word or Excel file becomes one text view, made in one place** (`files.read_text`). Search, read and the citation check then work on its lines unchanged, and a line number means one line everywhere.
 
 * **The view is made each time a tool reads the file.** Nothing is stored beside the file, and no cache keeps views, so the view is as current as the file. A stored view would be a second copy of confidential text, as an index would ("Search instead of a vector index" above).
-* **No conversion by hand.** A person keeps the file as Word or Excel saves it.
 * **The old `.doc` and `.xls` formats are refused**, with a line saying to save the file as `.docx` or `.xlsx`. They are a different container, the compound file, which would double the code for formats Office has long stopped saving by default.
-* **A file protected by a password is refused** with the same kind of line. Office keeps it encrypted inside a compound file, and ksagent holds no password.
-* **`.docm` and `.xlsm` are read like `.docx` and `.xlsx`.** They differ only by their macros, and ksagent reads only the XML parts. No macro ever runs.
 
 ### A view shows what the person reading the file sees
 
@@ -142,19 +133,14 @@ Caution: **The check shows that the words stand at those lines, not that they ba
 **A Word or Excel file can come from anyone.** So every malformed one is refused with a reason, and none can make ksagent take unbounded memory or time.
 
 * **A zip bomb is refused before anything unpacks.** kszip checks each part's declared size against the caps first ("The caps" above), and a part that declares far more than it packs. zlib then writes at most that size, so a part that lies about its size fails.
-* **A name inside the zip is only ever a key**, compared with the parts asked for, and never a path on the disk. A relationship that points above the zip's root is refused.
 * **The XML reader, ksxml, reads no DTD and expands no entity** but XML's five predefined ones and numeric references. A part that declares a DTD is refused, so no entity can grow a part, or reach a file outside it.
 * **Every damaged part is refused, never read wrong.** A part's checksum is checked after it unpacks. A part must be well-formed UTF-8 XML, and each prefix it uses must be declared.
 * **Each item is charged to one work budget before it is made** (`package.Work`). The items are paragraphs, table rows and cells, sheets, a sheet's rows and cells, lists, and the bytes of labels. A file that asks for more is refused. So the memory and time of one file stay bounded by its caps, not by what its markup asks for.
 * **Each string a reader builds is charged its bytes before it is built** (`View.charge_text`): a paragraph's or cell's text, a row's line, a shared string. A table copies a cell's text into each row merged down, and into each table around it. So a few bytes can ask for many copies. A string longer than the view's room is refused at once, since it could never be shown.
-* **Nothing is made twice or for nothing.** A workbook that lists one sheet twice is refused. Cells skipped before a table row stop at the widest grid read, 4,096 columns. A numbered paragraph with no text counts in its list, and gets no label.
-* **The tests damage the fixtures at random**: the whole file, and each XML part. Each copy must be read within the cap, or refused with a reason. Files of a few KiB that ask for much work must be read or refused within 2 MiB of memory, beside their parts' own bytes.
 
 **ksagent reads the zip through kszip**, which unpacks each part with zlib ([`lib/kszip/README.md`](../../lib/kszip/README.md)). kszip checks every size, offset and cap. `ksagent/office/zip.kspl` adds only what Office needs. A part is found with ASCII case ignored, as OPC compares names. Each refusal becomes a sentence the person reads. So ksagent links zlib, as it links OpenSSL.
 
 **ksagent reads each part through ksxml** ([`lib/ksxml/README.md`](../../lib/ksxml/README.md)). ksxml checks well-formedness and every cap but the depth, which ksagent sets to 256. `ksagent/office/xml.kspl` adds only the shape ksagent's readers use. Each refusal becomes a sentence the person reads.
-
-* **Names are compared by their local part** (`t` for `w:t`), not by namespace. Office's own parts never give one local name two meanings that matter here. Comparing by namespace would change every reader, and buy nothing for the files ksagent reads.
 
 ## Files are the only channel
 
@@ -170,7 +156,6 @@ Caution: **The check shows that the words stand at those lines, not that they ba
 
 * **The model's answer is kept as it wrote it.** A list stays a list and `**10 days**` stays bold on the page, where an escaped copy would show the marks.
 * **The question reaches the model as the person typed it**, and so do the earlier turns. A `*` the person typed is a `*`, not an escape.
-* **One record a line keeps a git diff readable**, and a line can be read alone. A file of one JSON value would change wholesale with one typed character.
 
 **The chat files are not ksmd documents**, and ksmd's reader does not read them. A Markdown document needs every mark in the model's text escaped. Otherwise the text becomes structure: a `## Question` line in an answer would ask a new question. A string inside JSON has no marks to escape.
 
@@ -185,13 +170,10 @@ Caution: **The check shows that the words stand at those lines, not that they ba
 | `team.live.json` | ksagent | One record, replaced as a whole: the question's id, what the model is doing, and the unchecked text so far. Where ksagent answers none of the conversation's questions, the id is empty, the phase `refused`, and `why` says why |
 
 * **The page gives each question its id**, and the answer names the same id. Ids match a question to its answer whatever their order. An id holds 1 to 64 ASCII letters, digits, `-` and `_`, since it names a question in three files and on the console.
-* **The chat file repeats the question's text**, so it is a whole record alone. What was asked stands beside what was answered, even after the ask file changes.
 * **ksagent replaces the chat file as a whole** (`fs.replace_file`), so a power cut leaves the old file or the new one. An append in place can leave half a line, and the next append lands on it.
 * **ksagent reads the chat file again just before it writes**, so a line a person changed by hand meanwhile is checked, never buried.
 * **An ask file or a chat file that is a link gets no answer.** Followed, a chat file's link would have the file it names read, and its text written into the folder with the answer.
 * **One `watch` runs per folder.** It holds a lock (`.ksagent.lock` in the root), and a second `watch` refuses to start. Two would answer one question and both write its chat file.
-* **A `watch` on a folder inside or around a watched one refuses too**, naming the folder watched. It looks for a held lock above and below its root as it starts.
-* **A turn the chat file already records is not written again.** Written twice, its id would stand twice, and the chat file would be refused.
 
 ### Asking, stopping and a refused save
 
@@ -209,13 +191,10 @@ Caution: **The check shows that the words stand at those lines, not that they ba
 
 * **In an ask file, a broken line is refused alone.** Its question gets no answer, and the console names the line. The page writes only lines it can read, so a broken line comes from a hand edit.
 * **A chat file with a broken line gets no further answer** until the line is repaired. A turn written after it would hide it, and reading up to it would drop the turns after it without a word.
-* **The page shows each broken line it meets**, with its file and number. It reads an ask file with ksagent's rules, so a question ksagent passes over is named, never shown as waiting. The browser check compares its reasons with what ksagent prints.
 
 ## The chat page
 
 **The chat page is the one place a person asks** ([`ksagent/page/chat.html`](../page/chat.html)). It lists the conversations at the top of the root, starts a new one, asks, stops, and shows each answer as it grows. **The page is served as one file**, since the local server serves one file for the page and nothing else without the token. That holds for the built page, not its source. The build puts the Markdown reader ([`ksagent/page/markdown.js`](../page/markdown.js)) inside it, and kssrv's client for the local server (`kssrv/page/client.js`), the same client ksmd's page holds. The reader stands in its own file, so it can be read and changed apart from the page's own script.
-
-**A text editor can still ask**, by appending a question record to an ask file. Nothing in ksagent depends on which program wrote it.
 
 ### Showing the model's Markdown
 
@@ -226,11 +205,9 @@ Caution: **The check shows that the words stand at those lines, not that they ba
 * **A link goes only to http, https or mailto.** Any other link shows as its text alone.
 * **No image is ever loaded.** An image shows as a link to its address, and the page's content security policy refuses images too. An image would be fetched with no click, so an address holding text the model was led to write would carry it away.
 * **A half-written answer reads too.** An unclosed code fence runs to the end. A table shows once its delimiter row arrives. An unclosed `**` stays as text until it closes, so `2 * 3` never turns bold for a moment.
-* **A line break stays a line break**, since models write one line per sentence or item, and Japanese text joined with a space reads wrong.
 * **A hostile or runaway answer reads in time in step with its length.** Each mark's closings, and each bracket's match, are found in one pass, never by a scan from each opening.
 * **Quotes, lists and emphasis nest at most 8 deep**, and deeper text reads as text. Thousands of `>` would otherwise nest the reader as deep, and overflow the browser's stack.
 * **A table has at most 64 columns** (`MAX_COLUMNS` in `ksagent/page/markdown.js`), and a wider header reads as text. Each row is filled out to the header's width. So a header of N `|` over N short rows would make N² cells, and run the tab out of memory.
-* **ksmd's reader is not used.** It is strict, and refuses much of what models write; it is also internal to ksmd.
 
 ### What a turn shows
 
@@ -245,17 +222,11 @@ Caution: **The check shows that the words stand at those lines, not that they ba
 | `stopped`, `failed` | The state, ksagent's line saying why, any partial text marked as not whole and not checked, and "Ask again" |
 | Not recorded | ksagent could not record the answer, and its live file says `stopped`. The page shows it as stopped, with why, the text marked as not checked, and "Ask again" |
 
-* **Only the page's own labels follow the browser's language**: English, or Japanese where the browser asks for it. ksagent's lines come in the question's language.
-* **The page follows the growing answer only while it stands near the bottom**, within 60 pixels. A person reading above is not pulled down, and a button jumps to the latest text.
-* **Only a turn whose records changed is read and drawn again.** So a growing answer leaves the rest of the page still, and unread.
-* **Only a turn's text is drawn again; its frame and its button stay.** A Stop button built again each second missed a press whose release met the new button, and lost the keyboard's focus.
 * **A screen reader reads an answer once it is whole.** The turns stand in a log, which reads out what is added to it. So the box of an answer still open is marked busy (`aria-busy`), and its growing text is not read out again each second.
 * **Each control has a name a screen reader says, and keys alone reach each one.** The conversations are a list in a navigation region, and a notice is read out at once. Each turn is an article named by its question, so a screen reader goes from turn to turn. The box to ask in has a name of its own, since its placeholder goes once text is typed. Tab goes from the box to Ask. `make test-ksagent-chat` reads each name and region from the browser's accessibility tree. It also runs axe-core, an automated accessibility checker, on the page empty and with a checked answer; any violation fails it.
 * **The page's colours are roles in [`ksagent/page/chat.css`](../page/chat.css)**, as ksmd's page has them. So `make test-conventions` measures each pair that meets on the page, in the light and the dark scheme, against 4.5:1. The build puts the style inside the page. A colour written in a page's `.html` is refused, since the check reads only CSS files.
 * **A page shows only the turns its conversation's files hold.** A read that comes back after the person opened another conversation is dropped. A turn whose question goes from the files goes from the page.
-* **A turn that cannot be shown says so, and the page goes on.** Its text stands as plain text, and the next look comes whatever the last one met.
 * **A request to the local server gives up after 15 seconds, and the page says so.** The next look that gets through removes the notice. A slow model never makes a request slow, since the answer reaches the page through files. Only the request that holds the server open has no limit.
-* **A live file with an empty id and the phase `refused` is shown as a notice**: ksagent answers none of the conversation's questions, and says why.
 
 ### Opening the page
 
@@ -269,22 +240,16 @@ Caution: **The check shows that the words stand at those lines, not that they ba
 
 * **It asks for a stream (`"stream": true`), and reads a reply sent as one JSON body too.**
 * **A server that refuses a stream with HTTP 400 is asked again for a whole reply** (`agent.opened`). If that reply comes, ksagent asks for whole replies from then on, and says so once on the console. If it fails too, its own message ends the question.
-* **It falls back by itself, not through an option**, since the refusal comes on the first question, before the person would look for an option. A refusal takes no model time, so the second request costs little.
 * **One connection per request, closed after it.** A turn waits seconds or minutes for the model, so a connection kept alive saves nothing worth its state. Closing it also stops the model: `llama-server` and `chat_server` stop generating once a write to a closed connection fails.
 * **`--timeout` bounds one whole reply**, from the request to its last piece. A bound on the silence between pieces alone would let a server that never ends hold the question for good.
-* **The model's turn is rebuilt before it is sent back**: its text and its calls only. A field one server adds, such as its reasoning, is not sent to it again on every round.
 * **http or https.** A model server on another machine receives the key, the questions and the file excerpts. Over plain http, anyone on the network between can read them. So `https://` goes through kscrypt's TLS client.
   * **The certificate and the host name are checked, and no option turns the check off.** A switch made for one test tends to stay on, and the check then passes in silence while the key crosses in the clear.
   * **A server with its own certificate is trusted with `--model-ca`**, the PEM file of the CA that made it. Such a server, on a home or office network, is the case a switch would be wanted for. Naming its CA keeps the check on.
-  * **`--model-ca` replaces the system's CAs** rather than adding to them. The person names the one CA their server uses, so no other CA can vouch for that server.
-  * **A refused certificate names its cause**: an unknown CA, another host name, or another reason such as its age. Each has another remedy, and one shared message would send the person to the wrong one.
   * **Whether a CA has withdrawn a certificate (revocation) is not checked.** A server's own CA publishes no list of withdrawn certificates, and public CAs now shorten their certificates' lives instead.
-  * **HTTP over TLS is the same code as over a plain connection.** `std/http` reads and writes through `net.Byte_stream`, which kscrypt's stream implements too. So the rules on streaming, on a reply's length and on `--timeout` hold for both.
   * **So ksagent links OpenSSL on every platform**, as kssrv's HTTPS does. Its server for the chat page links none. A build that left https out would be an option that compiles and does nothing (Principle 5). What it gives up: a machine without OpenSSL cannot build ksagent.
 * **A reply's end must be told.** A chunked reply ends with its last chunk, and another one names its `Content-Length`. A reply that runs to the close is refused, since one cut short reads the same.
 * **A stream must end with a finish reason or `[DONE]`.** One whose body ends first broke off, and so does one that brings an `error` event. Either ends the question with a line that says so, and no part of it counts as an answer.
 * **A reply whose finish reason is `length` is used in no part**, whole or streamed. The server's length limit cut it, and a call cut short can still be valid JSON, such as `{"path": "a.md"}` cut before its lines. It would run with the wrong arguments, or answer with half a text. The question ends as `stopped`, with a line saying the limit cut the reply. Asking again would most often meet the same limit.
-* **A call's pieces are joined by their `index`**, as the protocol numbers them. Thinking comes as `reasoning_content`, as `llama-server` sends it, or as `reasoning`.
 * **An API key comes only from the environment variable `KSAGENT_API_KEY`.** The command line shows in the process list, so an option would expose the key.
 * **A server that cannot be reached, or fails, ends the question with one line** saying what went wrong and what to do. The chat file records the answer as `failed` with that line, so the person waiting on the page sees it.
 
@@ -300,7 +265,6 @@ Caution: **The check shows that the words stand at those lines, not that they ba
 | Standard output | The checked answer and its sources, once | `ask` |
 
 * **The console gets no control character but a line break and a tab** (`answer.write_shown`); each other one shows as `�`. Text from the model, a file or a server can hold an escape sequence, which a terminal would obey.
-* **The live file is a file of its own**, replaced as a whole, so the chat file holds only turns that ended. It needs no endpoint and starts nothing.
 * **The live file is written at most once a second**, and the page reads it every second while a question is open. The tools leave it out, as they leave out the other two files.
 * **While ksagent works on an answer, it writes the live file again at least every 5 seconds**, even where nothing changed. So a live file that grows old names a ksagent that no longer runs. A search writes it too, between files, since one search of a very large folder can take longer than 15 seconds. The same look hears a stop, and the search then ends.
 * **The answer's text is read from the `answer` call while its arguments arrive.** They are JSON cut anywhere, so the `text` member is decoded up to its last whole character. Each byte is read once (`progress.Text_reader`), so a long answer takes time and memory in step with its length. The not-found marker shows nothing: ksagent writes its own sentence at the end.
@@ -309,9 +273,8 @@ Caution: **The check shows that the words stand at those lines, not that they ba
 
 * On the console, the checked answer and its sources come after the growing text, apart from it.
 * The chat file names `checked` only for an answer with a source that passed the check. Text shown before a stop stands in `partial`, never in `text`.
-* Once the turn is recorded, the live file says `done` and holds no text. The page then shows the recorded answer in place of the growing text.
-* When the turn cannot be recorded, the live file says `stopped`, and why, beside the unchecked text.
-* A process stopped by Ctrl+C leaves the live file as it last was. The chat file holds no answer for the question, so the next `watch` asks it again. **Once the live file has not changed for 15 seconds, the page asks the person to check that `ksagent watch` runs.** Without that line, the turn would say for good that the model is writing.
+* Once the turn is recorded, the live file says `done` and holds no text; where it cannot be recorded, it says `stopped`, and why. The page shows each as "What a turn shows" above says.
+* A process stopped by Ctrl+C leaves the live file as it last was. The chat file holds no answer for the question, so the next `watch` asks it again. The page's 15-second line keeps the turn from saying for good that the model is writing.
 
 **The thinking shows on the console and nowhere else**, as a sign that the model works. It is the model's draft, not its answer, so the live file and the chat file leave it out.
 

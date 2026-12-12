@@ -24,13 +24,9 @@
 * **A draft never changes the file.** Opening the document again offers to bring the draft back, or to discard it.
 * **A draft goes when you save, discard it, or undo back to the file's text.** Drafts older than 30 days go when the page starts.
 
-**With no unsaved edits, a change another program makes to the file shows within ten seconds.** Only the blocks it changed are drawn again, so the page does not flicker and keeps its scroll.
+**With no unsaved edits, a change another program makes to the file shows within ten seconds.** Only the blocks it changed are drawn again, so the page does not flicker and keeps its scroll. **When another program changes the file under unsaved edits, the page says so and writes nothing.** Its notice offers to replace the file with your version, or to load the file's version and keep yours as a draft.
 
-**When another program changes the file under unsaved edits, the page says so and writes nothing.** Its notice offers to replace the file with your version, or to load the file's version and keep yours as a draft.
-
-**Opened from the file `ksmd.html` alone, without the local server, the page opens and saves no file.** Its File menu then holds Page setup, Print and Copy as Markdown alone.
-
-**Copy as Markdown copies the whole document as it stands, also in Read-only.** A table gives the values its cells show. The status bar then names what Markdown could not carry: the charts, diagrams and included files, and the shapes drawn on images.
+**Opened from the file `ksmd.html` alone, without the local server, the page opens and saves no file.** Its File menu then holds Page setup, Print and Copy as Markdown alone. **Copy as Markdown copies the whole document as it stands, also in Read-only.** A table gives the values its cells show. The status bar then names what Markdown could not carry: the charts, diagrams and included files, and the shapes drawn on images.
 
 ## The window
 
@@ -123,9 +119,7 @@
 
 **Insert ▸ Include… shows another document's blocks in place.** Picture ▸ Edit the included file opens that document in a tab of its own.
 
-**A document's data folder holds the files ksmd writes for it.** It stands beside the document, named for it: `OfficeMemo.ksmd` keeps its images in `OfficeMemo-data/`. Insert ▸ Include… and Insert ▸ Functions file… offer a new file there too. A file you choose elsewhere is used where it stands.
-
-**Insert ▸ Functions file… adds the document's own functions, written in KSPL** ("Your own functions" below).
+**A document's data folder holds the files ksmd writes for it.** It stands beside the document, named for it: `OfficeMemo.ksmd` keeps its images in `OfficeMemo-data/`. Insert ▸ Include… and Insert ▸ Functions file… offer a new file there too. A file you choose elsewhere is used where it stands. **Insert ▸ Functions file… adds the document's own functions, written in KSPL** ("Your own functions" below).
 
 ## Tables
 
@@ -204,13 +198,9 @@
 | Show a long text on several lines in its cell | Format ▸ Wrap text, or Table ▸ Look ▸ Wrap text. Pressed again on a cell that wraps, it stops. A line break typed with `Alt`+`Enter` turns it on |
 | Make cells bold, italic, underlined or struck through | `Ctrl`+`B`, `Ctrl`+`I`, `Ctrl`+`U` or `Alt`+`Shift`+`5` on the chosen cells, or Table ▸ Look. Pressed again on a cell that has it, it goes |
 
-**A table is as wide as its columns.** A wide table makes the page scroll sideways; its row numbers and first column stay in sight. Its column letters and names stay in sight while you scroll down.
+**A table is as wide as its columns.** A wide table makes the page scroll sideways; its row numbers and first column stay in sight. Its column letters and names stay in sight while you scroll down. **A cell's text runs on over the empty cells to its right**, and is cut where the next cell holds a value. A number too wide for its column shows `###`. A cell set to wrap breaks its text into lines at the column's width instead, and its row grows to show them.
 
-**A cell's text runs on over the empty cells to its right**, and is cut where the next cell holds a value. A number too wide for its column shows `###`. A cell set to wrap breaks its text into lines at the column's width instead, and its row grows to show them.
-
-**After Ctrl+A or a press on column letters, a drag or a double-click on one edge sets every chosen column.** Rows work alike.
-
-**A column with no width set fits its text, from 3 to 60 characters.** A row with a height set cuts text taller than it.
+**After Ctrl+A or a press on column letters, a drag or a double-click on one edge sets every chosen column.** Rows work alike. **A column with no width set fits its text, from 3 to 60 characters.** A row with a height set cuts text taller than it.
 
 ### Filters
 
@@ -253,9 +243,7 @@
 
 ## Formulas
 
-**A formula starts with `=` and shows its result.** Opening its cell shows the formula.
-
-**How a formula is written, what each kind of value does, and what each error mark means are "Tables and formulas" in [`SPEC-file-format.md`](SPEC-file-format.md#tables-and-formulas).** A cell is its column's letters, then its row: `D1`. A range is `D1:D9`, and `budget.D1` names a cell of the table `budget`.
+**A formula starts with `=` and shows its result.** Opening its cell shows the formula. **How a formula is written, what each kind of value does, and what each error mark means are "Tables and formulas" in [`SPEC-file-format.md`](SPEC-file-format.md#tables-and-formulas).** A cell is its column's letters, then its row: `D1`. A range is `D1:D9`, and `budget.D1` names a cell of the table `budget`.
 
 **While a formula is typed, each reference shows in a colour of its own, with a frame of that colour round the cells it names.** The first is blue and the second red, then purple, green, orange, teal, magenta and brown. The same cells written twice keep one colour. A reference to another table is framed in that table; one that names no cell stays plain. The colours go when the cell closes.
 
@@ -283,7 +271,7 @@
 | See a function's arguments | Type inside its brackets; a tip shows them, the current one in bold |
 | Find a function by what it does, and read about it | Insert ▸ Function…, or `Shift`+`F3`; Insert writes `=name(` in the chosen cell |
 
-**Point at a cell that shows an error, or choose it, to see why.** Its tooltip and the status bar give the reason in words, and what to write instead where that is clear:
+**Point at a cell that shows an error, or choose it, to see why.** The reason is worked out at each calculation, and the file does not keep it. Its tooltip and the status bar give the reason in words, and what to write instead where that is clear:
 
 | The cell holds | The reason says |
 | :-- | :-- |
@@ -293,16 +281,11 @@
 | `=sum_if(D1:D9)` | `the arguments do not fit sum_if. Write sum_if(values, condition)` |
 | `=A3*2`, where A3 shows `#DIV/0!` | `A3 shows #DIV/0!`; choose A3 to see its own reason |
 
-The reason is worked out each time the table is calculated. It is not saved in the file.
-
 **Text that looks like a number has an orange corner at its lower left, in a column of numbers.** A typed `1,000`, `12%`, `$12` or `１２` stays text, and a sum leaves it out. Point at the cell or choose it to see why. To make it a number, type it plain, as `1000` or `0.12`. A number format then shows the `,`, the currency or the `%`.
-
 
 ### Your own functions
 
-**A formula can call functions you write in KSPL, as it calls `sum`.** They need the local server: open the document by its launcher, or by a server started with `--builder` and `--allowed`. A page opened from a file runs none of them.
-
-**Nothing of a functions file is built or run until you allow that exact file.** A bar at the top of the page names the file, with Allow and Not now.
+**A formula can call functions you write in KSPL, as it calls `sum`.** They need the local server: open the document by its launcher, or by a server started with `--builder` and `--allowed`. A page opened from a file runs none of them. **Nothing of a functions file is built or run until you allow that exact file.** A bar at the top of the page names the file, with Allow and Not now.
 
 1. Put the caret where the clause goes.
 2. Choose Insert ▸ Functions file…, then pick a `.kspl` file in the workspace, or type a new name. The dialog offers `functions.kspl` in the document's data folder. A new file starts with one function, `twice`, to call and to copy.
@@ -473,9 +456,7 @@ A function returns `F64`, `I64`, `Bool`, `U8[]` or `Value`. It may throw a `Calc
 
 ## Limits
 
-**A document keeps the file's limits, such as a table's 256 columns.** They are "Limits" in [`SPEC-file-format.md`](SPEC-file-format.md#limits), and a diagram's are its "Diagrams" section. An edit past one of them is refused, and changes nothing.
-
-**The editor's memory holds at most 128 MiB.** Past it, the page asks you to save and open the document again.
+**A document keeps the file's limits, such as a table's 256 columns.** They are "Limits" in [`SPEC-file-format.md`](SPEC-file-format.md#limits), and a diagram's are its "Diagrams" section. An edit past one of them is refused, and changes nothing. **The editor's memory holds at most 128 MiB.** Past it, the page asks you to save and open the document again.
 
 ## Every command and its key
 

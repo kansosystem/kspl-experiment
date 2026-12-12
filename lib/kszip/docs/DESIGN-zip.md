@@ -7,7 +7,6 @@
 **Reading that form is a few hundred lines of KSPL.** The one hard part is deflate's decoding. zlib is on every system already, and is the decoder most programs use. So `kszip/zip` calls zlib's `inflate`, as `ksimage` calls its `compress2`.
 
 * **Why it stays outside `std`**: `std` needs nothing outside the toolchain. A program pays for zlib only where it imports `kszip/zip`.
-* **Why not libzip or minizip**: each is one more library to install, and each has its own file API. What they would add here is the zip's form, which is short.
 
 ## The central directory is the record
 
@@ -53,9 +52,7 @@
 | Packed bytes that are not deflate, or end early | `bad_data` | zlib's own refusal |
 | A CRC-32 other than the header's | `crc_mismatch` | The bytes were damaged after they were packed |
 
-**`unsupported_method` carries no number.** A variant that carries a value takes `==` away from the whole enum, and every caller would then need a `switch` to test one error. The number is already on the entry.
-
-**Encryption and other methods are refused by `read`, not by `open`.** A program can then list such a zip, and say which entry it cannot read, and why.
+**`unsupported_method` carries no number.** A variant that carries a value takes `==` away from the whole enum, and every caller would then need a `switch` to test one error. The number is already on the entry. **Encryption and other methods are refused by `read`, not by `open`.** A program can then list such a zip, and say which entry it cannot read, and why.
 
 ## Names
 
@@ -73,12 +70,9 @@
 * **Two structs are declared**, one for each size, with zlib's fields in zlib's order. The one that matches is used. The size passed to `inflateInit2_` is that struct's, and zlib checks it.
 * **`inflateInit2` is a macro**, so its function `inflateInit2_` is called, with `zlibVersion()` as the version. zlib checks only its first character.
 * **Window bits of -15 read raw deflate**, with no zlib header, as a zip entry holds it.
-* **What it gives up**: a zlib built with another `z_stream` would read wrong. Every zlib since 1.2 keeps this layout, and the size check catches a different one.
 
 ## The tests and the fuzzing
 
-**The tests write their zips with zlib's `compress2`**, then change the bytes they test. No zip file is committed, and no `zip` command is needed. `compress2` makes a zlib stream; its middle, without the 2-byte header and 4-byte check, is the raw deflate a zip holds.
-
-**A minimal Word file is among them**, three parts in deflate, and the test finds `word/document.xml` by name.
+**The tests write their zips with zlib's `compress2`**, then change the bytes they test. No zip file is committed, and no `zip` command is needed. `compress2` makes a zlib stream; its middle, without the 2-byte header and 4-byte check, is the raw deflate a zip holds. **A minimal Word file is among them**, three parts in deflate, and the test finds `word/document.xml` by name.
 
 **The fuzzing damages three zips that the tests' writer made.** They are a Word file, a zip of both methods with a UTF-8 name, and a zip with an entry past the ratio cap. The reader opens each damaged copy, reads every entry, and checks each size and CRC-32 it reads. It is built with the address sanitizer where the C compiler holds its runtime.

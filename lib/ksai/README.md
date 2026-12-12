@@ -68,15 +68,11 @@ flowchart LR
 
 ## Reading order
 
-Read the following sections in order. Each introduces concepts used by the next.
-
-This order differs from the import order. `forward_lora` in `lib/ksai/nn.kspl` uses `Lora` from `lib/ksai/lora.kspl`, but ordinary `forward` calls need no LoRA, so read `nn.kspl` first.
+Read the following sections in order. Each introduces concepts used by the next. This order differs from the import order. `forward_lora` in `lib/ksai/nn.kspl` uses `Lora` from `lib/ksai/lora.kspl`, but ordinary `forward` calls need no LoRA, so read `nn.kspl` first.
 
 ### Tensors: `lib/ksai/tensor.kspl`
 
-A tensor contains numbers and supports operations such as matrix multiplication and element access.
-
-Start with `matmul`, `add_bias`, `softmax`, and `silu`. Then read `+`, `-`, `*`, and `x[i]`.
+A tensor contains numbers and supports operations such as matrix multiplication and element access. Start with `matmul`, `add_bias`, `softmax`, and `silu`. Then read `+`, `-`, `*`, and `x[i]`.
 
 - `Tensor<|T|>` holds `data`, `shape` (the size of each dimension), and `size` (the total element count).
 - `softmax` converts scores to probabilities. `silu` is an activation function.
@@ -84,9 +80,7 @@ Start with `matmul`, `add_bias`, `softmax`, and `silu`. Then read `+`, `-`, `*`,
 - The receiver needs no `$`, KSPL's marker for a writable receiver. Thus, `out[i] = v` works on a tensor passed by value, such as `matmul_into`'s `out`. See the receiver selection rules in [`docs/SPEC-programming-language.md`](../../docs/SPEC-programming-language.md).
 - An arena (`Arena`) supplies memory for multiple values and releases it together. Intermediate tensors share an arena for fast, deterministic release.
 
-By default, `matmul` uses only KSPL and has no library dependencies. The optional BLAS backend (Basic Linear Algebra Subprograms) calls OpenBLAS's general matrix product, gemm, through the foreign function interface. `make BLAS=1` requires `libopenblas-dev`.
-
-The gemm declarations name their library with `##link("openblas")`, inside their `#cfg(blas)` group. So a build with `--define=blas` links OpenBLAS without a library entry in the build file, for example `ksplc run --define=blas main.kspl`.
+By default, `matmul` uses only KSPL and has no library dependencies. The optional BLAS backend (Basic Linear Algebra Subprograms) calls OpenBLAS's general matrix product, gemm, through the foreign function interface. `make BLAS=1` requires `libopenblas-dev`. The gemm declarations name their library with `##link("openblas")`, inside their `#cfg(blas)` group. So a build with `--define=blas` links OpenBLAS without a library entry in the build file, for example `ksplc run --define=blas main.kspl`.
 
 The C compiler turns the kernels' loops into SIMD instructions (one instruction on several numbers), and `make test-simd` checks it. A large `matmul` splits its columns over the CPU's cores (`lib/ksai/parallel.kspl`), with the same bits for any thread count. Why both work so is in [`lib/ksai/docs/DESIGN-learning.md`](docs/DESIGN-learning.md).
 
@@ -154,8 +148,6 @@ Each layer's `forward(...)` returns an output tensor from an input tensor. Read 
 
 A layer's `apply_grads` sends its gradients to an `Updater`, which applies SGD or Adam. For a batch, `accumulate` sums the sequence gradients before one `apply_grads` updates the weights.
 
-Both `_grad` and `_train` files contain backward operations. `_grad` contains functions that need no saved values from the forward pass. `_train` contains the structures that save them: `Attention_train` and `Block_train`.
-
 ### Input, output, and saved weights
 
 | File | What it contains |
@@ -164,12 +156,10 @@ Both `_grad` and `_train` files contain backward operations. `_grad` contains fu
 | `lib/ksai/pretokenizer.kspl` | `chunk_end` splits text into the chunks that BPE merges within, by Qwen2's rule or Qwen3.5's (`Split_rule`) |
 | `lib/ksai/safetensors.kspl` | Reads and writes weights in the standard safetensors format: `Safetensors_writer` (`add`, `set_meta`, `finish`) and `load_from_bytes`. `get_tensor` borrows aligned elements or copies misaligned ones into the supplied arena |
 | `lib/ksai/sampler.kspl` | Chooses a token from scores. `argmax` selects the highest score. `sample` uses temperature, top-k, and top-p |
-| `lib/ksai/lora.kspl` | `Lora` supports low-rank adaptation (LoRA), which trains small added matrices instead of all model weights. `save_raw` and `load_raw` use raw bytes with no dependencies |
+| `lib/ksai/lora.kspl` | `Lora` supports low-rank adaptation (LoRA), which trains small added matrices instead of all model weights. `save_raw` saves one adapter and `load_raw` reads it back, as raw bytes with no JSON and no allocation. The bytes hold no shapes, so read them back only where the shapes are known |
 | `lib/ksai/model_file.kspl` | Provides the path operations `load_safetensors`, `save_safetensors` and `load_gguf`, using the modules above |
 
 Use `map_into` to load weights into a model. The reference from `ksplc doc ksai/safetensors` explains its checks and those omitted by `get_tensor`.
-
-`Lora.save_raw` saves one adapter, and `load_raw` reads it back, with no JSON and no allocation. The bytes hold no shapes, so read them back only where the shapes are known.
 
 Within the library, only `lib/ksai/model_file.kspl` and `lib/ksai/tokenizer.kspl` import `std/io`, so code that uses only tensors pays nothing for files. `Tokenizer.load` reads a vocabulary by path, and `model_file` also imports `std/fs` to replace whole model files.
 
@@ -250,19 +240,15 @@ Its limits, each with its reasons under its own heading in [`DESIGN-serving.md`]
 * **Qwen3.5 thinks before it answers.** A request turns it off with `"chat_template_kwargs": {"enable_thinking": false}`.
 * **It runs Qwen3-Instruct-2507 and Qwen3.5 models only.** It refuses a file whose chat template it does not know.
 
-Before moving or deleting an example, check these dependencies:
+Before moving or deleting an example, check these dependencies. `make test-fuzz` does not use the examples ([`tests/fuzz_main.kspl`](tests/fuzz_main.kspl)).
 
 | Gate | How it uses the examples |
 | :-- | :-- |
 | `make run` | The macOS CI AI step trains `llama_engine` and checks that its loss decreased |
 | `make test-extract` | Runs the package tests, and so every example, from an independent copy, on Linux and Windows instead of `make run`. The checks are in [`tests/examples_main.kspl`](tests/examples_main.kspl) and the files beside it whose names start with `examples_` |
-| `make test-simd` | Compiles `llama_engine` and `lib/ksai/benches/bench_qwen.kspl` to C, and checks that each named `ksai` loop is vectorized at `-O3` |
+| `make test-simd` | Compiles `llama_engine` and `lib/ksai/benches/bench_qwen.kspl` to C, and checks that each named `ksai` loop is vectorized at `-O3`. It needs the examples: the compiler writes C for a generic function such as `matmul_cols<\|T\|>` only where a call gives it a concrete type, such as `F32` |
 | `make lint` | Analyses each example's `main.kspl`, which `mk/lint.mk` finds by its `fn main` |
 | `make test-ksos-link` / `make test-ksos-qemu` | Use embedded weights in the `ksos` Cortex-M demo, without a filesystem |
-
-The SIMD gate needs the examples. The compiler writes C for a generic function such as `matmul_cols<|T|>` only where a call gives it a concrete type, such as `F32`.
-
-`make test-fuzz` does not use the examples ([`tests/fuzz_main.kspl`](tests/fuzz_main.kspl)).
 
 ## Further reading
 

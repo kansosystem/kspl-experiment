@@ -54,8 +54,6 @@ Caution: **Do not build the suites with the compiler under inspection.** A broke
 | The folder (`tests/suite/` or `tests/support/`) | Whether the file is run, or read by what is run |
 | The name inside `tests/support/` (`harness*` or `<suite>_<subject>`) | Whether every suite shares the file, or one suite owns it |
 
-With only one of the two, what is run and what it runs against mix together in an `ls`.
-
 ## Why harness holds the arena
 
 `harness.begin()` makes one arena for the whole suite (a block of memory freed all at once), and the `harness.*` helpers allocate from it. **`harness.*` does not take the arena per call**, because lines that only pass it along would make up a meaningful share of a suite's code.

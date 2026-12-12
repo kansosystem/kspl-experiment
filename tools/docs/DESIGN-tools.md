@@ -72,7 +72,6 @@ Why that one named page file gives the client no more reach is "Where it listens
 * **One lock is held from looking at the record to writing it** (`out/tmp/ksmd.lock`, `open_or_start` in [`../opener.kspl`](../opener.kspl)), and `--list`, `--stop` and `--stop-all` take it too. Without it, two openers each start a server, and one record overwrites the other, losing a server nobody can then reach.
 * **The lock is the operating system's** (`fs.File_lock`), let go however the process ends. A lock file the opener made would outlive a crash and stop every later opening.
 * **Each server writes its own log, named by its port** (`out/tmp/ksmd.<port>.log`), chosen free under the lock. One shared log would hand one opener the URL another's server printed.
-* **What it gives up**: an opening waits while another starts its server, a few seconds at most.
 
 **Keeping the token secret:**
 
@@ -88,8 +87,6 @@ Why that one named page file gives the client no more reach is "Where it listens
 * **Do not mix the environments' tools in one list.** On Windows a tool counts as handed over as soon as it starts, so MSYS2's `xdg-open` first would report success without starting any browser. Likewise, on Debian and Ubuntu `open` can be `openvt`, so Linux's list does not hold macOS's `open`.
 * **On Windows, the page goes to `explorer.exe`**, which opens one file with the program the system holds for its type: the default browser for `.html`. Its path is written with `\`.
 * **`cmd /c start` is not used.** A path that holds a space or a sign such as `&` is passed in quotation marks. The rule is `kspl_win_build_cmdline` in [`../../ksplc/gen/runtime/hosted_spawn.c`](../../ksplc/gen/runtime/hosted_spawn.c). `start` then reads a first argument in quotation marks as the window's title. Do not fix it by dropping the quoting: that function stops argument injection.
-* **"Handed over" is not reported as "opened"**, since a tool can start and still show nothing. So the opener always prints how to open the page by hand and where the messages are.
-* **On Windows, a path's `\` becomes `/` inside the URL.** On POSIX, `\` can be part of a file name, so it is kept there.
 
 **How it is installed and checked:**
 
@@ -97,14 +94,11 @@ Why that one named page file gives the client no more reach is "Where it listens
 * **It looks beside its own executable first, as the OS names it** (`sys.exe_path`), then beside argv[0], then in `out/`. Started through PATH, argv[0] holds the bare name, and through the link `make install` puts in `bin/`, it names the link's folder.
 * **`make install` copies the folder in the shape of `out/`**: the launcher, ksmd's server, and the page under `ksmd/web/`. So one search finds both, and no second layout is kept in step. It stops the installed servers first and replaces the folder whole, as `make` does before it rebuilds them.
 * **The opener exits once the URL is passed to a browser, and the server stays** for the next opening. Only with `--show` does it wait and pass the server's output through (`tools/tests/ksmd_launch.kspl` uses that).
-* **The document to double-click is an example the tree keeps**, [`ksmd/examples/overview.ksmd`](../../ksmd/examples/overview.ksmd), which `make ksmd` names. It holds a table that calculates and an include, so the opened page shows both working.
 
 **What it gives up**:
 
 * **Only the servers in the record can be listed and stopped.** One started by hand, or one that has stopped answering, is left to the operating system's own tools.
 * **Only the Linux association is installed automatically**, by `make install` through `make install-desktop`. The gates install it into a scratch folder and check the files there.
-* **On Linux, the files go to the user's data folder**, `$XDG_DATA_HOME` or `~/.local/share`, or under a named `PREFIX`'s `share`. The two caches are rebuilt where their tools exist; a missing tool is a note.
-* **Only the user's own install sets the default program** (`xdg-mime default`). Under a named `PREFIX` other users can share the files, and the choice of program stays each user's.
 * **On Windows, make writes no registry entry.** Only Windows' own "Open with" dialog sets a file type's default program, so the person ties the type there, once.
 
 ### The browser is handed a page, never the URL
@@ -119,8 +113,6 @@ The page moves on with a `refresh`, and the fragment (the part after `#`) travel
 | **A page is removed by a later run, once it is older than `page_keep_s`** (`sweep_pages`). | The opener exits as soon as the browser is started, and a cold browser can take a while to read the page. |
 | **The page lies in `tmp/` next to the server, not in a hidden folder.** | A browser confined by its packaging (a snap) reads no hidden folder under home. |
 
-**What it gives up**: a browser on another system (Windows' browser started from inside WSL) can fail to reach the page's path. `--show`'s URL is then the way in.
-
 ### Listing and stopping the servers it left
 
 **The server stays running after an opening, so the opener can also list those servers and stop them.** `--list` prints each running server's URL and folder; `--stop=<folder>` stops the one serving that folder, and `--stop-all` every one (`tend` in [`../opener.kspl`](../opener.kspl)).
@@ -130,8 +122,6 @@ The page moves on with a `refresh`, and the fragment (the part after `#`) travel
 **A server is picked by the folder it serves, not by its port**, which changes when a taken one is skipped. The folder is made absolute and loses a trailing separator first (`trim_end_sep` in [`../opener_aim.kspl`](../opener_aim.kspl)), so the one typed with tab completion is the one the record holds.
 
 **A stop is asked of the server itself** (`POST /api/stop`, "Stopping it when asked" in [`docs/SPEC-local-server.md`](../../docs/SPEC-local-server.md)), with the token from the record. It is reported only once the server no longer answers.
-
-**The URL printed carries the token**: it opens the page again, and whoever can run the opener can read the record anyway.
 
 **Each mode stands alone.** A document or another option beside `--list`, `--stop` or `--stop-all` is refused rather than ignored. A folder with no server is a failure, so a mistyped folder does not read as stopped. `--stop-all` with nothing running is not a failure.
 
@@ -144,8 +134,6 @@ The page moves on with a `refresh`, and the fragment (the part after `#`) travel
 **The server it starts gets no console window either.** A windowing program that starts a console program gets a fresh console window for the child (`spawn_redirect` in [`../../std/subproc.kspl`](../../std/subproc.kspl)). With no window to close, the server stops itself once no page holds it open: when the last ksmd tab closes.
 
 **With `--show`, the server shares the opener's console instead** (`spawn_beside`). It has no idle stop then, so the Ctrl+C that stops the opener must reach the server too. Without a console, the server would keep running.
-
-Note: The server's output and the browser's are written beside the opener, under the names `LOG_EXT` / `Where.browser` in [`../opener.kspl`](../opener.kspl).
 
 ### Opening a `.ksmd` document
 
@@ -178,7 +166,6 @@ ksmd needs a workspace that holds the document's includes, and one port for it o
 **What it gives up:**
 
 * **Two workspaces can share a port.** With ten workspaces, the chance is about one in 200. While both run, the second one opened takes the next free port.
-* **One folder spelt two ways is two workspaces**, such as another letter case on Windows or a path through a link.
 * **Each opening shows a new browser tab.** The opener cannot bring forward a tab that another program opened. Two tabs on one document keep two drafts, so nothing is lost.
 
 ### Checking a `.ksmd` document without a browser
@@ -193,10 +180,6 @@ ksmd needs a workspace that holds the document's includes, and one port for it o
 | **It needs neither the server nor the page** | It reads the workspace itself, through `fs.join_under`, as the server does. So it works where the page cannot be built |
 | **A wrong command line ends with code 2**, as `argparse` does | A caller tells a mistyped command from a file with a problem (code 1) |
 
-**The check takes its own options alone**, as each mode does: `--show`, `--list` and `--stop` beside it are refused. `--today` is refused without it.
-
-**What it gives up**: on Windows the opener is a windowing program, so a prompt typed by hand returns before the check ends. The section on the console above says why.
-
 ### Opening the chat page
 
 **Asking about a folder is one command, `make chat DIR=<folder>`, which runs `tools/ksagent_chat.kspl`, built as `out/ksagent_chat.exe`.** It makes sure a model server answers ("Starting the model server" below). It starts or reuses a local server that serves the chat page for the folder, and hands the URL to the browser. It then runs `ksagent watch` on the folder in the foreground, so one command both opens the page and answers it. **`make chat` hands it every option, empty where a setting is not given**, and the launcher makes every choice ("A run target writes every option out" in [`docs/DESIGN-repository.md`](../../docs/DESIGN-repository.md)). `out/ksagent_chat.exe --help` names each default.
@@ -210,8 +193,6 @@ ksmd needs a workspace that holds the document's includes, and one port for it o
 | **A new chat server looks for a free port from 30000** | ksmd's workspaces take 20000 to 29999, and the chat page keeps no draft, so its port needs not stay the same |
 | **The page is built beside the server** (`out/ksagent/chat.html`) | The page is served from outside the root, as ksmd's is. The build puts kssrv's client for the local server inside it, so it is one file, as ksmd's page is |
 | **With `--show`, the server it started stops when `ksagent watch` ends** | A server started for `--show` has no idle stop, so it would outlive the run |
-
-**What it gives up**: the browser check drives it with `--show` (`make test-ksagent-chat`), so no gate checks how it starts a browser, as for ksmd's opener.
 
 ### Starting the model server
 
@@ -267,7 +248,4 @@ flowchart TD
 
 * **Two launchers can share one model server**, and the one that started it stops it at its end. The other's questions then fail with a line that says so, until the person runs it again.
 * **A launcher killed outright leaves its model server running.** Ctrl+C and closing the terminal reach the server too; `kill -9` and the Task Manager do not. Holding the server in a job that the OS ends with the launcher would need a change in the C runtime and a new seed.
-* **On Windows, only the cross-compiled link is checked here.** The stop on Ctrl+C is confirmed on Linux alone (`make test-ksagent-chat`).
-* **A built `chat_server` is not built again after its sources change.** Run `make chat-server NATIVE=1` again after pulling a change to it.
 * **The launcher asks a model server on this machine only.** For a server on another machine, run `ksagent watch --model-url=<url>` yourself.
-* **The launcher does not check llama.cpp's version.** An older build refuses `--flash-attn on`, and the last lines the launcher shows say `invalid argument`.

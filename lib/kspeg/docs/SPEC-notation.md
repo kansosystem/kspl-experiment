@@ -64,8 +64,6 @@ expr = expr "+" term | term
 expr = term (("+" | "-") term)*
 ```
 
-[`script.kspeg`](script.kspeg) writes a whole precedence table that way, one rule per level from `expr` down to `unary`.
-
 ### 2. Starting from the smallest example
 
 These three lines are a grammar for adding and subtracting numbers.

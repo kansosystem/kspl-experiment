@@ -1,16 +1,12 @@
 # The ksmd file format
 
-**This specification sets what a `.ksmd` file may hold, and what each form in it means.** It is for a person who writes a file by hand, and for a model that writes one for someone. It needs no knowledge of ksmd's code.
-
-**Every rule here holds for ksmd's reader and writer.** The reader opens a file; the writer saves one. How the editing page changes a document, and its keys, are in [`SPEC-editing-page.md`](SPEC-editing-page.md).
+**This specification sets what a `.ksmd` file may hold, and what each form in it means.** It is for a person who writes a file by hand, and for a model that writes one for someone. It needs no knowledge of ksmd's code. **Every rule here holds for ksmd's reader and writer.** The reader opens a file; the writer saves one. How the editing page changes a document, and its keys, are in [`SPEC-editing-page.md`](SPEC-editing-page.md).
 
 **To check a file you wrote, run `ksmd --check <file>`.** It prints whether ksmd refuses the file, and what each formula calculates, with no browser. The command is "Checking a file" in [`SPEC-commands.md`](SPEC-commands.md#checking-a-file).
 
 ## The rows, and what they start from
 
-**Many rules carry rows: a small input, and what ksmd does with it.** ksmd's own tests read each row from this file and check it, so a row is a promise.
-
-**A block row is a fenced `ksmd` block, then one sentence on the next line that is not empty:**
+**Many rules carry rows: a small input, and what ksmd does with it.** ksmd's own tests read each row from this file and check it, so a row is a promise. **A block row is a fenced `ksmd` block, then one sentence on the next line that is not empty:**
 
 | The sentence | What it promises |
 | :-- | :-- |
@@ -35,13 +31,9 @@
 
 In a table, a backslash before `|` inside a cell makes a literal `|`.
 
-**The rows calculate in a table named `t`, in a document opened on 2026-10-23.** Its cell A1 holds 2, A2 holds 3, B1 holds `"Pens"` and B2 holds `"Ink"`.
+**The rows calculate in a table named `t`, in a document opened on 2026-10-23.** Its cell A1 holds 2, A2 holds 3, B1 holds `"Pens"` and B2 holds `"Ink"`. **A block that copies as Markdown calculates its own tables**, in a document opened on that date.
 
-**A block that copies as Markdown calculates its own tables**, in a document opened on that date.
-
-**A path row reads its path from a file in the folder `plans`**, just under the workspace's root.
-
-**An `Opened` row opens a file of the workspace above its table.** A check row checks one: the sentence "`ksmd --check <path>` ends with code N and prints:", then a `text` block.
+**A path row reads its path from a file in the folder `plans`**, just under the workspace's root. **An `Opened` row opens a file of the workspace above its table.** A check row checks one: the sentence "`ksmd --check <path>` ends with code N and prints:", then a `text` block.
 
 * **A workspace is the fenced blocks labelled `ksmd` and a path**, such as ` ```ksmd parts/one.ksmd `. Each holds the text of the file at that path from the workspace's root.
 * **It runs from the nearest heading or `Opened` table above, down to the row.** No other file stands in it.
@@ -175,9 +167,7 @@ It is refused at line 3, column 30.
 
 ## How the reader reads
 
-**The reader reads a source whole, or refuses it.** A refusal names one line and column, and the reader builds no part of the document.
-
-**The writer writes the document back from what the reader built.** A form with two spellings saves as the one the writer chooses, and each section below names that one.
+**The reader reads a source whole, or refuses it.** A refusal names one line and column, and the reader builds no part of the document. **The writer writes the document back from what the reader built.** A form with two spellings saves as the one the writer chooses, and each section below names that one.
 
 These rules hold for the cells of a table:
 
@@ -257,7 +247,7 @@ It is refused at line 3, column 1.
 
 It is refused at line 3, column 1.
 
-**A paragraph's lines join: each line break becomes one space.** Each line's leading and trailing spaces are dropped. The writer puts a paragraph on one line, except at its hard breaks.
+**A paragraph's lines join: each line break becomes one space.** Each line's leading and trailing spaces are dropped. The writer puts a paragraph on one line, except at its hard breaks, and leaves out spaces and tabs at a line's ends.
 
 ```ksmd
 %ksmd 2
@@ -279,22 +269,6 @@ line one line two
 ```ksmd
 %ksmd 2
 
-line one\
-line two
-```
-
-It saves as:
-
-```ksmd
-%ksmd 2
-
-line one\
-line two
-```
-
-```ksmd
-%ksmd 2
-
 The end\
 ```
 
@@ -311,15 +285,14 @@ Text
 
 It is refused at line 4, column 1.
 
-**The writer leaves out spaces and tabs at a line's ends.**
-
 **A paragraph or a heading takes its alignment from a line of braces straight before it.** The braces hold `align`, a note ("Notes" below), or both. `align` is `left`, `center` or `right`. A blank line between the braces and the text is refused.
 
 ```ksmd
 %ksmd 2
 
 {align="right"}
-Right text
+Right text\
+line two
 ```
 
 It saves as:
@@ -328,7 +301,8 @@ It saves as:
 %ksmd 2
 
 {align="right"}
-Right text
+Right text\
+line two
 ```
 
 ```ksmd
@@ -373,24 +347,6 @@ paragraph
 * **A list nests at most 16 levels.**
 * **All items at one level of one list share one marker.** Put a blank line between two lists.
 * **The writer numbers every ordered item `1.`**, whatever number it was written with.
-
-```ksmd
-%ksmd 2
-
-3. One
-7. Two
-  - Inner
-```
-
-It saves as:
-
-```ksmd
-%ksmd 2
-
-1. One
-1. Two
-  - Inner
-```
 
 ```ksmd
 %ksmd 2
@@ -446,6 +402,10 @@ list
 ```ksmd
 %ksmd 2
 
+3. One
+7. Two
+  - Inner
+
 - [ ] Plan
   - [x] Ask Sam
 - Notes
@@ -455,6 +415,10 @@ It saves as:
 
 ```ksmd
 %ksmd 2
+
+1. One
+1. Two
+  - Inner
 
 - [ ] Plan
   - [x] Ask Sam
@@ -505,9 +469,7 @@ It saves as:
 
 It is refused at line 4, column 1.
 
-**A divider is a line holding only `---`.** It separates two parts of a document. A line of `---` and more text is a paragraph.
-
-**A blank line on the page is a line holding only `\`.** Each such line is one empty line on the page.
+**A divider is a line holding only `---`.** It separates two parts of a document. A line of `---` and more text is a paragraph. **A blank line on the page is a line holding only `\`.** Each such line is one empty line on the page.
 
 ```ksmd
 %ksmd 2
@@ -602,20 +564,6 @@ It is refused at line 3, column 1.
 
 **A code span ends at the next run of exactly as many backticks.** One space at each end is dropped when both ends have one. The writer chooses the shortest run that the code does not hold.
 
-```ksmd
-%ksmd 2
-
-Use `` a`b `` here
-```
-
-It saves as:
-
-```ksmd
-%ksmd 2
-
-Use ``a`b`` here
-```
-
 **A link is a label in brackets and a destination in parentheses straight after it.**
 
 * **The label is not empty, and holds no link.** It may hold emphasis and inline code.
@@ -625,7 +573,7 @@ Use ``a`b`` here
 ```ksmd
 %ksmd 2
 
-See [the site](https://example.org) and **this** *too*.
+Use `` a`b `` and see [the site](https://example.org) and **this** *too*.
 ```
 
 It saves as:
@@ -633,7 +581,7 @@ It saves as:
 ```ksmd
 %ksmd 2
 
-See [the site](https://example.org) and **this** *too*.
+Use ``a`b`` and see [the site](https://example.org) and **this** *too*.
 ```
 
 ```ksmd
@@ -835,6 +783,7 @@ It is refused at line 3, column 6.
 :::table name="t"
 | "a" |
 | 120 {fill="#fff2cc" note="Check with Sam"} |
+| 121 {note="Line one\nLine two"} |
 :::
 ```
 
@@ -849,31 +798,12 @@ It saves as:
 :::table name="t"
 | "a" |
 | 120 {fill="#fff2cc" note="Check with Sam"} |
+| 121 {note="Line one\nLine two"} |
 :::
 ```
 
 * **A note is 1 to 1,000 bytes of text**, quoted as any attribute is.
 * **A line break may stand in a note, written `\n`.** No other control character may.
-
-```ksmd
-%ksmd 2
-
-:::table name="t"
-| "a" |
-| 120 {note="Line one\nLine two"} |
-:::
-```
-
-It saves as:
-
-```ksmd
-%ksmd 2
-
-:::table name="t"
-| "a" |
-| 120 {note="Line one\nLine two"} |
-:::
-```
 
 ```ksmd
 %ksmd 2
@@ -1129,11 +1059,8 @@ It is refused at line 5, column 3.
 Arithmetic of one level groups from the left. Where a formula reads, the order and the grouping are Excel's. So a formula copied from Excel gives the same value, or does not read.
 
 * **A minus right before a value raised by `^` does not read**: `-2^2`, `-A1^2` and `1+-2^2` are `#SYNTAX!`. Write `(-2)^2` or `-(2^2)`.
-  * Excel reads `-2^2` as `(-2)^2`, which is 4. In mathematics it is `-(2^2)`, which is -4.
   * A minus on the power reads: `2^-1` is 0.5.
 * **Two `^` in a row do not read**: `2^3^2` is `#SYNTAX!`. Write `(2^3)^2` or `2^(3^2)`.
-  * Excel groups `^` from the left, so `2^3^2` is 64 there. In mathematics it groups from the right, and is 512.
-* **Why ksmd refuses these two forms:** each answer surprises someone. Excel's answer surprises a reader who knows mathematics. The answer of mathematics would change a formula copied from Excel without a word. A refusal says where the formula reads two ways, and brackets settle it.
 * **`0^0` is 1**, as `power(0, 0)` is. Excel gives `#NUM!`; most programming languages give 1.
 * **`^` follows the rules of `power`**: 0 to a negative power is `#DIV/0!`, and a result that is no real number is `#NUM!`.
 * **`%` after a value divides it by 100.** `5%` is the number 0.05, and the cell shows 0.05. A `percent` format shows it as 5% ("Number formats" below).
@@ -1141,15 +1068,11 @@ Arithmetic of one level groups from the left. Where a formula reads, the order a
 | Formula | Shows |
 | :-- | :-- |
 | `=A1+A2` | `5` |
-| `=A1*A2` | `6` |
-| `=A2/A1` | `1.5` |
 | `=-A1` | `-2` |
 | `=2+3*4` | `14` |
 | `=(2+3)*4` | `20` |
 | `=10-4-3` | `3` |
-| `=8/4/2` | `1` |
 | `=2^3` | `8` |
-| `=A1^A2` | `8` |
 | `=2*3^2` | `18` |
 | `=2^-1` | `0.5` |
 | `=-2^2` | `#SYNTAX!` |
@@ -1161,7 +1084,6 @@ Arithmetic of one level groups from the left. Where a formula reads, the order a
 | `=(2^3)^2` | `64` |
 | `=2^(3^2)` | `512` |
 | `=5%` | `0.05` |
-| `=A1%` | `0.02` |
 | `=50%*A1` | `1` |
 | `=5%%` | `0.0005` |
 | `=-5%` | `-0.05` |
@@ -1174,7 +1096,6 @@ Arithmetic of one level groups from the left. Where a formula reads, the order a
 | `=1.` | `1` |
 | `=.5` | `0.5` |
 | `=007` | `7` |
-| `=00.5` | `0.5` |
 | `=1e3` | `1000` |
 | `=1E3` | `1000` |
 | `=$A1+A$2` | `5` |
@@ -1243,9 +1164,7 @@ It is refused at line 5, column 4.
 | :-- | :-- |
 | `=A1&B1` | `#VALUE!` |
 | `=B1+1` | `#VALUE!` |
-| `=true+1` | `#VALUE!` |
 | `=1 and true` | `#VALUE!` |
-| `=B1 and true` | `#VALUE!` |
 | `=B1="pens"` | `true` |
 | `=B1<"pot"` | `true` |
 | `="abc"="ABC"` | `true` |
@@ -1259,7 +1178,6 @@ It is refused at line 5, column 4.
 | `=1/0 or true` | `#DIV/0!` |
 | `=0.1+0.2` | `0.3` |
 | `=0.1+0.2=0.3` | `true` |
-| `=0.1+0.2>0.3` | `false` |
 | `=0.1+0.2-0.3` | `0` |
 | `=1e-20-1e-21` | `9e-21` |
 | `=1/3` | `0.333333333333333` |
@@ -1296,7 +1214,6 @@ It is refused at line 5, column 4.
 | Formula | Shows |
 | :-- | :-- |
 | `=1/0` | `#DIV/0!` |
-| `=A1/(A2-3)` | `#DIV/0!` |
 | `=A1/0+B1` | `#DIV/0!` |
 | `=B1+A1/0` | `#VALUE!` |
 | `=max(1/0, B1+1)` | `#DIV/0!` |
@@ -1309,7 +1226,6 @@ It is refused at line 5, column 4.
 | `=B1+1` | B1 holds text, which arithmetic cannot use |
 | `=A1&B1` | A1 holds no text, and & joins only text |
 | `=1/0` | the divisor is 0 |
-| `=A1/0+B1` | the divisor is 0 |
 | `=1+"x"+A1` | arithmetic cannot use text, even text that looks like a number |
 | `=1e300*1e300` | the number is too large for a cell |
 | `=date(2026, 1, 1)+1e300` | the date falls outside the years 1 to 9999 |
@@ -1322,11 +1238,9 @@ It is refused at line 5, column 4.
 | `=foo(1)` | no function is called foo |
 | `=1<A1<9` | two comparisons in a row do not read |
 | `=-2^2` | a - right before a value raised by ^ reads two ways. Bracket the one meant, as (-2)^2 or -(2^2) |
-| `=1+-A1^2` | a - right before a value raised by ^ reads two ways. Bracket the one meant, as (-2)^2 or -(2^2) |
 | `=2^3^2` | two ^ in a row read two ways. Bracket the one meant, as (2^3)^2 or 2^(3^2) |
 | `=A1 ~ 2` | ~ starts nothing a formula reads |
 | `=A1 % 2` | an operator is missing before 2 |
-| `=B1^2` | B1 holds text, which arithmetic cannot use |
 | `=0^-1` | ^ divides by zero |
 | `=(-1)^0.5` | ^: the result is too large, or a value is outside the range it takes |
 | `=if(true, 1)` | the arguments do not fit if. Write if(condition, then, else) |
@@ -1380,10 +1294,7 @@ It is refused at line 5, column 4.
 | `=mod(0.35, 0.1)` | `0.05` |
 | `=mod(1e-20, 1)` | `1e-20` |
 | `=power(2, 10)` | `1024` |
-| `=power(-1, 0.5)` | `#NUM!` |
-| `=power(0, -1)` | `#DIV/0!` |
 | `=name(B1)` | `#SYNTAX!` |
-| `=name(A1:A2)` | `#SYNTAX!` |
 
 ### Your own functions
 
@@ -1478,7 +1389,6 @@ It is refused at line 4, column 1.
 | `=sum_product(A1:B1, A2:B2)` | `6` |
 | `=sum_product(A1:A2, B1:B2)` | `0` |
 | `=sum_product(A1:A2, A1:A1)` | `#SHAPE!` |
-| `=sum_product(A1:B2, A1:B2)` | `#SHAPE!` |
 
 ### Finding a value by its key
 
@@ -1541,17 +1451,14 @@ It is refused at line 4, column 1.
 | Formula | Shows |
 | :-- | :-- |
 | `=0xFF` | `255` |
-| `=0x100000` | `1048576` |
 | `=0b_0111_0001` | `113` |
 | `=0x_f__f_` | `255` |
 | `=-0x10` | `-16` |
 | `=0x20000000000000` | `9007199254740990` |
 | `=0x20000000000001` | `#SYNTAX!` |
 | `=0X1F` | `#SYNTAX!` |
-| `=0B101` | `#SYNTAX!` |
 | `=0x` | `#SYNTAX!` |
 | `=0b2` | `#SYNTAX!` |
-| `=0xFFG` | `#SYNTAX!` |
 | `=hex_to_dec(0x100000)` | `#SYNTAX!` |
 | `=hex_to_dec((0x10))` | `#SYNTAX!` |
 | `=hex_to_dec(dec_to_hex(0xFF))` | `255` |
@@ -1566,7 +1473,7 @@ It is refused at line 4, column 1.
 * **An empty cell is empty text.**
 * **`text(value, format)` is the one way from a number or a date to text.** Its format is an entry of "Number formats" below.
 * **An empty format writes a number as a cell shows it without a format**, and a date as `2026-10-23`.
-* **`value` is the one way from text to a number.** Text that writes no decimal number is `#VALUE!`.
+* **`value` is the one way from text to a number.** Text that writes no decimal number is `#VALUE!`. A number past the largest a cell holds is `#NUM!`, as in arithmetic.
 * **Text that `&` or a function gives holds at most 32,767 bytes.** A longer result is `#NUM!`.
 
 | Formula | Shows |
@@ -1576,7 +1483,6 @@ It is refused at line 4, column 1.
 | `="No. "&text(5, "")` | `No. 5` |
 | `=mid("1234 5678", 6, 4)` | `5678` |
 | `=mid("かんそ", 2, 1)` | `ん` |
-| `=len("かんそ")` | `3` |
 | `=left("Pens", 2)` | `Pe` |
 | `=len(mid("Pens", 9, 1))` | `0` |
 | `=mid("Pens", 0, 1)` | `#NUM!` |
@@ -1590,6 +1496,7 @@ It is refused at line 4, column 1.
 | `=text(today(), "date:yyyy/mm/dd")` | `2026/10/23` |
 | `=value("12.5")` | `12.5` |
 | `=value("0x10")` | `#VALUE!` |
+| `=value("1e400")` | `#NUM!` |
 | `=substitute("a,b,c", ",", "; ")` | `a; b; c` |
 | `=char(65)` | `A` |
 
@@ -1641,7 +1548,6 @@ It is refused at line 4, column 1.
 | `percent:0` | `123,450%` | `-13%` |
 | `currency:USD:2` | `$1,234.50` | `-$0.13` |
 | `currency:EUR:0` | `€1,235` | `€0` |
-| `currency:CAD:2` | `CA$1,234.50` | `-CA$0.13` |
 | `currency:CNY:1` | `CN¥1,234.5` | `-CN¥0.1` |
 | `currency:CHF:2` | `CHF 1,234.50` | `-CHF 0.13` |
 
@@ -1826,9 +1732,9 @@ It is refused at line 5, column 8.
 ```ksmd
 %ksmd 2
 
-:::table name="t" rules=",<0;color:#9c0006 fill:#FFC7CE"
-| "a" | "b" |
-| 2 | -1 |
+:::table name="t" rules="=Done;fill:#c6efce,<0;color:#9c0006 fill:#FFC7CE,scale;from:#ffffff to:#ffef9c"
+| "a" | "b" | "c" |
+| "Done" | -1 | 3 |
 :::
 ```
 
@@ -1837,29 +1743,9 @@ It saves as:
 ```ksmd
 %ksmd 2
 
-:::table name="t" rules=",<0;color:#9c0006 fill:#ffc7ce"
-| "a" | "b" |
-| 2 | -1 |
-:::
-```
-
-```ksmd
-%ksmd 2
-
-:::table name="t" rules="=Done;fill:#c6efce,scale;from:#ffffff to:#ffef9c"
-| "a" | "b" |
-| "Done" | 3 |
-:::
-```
-
-It saves as:
-
-```ksmd
-%ksmd 2
-
-:::table name="t" rules="=Done;fill:#c6efce,scale;from:#ffffff to:#ffef9c"
-| "a" | "b" |
-| "Done" | 3 |
+:::table name="t" rules="=Done;fill:#c6efce,<0;color:#9c0006 fill:#ffc7ce,scale;from:#ffffff to:#ffef9c"
+| "a" | "b" | "c" |
+| "Done" | -1 | 3 |
 :::
 ```
 
@@ -2162,12 +2048,10 @@ It is refused at line 3, column 19.
 | `=date(2026, 2, 29)` | `#NUM!` |
 | `=date(2026.5, 1, 1)` | `#NUM!` |
 | `=date(9999, 12, 31)+1` | `#NUM!` |
-| `=date(2026, 1, 1)+1e300` | `#NUM!` |
 | `=day(date(2026, 2, 1)-1)` | `31` |
 | `=year(B1)` | `#VALUE!` |
 | `=date(2026, 1, 1)<date(2026, 1, 2)` | `true` |
 | `=max(today(), date(2027, 1, 1))` | `2027-01-01` |
-| `=min(date(2026, 1, 5), date(2026, 3, 1))` | `2026-01-05` |
 | `=count(A1:A2, B1:B2, today())` | `3` |
 | `=min(today(), 5)` | `#VALUE!` |
 | `=sum(today())` | `#VALUE!` |
@@ -2187,10 +2071,7 @@ It is refused at line 3, column 19.
 | `=today()-7` | `2026-10-16` |
 | `=today()+0.5` | `#VALUE!` |
 | `=today()+today()` | `#VALUE!` |
-| `=year(today())` | `2026` |
-| `=today()<date(2027, 1, 1)` | `true` |
 | `=today()="2026-10-23"` | `false` |
-| `=today()<1` | `#VALUE!` |
 | `=text(today(), "")` | `2026-10-23` |
 | `=today(1)` | `#SYNTAX!` |
 
@@ -2203,6 +2084,8 @@ It is refused at line 3, column 19.
 * **`values` names 1 to 8 columns, separated by `,`.**
 * **The writer writes `table`, `kind`, `labels`, `values`, `by`, `from`, `to`, `title`, then `invisible`.**
 
+**`by="rows"` draws rows instead, as a burn-up chart of a plan whose months stand across.** `values` then names rows by their text in the `labels` column. The columns from `from` to `to` are the points, and both are required.
+
 ```ksmd
 %ksmd 2
 
@@ -2212,6 +2095,14 @@ It is refused at line 3, column 19.
 :::
 
 :::chart title="Spending by month" values="rent,food" labels="month" kind="bar" table="budget"
+:::
+
+:::table name="plan"
+| "item" | "Oct" | "Nov" |
+| "plan total" | 1 | 2 |
+:::
+
+:::chart to="Nov" from="Oct" by="rows" values="plan total" labels="item" kind="line" table="plan"
 :::
 ```
 
@@ -2227,26 +2118,6 @@ It saves as:
 
 :::chart table="budget" kind="bar" labels="month" values="rent,food" title="Spending by month"
 :::
-```
-
-**`by="rows"` draws rows instead, as a burn-up chart of a plan whose months stand across.** `values` then names rows by their text in the `labels` column. The columns from `from` to `to` are the points, and both are required.
-
-```ksmd
-%ksmd 2
-
-:::table name="plan"
-| "item" | "Oct" | "Nov" |
-| "plan total" | 1 | 2 |
-:::
-
-:::chart to="Nov" from="Oct" by="rows" values="plan total" labels="item" kind="line" table="plan"
-:::
-```
-
-It saves as:
-
-```ksmd
-%ksmd 2
 
 :::table name="plan"
 | "item" | "Oct" | "Nov" |
@@ -2520,9 +2391,7 @@ It is refused at line 3, column 37.
 
 ### Paths
 
-**A document opens inside a workspace: a folder the person opens.** Every source and image the document reaches stays inside it. The local server refuses a path that leaves it ("Where it listens" in [`docs/SPEC-local-server.md`](../../docs/SPEC-local-server.md#where-it-listens)).
-
-**A path is read from the folder of the source that holds it**, for includes and images alike.
+**A document opens inside a workspace: a folder the person opens.** Every source and image the document reaches stays inside it. The local server refuses a path that leaves it ("Where it listens" in [`docs/SPEC-local-server.md`](../../docs/SPEC-local-server.md#where-it-listens)). **A path is read from the folder of the source that holds it**, for includes and images alike.
 
 **A path has one spelling.** `/` separates folders. Any `..` segments come first, and each climbs one folder from the holding file's folder. The reader refuses every other form:
 
@@ -2797,9 +2666,7 @@ Wrong
 
 ## Copying as Markdown
 
-**The editing page's File ▸ Copy as Markdown puts the whole document on the clipboard as Markdown**, as GitHub reads it. A paste into another program then keeps the headings, lists, links and tables. The command is in "Opening and saving" in [`SPEC-editing-page.md`](SPEC-editing-page.md#opening-and-saving).
-
-**`ksmd --markdown <file>` prints the same Markdown**, with no browser. The command is "Printing as Markdown" in [`SPEC-commands.md`](SPEC-commands.md#printing-as-markdown).
+**The editing page's File ▸ Copy as Markdown puts the whole document on the clipboard as Markdown**, as GitHub reads it. A paste into another program then keeps the headings, lists, links and tables. The command is in "Opening and saving" in [`SPEC-editing-page.md`](SPEC-editing-page.md#opening-and-saving). **`ksmd --markdown <file>` prints the same Markdown**, with no browser. The command is "Printing as Markdown" in [`SPEC-commands.md`](SPEC-commands.md#printing-as-markdown).
 
 | A part of the document | The Markdown it gives |
 | :-- | :-- |

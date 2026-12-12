@@ -2,8 +2,6 @@
 
 **This document gives the hardware's own facts** for a Raspberry Pi Pico W (RP2040 / Cortex-M0+, CYW43439 WiFi) on a Freenove FNK0089 4WD mecanum car. The facts are pin numbers, PWM frequencies, and the conversion formulae a driver (the code for one part of the car) must match.
 
-**"The car" is a palm-sized commercial kit**, not one a person rides in.
-
 **Nothing here is ksos's to decide.** These are facts about a board somebody else made, matched against the vendor's material and never the code. Where they disagree, the board is right. The bring-up order is in [`TUTORIAL-bring-up.md`](TUTORIAL-bring-up.md).
 
 ## Words used in this document

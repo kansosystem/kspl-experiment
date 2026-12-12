@@ -25,9 +25,7 @@ echo '<h1>Hello</h1>' > public/index.html
 
 **Building `serve_folder` needs OpenSSL 1.1.1 or later**, which it links for HTTPS: `libssl-dev` on Debian and Ubuntu, `mingw-w64-ucrt-x86_64-openssl` on MSYS2. On macOS, install Homebrew's `openssl@3` and point `LIBRARY_PATH` at its `lib` folder ("Pitfalls" in [kscrypt](../kscrypt/README.md)).
 
-The port and the root are **positional**; no environment variable fills either in. The port is a whole number from 0 to 65535, and options follow in any order.
-
-**Port 0 lets the system choose a free port.** The line `kssrv: I: listening on <host>:<port>` names the port the server got. The tests start every server this way, so two runs on one machine do not ask for the same port.
+The port and the root are **positional**; no environment variable fills either in. The port is a whole number from 0 to 65535, and options follow in any order. **Port 0 lets the system choose a free port.** The line `kssrv: I: listening on <host>:<port>` names the port the server got. The tests start every server this way, so two runs on one machine do not ask for the same port.
 
 | Option | What it does |
 | :-- | :-- |
@@ -141,13 +139,6 @@ To take the passphrase off a key, run `openssl pkey -in locked.pem -out key.pem`
 
 4. Start it now and at each boot: `sudo systemctl enable --now serve_folder`. `journalctl -u serve_folder` shows its log.
 
-**What each line buys:**
-
-* **`Restart=on-failure`** starts the server again after a panic, a signal, or an exit code other than 0. `systemctl stop` is not a failure, so a stop stays a stop.
-* **`StartLimitBurst` bounds a crash loop.** A key that the server refuses fails each start at once. After five tries in a minute, systemd stops trying and `systemctl status serve_folder` shows why.
-* **The rest takes away what the server never needs.** Facing outward, it writes no file and starts no program. So the whole file system can be read-only for it, `/tmp` its own, and `/home` hidden.
-* **Leave out `--cert` and `--key` for plain HTTP**, and the key's steps with them.
-
 **A renewed certificate takes effect at the next start.** Copy the new files as in step 2, then run `sudo systemctl restart serve_folder`. A renewal tool's deploy hook can do both.
 
 ### On Windows
@@ -196,10 +187,6 @@ kssrv: I: conn #4 closed (open 1)
 
 Every line gives kssrv's name, the severity (`E` error, `W` warning, `I` information, `H` hint) and what happened, in `std/log`'s format. So a run can keep only the lines severe enough. Every program built on kssrv writes `kssrv:`, so a launcher reads one form.
 
-## How it holds up under load
-
-Idle, it uses no CPU. **What it holds on its heap comes back to the same figure** after waves of badly behaved clients. They never finish a request, send headers past the cap, or disconnect mid-response. The run `memory` ([`kssrv/tests/memory.kspl`](tests/memory.kspl)) reads `heap_bytes` from `/api/status` after each wave.
-
 ## The tests
 
 **`make test` runs them from this folder** ([`kssrv/Makefile`](Makefile)). It needs a `ksplc`, a C compiler and OpenSSL 1.1.1 or later, which the tests' server links for HTTPS through [kscrypt](../kscrypt/README.md) (`libssl-dev` on Debian and Ubuntu).
@@ -211,8 +198,6 @@ Idle, it uses no CPU. **What it holds on its heap comes back to the same figure*
 kssrv names itself in [`kssrv/ksplc.toml`](ksplc.toml), so a copy of this folder, with kscrypt beside it, runs them the same way. `make` alone builds both servers into this folder's `out/`.
 
 **The run `paths` throws generated paths at every endpoint that takes one** ([`kssrv/tests/paths.kspl`](tests/paths.kspl)). It checks that nothing outside the root is reached, and that no write lands on a dot name. `make test` replays one fixed seed. `make test-fuzz` sends ten times as many paths, and `FUZZ_ARGS="--seed=N --trials=N"` picks others. A failure prints the line that runs it again.
-
-**A failing check does not stop the run.** The closing `RESULT:` line is printed after every server the run started has stopped, so none is left on its port for the next run ([`std/verdict.kspl`](../../std/verdict.kspl)).
 
 ## Further reading
 

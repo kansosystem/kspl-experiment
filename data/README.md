@@ -28,7 +28,6 @@ Both are GGUF files, the format llama.cpp reads. Q4_K_M and Q3_K_M keep about 4 
 | Qwen3-4B-Instruct-2507 | 2.5 GB | 2.6 GB | 5.1 GB |
 | Qwen3.5-9B | 4.7 GB | 0.8 GB | 5.5 GB |
 
-* **The second model needs less for the conversation**, since only every fourth of its layers keeps one entry per token. The other layers keep a fixed state.
 * **llama-server also needs memory to compute, and the screen uses some of the card.** A card sold as 6 GB holds 6 GiB, which is 6.4 GB. So the first model leaves about 1.4 GB for these, and the second about 1.0 GB.
 * **When llama-server runs out of memory, `make chat` says so** and shows its last lines. Close the programs that use the graphics card, or use the first model.
 

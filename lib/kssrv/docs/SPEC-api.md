@@ -198,8 +198,6 @@ These hold for every connection, in both modes.
 
 ## Known limits
 
-These are the places where the server does less than a client can expect.
-
 * **`%2f` works as a separator.** It becomes a `/` after the decode, so `/a%2Fb` is the same as `/a/b`. The check for outside the root comes after the decode, so it is not a hole.
 * **One range is answered in part, and several are answered whole.** A body of several parts helps no browser.
 * **`If-Modified-Since` matches only the `Last-Modified` it was given**, written the same; any other date gets the file. **`If-Unmodified-Since` is not read**: a client guarding a change sends `If-Match`.
@@ -242,9 +240,6 @@ The columns read as follows:
 * **Headers**: other header lines the request sends. A row that names no `Host` sends `Host: 127.0.0.1`.
 * **Body**: the body sent, as text or as a count of bytes. A row that names a `Content-Length` or a `Transfer-Encoding` sends that header and no body.
 * **Answer**: the status, then the whole body where the row names one. After `holding`, each text is a part the body holds. After `with`, each `Name: value` is a header the answer carries. After `without`, each name is a header it does not carry.
-
-Three more points tell how a row reads:
-
 * **`<N bytes>`**, in a target or a header, stands for that many bytes of `x`.
 * **`<the ETag>` and `<the Last-Modified>`** stand for that header of the answer to a plain `GET` of the same target, sent just before.
 * **An answer to a `HEAD` is read as a head alone**, so its row names no body.

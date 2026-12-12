@@ -37,9 +37,7 @@ The log does not know what memory it writes to. The caller hands it a `Store` (`
 | `erase_sector` | Erases one sector |
 | `sector_size` (and `capacity`) | The sector's size (and the whole memory's size) |
 
-`Store` is not a trait, so the caller picks the memory explicitly, in one spot, with no hidden table of functions.
-
-**No context pointer is held.** Every place holds one set of state per file, so none is needed. Add one when a device needs two media of the same kind.
+`Store` is not a trait, so the caller picks the memory explicitly, in one spot, with no hidden table of functions. **No context pointer is held.** Every place holds one set of state per file, so none is needed. Add one when a device needs two media of the same kind.
 
 ### `Store` exposes flash's write and erase asymmetry as it is
 
@@ -107,17 +105,13 @@ flowchart TD
 
 A half-written record fails its CRC. **A scan that stopped there would leave everything appended after one power loss unreadable forever.** Skipping costs only the rest of that sector. The scan does not stop at an erased place either, since appending leaves a gap at a sector's end rather than straddle two sectors.
 
-**How it walks is written once, in `Cursor.next`**, which `Log.open` and the latest-record lookup both use. `Log.last` reads through `Cursor.read`, so buffer-size refusal and copying have one owner too.
-
 ### `open` scans every time
 
 `open` finds where to append by reading the records themselves. A saved position would be a second source of truth, which goes stale when the power fails.
 
 ### One record is kept inside one sector
 
-A record never crosses into the next sector, since a straddling record keeps only its head once the other sector is erased. A record that would straddle starts at the next sector's head instead, leaving a gap. Content that does not fit in one sector returns `too_large`.
-
-The picture shows two sectors after a few appends. Record C did not fit in sector 0, so it went to sector 1.
+A record never crosses into the next sector, since a straddling record keeps only its head once the other sector is erased. A record that would straddle starts at the next sector's head instead, leaving a gap. Content that does not fit in one sector returns `too_large`. The picture shows two sectors after a few appends. Record C did not fit in sector 0, so it went to sector 1.
 
 ```text
  sector 0                                   sector 1
@@ -171,19 +165,13 @@ Caution: **Keep the erase in step 2 going upward.** A kind's older records lie b
 
 ### `last` reports a missing record as `not_found`, not as length 0
 
-A record with empty content is legitimate (a marker can carry its kind alone). If "there is none" were length 0, **one empty record appended would answer "there is none"**, and the writer would see "written, yet unreadable". So `last` returns `Ksdb_error.not_found`, distinct from length 0.
-
-**A caller that can use 0 when there is none writes `catch 0`**, as a count kept across restarts does.
+A record with empty content is legitimate (a marker can carry its kind alone). If "there is none" were length 0, **one empty record appended would answer "there is none"**, and the writer would see "written, yet unreadable". So `last` returns `Ksdb_error.not_found`, distinct from length 0. **A caller that can use 0 when there is none writes `catch 0`**, as a count kept across restarts does.
 
 Caution: **Do not append an empty record to a kind read with `catch 0`.** There the two cases merge.
 
 ### Power cuts are tested at every point
 
-**The tests cut the power at every write the log makes, and check after each cut that nothing finished was lost.** A hand-picked cut point tests only where it was picked. `tests/ksdb_test.kspl` cuts each write in turn, after 0, 1 and 4 bytes of it. Each time it does three things:
-
-1. it reopens the log;
-2. it checks that the finished records read back in order;
-3. it checks that more can be appended after them.
+**The tests cut the power at every write the log makes, and check after each cut that nothing finished was lost.** A hand-picked cut point tests only where it was picked. `tests/ksdb_test.kspl` cuts each write in turn, after 0, 1 and 4 bytes of it. Each time it reopens the log, checks that the finished records read back in order, and checks that more can be appended after them.
 
 This is affordable because the record only appends and has no index. **What was appended has to vary too, or the cut never hits**:
 
@@ -194,11 +182,7 @@ This is affordable because the record only appends and has no index. **What was 
 | **A length that straddles a sector** | Records that all fit neatly never build a cut right after a record is sent to the next sector's head |
 | **More than one record appended after the cut** | Where the half-written record sits in a sector beyond `tail`'s, the next record still fits in the earlier sector. Only the one after it hits |
 
-Caution: **Do not drop the cut after one byte** (the first row above).
-
-**Only the four together build the case that "A place that cannot be written is skipped" exists for.**
-
-**Test bit corruption separately**, as SQLite does: no cut point produces a bit decayed with age.
+Caution: **Do not drop the cut after one byte** (the first row above). **Only the four together build the case that "A place that cannot be written is skipped" exists for.**
 
 ### It holds no index
 

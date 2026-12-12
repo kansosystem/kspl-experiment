@@ -45,8 +45,6 @@ make
 
 **When it works, the last line reads `RESULT: ALL PASS (self-hosting, c backend)`.** Why is "The bootstrap, and keeping the seed in step" in [`ksplc/docs/DESIGN-compiler.md`](../ksplc/docs/DESIGN-compiler.md).
 
-**A copy of `ksplc/` bootstraps the same way** with `make self-host` there, told where `std` and kspeg are (the top of [`ksplc/Makefile`](../ksplc/Makefile)).
-
 **Two variables change what is built:**
 
 | Command | What it does |
@@ -135,7 +133,6 @@ Note: **`ksplc`'s own output does not depend on the terminal's setting.** It set
 **Where a tool exists on both sides, the native one wins**: UCRT64's PATH puts `/ucrt64/bin` before `/usr/bin`.
 
 * **Do not fix that by reordering the PATH.** With `/usr/bin` first, `cc`/`gcc` build a `ksplc.exe` that depends on `msys-2.0.dll` (the Makefile rejects it via `-dumpmachine`).
-* `type -a make` shows the collision, and `pacman -Qo <path>` names the package that installed a file.
 
 **The packages `make` and CI's Windows job need are listed in [`tools/msys2-packages.txt`](../tools/msys2-packages.txt)**, which CI's Windows jobs install too. Install `git` first and clone the repository, then install the list from the clone's top folder:
 
@@ -178,13 +175,6 @@ Caution: **Do not install `mingw-w64-ucrt-x86_64-make`.** UCRT64's PATH would pi
 
 ```sh
 clang --target=wasm32-wasi -rtlib=compiler-rt -print-libgcc-file-name
-```
-
-To find the package that provides a command, **fetch the file database with `pacman -Fy` first**; otherwise `pacman -F` warns `database file for '...' does not exist`.
-
-```sh
-pacman -Fy                      # fetch the file DB (the first time only)
-pacman -F llvm-objcopy          # display the package providing this command
 ```
 
 The `Makefile` finds `ld.lld` / `llvm-objdump` / `llvm-objcopy` under the plain or the versioned name (`ld.lld-22` and so on, matching clang's version).

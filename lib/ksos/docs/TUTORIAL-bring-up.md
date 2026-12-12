@@ -4,8 +4,6 @@
 
 Each *stage* builds a small test program, copies it onto the car, and watches for a beep, a light or a line of text. Each adds one new part to parts already checked, so when a stage fails, the new part is the first suspect.
 
-**Do not write here how far each stage has been confirmed.** That is "What has been checked on real hardware" in [ksos](../README.md), and two copies drift.
-
 ## What you need first
 
 | What | What it is for | First needed at stage |
@@ -95,10 +93,6 @@ flowchart LR
 
 **`make ksos-rp2040-board` is one firmware for stages 2b, 4, 5c, 6d, 8 and 10.** It prints lines tagged `[tag]` for each stage in turn, one lap in about 20 seconds (how to read them: the heading of [`demo/rp2040/rp2040_board_probe.kspl`](../demo/rp2040/rp2040_board_probe.kspl)). `make ksos-rp2040-net` is one firmware for 6a, 6b and 6c.
 
-Caution: **Do not add the stages that turn the wheels (3, 7, 9, 12, 13) to the board firmware.** They need the wheels lifted before writing, and the board firmware runs connected on the desk.
-
-**Stage 2 is split** because USB cannot enumerate until the clock is right, so 2a checks the clock by the buzzer's pitch. **Stage 5 is split** by the tools each part needs. I2C (5c) comes last because it needs the ultrasonic module swapped for the LED matrix.
-
 ## Stage 1 — the buzzer sounds
 
 **Goal: a program you built runs on the real chip.** Before USB works a beep is the only output, and these flashing steps are the ones every later stage repeats.
@@ -119,20 +113,13 @@ Caution: **Switch the car's battery on.** The Pico W runs off USB, but the batte
 
 Caution: **If the drive stays after the copy, the boot ROM ignored the file without a word.** Run ksos's `make test`, which checks the UF2 maker.
 
-### Silencing the buzzer
-
 The program stays in the flash and beeps at every power-on. **To silence it**, connect USB holding BOOTSEL: the program does not run, and another UF2 can replace it. The Arduino IDE writes the car's original sketch back as usual.
 
 ## Stage 2a — matching the clock
 
 **Goal: the clocks run from the crystal.** Stage 1's firmware times its beeps with the real µs timer. So its pitch and rhythm are right only if the clock tree is set up.
 
-1. Write stage 1's firmware:
-
-   ```sh
-   make ksos-rp2040-buzzer      # -> out/ksos_rp2040/ksos_rp2040_buzzer.uf2
-   ```
-
+1. Write stage 1's firmware (`make ksos-rp2040-buzzer`).
 2. Measure the pitch with a phone's frequency-counter app or a tuner. Expected: **2000Hz, within about 1%.**
 3. Count the beeps for 10 seconds by a clock. Expected: **20** (0.25 seconds on, 0.25 off).
 
@@ -193,12 +180,7 @@ In the second part, moving sideways turns the front left and rear right one way,
 
 **Goal: the battery voltage, the two light sensors (ADC) and the three line sensors (GPIO input) follow real changes.** It needs stage 2b working.
 
-1. Write the board firmware, and open the Serial Monitor:
-
-   ```sh
-   make ksos-rp2040-board       # -> out/ksos_rp2040/ksos_rp2040_board.uf2
-   ```
-
+1. Write the board firmware (`make ksos-rp2040-board`), and open the Serial Monitor.
 2. Each lap, the `[sensor]` line is followed by eight lines, one every 0.5 seconds:
 
    ```
@@ -222,11 +204,7 @@ Caution: **Cover the leftmost line sensor and check that the left character chan
 
 ## Stage 5a — the HC-SR04 ultrasonic
 
-**Goal: the ultrasonic distance follows a hand.** It uses stage 4's firmware and line; look at `dist=`.
-
-```sh
-make ksos-rp2040-board       # -> out/ksos_rp2040/ksos_rp2040_board.uf2
-```
+**Goal: the ultrasonic distance follows a hand.** It uses stage 4's firmware (`make ksos-rp2040-board`) and line; look at `dist=`.
 
 Expected: **tens to hundreds of mm, shrinking as a hand comes close** and growing as it goes away. `>3000mm` means no echo came back, as when pointed at a ceiling.
 
@@ -234,11 +212,7 @@ Caution: **`----` is not "far away"**: ECHO never went up. Suspect the wiring: t
 
 ## Stage 5b — IR receiving
 
-**Goal: the infrared receiver decodes the bundled remote.** It uses stage 4's firmware and line; look at `ir=`. The receiver is always on GPIO 3, so no wiring changes.
-
-```sh
-make ksos-rp2040-board       # -> out/ksos_rp2040/ksos_rp2040_board.uf2
-```
+**Goal: the infrared receiver decodes the bundled remote.** It uses stage 4's firmware (`make ksos-rp2040-board`) and line; look at `ir=`. The receiver is always on GPIO 3, so no wiring changes.
 
 **Press buttons while the sensor lines flow** (4 seconds of each lap). Expected, after `--`:
 
@@ -259,12 +233,7 @@ Caution: **`xN` growing with nothing pressed is fluorescent light or sunlight**:
 Caution: **Only this stage changes the wiring.** **Swap the ultrasonic module for the LED matrix** on the GPIO 4/5 connector ("The ultrasonic and the LED matrix exclude each other" in [`SPEC-board.md`](SPEC-board.md)). The firmware rescans the bus each lap, so it can be swapped while running.
 
 1. Unplug the ultrasonic module from the GPIO 4/5 connector and plug in the LED matrix.
-2. Write the board firmware, if it is not already on the car:
-
-   ```sh
-   make ksos-rp2040-board       # -> out/ksos_rp2040/ksos_rp2040_board.uf2
-   ```
-
+2. Write the board firmware (`make ksos-rp2040-board`), if it is not already on the car.
 3. Expected `[i2c]` lines:
 
    ```
@@ -322,12 +291,7 @@ By Windows's default this puts the PC at 192.168.137.1.
 **Goal: network frames flow both ways over the cable**, shown by pinging the car from the PC.
 
 1. **Set up the PC first**: share the Wi-Fi connection to stage 6a's USB adapter ("The setting on the PC side (sharing the internet connection)" above).
-2. Write the network firmware (the same as stage 6a):
-
-   ```sh
-   make ksos-rp2040-net
-   ```
-
+2. Write the network firmware (`make ksos-rp2040-net`, the same as stage 6a).
 3. At the command prompt:
 
    ```
@@ -335,8 +299,6 @@ By Windows's default this puts the PC at 192.168.137.1.
    ```
 
 4. Expected: **replies**, once stage 6c's run has finished (about 20 seconds of ARP retries if no server answers). The Serial Monitor shows a line like `net t=75 rx=173 arp=1 ping=14 drop=0`, with `rx=` and `ping=` growing and **`drop=` staying 0**. `arp -a` on the PC lists 192.168.137.50 as 02-00-00-00-00-01.
-
-`rx` far above `arp + ping` is normal (the car ignores broadcast and multicast), and so is `arp=1` staying put (Windows caches a resolved MAC).
 
 Caution: **The car's address is fixed at 192.168.137.50, with no DHCP.** `rx=` growing while `arp=` does not means the shared subnet is another one. Change `init_addrs` in `lib/ksos/demo/rp2040/common/net_client.kspl`, or set 192.168.137.1/24 on the USB adapter by hand.
 
@@ -350,12 +312,7 @@ Caution: **The car's address is fixed at 192.168.137.50, with no DHCP.** `rx=` g
    python -m http.server 8080
    ```
 
-2. Write the network firmware, replug, and open the Serial Monitor:
-
-   ```sh
-   make ksos-rp2040-net
-   ```
-
+2. Write the network firmware (`make ksos-rp2040-net`), replug, and open the Serial Monitor.
 3. Expected beeps: **one** (USB initialized), **two** (the link up, as in stage 6a), then **three** (everything went through). One after the link means it stopped at ARP; two means ARP went through and HTTP did not.
 4. Expected lines, then the result line every second:
 
@@ -384,12 +341,7 @@ Caution: **The car's address is fixed at 192.168.137.50, with no DHCP.** `rx=` g
 
 **Goal: the heap and the atomic operations work on this chip.** Its CPU has no atomic instructions ("Armv6-M has no atomics, so the port supplies them" in [`DESIGN-rtos.md`](DESIGN-rtos.md)).
 
-1. Write the board firmware and open the Serial Monitor:
-
-   ```sh
-   make ksos-rp2040-board
-   ```
-
+1. Write the board firmware (`make ksos-rp2040-board`) and open the Serial Monitor.
 2. Expected: the `[heap]` stage prints one `[ok]` line per check and ends with **`RESULT pass=11 fail=0`**:
 
    ```
@@ -501,8 +453,6 @@ Caution: **Do not unplug USB, and keep the wheels lifted.** Unplugging loses the
 3. `fetch_policy` sends `Connection: close`, so serve_folder shows `conn #N closed` and the loop sends nothing after.
 4. **`n` growing, and the wheels turning, are the evidence.**
 
-The only path to the wheels (`apply`) is `one_round` inside `if ready && !halted`. The car also runs on the battery with the cable off, but then only the wheels can be seen.
-
 ### The safety timeouts of each firmware
 
 **Each car firmware stops, or holds the wheels back, by itself in these cases**, whatever the policy says, and with no link.
@@ -520,30 +470,11 @@ The only path to the wheels (`apply`) is `one_round` inside `if ready && !halted
 
 **A host test checks each decision; only the car checks what feeds it and what it drives.** QEMU has no RP2040, so each decision is a function with no hardware access, and `make debug-ksos` runs the tests.
 
-| The stop | What a host test checks | What only the car checks |
-| :-- | :-- | :-- |
-| The battery | `LOW_ROUNDS` low readings in a row stop it, and fewer do not (`lib/ksos/tests/stops_test.kspl`) | The ADC's reading, the divider, and the switch bringing it back |
-| The distance | A raw reading under `EMERGENCY_MM` backs off, and 0 (no echo) does not (`stops_test.kspl`) | The ultrasonic's readings, and the wheels backing off |
-| No policy | Which policy files are refused, and why (`lib/ksos/tests/pilot_policy_test.kspl`) | The download, the record, and the wheels staying put |
-| The remote (`car-pilot`) | A press stops it; only a held press, let go, re-arms it (`stops_test.kspl`) | The IR receiver, and the press lengths in seconds |
-| The remote (`car-ir`) | ▶ and 9 stop it, and no other key does (`stops_test.kspl`) | The IR receiver, and the keys' codes on the remote |
-| A held key let go (`car-ir`) | A press quiet for `HOLD_TIMEOUT_US` stops it once, a repeat extends it, and the timer's wrap does not matter (`stops_test.kspl`) | The repeats arriving, and the wheels stopping |
-| The driving limit | `MAX_DRIVING_ROUNDS` rounds stop it, and fewer do not (`stops_test.kspl`) | That one round lasts 100ms |
-| A panic | Speed 0 gives 0 on both pins of every wheel (`stops_test.kspl`) | That the hook is set, and the PWM reaching the wheels |
-| The speed cap | No wheel goes over `motor.CAP` (`lib/ksos/tests/motor_test.kspl`) | The wheels' real speed |
-
-**Stage 13 checks part of the car's column in one run, with a verdict for each part.** It covers the IR receiver, a held key let go, and the panic hook. The other stops still need the firmware that carries them.
-
 ## Stage 8 — leaving a record inside the device
 
 **The sensors' time series and the received policy are kept in an append-only record** ([ksdb](../../ksdb/README.md)) in the QSPI flash's last 64KB. This stage checks that the record survives a power cut.
 
-1. Write the board firmware and open the Serial Monitor:
-
-   ```sh
-   make ksos-rp2040-board    # -> out/ksos_rp2040/ksos_rp2040_board.uf2
-   ```
-
+1. Write the board firmware (`make ksos-rp2040-board`) and open the Serial Monitor.
 2. Find the `[ksdb]` stage. It writes on the first lap only; later laps repeat the result:
 
    ```
@@ -594,6 +525,7 @@ The only path to the wheels (`apply`) is `one_round` inside `if ready && !halted
 
    ```
    [car] last run ended at dist=0180mm bat=7.301V line=0 drive=(35,0,0)
+   [car] no tcp handshake (is kssrv listening?)
    [car] no fresh policy — using the one stored on board
    [car] policy on board, link closed — deciding here from now on
    ```
@@ -612,20 +544,6 @@ The only path to the wheels (`apply`) is `one_round` inside `if ready && !halted
 **Observations are kept only for laps where the manoeuvre changed, plus a heartbeat every 5 seconds** (16 bytes each).
 
 **Swapping firmware erases the record once.** Stage 8's probe shares the region, told apart by the marker record. So `records erased` appears once after another firmware ran, and the policy must be stored again with serve_folder.
-
-Started with no serve_folder up:
-
-```
-[car] last run ended at dist=471mm bat=7.268V line=7 drive=(0,0,0)
-[car] no tcp handshake (is kssrv listening?)
-[car] no fresh policy — using the one stored on board
-[car] policy on board, link closed — deciding here from now on
-car t=360 dist= 301mm line=7 bat=8.326V drive=(0,-50,0) n=360 us=14162 emerg=0 drop=0 rec=54
-```
-
-**`last run ended` matches the previous run's last report line only when the last record was a heartbeat** (every 50 laps).
-
-**The lap after a record is written decides about 1.5 times slower**, since the boot ROM drops the XIP cache after writing. When tightening the period, budget for this jump, not the average.
 
 On the battery alone it waits 5 seconds for the link and 8 for the console before starting off. Otherwise the first lines would be lost: a `usb.write` before USB is configured discards a line without counting it in `drop=`.
 
@@ -650,11 +568,7 @@ stateDiagram-v2
     Low --> Running : battery switched off and on
 ```
 
-**Any button stops it** (repeat frames carry no `cmd`): erring toward stopping is safe. Coming back acts on letting go, since re-armed while still held it would stop again on the next lap. To check it, write the firmware and work through the table:
-
-```sh
-make ksos-rp2040-car-pilot
-```
+**Any button stops it** (repeat frames carry no `cmd`): erring toward stopping is safe. Coming back acts on letting go, since re-armed while still held it would stop again on the next lap. To check it, write the firmware (`make ksos-rp2040-car-pilot`) and work through the table:
 
 | Do or look at | Expected |
 | :-- | :-- |
@@ -691,8 +605,6 @@ Caution: **Lift the wheels off for every step**: the hang test leaves the wheels
 | Write the normal build back (`HANG_AFTER_ROUNDS` at 0) | It drives as before |
 
 **The Serial Monitor drops the port on the restart**; reopen it, or use one that reconnects by itself, to see the first lines.
-
-**The speed cap rewrites the policy's output**, so the report line and the record show the instruction really sent. It is set in one place, `CAP` in `lib/ksos/boards/freenove_4wd_pico/motor.kspl`, and applies to the close-range reverse too.
 
 ### Seeing the state as light while it drives itself
 
@@ -772,31 +684,16 @@ Caution: **Read the correction's strength from `line`**, not `lon`/`rot`, which 
 | :-- | :-- |
 | Everything came out | The `end` line carries no `CUT` |
 | It ended partway | `end ... CUT (console full)`: it cuts off at the first dropped line, after waiting up to 50ms for room |
-| Other entries share the region | `skip kind=0` (the 4-byte marker) and `kind=1` (the policy), with their lengths |
-| How many generations it spans | Several `skip kind=1 len=...` lines: runs from that many policy receptions are mixed |
-
-**`used=` adds up only with the gaps at sector ends**: `append` never lets a record straddle a sector. The report line's `n=` and `trk=` count one run, not the record.
-
-**The record is not sampled at a fixed interval**, so how long something lasted is not in it; see the report line's `emerg=`. Why it is no training set for the policy is in "The AI on bare metal" in [`DESIGN-rtos.md`](DESIGN-rtos.md).
-
-**Old lines carry two traps.** A line with no origin bit reads `safety=0`, and a line written under another `motor.CAP` has other `lon/lat/rot` magnitudes.
 
 **A line with `bat_mv` around 0.07V is a moment with the battery disconnected.** It is a loose contact while running, or, in a run at start-up, the battery switch off. Hence one low reading does not stop the car.
 
 While printing it ignores the remote. **Saving the output is the Serial Monitor's job.**
 
-Note: Only `lib/ksos/demo/rp2040/common/sample.kspl` knows the columns' order, and the header line names them in that order.
-
 ## Stage 10 — showing the state as WS2812 light
 
 **On the battery alone there is no Serial Monitor, and the buzzer sounds only at start-up.** So the eight WS2812 LEDs (GPIO 16) become a window needing no cable. This stage checks that they show the colours asked for.
 
-1. Write the board firmware. **No battery is needed** (the LEDs run off the Pico's 5V).
-
-   ```sh
-   make ksos-rp2040-board      # -> out/ksos_rp2040/ksos_rp2040_board.uf2
-   ```
-
+1. Write the board firmware (`make ksos-rp2040-board`). **No battery is needed** (the LEDs run off the Pico's 5V).
 2. Watch the LEDs during the `[led]` stage. It runs once a lap, and the LEDs stay dark until the next lap:
 
 | What to look at | Expected |
@@ -817,8 +714,6 @@ Note: Only `lib/ksos/demo/rp2040/common/sample.kspl` knows the columns' order, a
 
 Caution: **Do not raise the brightness** (one place: `board.WS2812_LEVEL`). Eight elements at full white use about 0.5A, and the low-voltage watch (`BATTERY_LOW_MV`) fires. To save more, light fewer elements ("The WS2812 LEDs" in [`SPEC-board.md`](SPEC-board.md)).
 
-If the colours start going wrong, doubling `BIT_COUNTS` in `lib/ksos/drivers/rp2040/ws2812.kspl` doubles the window for the write. Whether WS2812 accepts the longer Low must be confirmed on the real board.
-
 ## Stage 12 — driving it from the IR remote alone
 
 `make ksos-rp2040-car-ir`, the counterpart of Freenove's tutorial "6.3 Multi-Functional Infrared Car", **needs neither a PC nor a link**. Each key of the bundled remote does one thing:
@@ -837,12 +732,7 @@ If the colours start going wrong, doubling `BIT_COUNTS` in `lib/ksos/drivers/rp2
 
 1. Store a policy in the record first: run `make ksos-rp2040-car-pilot` once with serve_folder up (stage 9).
 2. Plug in the LED matrix, not the ultrasonic module.
-3. Write the firmware and open the Serial Monitor:
-
-   ```sh
-   make ksos-rp2040-car-ir
-   ```
-
+3. Write the firmware (`make ksos-rp2040-car-ir`) and open the Serial Monitor.
 4. Hold a key and watch the car; read the report line when a key has no effect.
 
 ### `cmd` is the value's third byte, not the leftmost
@@ -899,15 +789,9 @@ They share GPIO 4/5 ("The ultrasonic and the LED matrix exclude each other" in [
 
 The face is `lib/ksos/boards/freenove_4wd_pico/face.kspl`; its expressions advance dark, eyes rolling, a blink, a smile, a cry.
 
-**The display is mounted turned 90 degrees**: pictures are held upright and turned 90 degrees anticlockwise just before sending (`face.turned_row`). An upside-down, mirrored picture means the turn is reversed.
+### Only ▶ and 9 stop it; the speed is low
 
-### Only ▶ and 9 stop it
-
-Stage 7's firmware stops on any button; this one does not. Why: "Why the IR remote firmware drives as it does" in [`DESIGN-rtos.md`](DESIGN-rtos.md).
-
-### The speed is slower than Freenove's tutorial's
-
-Freenove's tutorial drives at 50 to 80%. **To raise the speed, change `motor.CAP` in `lib/ksos/boards/freenove_4wd_pico/motor.kspl`**, the one cap. Why: "Why the IR remote firmware drives as it does" in [`DESIGN-rtos.md`](DESIGN-rtos.md).
+Stage 7's firmware stops on any button; this one does not. Freenove's tutorial drives at 50 to 80%. **To raise the speed, change `motor.CAP` in `lib/ksos/boards/freenove_4wd_pico/motor.kspl`**, the one cap. Why both: "Why the IR remote firmware drives as it does" in [`DESIGN-rtos.md`](DESIGN-rtos.md).
 
 ## Stage 13 — checking the whole car in one run
 
@@ -933,16 +817,10 @@ car-check: 16 pass, 1 fail, 1 skipped
 
 ### How to run it
 
-1. Build the firmware:
-
-   ```sh
-   make ksos-rp2040-car-check     # -> out/ksos_rp2040/ksos_rp2040_car_check.uf2
-   ```
-
-2. Write it as in stage 1.
-3. Replug USB without BOOTSEL, and open the Serial Monitor at once. The firmware waits up to 8 seconds for the port, then starts.
-4. Answer each prompt as the table below says.
-5. Read the summary line at the end. Every verdict is printed again just before it.
+1. Build the firmware with `make ksos-rp2040-car-check`, and write it as in stage 1.
+2. Replug USB without BOOTSEL, and open the Serial Monitor at once. The firmware waits up to 8 seconds for the port, then starts.
+3. Answer each prompt as the table below says.
+4. Read the summary line at the end. Every verdict is printed again just before it.
 
 **A prompt that waits prints itself again every 10 seconds**, so a Serial Monitor opened late still sees it.
 
@@ -992,11 +870,7 @@ The `FAIL` line gives `rest line=` and `last change line=`:
 ### How it keeps the car safe
 
 * **Nothing moves before ▶ at the stand.** The watchdog is armed only then, as in stage 9.
-* **Every motion runs at `motor.CAP` (20%) and has its own time limit**: 1 second each way per wheel, 3 seconds for the held key, and 1 second before the panic.
-* **Every motion starts with the same kick**: three times the speed for 40ms. A wheel step starts its wheel alone through `motor.start_wheel`, both forward and back. The held key and the panic part start through `motor.drive`. Without the kick, a wheel alone at 20% can stay still. The kick's reason is "To start it, raise the kick, not the speed cap" below.
-* **A motion starts only once the remote has been quiet for `check.QUIET_US` (250ms)**. That is longer than the gap between a held key's repeats. The ▶ that answered may still be held, and its repeats would stop the motion it started. Keep holding a key, and the line `let go of the remote` asks you to let go.
 * **Any key stops a turning wheel at once.** That part then fails with `stopped by a key`, and no part moves again in this run. That `FAIL` says nothing about the part: run the check again without touching the remote while it moves.
-* **The decisions come from the code the other firmwares use.** The held key goes through `stops.hold`, and the wheels through `motor`.
 
 ### The panic part, and the restart after it
 
@@ -1008,7 +882,7 @@ The `FAIL` line gives `rest line=` and `last change line=`:
 4. Open the Serial Monitor again: the restart drops the port.
 5. Answer the line that starts `[check] restarted after the deliberate panic`: press ▶ if all wheels stopped at once, 9 if not.
 
-**The verdicts survive the restart inside the panic's own message.** A panic writes its message to RAM that start-up does not clear (`.noinit_panic`). Stage 9 reads the same record. The car check's message holds one character for each part's verdict. After the restart, the firmware reads that message back. One line then gives the earlier verdicts' summary and the question, every 10 seconds for up to 5 minutes. After the answer, the firmware prints every verdict and the summary line.
+**The verdicts survive the restart inside the panic's own message**, written to RAM that start-up does not clear (`.noinit_panic`), as stage 9 reads. The message holds one character per part's verdict. After the restart, one line gives the earlier verdicts' summary and the question, every 10 seconds for up to 5 minutes. After the answer, the firmware prints every verdict and the summary line.
 
 Caution: **Do not switch the car off or unplug it between the panic and the answer.** Power loss clears that RAM, and the next start runs the whole check again.
 
@@ -1029,8 +903,6 @@ Which manoeuvre each line reading gives is set by `MANEUVERS` and `rule_action` 
 | On `ksos-rp2040-board`'s sensor line, cover only the physically leftmost sensor: the left character of `line=B.W.B` must change | `board.LINE_SENSOR_SWAPPED` does not match the unit |
 | That holds, yet it turns the wrong way | `motor.drive`'s turning term: with only `rot` positive, the left two wheels must go forward and the right two back (clockwise from above) |
 
-**The distance is read every control lap (`LOOP_INTERVAL_MS` = 100ms), and the line every `LINE_INTERVAL_MS` (10ms).** Steering redone mid-lap is counted in `trk=`; if it does not grow, the line is not moving or the sensors are not answering.
-
 ### To start it, raise the kick, not the speed cap
 
 Caution: **Do not raise `motor.CAP` to make a standing car start**: it only adds overshoot while running.
@@ -1048,8 +920,6 @@ Caution: **Set `motor.CAP` just above `WHEEL_MIN_PERCENT`** (20 against 18 on th
 ### There is no telling whether the wheels are turning
 
 **Do not look for a stall in the report**: the car has no encoder ("The motors" in [`SPEC-board.md`](SPEC-board.md)), and no other reading shows one.
-
-**Under load the battery dips far into its margin above `BATTERY_LOW_MV`.** One dip does not stop it, but a higher `motor.CAP` deepens the dips, so watch `bat=` and `HALTED`.
 
 ### The distance check comes before line following
 
@@ -1084,5 +954,3 @@ Caution: **Picking the car up fills the record with dodges** (a hand reads tens 
 | Covering all three | `line=7`, read as "a junction or an end": it stops | Runs of `7` |
 
 **Use a line about 25 to 45mm wide**; 30mm is the simplest. **To check a line**, shift the car across it a little at a time while watching `ksos-rp2040-board`'s sensor line: two neighbours read `B` together, never three.
-
-**Change the line rather than the code** when the width falls outside that range.

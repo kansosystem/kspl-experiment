@@ -305,7 +305,13 @@ static void check_breaches(void) {
     check_cut("a long reason in UTF-8", 5, "", 3);
     check_stop("a path of one part", 6, "one part", "probe.kspl", 7);
     check_stop("a path with \\", 7, "back slash", "app\\motor.kspl", 9);
-    check_stop("no file", 8, "no place", NULL, 0);
+    // The buffer is 8 words; the chunk's header of 3 words, rounded up to 8 bytes, comes off it.
+    char ran_out[96];
+    size_t header = (3 * sizeof(size_t) + 7) / 8 * 8;
+    snprintf(ran_out, sizeof(ran_out), "arena ran out: 0 of %zu bytes used, asked for 100; the "
+        "arena was made", 8 * sizeof(size_t) - header);
+    check_stop("a fixed arena that ran out", 8, ran_out, "freestanding/probe", 0);
+    check_stop("no file", 9, "no place", NULL, 0);
 }
 
 // An interrupt handler that allocates while the code it interrupted holds the heap's lock. On one
@@ -332,9 +338,9 @@ static void heap_timer(long usec) {
 }
 
 static void check_heap_from_interrupt(void) {
-    // The reason is cut to make room for the place, whose line moves with std/mem.kspl.
+    // The reason is cut to make room for the place, whose line moves with std/freestanding.kspl.
     const char* want = "mem: heap locked; alloc from an interrupt handler, or from a preempting task";
-    const char* place = " at std/mem:";
+    const char* place = " at std/freestanding:";
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
     sa.sa_handler = heap_interrupt;

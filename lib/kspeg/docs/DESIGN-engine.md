@@ -47,18 +47,11 @@ A lexical-mode rule (an upper-case initial) works one character at a time. Stori
 
 A choice written as keywords, such as a language's built-in type names (`'int' | 'long' | ... | 'bool'`), is tried one keyword at a time. At a position holding an identifier every keyword fails in turn, and a grammar can ask that choice at every position a type can stand.
 
-**As the grammar loads, each run of two or more keywords inside a choice becomes one rule.** The rule does two steps:
-
-1. cut out the run of boundary characters at the position (the characters a word is made of, `_Boundary`);
-2. look that word up once in a hash table.
-
-This is `fold_keyword_choices` in [`../rule.kspl`](../rule.kspl). The synthesized `_Keyword` is folded the same way.
+**As the grammar loads, each run of two or more keywords inside a choice becomes one rule.** The rule cuts out the run of boundary characters at the position: the characters a word is made of, `_Boundary`. It then looks that word up once in a hash table. This is `fold_keyword_choices` in [`../rule.kspl`](../rule.kspl). The synthesized `_Keyword` is folded the same way.
 
 **Only where the result cannot differ** (the conditions are in "9. The implementation requirements for keywords and word boundaries" in [`SPEC-notation.md`](SPEC-notation.md)). There a keyword matches exactly when it equals the whole run, so at most one keyword of the run can match. Their order among themselves decides nothing, and the alternatives around the run keep their places.
 
-**Folding changes no syntax error either**: the folded rule records the same labels as the choice, in the same order. Cases in [`../tests/engine_test.kspl`](../tests/engine_test.kspl) require the same tree and labels from a grammar that folds and its twin that cannot.
-
-**What it buys depends on the grammar**; counting instructions under callgrind shows it where wall time varies too much to.
+**Folding changes no syntax error either**: the folded rule records the same labels as the choice, in the same order. Cases in [`../tests/engine_test.kspl`](../tests/engine_test.kspl) require the same tree and labels from a grammar that folds and its twin that cannot. **What it buys depends on the grammar**; counting instructions under callgrind shows it where wall time varies too much to.
 
 ## Rules that cannot begin with the next byte are skipped
 
@@ -96,15 +89,7 @@ Most of a parse is attempts that fail at their first byte. Each enters a rule, l
 * **The state must be restored on a backtrack.** A stack would have to be restored wherever a choice, a `?`, a `*`, a `+` or a lookahead fails. Otherwise a column pushed by a failed alternative stays behind.
 * **The state must go into the memo key**, for correctness. The key is `(rule, position, mode)`, so the same rule at the same position under a different column would get the first answer.
 
-| Parser | How indentation reaches the grammar |
-| :-- | :-- |
-| PEG implementations that added state (stack operations or semantic predicates) | Inside the parser. They have known cases of breaking with memoization |
-| Python, ANTLR's Python grammar, tree-sitter | A lexer or an external scanner emits indent tokens, which the parser consumes as ordinary terminals |
-| PureScript, CoffeeScript, F# | They insert a zero-width token and leave the bytes alone, so no position moves |
-
-kspeg takes the second shape: a pass before the parse emits the markers.
-
-**The markers go at line ends so that positions survive.** kspeg reads bytes, so a marker has to be text. At a line's end it leaves every line number as it is.
+kspeg takes the shape of Python and tree-sitter: a pass before the parse emits the markers. **The markers go at line ends so that positions survive.** kspeg reads bytes, so a marker has to be text. At a line's end it leaves every line number as it is.
 
 **What this gives up is syntax where a parse failure closes a block.** Haskell's layout rule closes a block where the next token cannot continue but a `}` could, which a pass beforehand cannot know. KSPL's grammar has no such syntax; adding it reopens this decision.
 

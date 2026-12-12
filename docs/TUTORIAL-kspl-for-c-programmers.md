@@ -363,7 +363,8 @@ if (parse_count(rest, &n) < 0) return -1;
 
 ```kspl
 priv fn parse_item(line: U8[]): Item!Parse_error
-    at: = line.find_char(' ') catch { throw .empty }
+    at: = line.find_char(' ') catch
+        throw .empty
     return Item::{ .name = line.sub(0, at), .count = parse_count(line.sub_from(at + 1))! }
 ```
 
@@ -383,7 +384,8 @@ struct item *items = malloc(cap * sizeof *items); /* realloc it; free it on ever
 priv fn read_items(text: U8[], arena: Arena$@): List<|Item|>
     $items: = List<|Item|>(arena)
     for line in text.lines(arena)
-        item: = parse_item(line) catch { continue }
+        item: = parse_item(line) catch
+            continue
         items.push(item)
     return items
 ```

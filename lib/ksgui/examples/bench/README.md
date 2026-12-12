@@ -84,13 +84,7 @@ The steps below use every part of it.
 
 **The worker stands in for the connection.** It takes a line from a channel, lets the `Device` answer, and hands the answer over with `Window.post`. A program for a real device opens its socket in `serve`, writes the line there, and reads the answer. The rest stays as it is.
 
-**The state crosses by value.** `Device` is plain data, so a channel carries a copy. The two threads share no memory that needs a lock.
-
 **A timer asks for the state each second**, and each press asks at once. A timer of a tenth of a second moves the lamps that blink.
-
-**A lamp changes its glyph with its colour**: `●` lit and `○` unlit. A person who cannot tell the colours apart still reads it.
-
-**A command has one function, whatever reaches it.** **Close all…** is a button and an item of the **Device** menu, and both call `ask_close_all`. The answer comes to a function later, since `run` is the loop.
 
 **The second tab is a sketch.** It shows that a second screen is a second tab's box of parts, built the same way. A program for a real counterpart starts its server in `serve_counterpart`.
 
@@ -112,36 +106,18 @@ page.type("Filter", "estop")
 assert(page.lines("Traffic").len == 1, "the filter leaves one line")
 ```
 
-A second test in that file uses the tabs, the menus, the dialogs and the clipboard:
-
-```kspl
-// bench_asks_test.kspl (a fragment; the whole test is lib/ksgui/tests/bench_test.kspl)
-page.click("Close all…")
-assert(page.dialog().equals("Close all valves?"), "the button asks before it acts")
-page.cancel_dialog() // Escape: the last button, which changes nothing
-page.pick_menu("Device", "Close all valves…")
-page.answer("Close all")
-page.await_post()
-page.pick_context("Traffic", "Save log…")
-page.choose_file(path) // the name, as a person writes it in the dialog
-assert(page.text("note").starts_with("Saved "), "the program wrote the file")
-page.pick_menu("Edit", "Copy screen")
-assert(page.copied_image().equals("Device screen"), "the clipboard holds the picture")
-```
-
-The same file tests the device alone, with no window: `Device.answer` is a function over text.
+A second test in that file uses the tabs, the menus, the dialogs and the clipboard. The same file tests the device alone, with no window: `Device.answer` is a function over text.
 
 `make test` in `lib/ksgui/` runs it with ksgui's other tests. `make test-ksgui-browser` at the repository's root starts the bench as a program and uses it in a headless Chromium.
 
 ## Pitfalls
 
+The pump panel's pitfalls hold here too ([its README](../panel/README.md)), and these:
+
 * **Each press that reaches the device is followed by one `await_post` in a test.** The poll's timer sends too, so `advance` past a second needs one as well.
-* **`start` takes the panel's address.** Call it on the variable that stays in `main`, not on a copy.
-* **`stop` comes before the window is freed.** `main` declares the window first with `defer`, so it is freed last.
 * **A row's place is the valve's number here, since no row is removed.** A table that loses rows keeps its own list of what each row stands for.
 * **A group and the table in it both read "Valves".** The group takes another name, `valve group`, so a test finds each.
 * **A test cannot press a part while a dialog stands.** It answers the dialog first, as a person must.
-* **`save_log` runs on the window's thread.** A log of megabytes would be handed to a worker thread, as the device's lines are.
 
 ## Further reading
 

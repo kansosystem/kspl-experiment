@@ -56,8 +56,6 @@ flowchart BT
 
 From outside sema, `lower` / `genc` / `genllvm` / `lsp` / `pipeline` use almost only `type/env`, `type/scope`, `type/query` and `session/ctx`. **Keep what they use from `decl` / `body` to the files already used** (their imports show which). Each one more makes a rearrangement inside sema felt outside.
 
-What each folder holds, and what it must not do:
-
 **`sema/type` is the foundation all four stand on**: how a type and a name are expressed, and the queries on that. Do not import the other four from it.
 
 **`sema/session` holds the `Sema_ctx` that `decl`, `flow` and `body` carry.** It spans one whole analysis. It holds where a diagnostic goes, and what is visible from a file (the imports' ledger). Do not import `decl` / `flow` / `body` from it: all three use it, so joining even one merges the three into one mass.
@@ -77,8 +75,6 @@ Caution: **Do not put a helper that does not touch `Sema_ctx`'s state into `sema
 | what every part reads (the current file and its source, the symbol table, the environment), the analysis's switches, and the one path into body | loose on `Sema_ctx` |
 
 The parts are plain records. Every method keeps its one receiver, the `Sema_ctx`, and the concern's own file holds the methods that keep its part (`decl/layout` for `Layout_state`).
-
-**Only `decl/mono` and `decl/mono_queue` touch `Mono_state`**; other code asks through their methods (`put_off_constraint`, `ensure_instance_methods`), by convention.
 
 **`decl` cannot be split further.** Resolving needs instantiating, instantiating needs the conformance check, and checking needs constant evaluation; there is no one-way order.
 
@@ -147,10 +143,8 @@ Caution: **Do not add a path that bypasses it.** Such a path returns a size of 0
 
 The record holds the type, what was measured, the number and the node that asked. `emit_layout_checks` in `gen/c/root.kspl` writes one `typedef char kspl_folded_for_<machine>_<n>[(sizeof(T) == 40) ? 1 : -1];` per record, under a `#line` of the node that asked, so the C compiler's refusal names the source line and the machine.
 
-* **They go at the end of each unit**, where every type is complete, so a fold genc makes itself (`emit_const_ref_inline`) is checked too.
 * **A recorded type is kept by `prune_unreachable_types`** (`lower/prune.kspl`), or the check would name a type the C never declares.
 * Caution: **A new reader of a layout whose number reaches the output must call `record_folded`.** Without it, nothing compares that number with the C compiler's.
-* `sizeof` / `offsetof` written in a function body stay C's own (`emit_sizeof` in `gen/c/expr.kspl`). A global's initializer holds the number sema folded, so its `sizeof` is recorded and checked too.
 
 #### The main walk's order, and where the helper files stand
 
@@ -223,11 +217,7 @@ Four rules follow from the table:
 | `U8$[]::{ .ptr, .len }` | `U8[]` | `U8` | **Unchecked**: the scalar matches no branch |
 | `U8[]$[]::{ .ptr, .len }` | `U8 immut[][]` | `U8 immut[]` | A wrong diagnostic, one level too shallow |
 
-The regression is in `ksplc/tests/lang_types_test.kspl`.
-
 **The immutable version and the mutable version are one struct in C** (`variance_stripped` in `sema/type/env.kspl`), or C would reject the one tier of weakening KSPL allows.
-
-**An implicit permission conversion changes the node's type without adding a cast** (`apply_type_coercion` in `sema/body/coerce.kspl`, one branch). The shape comparison comes first; the compatibility query runs only where copying the value's outer qualifier does not suffice. An incompatible conversion is reported once by the common mismatch path.
 
 #### Where immutability's two axes are enforced
 
@@ -250,13 +240,9 @@ The pointee test asks only whether the pointee's own outermost node is an immuta
 2. It then takes each field's declared type from the struct definition with `Env.field_type_of`.
 3. On a shape the types alone cannot follow (a method call, an index), it returns `unknown` and gives up the check. So it can only add detections.
 
-Regression tests: the case `const_ptr_in_struct_field_write` in `tests/negative/const.kspl` and `case_const_ptr_in_struct_field_member_write` in the case `readonly_write` in `tests/negative/pointer.kspl`.
-
 **Two places walk the path to a write's root** (`place_denies_write`, and `enforce_mutability` in `sema/body/write_perm.kspl`), and both stop at a pointer type the same way. Stopping in only one lets an assignment pass while `xs[0]@` is rejected.
 
 **Keep the choice of `at` or `get` / `set` for an index in one place** (`index_route` in `sema/decl/access.kspl`). If the reader (`sema/body/postfix.kspl`) and the assignment (`sema/body/stmt.kspl`) decided separately, `xs[0] = 5` could produce broken C calling a two-argument `get` with three arguments, with zero diagnostics.
-
-**The assignment's permission check is written by hand**, since `sema/body/stmt.kspl` assembles the `set` call directly, bypassing `infer_call_args` in `sema/body/call.kspl`. `make test-negative` holds it.
 
 #### Generics are instantiated through deferred work
 
@@ -291,15 +277,11 @@ Caution: **Name an instance through those functions only.** A second spelling of
    * Caution: **That function does not merely look a name up; it instantiates a generic argument as a side effect.**
 3. `try_prepare_instance` keys its cache on the spelling `Base<|args|>`, which another spelling misses, giving `redefinition of ...`. **Key it on the mangled name too.** `register_inst_node` registers under both, and pushes to `instantiated_nodes_list` exactly once, since genc/genllvm emit the definitions from that list.
 
-The `end_idx` of `find_generic_bounds`, which `canonicalize_one_type_arg` uses, is the position of the `>` of the closing `|>`. Forget the `+ 1`, and a postfix mark pulls the `>` in (`..._Ptr>$$@`); `std/tests/list_test.kspl` watches it.
-
 **What happens after the work list is consumed.** `sema_body_infer.run` goes on:
 
 1. It evaluates the `##error` directives.
 2. It rebuilds `root.children`, removing the generics' templates and swapping the instantiated nodes in.
 3. Then come the LSP-only extra resolution pass, and `check_unused_imports` / `check_unused_symbols`.
-
-**The rebuilding drops only the templates that have a body to swap in.** One never instantiated (`Arena.create<|T|>` in `std/mem`) survives until Lower's `lower_prune` drops it as unreachable.
 
 #### Where the instantiation queue is drained
 
@@ -321,8 +303,6 @@ Caution: **Do not change the bindings between 2 and 3.** They are passed through
 | **Just before a lookup** | `sema/body/dot.kspl` calls `ensure_instance_methods`. Breaks between statements are not enough, because a receiver's type can be instantiated within the same expression (`deepen(s).tag()`) |
 
 Caution: **Drain only while that receiver's item is still queued.** Draining on every lookup builds unrelated instances too, partway through the enclosing body's analysis.
-
-**The boundaries are cheap**: an empty queue returns without even a copy.
 
 **Empty `generics.args` before draining; restoring its length is not enough.** An item's bindings are set afresh from the copy taken when it was queued, so the outer bindings must not be visible. Queuing the `T` of a `List<|T|>` with the outer `T` still bound lists the same name twice. `backup_mono_state` saves only the length, so the drain stores the bindings away itself.
 
@@ -363,7 +343,6 @@ Caution: **Look it up through `lookup_method_template` in `sema/decl/mono_name.k
 * **Implicit calls count as uses**: an upcast needs every slot of its trait's table, and `Ref_counted` needs `retain` and `release`, which Lower makes after Sema ends.
 * **A use mark records a reference from any checked body**, not reachability from the entry point. Lower removes what `main` cannot reach ("A function or type nothing calls is not emitted" in [`DESIGN-lower.md`](DESIGN-lower.md)).
 * **Source identity survives instantiation.** `Env.fn_templates` records each instance's template. Cleanup-hook checks and raw-storage contracts read that record, not a name taken back from a mangled C identifier.
-* An unused generic body still needs its imports, so its explicit names and written extension calls are recorded before templates are discarded.
 
 **A lookup first drains what is still queued, then builds what is parked.** An instance born in the same expression (the `Box_of<|Bool|>` of `b.moved(true).get()`) is looked up while still queued. A drain that only parks it leaves no table.
 
@@ -381,7 +360,6 @@ Caution: **Look it up through `lookup_method_template` in `sema/decl/mono_name.k
 
 * Building the table sets it from `Pending_methods.depth`, and analysing the body from `Pending_inst.depth`. So a body the table queues stands at the table's level, and an instance the body makes at the next.
 * Do not count them separately, or start a body the table queued at level 0. Both would keep cycling at level 1, and compilation would never return.
-* Call depth cannot replace the count, since a generic function's body is analysed from the queue (`fn f<|T|>(x: T) { y: T[1]; f(y); }`). `instantiate_struct` recurses by call, so call depth suffices there.
 
 **No instance is made from a type argument that names an unknown type** (`names_unknown_type` in `sema/decl/resolve.kspl`). `resolve_type` registers a name it cannot find as a type, so a typo would make an instance whose every use is a derived error. An argument beginning with a name is first checked with `is_type_name`; one that is no type becomes `Unknown`, and the instantiation is rejected. The name's own error is reported at the declaration (`validate_all_type_exprs` in `sema/decl/type_check.kspl`).
 
@@ -419,8 +397,6 @@ Caution: **Do not re-check a type-argument constraint where the bindings are onl
 3. `infer.kspl`'s template-body work list (the entries in `generics.pending` whose `impl_name` is a failed instantiation)
 
 Caution: **For 3, call `drain_pending_constraints` before each body is checked** (at the head of `infer.kspl`'s body loop), not once outside the loop. The violation of an instantiation made inside a body is known only after that instantiation's method bodies are checked (the regression test: the case `generic_constraint_in_template_body` in `tests/negative/generic.kspl`). It returns at once on an empty queue. The drain in `compile/pipeline.kspl` handles what the last body queued.
-
-So `m: = Map<|Point, I32|>(null);` gets **one diagnostic, at the user's line** (`generic_constraint_via_static_call` in `tests/negative/generic.kspl`, with `EXPECT-NOT`).
 
 #### Impls of generic types
 
@@ -525,8 +501,6 @@ Caution: **Do not list here a kind that nothing makes.** It only adds reading br
 
 A *fat pointer* is a pair of pointers: one to the value, one to its vtable. "The internal flow: flatten, add vtables, mangle, prune, verify" in [`DESIGN-lower.md`](DESIGN-lower.md) describes it. A *tagged union* is an enum whose variants carry data, plus a number (the tag) saying which variant it holds.
 
-**Sema stores a member access's field index in the node's `ival`** (`.len` is 1 and `.ptr` is 0), so a backend reaches the field with no string search.
-
 **A safety device for type inference**: the notation that omits the type (`.ok` and the like) can meet no clear expected type, inside a comparison, say. Sema then reports "type inference failed" rather than let the compiler crash.
 
 #### How to tell which kinds are unused
@@ -577,24 +551,8 @@ d: F64 = p.distance() // p: Point; distance is impl Point { fn distance(r: Self@
 
 `sema/session/prof.kspl` breaks Sema's time down, and only under `--stats`.
 
-Note: **It sets no pass/fail verdict**; what the performance guard judges is "Measuring the compiler: `--stats` and the performance guard" in [`DESIGN-compiler.md`](DESIGN-compiler.md).
-
 **KSPL reports both the stages' totals and each single declaration, plus the count of instantiations.** The stages' totals alone do not say which declaration to fix. A generic's body is checked per instantiation (["Generics are instantiated through deferred work"](#generics-are-instantiated-through-deferred-work)). So what grows is "the same template instantiated dozens of times", not "one heavy body".
 
 **One table, ranked by self time, shows both.** A row's time is the sum over every instantiation of its body, and its `calls` column counts them. So a generic instantiated many times at a real cost ranks high in it. A second table ranked by `calls` only added rows that cost little in total.
 
 Caution: **Group the rows by the position the declaration was written at, not by name.** By name, same-named methods on different types (`new`, `free`) would merge into one row. By position, copies of one body fold into one row. A row names that position as a diagnostic does, as the file and its line (`std/list.kspl:404`). The offset inside the compiler's normalized text would point at no line the reader can open.
-
-**A body's time includes no other body's.** Template bodies are inferred one after another after the main walk, and the drain between statements infers none.
-
-**Infer takes several times as long as Collect, and its top is nearly all generic instantiation** (`List<|U8[]|>`'s methods, `U8[]?`, `Arena.create`). The call site queues a body on demand, while the method-table builder queues them all at once (`queue_fn_body` in `sema/decl/mono_queue.kspl`).
-
-Note: **Dead-code elimination (`lower/prune.kspl`) drops about half of the function declarations it sees.** A body checked because another refers to it can still be unreachable from `main` ("Where the instantiation queue is drained").
-
-**Three choices keep Sema cheap without changing the model**, the largest first, as callgrind shows on a cold compile of `ksplc/main.kspl`:
-
-* `List.at` is inlined, because std's `bounds_panic` stays out of line ("Indexing costs one comparison; the stop is out of line" in [`../../std/docs/DESIGN-core.md`](../../std/docs/DESIGN-core.md)).
-* `is_file_imported` looks up an index (`build_import_reach` in `sema/session/import_table.kspl`) instead of walking every file's import lines.
-* W0601 and W0602, off by default, ask their level (`Sema_ctx.is_code_off`) before any work of their own.
-
-**Sema is not the only one paying**: what drops has been through Lower too. The reason is "A function or type nothing calls is not emitted" in [`DESIGN-lower.md`](DESIGN-lower.md).

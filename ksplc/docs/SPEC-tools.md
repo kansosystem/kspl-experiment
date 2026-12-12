@@ -25,20 +25,16 @@ Every KSPL development tool is a subcommand of one executable, `ksplc`: you type
 
 The words in the table: *semantic analysis* works out every type and name, and *Lower* prepares the code for output. A *diagnostic* is a message about your code: an error, a warning, an information or a hint ([§5.2](#52-the-diagnostics-four-weights)). A *translation unit* is one `.c` file as the C compiler reads it.
 
-**The input is a `.kspl` file.** Indentation marks the blocks, as in Python, and the compiler turns it into braces right after reading it. **A file named `.ksplb` is refused**: braces are what the parser reads, not a notation a file is written in.
-
-A name with no extension, as an `import` writes it, is opened as `.kspl`, and a diagnostic or a `#line` names it with `.kspl`. Diagnostics, jumps and the hover use the line numbers of the file as written.
+**The input is a `.kspl` file.** Indentation marks the blocks, as in Python, and the compiler turns it into braces right after reading it. **A file named `.ksplb` is refused**: braces are what the parser reads, not a notation a file is written in. A name with no extension, as an `import` writes it, is opened as `.kspl`. Diagnostics, `#line` and the hover name it with `.kspl` and use the line numbers of the file as written.
 
 `lsp-worker` is not a subcommand for a person to call. It is the analysis process that `ksplc lsp` starts for itself ([§4](#4-the-language-server-ksplc-lsp)).
 
-**Each subcommand has its own options.** Giving a subcommand an option it does not act on is an error, and the message names the subcommands it does act on.
+**Each subcommand has its own options.** Giving a subcommand an option it does not act on is an error. Silently ignored, it would look like an option that took effect. The message names the subcommands it does act on, and `ksplc --help` lists them, generated from the declarations.
 
 ```
 $ ksplc fmt --define=x a.kspl
 ksplc fmt: '--define' does not take effect on this subcommand. It takes effect on: compile run lint
 ```
-
-**It is not silently ignored**, or you could not tell an ignored option from one that took effect. `ksplc --help` lists which options act on which subcommand, generated from the declarations.
 
 ---
 
@@ -87,12 +83,7 @@ A name that ends in a separator (`out/`) names a folder, and is refused too. **A
 
 ### 2.2 Choosing the language of the output (`--to`)
 
-The output's name chooses the language ([§2.1](#21-basic-use)), and so the backend that writes it.
-
-| The output | It writes | Suited to |
-| :-- | :-- | :-- |
-| `.c` | portable C99 | embedding in an existing C/C++ project, or deploying on a legacy OS or an embedded target |
-| `.ll` | LLVM IR | an LLVM toolchain such as Clang or LLC, which turns it into a native binary |
+The output's name chooses the language ([§2.1](#21-basic-use)), and so the backend that writes it. Portable C99 suits an existing C/C++ project, a legacy OS or an embedded target. LLVM IR suits an LLVM toolchain such as Clang or LLC.
 
 **`--to=c` or `--to=llvm` is needed only where the name says nothing**: a device such as `/dev/null`. Elsewhere `--to` must agree with the name, or the compile is refused; one silently winning over the other would hide a typo in either.
 
@@ -160,9 +151,7 @@ clang -fsanitize=address main.ll kspl_runtime.c -o main
 ksplc --sanitize=address,undefined main.kspl main
 ```
 
-**Name the same sanitizers to both** when building the IR yourself, as with `--machine` ([§2.2.1](#221-naming-the-machine-the-output-is-for---machine)): the marks alone change nothing.
-
-**Not marked by default**: a mark keeps LLVM from some optimisations, so every program would run slower.
+**Name the same sanitizers to both** when building the IR yourself, as with `--machine` ([§2.2.1](#221-naming-the-machine-the-output-is-for---machine)): the marks alone change nothing. **Nothing is marked by default**: a mark keeps LLVM from some optimisations, so every program would run slower.
 
 | Refused | Why |
 | :-- | :-- |
@@ -191,12 +180,7 @@ ksplc --sanitize=address,undefined main.kspl main
 
 Define `KSPL_NO_GNU` to take the plain path on gcc or clang too. `make test-c-warnings` builds bare-metal C that way.
 
-**The C draws no warning there that the empty `KSPL_UNUSED` lets through.** Nothing needs to be turned off:
-
-* A unit holds only the runtime helpers it calls.
-* A local it may not use is cast to `void` once.
-* No `goto` passes an initialization.
-* No cast gives a type a `const` of its own.
+**The C draws no warning there that the empty `KSPL_UNUSED` lets through.** Nothing needs to be turned off.
 
 **Name the machine** with `--machine`. For RX, `rx-none-elf` gives CC-RX's layout with `-dbl_size=8`: pointers, function pointers and `Sz` take 4 bytes, and an `I64`, `U64` or `F64` inside a struct is aligned to 4. RX runs little-endian by default; a big-endian build changes only how a value reads as bytes ([§2.2.1](#221-naming-the-machine-the-output-is-for---machine)).
 
@@ -247,14 +231,12 @@ CC-RX takes the bare name alone and works out each kind itself. It puts the kind
 
 **A port that reads its own stack for the panic record** defines `kspl_panic_stack_words` and compiles the generated C with `KSPL_PORT_PANIC_STACK_WORDS` defined. Without GNU C, the runtime's default is not weak, so two definitions would meet at the link.
 
-**A port supplies `kspl_get_sp` the same way, with `KSPL_PORT_GET_SP` defined.** Without GNU C the runtime cannot read the stack pointer, so its own returns 0, and the record holds no stack words. CC-RX's port reads it with an intrinsic:
+**A port supplies `kspl_get_sp` the same way, with `KSPL_PORT_GET_SP` defined.** Without GNU C the runtime cannot read the stack pointer, so its own returns 0, and the record holds no stack words. CC-RX's port reads it with an intrinsic, `get_usp` or `get_isp` by the stack its code runs on:
 
 ```c
 #include <machine.h>
 Sz kspl_get_sp(void) { return (Sz)get_usp(); }
 ```
-
-A port picks `get_usp` or `get_isp` by the stack its code runs on.
 
 ### 2.3 The other compiler options
 
@@ -327,7 +309,7 @@ What it rebuilds depends on what changed:
 * the C compiler's name;
 * whether a copy in the current folder now hides a package ([§2.9.2](#292-the-source-of-a-package-other-than-std---pkg-src-dir)).
 
-**The generated C is split into translation units and compiled in parallel** ([§2.6](#26-splitting-the-generated-c-into-several-translation-units---split)). Each object file is kept under a name derived from its contents, so an unchanged one is not rebuilt.
+**The generated C is split into translation units and compiled in parallel** ([§2.6](#26-splitting-the-generated-c-into-several-translation-units---split)).
 
 **Each file a `##compile` names is compiled beside them, into an object of its own** ("11.6 Compiling the C and assembly files a file needs (`##compile`)" in [`../../docs/SPEC-programming-language.md`](../../docs/SPEC-programming-language.md)). It takes the same C compiler and flags. A `.s` file takes no C flags, since the assembler reads none. Its object's name comes from its path, its bytes and that compiler with its flags. So an edited file is compiled again, and an unchanged one is not.
 
@@ -341,7 +323,6 @@ What it rebuilds depends on what changed:
 
 ```sh
 ksplc run --eval='import "std/io"; fn main() { io.out().s("hi\n") }'
-printf 'import "std/io"\nfn main()\n    io.out().s("hi\\n")\n' | ksplc run -
 ```
 
 * **It is read as a file named `-` in the current folder.** A relative import resolves from there, and a diagnostic names it `-` (`-:1:22: error: …`). `sys.script_path()` returns `-`.
@@ -361,16 +342,12 @@ fn main()
 
 **Only a `#!` on the first line** is special. It is read as a line comment, so line numbers do not shift, and `ksplc fmt` keeps it; an editor's unsaved buffer reads it the same way.
 
-Starting it this way needs two things:
+Windows's native shell does not read a shebang; call `ksplc run <script.kspl>` there. Elsewhere, starting it this way needs two things:
 
 * **`ksplc` on the PATH**, and an `env` that takes `-S` (GNU coreutils 8.30 and later, BSD's and macOS's).
 * **A standard library `ksplc` finds with no option given**, since the shebang line passes none: any of the places after `--std-dir=` in [§2.9.1](#291-locating-the-standard-library---std-dir). An unpacked release or an installation finds its own; a `ksplc` built elsewhere needs `KSPLC_STD_DIR`.
 
-Windows's native shell does not read a shebang; call `ksplc run <script.kspl>` there.
-
 **The script's own path**: `sys.script_path()` returns the started script's path (Python's `__file__`), while index 0 of `sys.args()` is the cached executable's. In an executable not started by `ksplc run`, it returns `.none`.
-
-It is passed in the environment variable `KSPL_SCRIPT` (`SCRIPT_ENV_NAME` in `std/sys`) as `<the started executable's path>\n<the script's path>`. **A grandchild process inherits the variable too, so `script_path()` checks it against its own `argv[0]` before answering.**
 
 **The exit code** is the script's own. A script sets it by `main`'s return value, a failure path or `sys.exit()`; how each takes effect is the table in [`docs/SPEC-programming-language.md`](../../docs/SPEC-programming-language.md) §8.2.
 
@@ -379,8 +356,6 @@ It is passed in the environment variable `KSPL_SCRIPT` (`SCRIPT_ENV_NAME` in `st
 **The libraries linked** follow from the OS and the C compiler's target triple (`x86_64-linux-gnu`, say), as `ksplc info link-libs` answers. The libraries the program names (`##link`) go before them, after the objects ([§2.10.4](#2104-writing-out-the-files-and-libraries-the-program-names---emit-libs)). Changing only those relinks without rebuilding any object.
 
 **The executable's build options** are three: `-fno-strict-aliasing`, removing the unreferenced sections, and asking for a stack size on Windows. `ksplc info exe-flags` gives the same answer. Every compile of the generated C takes the first, the objects `ksplc run` caches included.
-* **`-fno-strict-aliasing`**: KSPL allows a cast between pointer types and between slices of one element size ("6.4 Type conversion (`::`) and implicit casts" in [`../../docs/SPEC-programming-language.md`](../../docs/SPEC-programming-language.md)). A store through one type must then be seen by a read through the other. Without the flag, C's optimizer may assume the two never meet, and at `-O2` the read can keep the value from before the store. The LLVM backend makes no such assumption, so with it both backends give one answer at every level.
-* **The stack size**: without it, Windows's linker default of 1MB runs out before the depth that "12. Implementation limits" in [`../../docs/SPEC-programming-language.md`](../../docs/SPEC-programming-language.md) guarantees.
 
 **Where the cache lives**: deleting the cache folder is always safe. Of the places below, the first that is set wins:
 
@@ -393,9 +368,7 @@ It is passed in the environment variable `KSPL_SCRIPT` (`SCRIPT_ENV_NAME` in `st
 
 `ksplc info cache-dir` prints it and `ksplc clean` removes it.
 
-**A cache folder another user (or group) could write is refused** on POSIX, since whoever could plant a file there could run code as you. `ksplc run` and `ksplc clean` stop and name the fix (`chmod go-w <folder>`, or `KSPLC_CACHE_DIR` set to a folder of your own). A compile says `not using the cache` once and goes on without it. A folder ksplc made itself never trips this.
-
-**The folders inside it are judged the same way**: each kind's folder (`run`, `ast`, `fmt`), each generation and each script's slot. One that another user could have written may already hold a planted file, so the fix named is to remove it, not `chmod`. `ksplc run` stops; a compile goes on without the cache.
+**A cache folder another user (or group) could write is refused** on POSIX, since whoever could plant a file there could run code as you. `ksplc run` and `ksplc clean` stop and name the fix (`chmod go-w <folder>`, or `KSPLC_CACHE_DIR` set to a folder of your own). A compile says `not using the cache` once and goes on without it. A folder ksplc made itself never trips this. **The folders inside it are judged the same way**: each kind's folder (`run`, `ast`, `fmt`), each generation and each script's slot. One of these may already hold a planted file, so the fix named is to remove it, not `chmod`.
 
 **The size**: each script has one slot (the executable, the shared header, the objects), keyed by the script's path from the root and `ksplc`'s identity. Making a new slot keeps the 64 most recently used and every slot used within the last hour, and removes the rest.
 
@@ -415,14 +388,12 @@ clang -c out/prog.0.c -o out/prog.0.o &   # the four can be compiled in parallel
 clang out/prog.*.o -lm -o out/prog
 ```
 
-The output path serves **only as the base for the names**, which are built from its `<stem>` (the path without its last extension).
+The output path serves **only as the base for the names**, which are built from its `<stem>` (the path without its last extension). **The output path itself (`out/prog.c` above) is not written.**
 
 | The file | The contents |
 | :-- | :-- |
 | `<stem>.h` | the declarations every unit `#include`s (the types, the prototypes, the `extern` declarations). **Not compiled on its own.** |
 | `<stem>.0.c` … `<stem>.<N-1>.c` | the bodies. **All** N are linked. |
-
-**The output path itself (`out/prog.c` above) is not written.**
 
 Caution: **Keep the shared header in the same directory as the unit `.c` files**; they `#include` it by file name, not by path.
 
@@ -432,12 +403,7 @@ Caution: **Keep the shared header in the same directory as the unit `.c` files**
 
 ### 2.7 The cache of the parse result
 
-ksplc **stores each file's parse result on disk and skips parsing it next time**. (*Parsing* is reading the text into a tree the compiler works on.) There is nothing to configure, and no option.
-
-```sh
-ksplc hello.kspl hello.c     # the 1st time: it parses std
-ksplc hello.kspl hello.c     # the 2nd time onward: it skips the parse (the smaller the input, the more it tells)
-```
+ksplc **stores each file's parse result on disk and skips parsing it next time**. (*Parsing* is reading the text into a tree the compiler works on.) There is nothing to configure, and no option. A second compile of a small input then takes far less time, since it no longer parses std.
 
 | Question | Answer |
 | :-- | :-- |
@@ -463,8 +429,6 @@ Note: `ksplc emit-runtime` stands apart from both: it writes the runtime that LL
 
 ### 2.9 Source crossing the boundary: its place, and what is recorded
 
-Options tell ksplc where to read source from, and records say what was read and what is published.
-
 #### 2.9.1 Locating the standard library (`--std-dir=`)
 
 **An import beginning with `std/` (`import "std/io"`) is read from the one folder that holds the standard library. ksplc never searches several**, so a project's own `std/` folder cannot hide the real one with no message, or the reverse. That folder is the first of these, strongest first:
@@ -483,9 +447,6 @@ Options tell ksplc where to read source from, and records say what was read and 
 # installed as /usr/local/bin/ksplc, with /usr/local/lib/kspl/std beside it
 ksplc src/main.kspl out/main.c        # there is no need to place a std/ in the project
 ksplc info std-dir                     # => /usr/local/lib/kspl/std
-
-export KSPLC_STD_DIR=/home/me/kspl/std
-ksplc info std-dir                     # => /home/me/kspl/std
 ```
 
 **This setting does not go in `ksplc.toml`, and `--std-dir=` is an error with the language server.** Set `KSPLC_STD_DIR` instead. The language server the VS Code extension carries has no `std/` beside it, so for a project with no `std/` of its own it reads the variable.
@@ -532,8 +493,6 @@ On success, `--emit-deps=<FILE>` writes one line per source the compile read to 
 
 **A list that cannot be written fails the compile** with `io/write_failed`, as a libs file or an interface does ([§2.1](#21-basic-use)). A build tool would otherwise read an older list and take a changed source as unchanged.
 
-**It decides rebuilds**: `ksplc run` uses it to judge whether its cache still holds ([§2.5](#25-running-as-a-script-ksplc-run)), and the repository's `make test-deps` compares it with the dependencies the Makefile lists.
-
 #### 2.9.4 Writing out the published API (`--emit-surface`)
 
 `ksplc doc --emit-surface=<FILE> <file>` writes the declarations the file publishes to `<FILE>`, **one per line**, and prints nothing. Keep the file from one version and write it again for the next. Comparing the two lines up **what was added, changed and deleted**, by name.
@@ -563,23 +522,15 @@ The columns are separated by tabs, and the lines are sorted by key:
 * **A `pub extern` declaration is a row like any other.** An item of a `#cfg` group carries the group's attributes in its key too, as a method's carries its `impl`'s.
 * **The spelling is the source with its whitespace folded**: each run of whitespace becomes one, and line comments are dropped. **The inside of a string is not folded** (a default argument's literal is part of the spelling).
 * **The documentation holds the declaration's `//<` run**, its summary and the detail below it, joined by spaces. A parameter's `//<`, and the one on the return's line, each get a row of their own.
-  * Note: **`SURFACE.txt` leaves this column out.** A package's record keeps the first three columns, so rewording a `//<` changes no record. `make test-surface` still reads the column, to refuse a `pub` declaration that has none. A reader that shows the text uses it as well, such as ksmd's help for a formula's functions.
+  * Note: **`SURFACE.txt` leaves this column out.** It also leaves out the rows of the parts and of the file (below), which serve a reference, not the matching of versions. A package's record keeps the first three columns, so rewording a `//<` changes no record. `make test-surface` still reads the column, to refuse a `pub` declaration that has none. A reader that shows the text uses it as well, such as ksmd's help for a formula's functions.
 
 **A file's own description is a row too**, keyed by the mark alone (`~`). It is the `//<` run before the file's first line of code, with nothing but blank lines above it. It stands above the imports, since an `import` is code. A file that says nothing gets no row.
 
-**A parameter and the return are keyed as parts of their declaration**: `<the key>~<its place>.<its name>` and `<the key>~~`. No name contains `~`, so a key holding one is always a part. The place is padded so that parameters sort in the order the signature writes them. A part that says nothing gets no row.
-
-**A part does not always sort right after its declaration**: `~` sorts after `_`, so `sub`'s parts land after `sub_from`.
-
-Note: **The parts' rows and the file's own row are for a reference to read, not for matching versions.** `make surface` leaves these rows out of `SURFACE.txt`, and `ksplc doc` shows them ([§7.4](#74-ksplc-doc-what-a-file-publishes-as-a-reference)).
+**A parameter and the return are keyed as parts of their declaration**: `<the key>~<its place>.<its name>` and `<the key>~~`. No name contains `~`, so a key holding one is always a part. The place is padded so that parameters sort in the order the signature writes them. A part that says nothing gets no row. **A part does not always sort right after its declaration**: `~` sorts after `_`, so `sub`'s parts land after `sub_from`. `ksplc doc` shows these rows ([§7.4](#74-ksplc-doc-what-a-file-publishes-as-a-reference)).
 
 **The scope decides which declarations are written** (`--surface-scope`, [§7.4](#74-ksplc-doc-what-a-file-publishes-as-a-reference)). The record that versions are matched by is made at `pub`; `all` serves an application, whose files reach one another with visibility unset. Any other name is refused.
 
-**It is kept apart from a library's interface** (`--library=`), which writes one build's `extern` functions in C.
-
-**Only `pub` declarations come out**: unset visibility (inside the package alone) and `priv` are not API. A `trait`'s required methods come out even when `priv`, since a conforming type has to provide them. Of a `struct`'s fields only the `pub` ones come out. Of an `enum`, every variant comes out with its tag value, since a `switch` can take them apart.
-
-**The record holds every `#cfg` branch, not only the one this build keeps** (`sqrt` in `std/math.kspl` is two lines).
+**Only `pub` declarations come out**: unset visibility (inside the package alone) and `priv` are not API. A `trait`'s required methods come out even when `priv`, since a conforming type has to provide them. Of a `struct`'s fields only the `pub` ones come out. Of an `enum`, every variant comes out with its tag value, since a `switch` can take them apart. **The record holds every `#cfg` branch, not only the one this build keeps** (`sqrt` in `std/math.kspl` is two lines).
 
 Note: How a package's records are joined into its `SURFACE.txt`, and the gate that holds it, are "The record of a published API" in [`docs/SPEC-gates.md`](../../docs/SPEC-gates.md).
 
@@ -590,8 +541,6 @@ Note: How a package's records are joined into its `SURFACE.txt`, and the gate th
 #### 2.10.1 Building a library (`--library`)
 
 With `--library=`, **only the `extern` functions have external linkage** in the generated C: only they are visible to other files at link time. Every other definition is `static` (visible only inside its own file). That holds for the program's own, std's and the runtime's, data as well as functions. So any number of libraries built from KSPL link into one program, statically or as shared libraries, and none can see another's runtime or std.
-
-**The C compiler guarantees it**, not the linker: a `static` symbol is private on every toolchain, MSVC's included, with no version script or export list.
 
 | Under `--library=` | What happens | The reason |
 | :-- | :-- | :-- |
@@ -664,8 +613,6 @@ pub extern fn greet_hello(times: I32): I32 //< the length of the text `hello <i>
     return I32::b.slice().len
 ```
 
-The commands build the library and its two interfaces, then link each customer:
-
 ```sh
 # the vendor: the library and its two interfaces, from one source
 ksplc --library=greet.h --library=greet_api.kspl greet.kspl greet.c
@@ -709,18 +656,15 @@ clang prog.c @prog.libs $(ksplc info link-libs) -o prog
 * **The order**: a file's C files and libraries before those of the files it imports, and within a file as written. One named twice is written once, at its first place. A `##compile` or a `##link` in a group `#cfg` dropped names nothing.
 * **LLVM IR takes the same file** (`--to=llvm`): the C files are compiled beside the IR and its runtime ([§2.10.5](#2105-writing-the-runtime-for-llvm-ir-ksplc-emit-runtime)).
 * **A failed compile writes no file, and a file that cannot be written fails the compile.** A build reading a stale or missing one would link the wrong libraries.
-
-`ksplc run` does the same internally ([§2.5](#25-running-as-a-script-ksplc-run)).
+* `ksplc run` does the same internally ([§2.5](#25-running-as-a-script-ksplc-run)).
 
 #### 2.10.5 Writing the runtime for LLVM IR (ksplc emit-runtime)
-
-`ksplc emit-runtime` writes the C runtime that LLVM IR output needs beside it ([§2.2](#22-choosing-the-language-of-the-output---to)).
 
 ```sh
 ksplc emit-runtime [--freestanding] <output.c>
 ```
 
-It writes the C runtime's source to `<output.c>` as one translation unit and exits. **It analyses no source**, so it takes no `.kspl`. LLVM IR holds no runtime, and is linked beside this file.
+It writes the C runtime's source to `<output.c>` as one translation unit and exits. LLVM IR holds no runtime, and is linked beside this file ([§2.2](#22-choosing-the-language-of-the-output---to)). **It analyses no source**, so it takes no `.kspl`.
 
 **`--freestanding` changes the contents**, so emit it with the same setting as the IR it is linked with. No IR is written under `--freestanding` yet ([§2.2](#22-choosing-the-language-of-the-output---to)).
 
@@ -755,9 +699,7 @@ The closing object's keys:
 | `result` | `failed` where the compile or the lint failed (exit code 1), `succeeded` otherwise |
 | `errors`, `warnings`, `informations`, `hints` | how many diagnostic objects of each severity came before it |
 
-* **Each line is read on its own**, so a reader can act on the first diagnostic before the compile ends.
 * **The closing object is told apart by its `result`**, a key no diagnostic has. It comes once, last, even for a clean compile.
-* **No byte offset is given**: an offset would count the braces the indentation is turned into.
 * **A run that stops before its verdict writes no closing object.** Its reason is a line of text: a refused command line, an input or output that cannot be read or written, a breakdown of `ksplc` itself.
 * **`--stats` is refused beside it**: its report is text on standard error.
 
@@ -803,8 +745,6 @@ ksplc fmt src/main.kspl
 ksplc fmt --in-place src/main.kspl src/utils.kspl
 ```
 
-Without `--in-place` the output goes to standard output.
-
 **`-` in place of the files formats standard input** (`ksplc fmt - < main.kspl`), for an editor or a pipe holding text that is not saved. It takes no other file and no `--in-place`. `ksplc lint -` likewise analyses standard input. A diagnostic names the text `-`.
 
 **In-place formatting writes a temporary file before replacing the source**, keeping its permission bits, so a failed write leaves the original intact. Symbolic links are refused; format the target directly. Replacement changes only the named file, not other hard links to its old content.
@@ -824,10 +764,7 @@ A summary is its run's first line, so it runs past the width instead of being cu
 
 ### 3.2 The formatting settings (`--style`)
 
-`--style` changes the two layout choices that are open: the indent width and the line width. Everything else in this section is fixed and has no switch. So a block that holds a statement is written across lines, except in the two cases below. An empty block stays on one line, as `{}`.
-
-* **A function literal's body of one statement, inside a bracket**, stays on the literal's line where it fits: `xs.where(fn(x; n: I32) { return x > n })`.
-* **A `catch` block whose one statement only leaves** goes onto the `catch` line where the whole line fits: `x: = f() catch { return fail("no file") }`. The statement is a `return`, `throw`, `break` or `continue`, with or without a value or a label. A comment up to the line's end keeps the block below, as does a second statement, a call or a `fallback`.
+`--style` changes the two layout choices that are open: the indent width and the line width. Everything else in this section is fixed and has no switch. So a block that holds a statement is always written across lines; only an empty block stays on one line, as `{}`.
 
 `--style="..."` takes comma-separated settings (`ksplc fmt --in-place --style="IndentWidth: 2, ColumnLimit: 120" main.kspl`).
 
@@ -868,7 +805,7 @@ A summary is its run's first line, so it runs past the width instead of being cu
 
 **A line is never broken after a `catch`** either, although the word continues a line. After `catch` or `catch <name>`, only the next line's column tells a handler from a continued line, so the handler would be read as the block's first statement.
 
-**Each arm of a `switch` starts a line at the `switch`'s column**, an empty one (`case .a {}`) included. The first goes below the `switch`, each later one after the arm before it. **A closure's body inside a call's brackets is laid out alike**: one statement a line, each arm starting a line. **A body of one statement stays on the closure's line where the line fits the width**, written without its `;`: `xs.where(fn(x; n: I32) { return x$ > n })`. A statement that holds a block or a comment does not.
+**Each arm of a `switch` starts a line at the `switch`'s column**, an empty one (`case .a {}`) included. The first goes below the `switch`, each later one after the arm before it. **A closure's body inside a call's brackets is laid out alike**: one statement a line, each arm starting a line. A body of one statement stays on the closure's line ([§3.2](#32-the-formatting-settings---style)), written without its `;`, unless the statement holds a block or a comment.
 
 **The `import`s are sorted by name**, with no `--style` switch:
 
@@ -927,8 +864,7 @@ flowchart LR
     = 50000 (0xC350)
     ```
     * The right-hand side is cut to its first line, ending in `…`. A compound literal shows only its head (`::{ … }`).
-    * The value follows every constant the right-hand side names, in this file or another. An integer from 10 up also shows in hex, a negative one with its sign: `-50000 (-0xC350)`.
-    * A float shows as an interpolation writes it, and a `Bool` or an enum value by its name.
+    * The value follows every constant the right-hand side names, in this file or another. An integer from 10 up also shows in hex, a negative one with its sign: `-50000 (-0xC350)`. A float shows as an interpolation writes it, and a `Bool` or an enum value by its name.
     * A string or an array has no value line. Nor has a value that reads as the right-hand side does (`= 4`).
   * **Where a name is bound it shows what a use of it shows**: `words: std.list.List<|U8[]|>` on `$words: = List<|U8[]|>(arena)` as on a later `words`. The same holds for a parameter, a `for`'s item, `if v: = opt`, `catch e` and a pattern's payload.
   * **On a mark it answers nothing.** A bracket, a comma, an operator, `::`, `<|` and `|>`, and a keyword such as `priv` or `fn` name no declaration. A position at a name's end still answers that name: with the caret on the `(` of `free()`, it shows `free`.
@@ -975,8 +911,6 @@ A parameter whose name already says it has nothing after it. The width hover bre
 
 **Past 16 parameters the middle ones are given as a count, and the last line still comes out**, since it holds the return type.
 
-**The signature is a plain-ASCII block, not a Markdown list.** A list is drawn with the renderer's own bullet, which the server cannot change.
-
 ### 4.2 The settings in the VS Code extension
 
 The `.vscode/extensions/kspl` extension provides these settings.
@@ -989,9 +923,7 @@ The `.vscode/extensions/kspl` extension provides these settings.
 
 **A change to `kspl.serverPath` or `kspl.defines` starts the server again**, since the server reads both only as it starts. **So does a server that stops by itself**, up to four times in three minutes. After that, the extension tells you so and waits. The command "Kanso: Restart the language server" then starts it again.
 
-**The editor colours the code by its spelling alone**, with the extension's TextMate grammar (`tmLanguage.json`). The language server sends no colours.
-
-**A check holds the grammar's copy of the reserved words to its source.** `tmLanguage.json` cannot import ksplc, so it holds a copy of the words. The canonical source is `ksplc info keywords`'s output, and `make test-conventions` holds the copy to it, in both directions.
+**The editor colours the code by its spelling alone**, with the extension's TextMate grammar (`tmLanguage.json`). The language server sends no colours. `tmLanguage.json` cannot import ksplc, so it holds a copy of the reserved words. The canonical source is `ksplc info keywords`'s output, and `make test-conventions` holds the copy to it, in both directions.
 
 ### 4.3 How code covered by `#cfg()` is handled
 
@@ -1002,8 +934,6 @@ The `.vscode/extensions/kspl` extension provides these settings.
 Caution: A dropped declaration leaves nothing in the AST (the syntax tree), so a query at its position looks exactly like one where nothing stands. **An empty answer would make the editor's features look dead in that one file.** Jump to definition and the call hierarchy do stay empty; hover is where the reason is given.
 
 The extension passes the list to the server in the environment variable `KSPLC_DEFINES`, separated by commas or whitespace, for the same reason as `KSPLC_STD_DIR` ([§2.9.1](#291-locating-the-standard-library---std-dir)). Set it when running `ksplc lsp` without an editor.
-
-**Raising every flag is no answer.** Code that pairs `#cfg(x)` with `#cfg(!x)` (`std/math`'s freestanding version and the like) then drops the `!` side instead.
 
 ---
 
@@ -1059,15 +989,11 @@ Only warnings, information and hints carry a code: a fixed number such as `W0201
 
 **The class and the weight are independent axes**: class 07 holds a warning, an information and a hint.
 
-**The CI verdict counts all four weights.** The lint gate and the entry points it analyses are in "What each platform runs" in [`docs/SPEC-gates.md`](../../docs/SPEC-gates.md).
-
 **Some advice is not reported inside a generic** (a function or type with a type parameter, such as `List<|T|>`). Where the answer changes with the type argument ([I0301]'s unneeded cast, [I0307]'s empty block), it is not reported while an instantiation is analysed.
 
 ### 5.3 Enabling, disabling or promoting a diagnostic to an error (`##lint` / `--lint` / `ksplc.toml`)
 
 You can turn each coded diagnostic off, turn on one that is off by default, or make it an error. You set it per file, on the command line, or for a folder in `ksplc.toml`.
-
-**Which diagnostics are needed depends on what is being built, sometimes in opposite directions.** An OS kernel wants to see every hidden reference count; a web server wants hand-made ownership flagged. The memory strategies are described in [8.4 of `SPEC-programming-language.md`](../../docs/SPEC-programming-language.md#84-memory-management).
 
 #### 5.3.1 The levels
 
@@ -1102,22 +1028,11 @@ A code off by default is advice that matters only for one kind of system, and is
 | [I0402] | points out a `pub` used only inside its package | an artifact closed at that unit, such as an executable |
 | [W0602] | lists each place whose memory safety the compiler cannot check (pointer arithmetic, a hand-built slice, a call into C and the like) | a review of the code that works with raw memory |
 
-(ARC, automatic reference counting, is the compiler inserting `retain` and `release` calls that count a value's owners and free it when the last one lets go.)
-
 **There are no named combinations (presets)**: a name enabling one code would only be a second way to write the per-code setting. To cover a directory tree, list the codes in `ksplc.toml` (for example `kssrv/ksplc.toml`).
-
-**A code on by default is useful whatever is being built.** [H0701]'s `T?` is an enum resolved at compile time, so it serves either kind of system without touching run-time timing.
 
 ### 5.4 Ending with 1 on a lighter weight (`--fail-on`)
 
-**`ksplc lint --fail-on=<weight>` ends with 1 where a diagnostic of that weight or a heavier one is reported.** The weight is `warning`, `information` or `hint` ([§5.2](#52-the-diagnostics-four-weights)). Without the option, only an error ends a lint with 1, so a script or CI that tests the exit code lets every warning through.
-
-| The option | Ends with 1 where it reports |
-| :-- | :-- |
-| none | an error |
-| `--fail-on=warning` | an error or a warning |
-| `--fail-on=information` | an error, a warning or an information |
-| `--fail-on=hint` | any diagnostic |
+**`ksplc lint --fail-on=<weight>` ends with 1 where a diagnostic of that weight or a heavier one is reported.** The weight is `warning`, `information` or `hint` ([§5.2](#52-the-diagnostics-four-weights)). Without the option, only an error ends a lint with 1, so a script or CI that tests the exit code lets every warning through. So `--fail-on=hint` ends with 1 on any diagnostic.
 
 ```
 $ ksplc lint --fail-on=warning main.kspl
@@ -1131,8 +1046,6 @@ Lint failed: --fail-on=warning counts the 1 diagnostic(s) above at the weight 'w
 * **It counts what is reported.** A code set `off` is not counted, and a code off by default only once it is `on`.
 * **`--fail-on=error` is refused**: an error ends a lint with 1 already, so the word would change nothing.
 * Under `--diagnostic-format=json`, the closing object says `failed` ([§2.11](#211-diagnostics-a-program-reads---diagnostic-format)).
-
-**Why the default stays 0 on a warning**: a caller that already reads the summary line keeps working. A project chooses how strict its gate is. **Why it names a weight, not a count**: a count of warnings allowed lets a new warning in wherever an old one was fixed. **Why it does not turn warnings into errors**: an error stops a compile. A new check in a later ksplc would then stop builds that only lint should judge.
 
 ## 6. The project settings file (ksplc.toml)
 
@@ -1205,13 +1118,11 @@ Caution: **An outer file's setting does not reach a folder that has its own file
 
 ### 6.3 An invalid setting is refused
 
-An unknown table, key (diagnostic code) or value (level name) is refused as `ksplc.toml:<line>: error: ...`, and compilation stops. A key set twice in one table is refused too, in `[lint]`, `[package]` and `[folders]` alike, and so is a table written twice: TOML defines each once. The file is named by its path from the current folder.
+An unknown table, key (diagnostic code) or value (level name) is refused as `ksplc.toml:<line>: error: ...`, and compilation stops. A key set twice in one table is refused too, in `[lint]`, `[package]` and `[folders]` alike, and so is a table written twice: TOML defines each once. The file is named by its path from the current folder. The check runs for every source read, so a typo shows even in a file with no finding at all.
 
 ```
 ksplc.toml:3: error: unknown diagnostic code 'W9999'. The codes are listed under "Diagnostic codes, and the errors that have none" in ksplc/docs/SPEC-diagnostics.md. 'ksplc explain' lists them and 'ksplc explain <code>' prints what one means
 ```
-
-The check runs for every source read, so a typo shows even in a file with no finding at all.
 
 ### 6.4 A package that names itself (`[package]`)
 
@@ -1280,7 +1191,6 @@ These are refused on reading, with the line:
 base/main.kspl:2:1: error: the folder 'screen' may not be imported by 'base' (move "screen" below "base" in 'order', or add the row '"screen" = ["tests", "app", "base"]' to [folders] of ksplc.toml)
 app/main.kspl:3:1: error: the folder 'media' may not be imported by 'app' (add "app" to the row of "media" on line 6 of ksplc.toml)
 gen/tool.kspl:1:1: error: the folder 'gen' is not in 'order' of [folders] in ksplc.toml (add "gen" to 'order' on line 5, above the folders it imports)
-ksplc.toml:7: error: 'net' in the row of 'pwb' is not in 'order'
 ```
 
 `ksplc info folders` shows the table turned round ([§7.1](#71-ksplc-info-reporting-what-ksplc-resolved)).
@@ -1300,7 +1210,6 @@ max_value_bytes = 4096    # a local, a parameter or a temporary over 4096 bytes 
 
 ```
 ksplc.toml:2: error: unknown key in [stack] (known keys: 'max_value_bytes')
-ksplc.toml:2: error: 'max_value_bytes' takes a number of bytes above 0
 ```
 
 ---
@@ -1361,26 +1270,9 @@ It empties the disk cache and reports the location it emptied on standard error.
 
 ### 7.3 ksplc info keywords: the list of reserved words
 
-`ksplc info keywords` lists every reserved word of KSPL (a word such as `if` or `fn` that cannot be used as a name).
-
-```bash
-ksplc info keywords
-```
-
-It prints them to standard output, one word per line, sorted by byte value, each word once. **The list is written nowhere**: it is read from the grammar `ksplc/kspl.kspeg` each time, so a keyword added there needs no second list. A single-quoted string in the grammar (`'if'`) is a reserved word, unlike a double-quoted one (`"0x"`). The notation is kspeg's specification, reached from [`lib/kspeg/README.md`](../../lib/kspeg/README.md).
-
-```
-Bool
-F32
-...
-as
-break
-...
-```
+`ksplc info keywords` lists every reserved word of KSPL (a word such as `if` or `fn` that cannot be used as a name). It prints them to standard output, one word per line, sorted by byte value, each word once. **The list is written nowhere**: it is read from the grammar `ksplc/kspl.kspeg` each time, so a keyword added there needs no second list. A single-quoted string in the grammar (`'if'`) is a reserved word, unlike a double-quoted one (`"0x"`). The notation is kspeg's specification, reached from [`lib/kspeg/README.md`](../../lib/kspeg/README.md).
 
 ### 7.4 ksplc doc: what a file publishes, as a reference
-
-`ksplc doc` shows the documentation of a file, an entry or a folder, read straight from the source.
 
 ```bash
 ksplc doc <file>[.<name>] [--surface-scope=pub|all] [--std-dir=DIR] [--pkg-src-dir=DIR]
@@ -1388,7 +1280,7 @@ ksplc doc <folder>
 ksplc doc --emit-surface=<FILE> <file> [--surface-scope=pub|all]
 ```
 
-It prints, as Markdown on standard output, each declaration a file publishes as written. With it comes what its `//<` says of it, of its parameters and of what it returns. **The reference is never written to disk**: the description in the source is the one copy. `--emit-surface=` writes the file's record instead, for comparing versions ([§2.9.4](#294-writing-out-the-published-api---emit-surface)).
+It prints, as Markdown on standard output, each declaration that a file, an entry or a folder publishes. It reads them straight from the source. With it comes what its `//<` says of it, of its parameters and of what it returns. **The reference is never written to disk**: the description in the source is the one copy. `--emit-surface=` writes the file's record instead, for comparing versions ([§2.9.4](#294-writing-out-the-published-api---emit-surface)).
 
 | Asked for | What comes back |
 | :-- | :-- |

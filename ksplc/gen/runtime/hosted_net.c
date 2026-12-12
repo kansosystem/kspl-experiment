@@ -407,32 +407,88 @@ static kspl_fd_t kspl_socket_for(kspl_cand_t *c, int type) {
     return fd;
 }
 
-/* Writes the address as text and adds the port. 0 on success, -1 where it cannot be written.
+/* The longest address text kspl_addr_text writes: an IPv6 address, `%` and its scope. */
+#define KSPL_HOST_TEXT_MAX (INET6_ADDRSTRLEN + 1 + 64)
+
+/* Writes a socket address as text, with its scope (`fe80::1%eth0`), into text, which holds
+ * KSPL_HOST_TEXT_MAX bytes. 0 on success, -1 where it cannot be written.
+ * **Every address text the runtime gives back is written here**: a received sender and a
+ * stream's peer as much as a resolved candidate. So a reply sent to the text reaches the same
+ * socket address. Without the scope, `fe80::1` names no interface, and the reply cannot leave.
+ * `NI_NUMERICHOST` writes the scope as the interface's name on POSIX, and as its number on
+ * Windows; both read back in `getaddrinfo`. */
+static int kspl_addr_text(const struct sockaddr_storage *sa, char *text) {
+    kspl_socklen_t sa_len;
+    if (sa->ss_family == AF_INET6) {
+        sa_len = (kspl_socklen_t)sizeof(struct sockaddr_in6);
+    } else if (sa->ss_family == AF_INET) {
+        sa_len = (kspl_socklen_t)sizeof(struct sockaddr_in);
+    } else {
+        return -1;
+    }
+    if (getnameinfo((const struct sockaddr *)sa, sa_len, text, KSPL_HOST_TEXT_MAX, NULL, 0,
+        NI_NUMERICHOST) != 0) {
+        return -1;
+    }
+    return 0;
+}
+
+/* Writes the address as text (kspl_addr_text) and adds the port. 0 on success, -1 where it cannot
+ * be written.
  *
  * Caution: **Where it does not fit, refuse rather than truncate.** A truncated `2001:db8::1` is a
  * different address, `2001:db8:` (std/net checks the width first; this is a backstop). */
 static int kspl_write_addr(struct sockaddr_storage *sa, U8 *host_out, Sz host_cap,
     Sz *host_len_out, I32 *port_out) {
-    char ip[INET6_ADDRSTRLEN];
-    void *a;
+    char text[KSPL_HOST_TEXT_MAX];
     int port;
-    size_t ip_len;
+    size_t len;
     if (sa->ss_family == AF_INET6) {
-        a = &((struct sockaddr_in6 *)sa)->sin6_addr;
         port = (int)ntohs(((struct sockaddr_in6 *)sa)->sin6_port);
     } else if (sa->ss_family == AF_INET) {
-        a = &((struct sockaddr_in *)sa)->sin_addr;
         port = (int)ntohs(((struct sockaddr_in *)sa)->sin_port);
     } else {
         return -1;
     }
-    if (inet_ntop((int)sa->ss_family, a, ip, sizeof(ip)) == NULL) return -1;
-    ip_len = strlen(ip);
-    if (ip_len > (size_t)host_cap) return -1;
-    memcpy(host_out, ip, ip_len);
-    * host_len_out = (Sz)ip_len;
+    if (kspl_addr_text(sa, text) != 0) return -1;
+    len = strlen(text);
+    if (len > (size_t)host_cap) return -1;
+    memcpy(host_out, text, len);
+    * host_len_out = (Sz)len;
     * port_out = (I32)port;
     return 0;
+}
+
+/* Writes an address the caller builds, as a received sender is written: 16 bytes and a scope
+ * where v6, else 4 bytes. It touches no network, so std's net_test checks the text on every OS, a
+ * link-local scope included, on a machine without IPv6 too. */
+KSPL_LINK I32 kspl_net_addr_text_of(Bool v6, const U8 *addr, U32 scope, I32 port, U8 *host_out,
+    Sz host_cap, Sz *host_len_out, I32 *port_out) {
+    struct sockaddr_storage sa;
+    /* Caution: **Set the length field where the OS has one** (the BSDs and macOS, which define
+     * SIN6_LEN). The kernel fills it in a received address; a getnameinfo there may refuse an
+     * address without it. */
+    /* Winsock's getnameinfo fails until it is started; a socket starts it everywhere else. */
+    if (!kspl_net_start()) return -1;
+    memset(&sa, 0, sizeof(sa));
+    if (v6) {
+        struct sockaddr_in6 *in6 = (struct sockaddr_in6 *)&sa;
+        in6->sin6_family = AF_INET6;
+        memcpy(&in6->sin6_addr, addr, 16);
+        in6->sin6_scope_id = scope;
+#ifdef SIN6_LEN
+        in6->sin6_len = (uint8_t)sizeof(*in6);
+#endif
+    } else {
+        struct sockaddr_in *in4 = (struct sockaddr_in *)&sa;
+        in4->sin_family = AF_INET;
+        memcpy(&in4->sin_addr, addr, 4);
+#ifdef SIN6_LEN
+        in4->sin_len = (uint8_t)sizeof(*in4);
+#endif
+    }
+    kspl_set_port(&sa, port);
+    return kspl_write_addr(&sa, host_out, host_cap, host_len_out, port_out);
 }
 
 /* Wraps a raw fd in an opaque handle. Closes the fd and returns 0 where it cannot be wrapped. */
@@ -521,9 +577,6 @@ KSPL_LINK I32 kspl_net_local_port(I64 handle) {
     return -1;
 }
 
-/* The longest address text kspl_net_resolve_all writes: an IPv6 address, `%` and its scope. */
-#define KSPL_HOST_TEXT_MAX (INET6_ADDRSTRLEN + 1 + 64)
-
 /* Solves a name into every candidate kspl_resolve keeps, in its order. Each is address text with
  * its scope (`fe80::1%eth0`), so connecting to the text reaches the same socket address. Writes
  * texts[i * stride ..] and lens[i]. Returns the count, or -1 where the name does not solve. It
@@ -540,10 +593,7 @@ KSPL_LINK I32 kspl_net_resolve_all(const U8 *host_ptr, Sz host_len, U8 *texts, S
     if (n == 0) return -1;
     for (i = 0; i < n; i++) {
         size_t len;
-        if (getnameinfo((struct sockaddr *)&cands[i].sa, cands[i].sa_len, text, sizeof(text),
-            NULL, 0, NI_NUMERICHOST) != 0) {
-            return -1;
-        }
+        if (kspl_addr_text(&cands[i].sa, text) != 0) return -1;
         len = strlen(text);
         if ((Sz)len > stride) return -2;
         memcpy(texts + (Sz)i * stride, text, len);
