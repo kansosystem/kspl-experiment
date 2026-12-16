@@ -112,6 +112,7 @@ The page moves on with a `refresh`, and the fragment (the part after `#`) travel
 | **Each run writes a page of its own** (`fs.write_unique`). | Several openers at once would hand each browser the page written last. |
 | **A page is removed by a later run, once it is older than `page_keep_s`** (`sweep_pages`). | The opener exits as soon as the browser is started, and a cold browser can take a while to read the page. |
 | **The page lies in `tmp/` next to the server, not in a hidden folder.** | A browser confined by its packaging (a snap) reads no hidden folder under home. |
+| **On Windows, the page and the browser's output lie in the user's temp folder (`%TEMP%`) instead** (`Where.pages`). | An open window holds its page, and a browser the opener started holds its output. Windows cannot move a folder that holds an open file, so either one in `tmp/` stops `make install`. No snap stands in the way there, and the folder is the user's own. |
 
 ### Listing and stopping the servers it left
 

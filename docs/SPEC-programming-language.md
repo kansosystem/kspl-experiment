@@ -376,7 +376,7 @@ flowchart LR
 * **Definition**: a view onto a memory region that something else owns: a *fat pointer*, a pointer and a length together. It has two read-only fields: `.ptr`, a raw pointer to the first element (`T@`), and `.len`, the element count (`Sz`). A write to either, or a writable address of either, is a compile error, since the bounds check trusts them. A new slice is made whole instead (`s = s.sub(1)`, or a literal `T[]::{ .ptr = p, .len = n }`).
 * **The only spelling**: it is `std/lang`'s `Slice<|$T|>`, but `Slice<|T|>` written as a type is a compile error naming `T[]` (`T$[]` for writable elements), an `impl`'s target included.
 * **Safety**: every read or write by index is checked against the range at run time.
-* **Constraint**: there is no slicing syntax (`arr[start .. end]`). `std/lang`'s `sub(start, len)` / `sub_from(start)` / `sub_mut(start, len)` return zero-copy views, with no import. They are generic methods on `impl<|T|> T[]`, so an `I32[]` and a `U8[][]` are sliced alike.
+* **Constraint**: there is no slicing syntax (`arr[start .. end]`). `std/lang`'s `sub(start, len)` / `sub_from(start)` / `sub_mut(start, len)` return zero-copy views, with no import. They are generic methods on `impl<|T|> T[]`, so an `I32[]` and a `U8[][]` are sliced alike. The second number is a length, not an end: `ksplc lint` warns where it is a name like `end` (`ksplc explain W0216`).
 
 2. **Fixed-length array (`T[N]`)**:
 

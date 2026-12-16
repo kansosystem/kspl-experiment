@@ -139,18 +139,14 @@ lib_stage=$$(mktemp -d "$(PREFIX)/lib/kspl/.kspl-install.XXXXXX"); \
 cp -R lib "$$lib_stage/new"; rm -rf "$$lib_stage/new"/*/out; \
 if [ -f "$(KSMD_INSTALL_MARK)" ]; then \
     ksmd_stage=$$(mktemp -d "$(PREFIX)/lib/kspl/.kspl-install.XXXXXX"); \
-    page="$$ksmd_stage/new/$(patsubst $(OUT_DIR)/%,%,$(KSMD_PAGE))"; mkdir -p "$${page%/*}"; \
-    cp "$(KSMD_EXE)" "$(KSMD_SERVER_EXE)" "$(KSMD_BUILDER_EXE)" "$(KSMD_ICON)" "$$ksmd_stage/new/"; \
-    cp "$(KSMD_PAGE)" "$$page"; \
-    for f in $(KSMD_INSTALL_SRCS); do \
-        mkdir -p "$$ksmd_stage/new/src/$${f%/*}" && cp "$$f" "$$ksmd_stage/new/src/$$f" || exit 1; \
-    done; \
+    $(call ksmd_copy,$$ksmd_stage/new); \
     old="$(KSMD_INSTALL_DIR)/$(notdir $(KSMD_EXE))"; \
     if [ -x "$$old" ]; then "$$old" --stop-all >/dev/null 2>&1 || true; fi; \
 fi; \
 for piece in $$pieces; do \
     place "$$piece"; \
-    if [ -e "$$dest" ] || [ -L "$$dest" ]; then mv "$$dest" "$$stage/old$$suffix"; \
+    if [ -e "$$dest" ] || [ -L "$$dest" ]; then mv "$$dest" "$$stage/old$$suffix" || { \
+        echo "Cannot move $$dest aside: a program holds a file in it (on Windows, a ksmd window or a program run from there). Close it, then run make install again" >&2; exit 1; }; \
     else touch "$$stage/absent"; fi; \
     mv "$$stage/new$$suffix" "$$dest"; \
 done; \
@@ -171,6 +167,29 @@ KSMD_INSTALL_SRCS = ksmd/ksplc.toml ksmd/port/own/imports.txt \
 KSMD_PAGE := $(OUT_DIR)/ksmd/web/ksmd.html
 # The mark that the probe found ksmd buildable and built it; the steps after it read it.
 KSMD_INSTALL_MARK := $(GEN_DIR)/install_ksmd.ok
+
+# **ksmd's folder, copied into $(1)**: the launcher, its server and the builder side by side, the
+# page under `ksmd/web/`, and the sources under `src/`. `make install` and `ksmd-bundle` both copy
+# through it, so the installed folder and the release zip's `ksmd/` cannot drift apart.
+define ksmd_copy
+page="$(1)/$(patsubst $(OUT_DIR)/%,%,$(KSMD_PAGE))"; mkdir -p "$${page%/*}"; \
+cp "$(KSMD_EXE)" "$(KSMD_SERVER_EXE)" "$(KSMD_BUILDER_EXE)" "$(KSMD_ICON)" "$(1)/"; \
+cp "$(KSMD_PAGE)" "$$page"; \
+for f in $(KSMD_INSTALL_SRCS); do \
+    mkdir -p "$(1)/src/$${f%/*}" && cp "$$f" "$(1)/src/$$f" || exit 1; \
+done
+endef
+
+# **It writes only into a folder that does not exist yet**, so it never mixes with or removes
+# earlier files.
+## Build-and-install|ksmd-bundle|Copy ksmd's folder, as `make install` lays it out, into a new folder `KSMD_BUNDLE=<dir>` (the release zip's `ksmd/`)
+ksmd-bundle: ksmd-web $(KSMD_SERVER_EXE) $(KSMD_EXE) $(KSMD_BUILDER_EXE)
+	@test -n "$(KSMD_BUNDLE)" || { echo "usage: make ksmd-bundle KSMD_BUNDLE=<new folder>"; exit 1; }
+	@test ! -e "$(KSMD_BUNDLE)" || { echo "$(KSMD_BUNDLE) exists already; name a new folder"; exit 1; }
+	@mkdir -p "$(KSMD_BUNDLE)" && $(call ksmd_copy,$(KSMD_BUNDLE))
+	@echo "# bundled -> $(KSMD_BUNDLE)"
+
+.PHONY: ksmd-bundle
 
 # **Where ksmd cannot be built it is a note**, so `ksplc` still installs with a C compiler and Make
 # alone. The page needs clang's wasm32 tools, which building ksplc does not; `ksmd/Makefile`'s

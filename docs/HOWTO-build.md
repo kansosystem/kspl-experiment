@@ -120,7 +120,7 @@ It ends with `# installed ->` lines, then says **which `ksplc` your PATH starts*
 
 **Install MSYS2 by the [official site](https://www.msys2.org/)'s procedure, and do all the work below in its "MSYS2 UCRT64" shell.** Launch it from the Start menu, not "MSYS2 MSYS", "MSYS2 MINGW64" or "MSYS2 CLANG64".
 
-**`echo $MSYSTEM` must display `UCRT64`**, the one environment supported. **On Windows, the Makefile refuses to run outside that shell**, through the PATH from PowerShell or cmd included. Why is "The Windows executable is built on UCRT64" in [`DESIGN-repository.md`](DESIGN-repository.md).
+**`echo $MSYSTEM` must display `UCRT64`**, the one environment supported. **On Windows, the Makefile refuses to run outside that shell**, through the PATH from PowerShell or cmd included. It also refuses a UCRT64 shell whose environment lacks `OS=Windows_NT`, as one started from a tool that passes on only part of the environment: run `env OS=Windows_NT MSYSTEM=UCRT64 bash -lc '/usr/bin/make …'`. Why is "The Windows executable is built on UCRT64" in [`DESIGN-repository.md`](DESIGN-repository.md).
 
 Note: **`ksplc`'s own output does not depend on the terminal's setting.** It sets the console's code pages to UTF-8 at start-up (`kspl_io_init_console` in `ksplc/gen/runtime/hosted.c`). It restores them on exit, after a panic or a crash, and on Ctrl+C or a closed window. Only a process killed from outside (`TerminateProcess`, as `taskkill /F` does) leaves them set.
 

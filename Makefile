@@ -28,6 +28,14 @@ the shell: export LANG=C.UTF-8 (any UTF-8 locale does, so your own language's is
 endif
 endif
 endif
+# **MSYS2 started from a cut-down environment** sets `MSYSTEM` but not `OS`. The build would take
+# the Linux way and fail at the link (`undefined reference to '__imp_WSAStartup'`). It stops here
+# instead: such an environment usually lacks other Windows variables too (`SYSTEMROOT`, `TEMP`).
+ifneq ($(MSYSTEM),)
+ifneq ($(OS),Windows_NT)
+$(error MSYSTEM=$(MSYSTEM) says MSYS2, but OS is '$(OS)', not Windows_NT, so this build would take the Linux way and fail at the link. The shell was started from a program that passed it only some of the environment. Start "MSYS2 UCRT64" from the start menu, or pass Windows's variables on: env OS=Windows_NT MSYSTEM=UCRT64 bash -lc '/usr/bin/make ...')
+endif
+endif
 
 # **bash with pipefail**, or `cmd | tee` exits with tee's status and a failed build passes.
 # Caution: **Open a piped recipe line with `set -o pipefail`**: make 3.81 (macOS) drops .SHELLFLAGS.

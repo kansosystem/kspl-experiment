@@ -241,6 +241,11 @@ A function named `test_…` stands in a file that only files with no suite impor
 * **Not reported**: a number in hexadecimal or binary on either side (`0x0A ^ 2`), a named constant, a variable, or another number on the left (`5 ^ 3`). Each says that exclusive or was meant.
 * **Fix**: for a power, write its value (`100`), or `1 << n` for 2 to the n. For exclusive or, write a side in hexadecimal.
 
+### [W0216] A `sub` given an end where it takes a length
+`sub(start, len)` and `sub_mut(start, len)` take a length, on a slice and on a `List`. It is reported where the length is a name whose last word says an end: `end`, `stop`, `until`, `last` or `to` (`end`, `word_end`, `r.stop`). The writer likely passed the position where the part ends. It compiles and runs, and returns too much, since what lies past the end is cut without a word.
+* **Fix**: write the length as `end - start`. Where the name holds a length after all (an offset found in a `sub_from` view), give it a name that says so (`len`, `value_len`).
+* **Not reported**: a start written as `0`, where a length and an end are one number (`text.sub(0, end)`), and a length written as anything but a name (`end - i`).
+
 ### [W0501] Conformance to a look-alike of a known trait
 The `X` of `impl <type>: X` names a different declaration with the same name as a trait the compiler knows (`Ref_counted` / `Move_only` / `Manual_free` / `Interior_mutable`). The known traits are matched by FQN (`std.lang.Ref_counted` and so on). So the look-alike turns on none of ARC, the move checks, free tracking or `defer` in front of a declaration. Nor does a `const` that holds a lock get refused. **Nothing else reports this for these four.**
 * **Fix**: to conform to the real trait, qualify it with `lang.`, as in `impl <type>: lang.Ref_counted` (the `std/lang` item in ["9. Files and import" in `../../docs/SPEC-programming-language.md`](../../docs/SPEC-programming-language.md#9-files-and-import)). Where the name serves an unrelated purpose, rename it, or write `##lint(W0501 = off)` in that one file.

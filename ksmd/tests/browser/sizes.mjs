@@ -7,6 +7,19 @@
 // `sizes(t)` takes the driver's calls and `main.mjs`'s helpers, and returns its sections.
 import { ALT, CTRL, H, SHIFT, check, waitFor } from "./drive.mjs";
 
+// **A failure of a menu check says what happened, in order**: each mouseover's item, each scroll,
+// and each time a flyout opened or closed. Both short-window checks failed on the user's Windows
+// PC with the flyout closed, which a run here never showed. Each run starts a fresh record; the
+// listeners go in once.
+const menuSeen = `(() => { window.__menuSeen = []; if (window.__menuSeenOn) return true; window.__menuSeenOn = true;
+  const seen = (item) => window.__menuSeen.push(item);
+  const what = (el) => el && el.closest ? ((el.closest('.menu > *') || el).textContent || el.className || el.tagName).trim().slice(0, 24) : String(el);
+  document.addEventListener('mouseover', (e) => seen('over:' + what(e.target)), true);
+  document.addEventListener('scroll', (e) => seen('scroll:' + (e.target.className || 'page') + '@' + (e.target.scrollTop === undefined ? window.scrollY : e.target.scrollTop)), true);
+  new MutationObserver((ms) => { for (const m of ms) if (m.target.classList.contains('flyout'))
+    seen((m.target.hidden ? 'shut:' : 'open:') + what(m.target.parentElement.firstElementChild)); })
+    .observe(document.body, { attributes: true, attributeFilter: ['hidden'], subtree: true }); return true; })()`;
+
 
 export function sizes({ page, media, js, settle, until, press, type, click, drag, menu, load, saves, source, openCell,
   doubleClickAt, rightClick, resize }) {
@@ -376,12 +389,12 @@ export function sizes({ page, media, js, settle, until, press, type, click, drag
       check(false, "the right-click menu opens in a window 400 pixels tall");
       return;
     }
-    // The menu opens under the pointer, so the pointer first moves off it to one side: when the
-    // menu scrolls under a pointer, the browser points at another item, and that closes the
-    // flyout opened below.
-    const [offX, offY] = await js(`(() => { const r = document.querySelector('.menu.context').getBoundingClientRect();
-      return [r.right + 20 < innerWidth ? r.right + 20 : Math.max(1, r.left - 20), r.top + 10]; })()`);
-    await page("Input.dispatchMouseEvent", { type: "mouseMoved", x: offX, y: offY });
+    // The menu opens under the pointer, so the pointer first moves off it: when the menu scrolls
+    // under a pointer, the browser points at another item, and that closes the flyout opened
+    // below. **It goes to the window's far corner**, as in the 200 pixel check below: just right
+    // of the menu is where the flyout opens, and there Windows's own pointer lands on it.
+    await js(menuSeen);
+    await page("Input.dispatchMouseEvent", { type: "mouseMoved", x: 790, y: 5 });
     const short = await js(`(() => { const m = document.querySelector('.menu.context');
       const r = m.getBoundingClientRect(); const before = m.scrollTop;
       const scrolled = new Promise((done) => m.addEventListener('scroll', () => done(), { once: true }));
@@ -399,11 +412,15 @@ export function sizes({ page, media, js, settle, until, press, type, click, drag
     short.push(await js(`(() => { const subs = document.querySelectorAll('.menu.context > .sub');
       const f = subs[subs.length - 1].querySelector('.menu.flyout').getBoundingClientRect();
       return f.height > 0 && f.top >= 0 && f.bottom <= innerHeight - 8 && f.right <= innerWidth; })()`));
+    const shown = await js(`(() => { const subs = document.querySelectorAll('.menu.context > .sub');
+      const f = subs[subs.length - 1].querySelector('.menu.flyout').getBoundingClientRect();
+      return JSON.stringify({ window: [innerWidth, innerHeight],
+        flyout: [f.left, f.top, f.right, f.bottom].map(Math.round), seen: window.__menuSeen }); })()`);
     await press("Escape");
     await resize();
     check(short.every((ok) => ok),
       "in a window 400 pixels tall the right-click menu scrolls, its last item is reached, and its flyout fits",
-      JSON.stringify(short));
+      JSON.stringify(short) + " " + shown);
 
     // **A flyout taller than the window scrolls, and keeps off its bottom edge**, as Number
     // format did not in a short window: moved up alone, it ran past the bottom.
@@ -412,16 +429,7 @@ export function sizes({ page, media, js, settle, until, press, type, click, drag
     try {
     await click('#doc td[data-r="1"][data-c="0"]');
     await until("!!document.querySelector('#doc td.chosen[data-r=\"1\"][data-c=\"0\"]')", 3000);
-    // A failure says what happened in order: each mouseover's item, each scroll, and each time
-    // a flyout opened or closed. The check failed twice on the user's Windows PC with the flyout
-    // closed, which a run here never showed.
-    await js(`(() => { const seen = window.__menuSeen = [];
-      const what = (el) => el && el.closest ? ((el.closest('.menu > *') || el).textContent || el.className || el.tagName).trim().slice(0, 24) : String(el);
-      document.addEventListener('mouseover', (e) => seen.push('over:' + what(e.target)), true);
-      document.addEventListener('scroll', (e) => seen.push('scroll:' + (e.target.className || 'page')), true);
-      new MutationObserver((ms) => { for (const m of ms) if (m.target.classList.contains('flyout'))
-        seen.push((m.target.hidden ? 'shut:' : 'open:') + what(m.target.parentElement.firstElementChild)); })
-        .observe(document.body, { attributes: true, attributeFilter: ['hidden'], subtree: true }); return true; })()`);
+    await js(menuSeen);
     await rightClick('#doc td[data-r="1"][data-c="0"]');
     if (!await until("!document.querySelector('.menu.context').hidden", 3000)) {
       check(false, "the right-click menu opens in a window 200 pixels tall", await js(

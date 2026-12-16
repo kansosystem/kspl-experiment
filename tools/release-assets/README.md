@@ -1,6 +1,6 @@
 # KSPL — get it running first
 
-This folder holds the KSPL compiler and its standard library, ready to use.
+This folder holds the KSPL compiler and its standard library, ready to use, and ksmd, the document editor.
 
 | name | what it is |
 | :-- | :-- |
@@ -8,6 +8,7 @@ This folder holds the KSPL compiler and its standard library, ready to use.
 | `std/` | the standard library. **Keep it beside `ksplc`** |
 | `.vscode/` | VS Code's build tasks and LLDB settings, which work once this folder is open. Debugging needs the CodeLLDB extension, which VS Code offers to install |
 | `kspl_lldb.py` | the script that formats KSPL's values for LLDB, the debugger |
+| `ksmd/` | ksmd, which edits `.ksmd` documents (prose and tables that calculate) in your browser. **Keep it beside `ksplc`** |
 | `LICENSE.md` | the license (MIT) this folder is distributed under |
 
 ## Your first program
@@ -76,6 +77,16 @@ export PATH="/path/to/unpacked:$PATH"       # on Windows, add the folder to Path
 ksplc info std-dir                          # names the std/ beside ksplc
 ```
 
+## Editing a document with ksmd
+
+`ksmd/ksmd.exe notes.ksmd` opens `notes.ksmd` in your browser, through a local server that only this computer reaches. On Windows, write `.\ksmd\ksmd.exe notes.ksmd`.
+
+| You want | Write |
+| :-- | :-- |
+| To check a document without a browser | `ksmd/ksmd.exe --check notes.ksmd`, which prints what ksmd refuses and what each formula gives |
+| To see every option | `ksmd/ksmd.exe --help` |
+| To call your own KSPL functions from a table | clang's wasm32 tools too: `wasm-ld` (in LLVM's `lld`) and clang's wasm32 builtins. ksmd builds the functions with the `ksplc` beside it |
+
 ## Further reading
 
 | Command or document | What it tells you |
@@ -85,3 +96,4 @@ ksplc info std-dir                          # names the std/ beside ksplc
 | `ksplc lint <file>` | what is flagged before it becomes an error (an unused import, a no-op `as`, and the like) |
 | `docs/SPEC-programming-language.md` in the Kanso repository | the language specification |
 | `ksplc/docs/SPEC-tools.md` in the Kanso repository | the tools' specification (the cache, the link flags, `##lint`) |
+| `ksmd/docs/TUTORIAL-ksmd.md` in the Kanso repository | ksmd, from nothing to a saved document |

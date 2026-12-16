@@ -180,6 +180,8 @@ function ksmdMenus(ks) {
 
   // Every menu keeps off the window's bottom edge, and scrolls where it would pass it (`ks.popup`).
   const { fit, bottom, MARGIN } = ks.popup;
+  // Where each menu stood when a flyout of it opened (the scroll handler below).
+  const openedAt = new WeakMap();
 
   function showFlyout(sub, on) {
     const head = sub.firstElementChild;
@@ -192,6 +194,7 @@ function ksmdMenus(ks) {
       for (const inner of menu.querySelectorAll(".sub.open")) showFlyout(inner, false);
       return;
     }
+    openedAt.set(sub.parentElement, sub.parentElement.scrollTop);
     // A flyout stands against the window beside its name, so a menu that scrolls in a short
     // window does not cut it off (`ks.popup.fit`). With no room on the right it opens to the
     // left, and with no room below it moves up until it fits. **One taller than the window
@@ -287,9 +290,15 @@ function ksmdMenus(ks) {
   });
 
   // A menu that scrolls closes its flyouts, which stand against the window and would stay behind.
+  // **Only a move of a pixel or more counts.** The browser can move a scrolled menu by part of a
+  // pixel by itself once a flyout opens (seen on Windows), and that closed the flyout at once.
   for (const holder of [bar, context]) {
     holder.addEventListener("scroll", (e) => {
-      if (e.target.classList && e.target.classList.contains("menu")) closeFlyouts(e.target, null);
+      const menu = e.target;
+      if (!menu.classList || !menu.classList.contains("menu")) return;
+      const from = openedAt.get(menu);
+      if (from !== undefined && Math.abs(menu.scrollTop - from) < 1) return;
+      closeFlyouts(menu, null);
     }, true);
   }
 

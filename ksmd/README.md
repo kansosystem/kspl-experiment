@@ -10,7 +10,7 @@
 
 ## Open a document by double-clicking it
 
-From the repository root, `make ksmd` builds what a double-click needs: the page, the local server and a launcher. `make install` installs the three beside `ksplc`, and on Linux ties `.ksmd` files to the installed launcher for your user, with their icon; `make install-desktop` ties them to the one in `out/`. On Windows and macOS, `make ksmd` prints the steps that tie them by hand. "Opening a `.ksmd` document on a double-click" in [`docs/HOWTO-set-up-a-project.md`](../docs/HOWTO-set-up-a-project.md) gives the steps for each system, and how to reset them.
+From the repository root, `make ksmd` builds what a double-click needs: the page, the local server and a launcher. `make install` installs the three beside `ksplc`, and on Linux ties `.ksmd` files to the installed launcher for your user, with their icon; `make install-desktop` ties them to the one in `out/`. On Windows and macOS, `make ksmd` prints the steps that tie them by hand. The release zip holds the three, built, in its `ksmd/` folder beside `ksplc`. "Opening a `.ksmd` document on a double-click" in [`docs/HOWTO-set-up-a-project.md`](../docs/HOWTO-set-up-a-project.md) gives the steps for each system, and how to reset them.
 
 * **Which folder is the workspace, and the port it keeps:** "Opening a document from the desktop" in [`ksmd/docs/DESIGN-ksmd.md`](docs/DESIGN-ksmd.md#opening-a-document-from-the-desktop).
 * **On Windows, `make ksmd` and `make clean` first stop the servers the launcher left running**, since Windows cannot replace a running program's file. An open page keeps its edits as a draft; open the document again after the build.

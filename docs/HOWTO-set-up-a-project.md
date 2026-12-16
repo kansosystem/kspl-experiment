@@ -146,7 +146,7 @@ ie4uinit.exe -show
 
 ## Opening a `.ksmd` document on a double-click
 
-**This section makes a `.ksmd` document open in ksmd, the document editor ([ksmd](../ksmd/README.md)), in your browser on a double-click.** It needs a clone that builds from source ([`HOWTO-build.md`](HOWTO-build.md)). `make ksmd` builds the launcher `out/ksmd.exe`, the server and the page.
+**This section makes a `.ksmd` document open in ksmd, the document editor ([ksmd](../ksmd/README.md)), in your browser on a double-click.** It needs a clone that builds from source ([`HOWTO-build.md`](HOWTO-build.md)). `make ksmd` builds the launcher `out/ksmd.exe`, the server and the page. **The release zip holds the three, built, in its `ksmd/` folder**: there, use `ksmd/ksmd.exe` where this section writes `out/ksmd.exe`.
 
 **The launcher starts the local server on the document's workspace, or reuses the one running there.** It passes the document's address to the browser, and exits ("Opening a `.ksmd` document" in [`tools/docs/DESIGN-tools.md`](../tools/docs/DESIGN-tools.md)). Each of its commands and options is in [`ksmd/docs/SPEC-commands.md`](../ksmd/docs/SPEC-commands.md).
 
@@ -242,5 +242,5 @@ update-desktop-database ~/.local/share/applications
 | :-- | :-- |
 | **A run from a terminal** | `out/ksmd.exe <document>` prints why it refuses a document, such as a name not ending in `.ksmd` |
 | **`out/ksmd.exe --check <document>`** | It starts nothing, and prints whether ksmd refuses the document and what each formula gives |
-| **`out/tmp/ksmd.browser.log`** | What the browser printed when the launcher started it |
+| **`out/tmp/ksmd.browser.log`** (on Windows, `ksmd.browser.log` in `%TEMP%`) | What the browser printed when the launcher started it |
 | **`out/ksmd.exe --show <document>`** | It prints the whole URL; paste it into a browser. If the document opens, only the hand-over to the browser failed |
