@@ -16,7 +16,7 @@ export function statusBar({ page, media, js, until, press, type, select, click, 
   // Waits until a part of the bar shows `want`, and checks it.
   const shows = async (part, want, what) => {
     await until(`(() => { const el = document.querySelector(".status-bar ${part}"); ` +
-      `return !!el && !el.hidden && el.textContent === ${JSON.stringify(want)}; })()`, 3000);
+      `return !!el && !el.hidden && el.textContent === ${JSON.stringify(want)}; })()`);
     const got = await text(part);
     check(got === want, what, String(got));
   };
@@ -60,7 +60,7 @@ export function statusBar({ page, media, js, until, press, type, select, click, 
         "the bar holds no cell mode and no section");
       await click(cell(0, 0));
       await type("5");
-      await until("document.querySelector('.formula-bar .formula-input').value === '5'", 3000);
+      await until("document.querySelector('.formula-bar .formula-input').value === '5'");
       check(await js("document.querySelector('.formula-bar .formula-input').value") === "5",
         "the formula bar shows what is typed in the cell as it is typed");
       const said = await js("document.querySelector('.status-bar').textContent");
@@ -133,7 +133,7 @@ export function statusBar({ page, media, js, until, press, type, select, click, 
       const edge = () => js("document.querySelector('#doc th.letter').getBoundingClientRect().width");
       const wide = await edge();
       await drag('#doc .col-edge[data-edge="0"]', 60);
-      await until(`document.querySelector('#doc th.letter').getBoundingClientRect().width > ${wide + 30}`, 3000);
+      await until(`document.querySelector('#doc th.letter').getBoundingClientRect().width > ${wide + 30}`);
       const dragged = await edge();
       check(Math.abs(dragged - wide - 60) <= 10, "at 200%, a column's edge follows the pointer as it is dragged",
         `${wide} -> ${dragged}`);
@@ -167,11 +167,11 @@ export function statusBar({ page, media, js, until, press, type, select, click, 
       src += ":::\n";
       await load(src);
       await select(3, 0, 5);
-      await until("!document.querySelector('.status-page').hidden", 5000);
+      await until("!document.querySelector('.status-page').hidden");
       const all = await printed();
       await shows(".status-page", `Page 1 of ${all}`, "the bar shows the caret's printed page, of as many as the print to PDF makes");
       await select(32, 0, 5);
-      await until(`document.querySelector('.status-page').textContent !== "Page 1 of ${all}"`, 3000);
+      await until(`document.querySelector('.status-page').textContent !== "Page 1 of ${all}"`);
       const later = await text(".status-page");
       check(/^Page \d+ of \d+$/.test(later) && Number(later.split(" ")[1]) > 1, "the page moves with the caret", later);
       await click(cell(79, 0));
@@ -179,7 +179,7 @@ export function statusBar({ page, media, js, until, press, type, select, click, 
       // The bar changes on the next frame, so the wait is for the last page to go: the value
       // still shown from the cell before would fail the check.
       await click(cell(0, 0));
-      await until(`document.querySelector('.status-page').textContent !== "Page ${all} of ${all}"`, 3000);
+      await until(`document.querySelector('.status-page').textContent !== "Page ${all} of ${all}"`);
       const top = await text(".status-page");
       check(/^Page \d+ of \d+$/.test(top) && Number(top.split(" ")[1]) < all, "a row above prints on an earlier page", top);
     },
@@ -195,7 +195,7 @@ export function statusBar({ page, media, js, until, press, type, select, click, 
       await click(cell(0, 0));
       await shows(".status-filter", "2 of 4 rows shown", "a filter that hides rows shows how many show");
       await click("#doc p");
-      await until("document.querySelector('.status-filter').hidden", 3000);
+      await until("document.querySelector('.status-filter').hidden");
       check(await text(".status-filter") === null, "in the text, the count goes");
     },
 

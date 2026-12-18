@@ -1,0 +1,323 @@
+//< PNG images read into pixels: grey or colour, with or without alpha, at the depth the file has
+//< The file's form (its chunks, their CRCs, the filters on each row) is read here in KSPL; zlib's
+//< `inflate` unpacks the rows.
+//< **A PNG can come from anyone.** Every chunk's length is checked against the file, and every
+//< CRC is checked. The rows unpack into a buffer of the size the header gives, so a stream that
+//< would make more stops there. `Limits.bytes` caps that size before anything is unpacked.
+//< **An interlaced image is refused** (`interlaced`), not read wrong.
+//< Why each rule is as it is: `lib/ksimage/docs/DESIGN-png.md`.
+import "ksimage/png"
+import "std/bytes"
+import "std/list"
+import "std/mem" { Arena }
+
+##link("z")
+
+extern fn inflateInit_(strm: Void$@, version: U8@, stream_size: I32): I32 //<
+    //< readies a `z_stream` for a zlib stream; C's `inflateInit` is a macro over this function
+extern fn inflate(strm: Void$@, flush: I32): I32 //< unpacks what the stream's buffers allow
+extern fn inflateEnd(strm: Void$@): I32 //< frees what `inflateInit_` took
+
+priv const Z_OK: I32 = 0
+priv const Z_STREAM_END: I32 = 1
+priv const Z_FINISH: I32 = 4 //< all the input is given at once
+priv const ZLIB_MOST: U64 = 0xFFFFFFFFU64 //< the most bytes zlib takes, or has room for, at once
+    //< `avail_in` and `avail_out` are C's `unsigned int`; `Limits.bytes` stays below it.
+
+priv const GREY: U8 = 0 //< IHDR's colour types
+priv const RGB: U8 = 2
+priv const PALETTE: U8 = 3
+priv const GREY_ALPHA: U8 = 4
+priv const RGBA: U8 = 6
+
+pub struct Limits //< what one image may cost
+    pub bytes: Sz //< the most bytes its unpacked rows may take, and its pixels given back
+        //< Each is capped on its own, filter bytes included, so an image costs at most twice this.
+
+pub const DEFAULT_LIMITS: Limits = ::{ //< the caps `decode` uses
+    //< 64 MiB of rows is a 4096 by 4096 RGBA image at depth 8, past any screen shot.
+    .bytes = 64 * 1024 * 1024,
+}
+
+pub enum Decode_error //< why an image could not be read
+    not_png //< the bytes do not open with PNG's signature
+    damaged //< a chunk passes the file's end, a CRC is wrong, or a chunk is missing or misplaced
+    unsupported //< a colour type and depth PNG does not allow, or a critical chunk not known
+    interlaced //< the rows are interlaced (Adam7), which is not read
+    too_large //< the unpacked rows, or the pixels given back, would pass `Limits.bytes`
+    bad_data //< the rows are not a valid zlib stream, are cut short, or hold a bad filter
+    zlib_failed //< zlib could not start: out of memory, or a zlib built in an unknown way
+
+pub struct Image //< an image's pixels, rows from the top, each from the left
+    pub width: Sz //< pixels across
+    pub height: Sz //< rows
+    pub channels: Sz //< 1 grey, 2 grey and alpha, 3 RGB, 4 RGBA
+        //< A palette image gives 3, or 4 where its `tRNS` chunk gives alpha.
+    pub depth: Sz //< the bits of one sample: 1, 2, 4, 8 or 16
+        //< Below 8 (grey alone), each sample is one byte holding a value up to 2^depth - 1, as
+        //< `png.encode_gray` takes it. At 16, each sample is two bytes, most significant first.
+    pub pixels: U8[] //< width × height × channels samples
+
+priv struct Header //< what IHDR says
+    width: Sz
+    height: Sz
+    depth: Sz
+    colour: U8
+
+pub fn decode( //< the image a PNG file holds, within `DEFAULT_LIMITS`
+    data: U8[], //< the whole file
+    arena: Arena$@, //< holds the pixels
+): Image!Decode_error
+    return decode_within(data, DEFAULT_LIMITS, arena)!
+
+pub fn decode_within( //< the image a PNG file holds, within the caller's caps
+    //< **Every chunk's CRC is checked**, an ancillary one's too. An ancillary chunk is then left
+    //< out, but for `tRNS` on a palette image. `tRNS` on a grey or RGB image is left out as well.
+    data: U8[], //< the whole file
+    limits: Limits, //< the caps; start from `DEFAULT_LIMITS` and change a field
+    arena: Arena$@, //< holds the pixels, and the rows while they are unpacked
+): Image!Decode_error
+    if data.len < png.SIGNATURE.len ||
+        !data.sub(0, png.SIGNATURE.len).equals(U8[]::png.SIGNATURE)
+        throw .not_png
+    $at: = png.SIGNATURE.len
+    $head: Header? = .none
+    $palette: U8[] = ""
+    $alpha: U8[] = ""
+    $idat_bytes: Sz = 0
+    $idat_from: Sz = 0 //< where the first IDAT chunk starts, to join the run later
+    $idat_count: Sz = 0
+    $seen_end: = false
+    $last_was_idat: = false
+    for !seen_end
+        if data.len - at < 12
+            throw .damaged
+        // PNG keeps a length below 2^31, so it fits `Sz` on a 32-bit target too.
+        raw_len: = data.get_u32_be(at)
+        if raw_len > 0x7FFFFFFFU32 || U64::(data.len - at - 12) < U64::raw_len
+            throw .damaged
+        len: = Sz::raw_len
+        kind: = data.sub(at + 4, 4)
+        body: = data.sub(at + 8, len)
+        crc: = data.sub(at + 4, 4 + len).crc32(0xFFFFFFFFU32) ^ 0xFFFFFFFFU32
+        if crc != data.get_u32_be(at + 8 + len)
+            throw .damaged
+        is_idat: = kind.equals("IDAT")
+        // IHDR comes first, and the IDATs stand together: a reader that joined them otherwise
+        // would see another image than one that stops at the gap.
+        if head.is_none() != kind.equals("IHDR") || (is_idat && idat_count > 0 && !last_was_idat)
+            throw .damaged
+        if kind.equals("IHDR")
+            head = .some(header_of(body)!)
+        else if kind.equals("PLTE")
+            if palette.len > 0 || idat_count > 0 || len % 3 != 0 || len == 0 || len > 768
+                throw .damaged
+            palette = body
+        else if kind.equals("tRNS")
+            alpha = body
+        else if is_idat
+            if idat_count == 0
+                idat_from = at
+            idat_count += 1
+            idat_bytes += len
+        else if kind.equals("IEND")
+            seen_end = true
+        else if (kind[0] & 0x20U8) == 0U8
+            // A capital first letter marks a chunk a reader must know, to show the image right.
+            throw .unsupported
+        last_was_idat = is_idat
+        at += 12 + len
+    header: = head catch
+        throw .damaged
+    if idat_count == 0 || (header.colour == PALETTE && palette.len == 0)
+        throw .damaged
+    // The IDATs are joined into one zlib stream.
+    stream: = U8$[]::{ .ptr = U8$@::arena.alloc(idat_bytes), .len = idat_bytes }
+    $put: Sz = 0
+    $from: = idat_from
+    for _i in Range(idat_count)
+        len: = Sz::data.get_u32_be(from)
+        stream.copy_from(put, data.sub(from + 8, len))
+        put += len
+        from += 12 + len
+    channels: = channels_of(header.colour)
+    bits: = U64::header.width * U64::(channels * header.depth)
+    row_bytes: = (bits + 7U64) / 8U64
+    total: = (row_bytes + 1U64) * U64::header.height
+    // **The pixels given back can be 32 times the rows**: a 1-bit palette becomes RGBA at 8 bits.
+    // So they are capped too, before anything is unpacked.
+    given: Sz = (4 if alpha.len > 0 else 3) if header.colour == PALETTE else channels
+    sample: Sz = 2 if header.depth == 16 else 1
+    pixels: = U64::header.width * U64::header.height * U64::(given * sample)
+    if total > U64::limits.bytes || total >= ZLIB_MOST || pixels > U64::limits.bytes
+        throw .too_large
+    rows: = U8$[]::{ .ptr = U8$@::arena.alloc(Sz::total + 1), .len = Sz::total + 1 }
+    if inflated(stream, rows)! != Sz::total
+        throw .bad_data
+    unfilter(rows.sub_mut(0, Sz::total), Sz::row_bytes, header.height,
+        (channels * header.depth + 7) / 8)!
+    return pixels_of(header, rows.sub(0, Sz::total), Sz::row_bytes, palette, alpha, arena)!
+
+priv fn header_of(body: U8[]): Header!Decode_error //< what IHDR says, once its values are allowed
+    if body.len != 13
+        throw .damaged
+    raw_width: = body.get_u32_be(0)
+    raw_height: = body.get_u32_be(4)
+    if raw_width == 0U32 || raw_height == 0U32
+        throw .damaged
+    if U64::raw_width > U64::png.MAX_SIDE || U64::raw_height > U64::png.MAX_SIDE
+        throw .too_large
+    width: = Sz::raw_width
+    height: = Sz::raw_height
+    depth: = Sz::body[8]
+    colour: = body[9]
+    if body[10] != 0U8 || body[11] != 0U8
+        throw .unsupported
+    if body[12] == 1U8
+        throw .interlaced
+    if body[12] != 0U8
+        throw .unsupported
+    // The depths PNG allows for each colour type (its table 11.1).
+    $ok: = false
+    if colour == GREY
+        ok = depth == 1 || depth == 2 || depth == 4 || depth == 8 || depth == 16
+    else if colour == PALETTE
+        ok = depth == 1 || depth == 2 || depth == 4 || depth == 8
+    else if colour == RGB || colour == GREY_ALPHA || colour == RGBA
+        ok = depth == 8 || depth == 16
+    if !ok
+        throw .unsupported
+    return Header::{ .width = width, .height = height, .depth = depth, .colour = colour }
+
+priv fn channels_of(colour: U8): Sz //< the samples one pixel holds in the file's rows
+    if colour == RGB
+        return 3
+    if colour == GREY_ALPHA
+        return 2
+    if colour == RGBA
+        return 4
+    return 1
+
+priv fn unfilter(rows: U8$[], row_bytes: Sz, height: Sz, step: Sz): Void!Decode_error //<
+    //< Undoes each row's filter in place, leaving each row's filter byte as it was
+    //< `step` is the bytes of one pixel, at least 1: the filters look that far to the left.
+    for y in Range(height)
+        at: = y * (row_bytes + 1)
+        filter: = rows[at]
+        row: = at + 1
+        up: = row - (row_bytes + 1) //< the row above; read only where `y > 0`
+        for x in Range(row_bytes)
+            left: U8 = rows[row + x - step] if x >= step else 0U8
+            above: U8 = rows[up + x] if y > 0 else 0U8
+            corner: U8 = rows[up + x - step] if y > 0 && x >= step else 0U8
+            $add: U8 = 0
+            if filter == 0U8
+                add = 0
+            else if filter == 1U8
+                add = left
+            else if filter == 2U8
+                add = above
+            else if filter == 3U8
+                add = U8::((I32::left + I32::above) / 2)
+            else if filter == 4U8
+                add = paeth(left, above, corner)
+            else
+                throw .bad_data
+            rows[row + x] = rows[row + x] + add
+
+priv fn paeth(left: U8, above: U8, corner: U8): U8 //< the neighbour nearest left + above - corner
+    p: = I32::left + I32::above - I32::corner
+    to_left: = abs(p - I32::left)
+    to_above: = abs(p - I32::above)
+    to_corner: = abs(p - I32::corner)
+    if to_left <= to_above && to_left <= to_corner
+        return left
+    if to_above <= to_corner
+        return above
+    return corner
+
+priv fn abs(value: I32): I32
+    return -value if value < 0 else value
+
+priv fn pixels_of(header: Header, rows: U8[], row_bytes: Sz, palette: U8[], alpha: U8[],
+    arena: Arena$@): Image!Decode_error //<
+        //< The unfiltered rows as `Image`'s samples: a palette looked up, small depths one a byte
+    if header.colour == PALETTE
+        channels: Sz = 4 if alpha.len > 0 else 3
+        out: = U8$[]::{ .ptr =
+            U8$@::arena.alloc(header.width * header.height * channels),
+            .len = header.width * header.height * channels }
+        entries: = palette.len / 3
+        for y in Range(header.height)
+            row: = rows.sub(y * (row_bytes + 1) + 1, row_bytes)
+            for x in Range(header.width)
+                index: = Sz::sample(row, x, header.depth)
+                if index >= entries
+                    throw .damaged
+                at: = (y * header.width + x) * channels
+                out[at] = palette[index * 3]
+                out[at + 1] = palette[index * 3 + 1]
+                out[at + 2] = palette[index * 3 + 2]
+                if channels == 4
+                    out[at + 3] = alpha[index] if index < alpha.len else 255U8
+        return Image::{ .width = header.width, .height = header.height, .channels = channels,
+            .depth = 8, .pixels = out }
+    channels: = channels_of(header.colour)
+    if header.depth >= 8
+        // The samples stand as they are, without each row's filter byte.
+        size: = row_bytes * header.height
+        out: = U8$[]::{ .ptr = U8$@::arena.alloc(size), .len = size }
+        for y in Range(header.height)
+            out.copy_from(y * row_bytes, rows.sub(y * (row_bytes + 1) + 1, row_bytes))
+        return Image::{ .width = header.width, .height = header.height, .channels = channels,
+            .depth = header.depth, .pixels = out }
+    out: = U8$[]::{ .ptr = U8$@::arena.alloc(header.width * header.height),
+        .len = header.width * header.height }
+    for y in Range(header.height)
+        row: = rows.sub(y * (row_bytes + 1) + 1, row_bytes)
+        for x in Range(header.width)
+            out[y * header.width + x] = sample(row, x, header.depth)
+    return Image::{ .width = header.width, .height = header.height, .channels = 1,
+        .depth = header.depth, .pixels = out }
+
+priv fn sample(row: U8[], x: Sz, depth: Sz): U8 //< sample `x` of a row packed at 1 to 8 bits
+    //< The first sample sits in a byte's highest bits.
+    if depth == 8
+        return row[x]
+    per_byte: = 8 / depth
+    shift: = 8 - depth * (x % per_byte + 1)
+    return (row[x / per_byte] >> U8::shift) & U8::((1 << I32::depth) - 1)
+
+priv fn inflated(stream: U8[], out: U8$[]): Sz!Decode_error //<
+    //< Unpacks the zlib stream into `out`, and returns how many bytes it wrote
+    //< **zlib never writes past `out`**, which is one byte longer than the rows, so a longer
+    //< stream shows in the count. `z_stream`'s layout follows C's `unsigned long`, as in
+    //< `ksimage/png`.
+    if U64::stream.len >= ZLIB_MOST
+        throw .too_large
+    long_size: = (png.zlibCompileFlags() >> 2) & 3U32
+    if long_size == 2U32
+        $s: = png.Z_stream_wide::{ .next_in = stream.ptr, .avail_in = U32::stream.len,
+            .total_in = 0, .next_out = out.ptr, .avail_out = U32::out.len, .total_out = 0,
+            .msg = null, .state = null, .zalloc = null, .zfree = null, .opaque = null,
+            .data_type = 0, .adler = 0, .reserved = 0 }
+        return run_inflate(s@, I32::sizeof(png.Z_stream_wide), out.len)!
+    if long_size == 1U32
+        $s: = png.Z_stream_narrow::{ .next_in = stream.ptr, .avail_in = U32::stream.len,
+            .total_in = 0, .next_out = out.ptr, .avail_out = U32::out.len, .total_out = 0,
+            .msg = null, .state = null, .zalloc = null, .zfree = null, .opaque = null,
+            .data_type = 0, .adler = 0, .reserved = 0 }
+        return run_inflate(s@, I32::sizeof(png.Z_stream_narrow), out.len)!
+    throw .zlib_failed
+
+priv fn run_inflate<|S|>(stream: S$@, size: I32, room: Sz): Sz!Decode_error //<
+    //< Runs zlib over the input and room already set in `stream`, and returns the bytes it wrote
+    if inflateInit_(Void$@::stream, png.zlibVersion(), size) != Z_OK
+        throw .zlib_failed
+    code: = inflate(Void$@::stream, Z_FINISH)
+    made: = room - Sz::stream.avail_out
+    _end: = inflateEnd(Void$@::stream)
+    // A stream that fills the room is cut by zlib; the caller's count then refuses it.
+    if code == Z_STREAM_END || made == room
+        return made
+    throw .bad_data

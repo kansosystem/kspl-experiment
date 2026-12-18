@@ -131,6 +131,8 @@ The implementation is "A handler the program sets stays set" in [`../../ksplc/ge
 | Tests one at a time | `start` / `pass` / `skip` | Yes, at `std/lang`'s panic | Ordinary unit tests |
 | **A run of checks** | `begin` / `check` / `finish` | No: it goes on past a `FAIL` line, and ends with one `RESULT:` line that names every check that failed | A run with something to stop before it ends, such as a server still on its port. Also many independent checks, where the first failure is not the only one worth reading |
 
+**A check that a person decides is a `LOOK` line** (`look`), not a pass or a failure: it ran, and what it left must be read. The `RESULT:` line counts it apart (`TO LOOK AT (n)`), and the exit code is 0, since nothing failed. **A run of long tests calls `show_starts` once**, and each `start` then prints a `runs` line. A hang then shows the test that is running, not only the last one that ended. Quick tests leave it off, so the log holds one line per test.
+
 The exit code is the verdict. **The names on the `RESULT:` line are copied into the tally's own room** (`Names` in `std/verdict.kspl`). A caller often builds a name for `check` in its scratch arena and frees it straight after. An allocation instead would make the tally the one part of a failing run that can itself fail.
 
 **A child's run is read here too** (`run_child` / `run_children`). Its stdout and stderr come back as one text, since a diagnostic appears on either. A run that could not start, or was killed, has no code, and says why in that text. `exited_with(code)` asks whether the run ended by itself with that code. Each run waits at most the limit the check passes, `DEFAULT_TIMEOUT_MS` where it has no reason for another. `run_children` runs `jobs()` children side by side, in the input's order, so the judging code is the same either way.
@@ -157,6 +159,7 @@ The exit code is the verdict. **The names on the `RESULT:` line are copied into 
 | `http-req` | `http.parse_request` | None |
 | `http-res` | `http.parse_response` | A response that the writer takes (`format_response`) reads back as the status, headers and body it was given, and is written the same again |
 | `http-write` | `http.format_request` and `format_response`, given fields split at each 0 byte | What the writer takes reads back the same: the method and target or the status, the headers in order with the writer's `Content-Length`, and the body |
+| `http-body` | `http_body.read_response`, and `read_response_head` with `Body_reader.next`, over bytes that stand in for a connection | Whether the bytes arrive at once, singly or seven at a time, the response is read or refused alike, with the same status and body. Read piece by piece, it gives the same. The body, written again by length and in chunks, reads back the same |
 | `jsonrpc` | `jsonrpc.take_frame`, over a stream of frames | The frames before the first broken one are the same whether the bytes arrive at once, singly or seven at a time. Each body, framed again (`frame_into`), is taken back the same |
 | `argv` | `argparse.Parser.parse_list`, with flags, values, a repeated item, positionals, `--`, a command chosen by name and by flag, and a command taking an uninterpreted rest | What it read, written back as a command line, parses to the same values, items given, command and positionals |
 
@@ -953,6 +956,8 @@ Caution: **Do not wait for one candidate's reply before you try the next.** Wher
 **Do not decide a connection's failure by `poll`'s reply.** Windows's `WSAPoll` does not report a failed connection, and curl does not rely on it either. The socket's own answer (`SO_ERROR`) decides a failure, checked every round. The wait is taken in slices, never with an infinite timeout. **A success needs both answers**: the wait reported the socket writable, and `getpeername` succeeds on it. On Windows, an attempt still in flight can pass the socket's answer alone, and would win over the one that connected.
 
 **Failures are split into "the name does not resolve" and "it resolved but does not connect".** Only the reasons per candidate are folded, into a fixed number of entries that allocate no buffer.
+
+**The OS's own number for why a connect failed is kept, as `subproc.start_error` keeps a start's** (`net.connect_error`). `connect_failed` covers a refusal, an unreachable host, and a machine out of sockets or local ports. Each needs a different fix, so a failure that comes and goes cannot be traced without the number. It is a function, not a field of the error, since `Net_error` is a plain enum that every switch over it would have to change for.
 
 Caution: **Do not fold across that line.** It decides whether the caller fixes the name or checks the peer.
 

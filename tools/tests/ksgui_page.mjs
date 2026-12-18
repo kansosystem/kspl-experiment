@@ -63,7 +63,7 @@ function tab(page) {
     };
     return true;
   })()`);
-  const shown = () => d.until(`${part("status")} !== null && ${NOTICE} === ''`, 20000);
+  const shown = () => d.until(`${part("status")} !== null && ${NOTICE} === ''`);
   return { d, page, press, watchEvents, shown };
 }
 
@@ -190,7 +190,7 @@ async function composition(t) {
 
 async function reloading(t, server) {
   verdict.part = "reload";
-  check(await t.d.reload(`${part("status")} !== null`, 20000), "the page loads again");
+  check(await t.d.reload(`${part("status")} !== null`), "the page loads again");
   check(await t.d.js(textOf("status")) === "Connected to かんそ:9100, pump Fast" &&
     await t.d.js(`${part("Host")}.value`) === "かんそ" && await t.d.js(`${part("Port")}.value`) === "9100" &&
     await t.d.js(`${part("Mode")}.value`) === "Fast" && await t.d.js(textOf("connect")) === "Disconnect" &&

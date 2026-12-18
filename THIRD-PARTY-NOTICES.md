@@ -355,7 +355,7 @@ PERFORMANCE OF THIS SOFTWARE.
 | Llama | `lib/ksai/examples/llama_engine/` | Meta's weights. The bundled `mini_llama.safetensors` is made here, with a vocabulary of 12 and two layers; only the shape is borrowed |
 | NumPy / gguf / llama-cpp-python | `lib/ksai/tools/*.py` | The packages themselves. The tools assume you install them on your own machine |
 | OpenSSL | `lib/kscrypt/tls.kspl`, `lib/kscrypt/tls_server.kspl`, `lib/kscrypt/crypto.kspl`, `lib/kscrypt/kem.kspl`, `lib/kscrypt/sign.kspl` | The library itself. Only the caller's declarations are present |
-| zlib | `lib/ksimage/png.kspl`, `lib/kszip/zip.kspl`, `lib/kszip/tests/make_zip.kspl` | The library itself. Only the caller's declarations are present |
+| zlib | `lib/ksimage/png.kspl`, `lib/ksimage/tests/png_test.kspl`, `lib/kszip/zip.kspl`, `lib/kszip/tests/make_zip.kspl` | The library itself. Only the caller's declarations are present |
 
 ## Binary files
 

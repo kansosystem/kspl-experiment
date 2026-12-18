@@ -2230,6 +2230,7 @@ In a function returning a `T!E`, `return` hands back the success value and `thro
 
 * **`return value`** returns the success value `T` (for `Void`, simply `return`).
 * **`throw error value`** returns the failure value `E`.
+* **`throw` stands only in a function that returns a `T!E`.** Elsewhere it is a compile error (`cannot use 'throw' in function 'f', which does not return a Result type`), since the failure would have no way out. That holds for `main` and for a test too ([8.5](#85-tests-functions-named-test_-run-by-a-suite)), which reports a failure by stopping the program.
 
 ```kspl
 // return an Enum on failure

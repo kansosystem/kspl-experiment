@@ -46,10 +46,10 @@ export function keyboard({ js, until, press, type, click, menu, load, saves, ope
       await press("ArrowDown", SHIFT);
       await press("ArrowLeft", SHIFT);
       check(await range() === "0:1-1:2", "each cell of a range is selected in the grid", await range());
-      check(await until("document.querySelector('.status-said').textContent === 'B1:C2 chosen'", 3000),
+      check(await until("document.querySelector('.status-said').textContent === 'B1:C2 chosen'"),
         "the status bar says the range to a screen reader, where the focus stays on its first cell");
       await press("Escape");
-      check(await until("document.querySelector('.status-said').textContent === ''", 3000) &&
+      check(await until("document.querySelector('.status-said').textContent === ''") &&
         await range() === "0:2-0:2", "one cell again says nothing there, and is the one selected", await range());
       await press("ArrowLeft");
       await js("window.prompt = () => 'Count again'");
@@ -58,10 +58,10 @@ export function keyboard({ js, until, press, type, click, menu, load, saves, ope
       await click(cellAt(0, 1));
       check(await said() === "3, B1 | Note: Count again", "a note goes with the cell", await said());
       check(await until("document.querySelector('.status-note').textContent === 'Note: Count again' && " +
-        "!document.querySelector('.status-note').hidden", 3000),
+        "!document.querySelector('.status-note').hidden"),
       "and the status bar shows it while the cell is chosen, not on pointing alone");
       await click(cellAt(1, 0));
-      check(await until("document.querySelector('.status-note').hidden", 3000), "a cell with none shows none");
+      check(await until("document.querySelector('.status-note').hidden"), "a cell with none shows none");
     },
 
     // F10 reaches the menu bar, which is one stop of Tab; the quick access bar is one stop too.
@@ -148,7 +148,7 @@ export function keyboard({ js, until, press, type, click, menu, load, saves, ope
       await load(table);
       await click(cellAt(0, 1));
       await menu("column-rule");
-      check(await until("!!document.querySelector('.rule-panel') && document.querySelector('.rule-panel').contains(document.activeElement)", 3000),
+      check(await until("!!document.querySelector('.rule-panel') && document.querySelector('.rule-panel').contains(document.activeElement)"),
         "Colour by value takes the focus");
       await press("Escape");
       check(!await js("!!document.querySelector('.rule-panel')") && await focus() === "0:1",
@@ -157,7 +157,7 @@ export function keyboard({ js, until, press, type, click, menu, load, saves, ope
       check(await focus() === "1:1", "so the keys go on in the table", await focus());
       await click("#doc p");
       await menu("page-setup");
-      check(await until("!!document.querySelector('.settings-panel')", 3000), "Page setup opens");
+      check(await until("!!document.querySelector('.settings-panel')"), "Page setup opens");
       await press("Escape");
       check(await focus() === "doc", "Esc closes it, and the text has the focus again", await focus());
     },

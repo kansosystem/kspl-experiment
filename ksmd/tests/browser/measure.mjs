@@ -41,7 +41,7 @@ const toFrame = (type) => d.js(`(() => {
   }, 0));
 })()`);
 const took = async () => {
-  await d.until("window.took !== null", 20000);
+  await d.until("window.took !== null");
   return d.js("window.took");
 };
 

@@ -40,6 +40,7 @@ Caution: **When adding a job, give it `timeout-minutes:`, an input of the same n
 | --- | --- |
 | `RESULT: ALL PASS[ (breakdown)]` | At least one check ran, and everything passed; the parentheses hold a breakdown such as a count. A run that reported no check fails instead, with `no check ran` (`finish` in `std/verdict.kspl`) |
 | `RESULT: SOME FAILED (count)[ -> name]` | It failed |
+| `RESULT: TO LOOK AT (count)[ -> name]` | Nothing failed, but a person must decide some checks (`verdict.look`). The exit code is 0. No gate prints it, and CI fails a gate that does |
 | `RESULT: SKIPPED (reason)` | It passed silently, for want of a tool or the like |
 
 CI looks for `RESULT: ALL PASS`, or `RESULT: SKIPPED` from a gate skipped whole (`said_verdict` in `tools/ci_gates.kspl`), which passes only where a row of `EXPECTED_SKIPS` holds its reason.
@@ -75,8 +76,10 @@ Caution: **When adding a gate, make it print one line in this notation.** A nota
 | `rest` | What is left: the other calls to the page, the work in Node, and a wait a section wrote by hand |
 
 * **Each line starts with `#`**, so no reader takes one for a verdict.
-* **Every section is in a file under `out/log/suite/`**, beside the suites' times: `ksmd-browser-sections.times`, `ksagent-chat-launch-sections.times`, `ksagent-chat-page-sections.times`, `ksgui-browser-sections.times` and `ksgui-bench-sections.times`. The workflow uploads them with the gates' logs.
+* **Every section is in a file under `out/log/suite/`**, beside the suites' times: `ksmd-browser-sections.times`, `ksagent-chat-launch-sections.times`, `ksagent-chat-page-sections.times`, `ksgui-browser-sections.times`, `ksgui-bench-sections.times`, and one for each extract suite, such as `extract-rest-sections.times`. The workflow uploads them with the gates' logs.
 * **The seconds decide nothing.** They are recorded so that a section's cost is judged on a number ("No fixed time bound in a test").
+
+**An extract suite lists each package's seconds the same way**, one section for each package, before its verdict (`write_times` in `tests/support/extract.kspl`). A row holds the wall seconds alone. Where a suite checks more than one package, they run side by side, so the total is more than the suite's own wall time.
 
 **A round with a fallen gate ends with `# why it failed:`**: each cause on a line opening with the gate's name, then the path of its log. The causes come from the gate's log (`causes` in `tools/ci_gates.kspl`), in this order, each once, up to `CAUSES_SHOWN`:
 
@@ -290,7 +293,7 @@ The suite a note names says what it checks in its opening comment; a note adds w
   * **No CI job runs the check "the Windows programs run under Wine".** The Linux image leaves Wine out for its size. The Windows job builds natively, and macOS runs no `test-ship`.
   * **To run it by hand, put Wine on a Linux machine or in the dev container (the `wine` package on Debian and Ubuntu), then run `make test-ship`.** The check's two `pass` lines then stand where its `SKIP` line stood.
 * **note 20**: **CI does not run `self-host-ship`.** `make install` runs it before it installs anything, and the release runs it on each of its three platforms (`.github/workflows/release.yml`). Why it is not a CI gate is "Where CI's time goes, and what shrinks it" in [`DESIGN-repository.md`](DESIGN-repository.md).
-* **note 21**: these fuzz with the address sanitizer where the C compiler holds it: std, kssrv, ksai, ksos, ksmd, kspeg, ksdb, kscrypt, kszip and ksxml. Each prints which build it made. ksplc's fuzz runs the compiler unsanitized.
+* **note 21**: these fuzz with the address sanitizer where the C compiler holds it: std, kssrv, ksai, ksos, ksmd, kspeg, ksdb, kscrypt, kszip and ksxml. Each prints which build it made. ksplc's fuzz runs the compiler unsanitized, and builds the reader of its settings file (`ksplc.toml`) with the sanitizer where it can.
 * **note 22**: two of `cli`'s cases check that ksplc refuses a cache folder that others could plant entries in. Windows's permissions are an ACL, which ksplc does not read, so neither case runs there.
 * **note 23**: `test-ksmd-desktop` writes the entry and its MIME declaration, building nothing, and installs them into a scratch data folder as `make install-desktop` does. It also writes an entry for a probe program in a folder whose name holds a space, and starts it. `desktop-file-validate` accepts an Exec that splits at that space. macOS and Windows associate a file with a program another way.
 * **note 24**: `ksplc/tests/suite/layout_targets_test.kspl` needs only clang, which builds for every machine in `MACHINES` in `ksplc/base/target.kspl`. A machine clang has no target for (RX) is built for one that lays values out alike (`STAND_INS`). The wasm32 build also needs `wasm-ld`, `node` and clang's wasm32 builtins, for a 128-bit product that links only with them. A folded size decides through a static `if`, a constant chain, a `case` label and reflection; each must answer as wasm32 lays values out.
@@ -350,13 +353,14 @@ The suite a note names says what it checks in its opening comment; a note adds w
 * **Time itself is the perf gate's** (`perf-log`), which records it and judges memory and counted instructions instead.
 * **A gate may record a time and print it**, as a browser gate does for each section ("How a run is read"). Such a time is compared with nothing.
 
-`make test-conventions` refuses a test source that compares an elapsed time with a constant (`tests/support/conventions_gates.kspl`). **It follows names**: a value read from `sys.mono_us()` or `sys.wall_seconds()`, one subtracted from it, and a function that returns one. An upper bound on such a time is refused against a constant or against another time. An `if` on such a time is refused either way, since either branch can fail the test. Its list of exceptions (`time_allowed`) holds three files, each with its reason; an exception that no longer bounds a time fails too. The check reads literal text, so an elapsed time it cannot follow is still under the rule.
+`make test-conventions` refuses a test source that compares an elapsed time with a constant (`tests/support/conventions_gates.kspl`). The test sources are every package's tests, and ksos's demos under `lib/ksos/demo/posix/`, which a gate runs as tests. **It follows names**: a value read from `sys.mono_us()` or `sys.wall_seconds()`, one subtracted from it, and a function that returns one. An upper bound on such a time is refused against a constant or against another time. An `if` on such a time is refused either way, since either branch can fail the test. Its list of exceptions (`time_allowed`) holds three files, each with its reason; an exception that no longer bounds a time fails too. The check reads literal text, so an elapsed time it cannot follow is still under the rule.
 
 ### No fixed wait in a browser test
 
 **A browser test waits for what the page does, never for a time.** A step can end after the call that started it returns. A check that sleeps a fixed time and then looks passes here, and fails on a busy machine.
 
 * **A test waits for a state**: `until` for one the page shows, `waitFor` for one Node sees, or the page's own event. Each has a cap, and the check is on what arrived.
+* **The cap is the driver's `CAP_MS`, 60 s.** A wait ends once its state holds, so a long cap costs a passing run nothing. A shorter cap would let a slow machine decide a check that is not about time. A call names a shorter cap only where the time is the point, with a comment beside it that holds the words "short cap".
 * **A fixed wait is right in two cases only**: it proves that something does not happen, or it holds a step back on purpose. A comment beside it says which, with the words "fixed wait" or "fixed time".
 
 `make test-conventions` refuses a fixed sleep in the test scripts (`tests/support/conventions_wait.kspl`). It reads `*.mjs` under `ksmd/tests/browser/`, `tools/tests/` and each library's `tests/`, and `tests/support/*.js`. A sleep is a call of `wait(` or `sleep(`, or a promise that a timer resolves. It may stand in four places:
@@ -367,6 +371,19 @@ The suite a note names says what it checks in its opening comment; a note adds w
 * in the definition of a sleep helper, and in the driver `ksmd/tests/browser/drive.mjs`, whose helpers are the waits.
 
 The page's own code in a template string is not read: a step of the page is not a wait of the test.
+
+`make test-conventions` also refuses a call of `until`, `waitFor` or `reload` in those scripts whose last argument is a number below `CAP_MS` in `ksmd/tests/browser/drive.mjs`. A comment with "short cap" on the call's lines, or on the three lines above, lets it stand. Strings and comments are not read.
+
+### No fixed sleep in a test source
+
+**A KSPL test sleeps a fixed time only where the time is the point**, as in a browser test. It proves that something does not happen, it holds a step back on purpose, or the sleep is what the test measures. Otherwise it waits for an event or polls for a state.
+
+`make test-conventions` refuses a call of `sleep_ms(` in the test sources that the time-bound rule reads (`tests/support/conventions_wait.kspl`). It may stand in two places:
+
+* inside a `for` of its own function: a poll;
+* with a comment on its line, or among the three lines of code above, that holds "fixed wait" or "fixed time".
+
+A child program's source in a `"""` text is not read: its sleep is that program's.
 
 ## The shape of a per-item pass/fail line
 
@@ -380,7 +397,7 @@ SKIP kssrv: a link inside the root cannot get outside: a link cannot be made wit
 
 | Part | What it is |
 | :-- | :-- |
-| **The marker** | Four characters: `pass` / `FAIL` / `SKIP`, never the pair `OK` / `NG` (why, and why only the passing one is lower case, is at `MARK_OK` in `tests/support/conventions_line.kspl`) |
+| **The marker** | Four characters: `pass` / `FAIL` / `SKIP`, never the pair `OK` / `NG` (why, and why only the passing one is lower case, is at `MARK_OK` in `tests/support/conventions_line.kspl`). A program outside the gates can print two more through `std/verdict`: `LOOK` for a check a person decides (`verdict.look`), and `runs` before a long test (`verdict.show_starts`). No gate prints them |
 | **The label** | For a suite, its name in the table in `mk/test.mk`; for a browser check, the section's name. Do not have the suite write its own label: the table is the one source |
 | **The content** | What was confirmed |
 

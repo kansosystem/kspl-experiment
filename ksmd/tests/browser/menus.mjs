@@ -188,7 +188,7 @@ export function menus({ browser, js, until, press, type, select, click, clickBel
       return [r.left + r.width / 2, r.top + r.height / 2];
     })()`);
     await doubleClickAt(edge[0], edge[1]);
-    await until(`document.querySelectorAll("#doc th.letter")[0].getBoundingClientRect().width !== ${before}`, 3000);
+    await until(`document.querySelectorAll("#doc th.letter")[0].getBoundingClientRect().width !== ${before}`);
     const fitted = await px(0);
     const widest = await js(`(() => {
       let w = 0;
@@ -212,7 +212,7 @@ export function menus({ browser, js, until, press, type, select, click, clickBel
       return [r.right - 2, r.top + r.height / 2];
     })()`);
     await doubleClickAt(cell[0], cell[1]);
-    check(await until(`!ksmd.source().includes('char_widths="40,"')`, 3000),
+    check(await until(`!ksmd.source().includes('char_widths="40,"')`),
       "a double-click on the border between two cells fits the column too");
   },
 

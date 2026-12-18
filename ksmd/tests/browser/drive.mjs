@@ -70,13 +70,20 @@ export const CTRL = 2;
 export const SHIFT = 8;
 export const ALT = 1;
 
+// How long `until`, `waitFor` and `reload` wait at most, unless a call names its own cap.
+// **A wait ends as soon as its state holds**, so a long cap costs a passing run nothing; only a
+// failing check waits it out. On a loaded CI runner Chromium once took over 20 s for one step, so
+// the cap is three times that. A shorter cap is right only where the time is the point of the
+// check, with a comment beside it that holds the words "short cap" (`make test-conventions`).
+export const CAP_MS = 60000;
+
 // Resolves after `ms` milliseconds. Only where the header above allows a fixed time.
 export const wait = (ms) => spent("wait", () => new Promise((r) => setTimeout(r, ms)));
 
 // Waits until `holds()` is true, checked in Node, up to `ms`, and answers whether it came true:
 // a file on disk, a server that stopped, a value read through a tab. A condition the page alone
 // can check is `until` in `driver`.
-export function waitFor(holds, ms = 10000) {
+export function waitFor(holds, ms = CAP_MS) {
   return spent("wait", async () => {
     const end = Date.now() + ms;
     for (;;) {
@@ -142,14 +149,14 @@ export function driver(page) {
     }
     if (!changes) {
       await frames();
-    } else if (!await until("window.resized === true", 5000)) {
-      throw new Error(`the page had no resize event in 5 s after the window became ${want[0]} by ${want[1]}`);
+    } else if (!await until("window.resized === true")) {
+      throw new Error(`the page had no resize event in ${CAP_MS / 1000} s after the window became ${want[0]} by ${want[1]}`);
     }
   }
 
   // Waits until an expression holds, up to `ms`; a page still loading counts as not holding. A
   // condition checked in Node is `waitFor`.
-  function until(expression, ms = 10000) {
+  function until(expression, ms = CAP_MS) {
     return spent("wait", async () => {
       for (let waited = 0; waited < ms; waited += 50) {
         try {
@@ -164,7 +171,7 @@ export function driver(page) {
   // Loads the page again, as a key would, and waits until `ready` holds on the new page, up to `ms`.
   // **A dialog that keeps the old page open ends the wait with false**, once the browser says that
   // the dialog was refused and has closed (`stays` in `cdp.mjs`): no new page comes after that.
-  function reload(ready, ms = 10000) {
+  function reload(ready, ms = CAP_MS) {
     return spent("tabs", async () => {
       const stays = page.stays;
       await js("window.left = true; location.reload()");

@@ -194,7 +194,7 @@ const noticed = (d) => d.js("(() => { const n = document.getElementById('notice'
 async function choose(d, label) {
   const button = `Array.from(document.querySelectorAll('#notice button'))
     .find((b) => !b.closest('[hidden]') && b.textContent.startsWith(${JSON.stringify(label)}))`;
-  await d.until(`!!${button}`, 10000);
+  await d.until(`!!${button}`);
   await d.js(`${button}.click()`);
   await idle(d);
 }
@@ -348,7 +348,7 @@ const SECTIONS = {
       const theirs = before.replace("First paragraph.", "Their paragraph.");
       fs.writeFileSync(file, theirs);
       await d.js("window.dispatchEvent(new Event('focus'))");
-      await d.until("window.held !== null", 3000);
+      await d.until("window.held !== null");
       await typeAtEnd(d, 1, " Typed.");
       await d.js("window.held && window.held()");
       await idle(d);
@@ -385,11 +385,11 @@ const SECTIONS = {
       const statAsks = "window.fetched.filter((u) => u.includes('/api/stat?')).length";
       const twoRounds = async () => {
         const from = await d.js(statAsks);
-        return d.until(`${statAsks} >= ${from + 2}`, 20000);
+        return d.until(`${statAsks} >= ${from + 2}`);
       };
       // The source changes before the step that loads it ends and says so.
       const shows = (text) => d.until(`ksmd.source() === ${JSON.stringify(text)} && ` +
-        "document.documentElement.dataset.files === 'ready'", 10000);
+        "document.documentElement.dataset.files === 'ready'");
       check(await d.js("document.visibilityState === 'visible' && document.hasFocus()"),
         "the page is visible and has the focus");
       const theirs = before.replace("First paragraph.", "An answer another program wrote.");
@@ -429,7 +429,7 @@ const SECTIONS = {
       fs.writeFileSync(file, hidden);
       const asked = await d.js("window.fetched.length");
       const looked = await d.js("window.looks");
-      const hiddenRounds = await d.until(`window.looks >= ${looked + 2}`, 20000);
+      const hiddenRounds = await d.until(`window.looks >= ${looked + 2}`);
       check(hiddenRounds && await d.js("ksmd.source()") === third &&
         await d.js("window.fetched.length") === asked,
         "a hidden page asks the server nothing, and shows the file as it was",
@@ -456,7 +456,7 @@ const SECTIONS = {
       const edited = await d.js("ksmd.source()");
       const outside = mine.replace("Saved here.", "Changed there.");
       fs.writeFileSync(file, outside);
-      check(await d.until("!document.getElementById('notice').hidden", 10000) &&
+      check(await d.until("!document.getElementById('notice').hidden") &&
         (await noticed(d)).includes("changed on disk") && await d.js("ksmd.source()") === edited &&
         ctx.disk("top.ksmd") === outside,
       "with edits unsaved, the change shows the notice, and neither version is lost", await noticed(d));
@@ -530,7 +530,7 @@ const SECTIONS = {
         check((await noticed(d)).includes("A folder now stands where gone.ksmd was"),
           "writing it there again says that a folder stands there", await noticed(d));
         await choose(d, "Save as another file");
-        check(await d.until("document.getElementById('browse').open", 5000),
+        check(await d.until("document.getElementById('browse').open"),
           "and Save as is the way out");
         await d.click('#browse [data-browse="cancel"]');
       });
@@ -548,7 +548,7 @@ const SECTIONS = {
       check(child !== null, "Picture, Edit the included file opens it in a tab of its own");
       if (child === null) return;
       const c = driver(child);
-      if (!await c.until("!!window.ksmd && document.documentElement.dataset.files === 'ready'", 30000)) throw new Error("its tab did not load in 30 s");
+      if (!await c.until("!!window.ksmd && document.documentElement.dataset.files === 'ready'")) throw new Error("its tab did not load in time");
       check(await c.js("ksmd.source()") === NOTES && await c.js("location.search") ===
         "?doc=parts%2Fnotes.ksmd", "that tab opens the included file alone");
       await typeAtEnd(c, 0, " Edited.");
@@ -559,7 +559,7 @@ const SECTIONS = {
         "saving it writes the included file, and the parent's bytes stay",
         JSON.stringify([ctx.disk("parts/notes.ksmd"), ctx.disk("top.ksmd")]));
       await c.press("z", CTRL);
-      await waitFor(async () => await c.js("ksmd.source()") === NOTES, 5000);
+      await waitFor(async () => await c.js("ksmd.source()") === NOTES);
       check(await c.js("ksmd.source()") === NOTES && await d.js("ksmd.source()") === top,
         "its undo is its own: the parent's document does not change");
       await d.js("window.dispatchEvent(new Event('focus'))");
@@ -626,7 +626,7 @@ const SECTIONS = {
       // The folder's list comes by a request to the server, so the check waits for it.
       const where = "document.querySelector('#browse .browse-where').textContent";
       check(await d.until("Array.from(document.querySelectorAll('#browse .browse-list button'), (b) => b.textContent)" +
-        `.join(' ') === '.. notes.ksmd' && ${where} === 'Workspace / parts'`, 5000),
+        `.join(' ') === '.. notes.ksmd' && ${where} === 'Workspace / parts'`),
       "a press on a folder opens it, and the path to it shows above", `${await shown()} | ${await d.js(where)}`);
       await d.js("document.querySelector('#browse .browse-name').value = 'copy'");
       await pressOk();
@@ -656,7 +656,7 @@ const SECTIONS = {
         await d.js("document.querySelector('#browse .browse-note').textContent + ' | ' + " +
           "document.getElementById('status').textContent"));
       await d.click('#browse [data-browse="cancel"]');
-      await waitFor(async () => !await dialogOpen(), 5000);
+      await waitFor(async () => !await dialogOpen());
       check(!await dialogOpen() && ctx.disk("parts/notes.ksmd") === notes,
         "Cancel closes the dialog and writes nothing");
       await onto();
@@ -728,7 +728,7 @@ const SECTIONS = {
       // **Waits until the listing of `parts`, held back 400 ms, has been read**, so it arrives
       // after the newer one, as the check needs.
       check(await d.until(`window.lateListings > ${late} && ` +
-        "document.querySelector('#browse .browse-where').textContent === 'Workspace / pics'", 10000),
+        "document.querySelector('#browse .browse-where').textContent === 'Workspace / pics'"),
         "the folder pressed last shows, whichever listing arrives last",
         await d.js("document.querySelector('#browse .browse-where').textContent"));
       await d.click('#browse [data-browse="cancel"]');
@@ -917,7 +917,7 @@ const SECTIONS = {
     fs.writeFileSync(path.join(ctx.root, "wideimg.ksmd"), `${H}:::image src="pics/wide.png" alt="Wide"\n:::\n`);
     await withTab(ctx, "?doc=wideimg.ksmd", async (d) => {
       const img = "document.querySelector('#doc .figure .picture img')";
-      await d.until(`!!${img} && ${img}.complete && ${img}.naturalWidth === 30000`, 15000);
+      await d.until(`!!${img} && ${img}.complete && ${img}.naturalWidth === 30000`);
       await d.click("#doc .figure");
       await d.menu("pic-rect");
       const [left, top, width, height] = JSON.parse(await d.js("JSON.stringify((({ left, top, width, height }) => " +
@@ -928,7 +928,7 @@ const SECTIONS = {
       await mouse("mouseMoved", 0.8, 0.5);
       await mouse("mouseReleased", 0.95, 0.8);
       const drawn = /draw shape="rect" from="1\d{4},\d+" to="20000,\d+"/;
-      await waitFor(async () => drawn.test(await d.js("ksmd.source()")), 5000);
+      await waitFor(async () => drawn.test(await d.js("ksmd.source()")));
       const source = await d.js("ksmd.source()");
       check(drawn.test(source),
         "a shape drawn past 20,000 pixels on an image stops there, and the file takes it", `${source} | ${await said(d)}`);

@@ -1,10 +1,10 @@
-# How kszip reads a zip file
+# How kszip reads and writes a zip file
 
 ## What is read in KSPL, and what zlib does
 
 **A zip file is a list of entries, and a central directory at its end that names each one.** The end record says where the directory starts and how many entries it holds. Each directory entry gives a name, a method, two sizes, a CRC-32 and where the entry's local header stands. The local header repeats most of this, and the entry's packed bytes follow it.
 
-**Reading that form is a few hundred lines of KSPL.** The one hard part is deflate's decoding. zlib is on every system already, and is the decoder most programs use. So `kszip/zip` calls zlib's `inflate`, as `ksimage` calls its `compress2`.
+**Reading that form is a few hundred lines of KSPL.** The one hard part is deflate's decoding. zlib is on every system already, and is the decoder most programs use. So `kszip/zip` calls zlib's `inflate`, and `kszip/write` its `deflate`.
 
 * **Why it stays outside `std`**: `std` needs nothing outside the toolchain. A program pays for zlib only where it imports `kszip/zip`.
 
@@ -58,9 +58,19 @@
 
 **A name is returned as the bytes the zip stores.** kszip compares names byte for byte, and never makes one a path. So `../x`, `/etc/x` and `a\b` are refused nowhere: here they do no harm.
 
-**kszip does not write entries to the disk.** Extraction is where a name becomes a path, so it is where names such as `..` must be refused. It is left out until a program needs it, and its name check comes with it.
+**kszip writes no entry to the disk.** Extraction is where a name becomes a path, so it is where names such as `..` must be refused. It is left out until a program needs it, and its name check comes with it.
 
 **Flag bit 11 is reported as `utf8`, and no name is converted.** Without the flag, the format says CP437, but many tools wrote the system's code page instead. A conversion would then guess. An ASCII name, as every Office part has, reads the same either way.
+
+## Writing: a copy keeps an entry as it was
+
+**A program that changes one part of a Word file must not change the others.** So `copy` writes an entry's packed bytes as they stand, with its time, attributes, extra fields and comment. Nothing is unpacked and packed again, so the copy costs no zlib time, and a method kszip cannot read copies too. `replace` keeps all of that but the bytes.
+
+* **The sizes and CRC go in the local header**, so flag bit 3 (a data descriptor after the bytes) is dropped. The reader then finds each local header in agreement with its central entry, as "The central directory is the record" above asks.
+* **An encrypted entry is not copied.** The traditional encryption checks a byte that comes from the CRC or, with flag bit 3, from the time. Dropping the flag would break that check.
+* **An added entry is dated 1 January 1980**, MS-DOS's first day, and has no attributes. The same bytes then make the same zip on every run.
+* **What the zip cannot hold without the zip64 records is refused** (`zip64`): 65,535 entries or more, and a size or offset of 4 GiB or more. The reader refuses zip64 too, so the writer never makes a zip that kszip could not open.
+* **A name written twice is refused at `finish`**, for the same reason the reader refuses it ("The central directory is the record" above). The names are sorted to find a pair, as the reader does.
 
 ## How zlib's `z_stream` crosses
 
@@ -75,4 +85,6 @@
 
 **The tests write their zips with zlib's `compress2`**, then change the bytes they test. No zip file is committed, and no `zip` command is needed. `compress2` makes a zlib stream; its middle, without the 2-byte header and 4-byte check, is the raw deflate a zip holds. **A minimal Word file is among them**, three parts in deflate, and the test finds `word/document.xml` by name.
 
-**The fuzzing damages three zips that the tests' writer made.** They are a Word file, a zip of both methods with a UTF-8 name, and a zip with an entry past the ratio cap. The reader opens each damaged copy, reads every entry, and checks each size and CRC-32 it reads. It is built with the address sanitizer where the C compiler holds its runtime.
+**The fuzzing damages three zips that the tests' writer made.** They are a Word file, a zip of both methods with a UTF-8 name, and a zip with an entry past the ratio cap. The reader opens each damaged copy, reads every entry, and checks each size and CRC-32 it reads. **Each zip that opens is then copied by `kszip/write`**, and the copy must open with the same names and CRCs.
+
+**The writer's tests read each zip back with kszip's own reader**, which checks every local header against its central entry. It is built with the address sanitizer where the C compiler holds its runtime.

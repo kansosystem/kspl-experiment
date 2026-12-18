@@ -214,7 +214,7 @@ async function benchParts(t) {
       if (td === ${cell("Valves", 2, 2)}) window.lampTurns += 1; else window.otherTurns += 1;
     }
   }).observe(${part("Valves")}, { childList: true, characterData: true, subtree: true }); true`);
-  check(await t.d.until("window.lampTurns >= 6", 5000) && await t.d.js("window.otherTurns") === 0,
+  check(await t.d.until("window.lampTurns >= 6") && await t.d.js("window.otherTurns") === 0,
     "the fault's lamp blinks by the program's timer, and each blink changes that one cell alone",
     `${await t.d.js("window.lampTurns")} ${await t.d.js("window.otherTurns")}`);
 }
@@ -246,7 +246,7 @@ async function benchLog(t) {
 async function benchReload(t, server) {
   verdict.part = "reload";
   const before = await t.d.js(`[${lineCount("Traffic")}, ${lines("Traffic")}[0]]`);
-  check(await t.d.reload(`${part("Valves")} !== null && ${part("Valves")}.querySelectorAll("tbody tr").length === 6`, 20000),
+  check(await t.d.reload(`${part("Valves")} !== null && ${part("Valves")}.querySelectorAll("tbody tr").length === 6`),
     "the page loads again");
   check(await t.d.until(`${lineCount("Traffic")} >= ${before[0]}`) &&
     await t.d.js(`${lines("Traffic")}[0]`) === before[1] &&
@@ -297,7 +297,7 @@ async function floodLog(t) {
   await t.write("Lines", "6000");
   await t.write("Kept", "5000");
   await t.press(part("Fill"));
-  check(await t.d.until(`${lineCount("Lines shown")} === 5000`, 20000),
+  check(await t.d.until(`${lineCount("Lines shown")} === 5000`),
     "a log past its bound shows the newest lines, as many as it keeps", `${await t.d.js(lineCount("Lines shown"))}`);
   check((await t.d.js(`${lines("Lines shown")}[0]`)).startsWith("line 1000:") &&
     (await t.d.js(`${lines("Lines shown")}[4999]`)).startsWith("line 5999:"),
@@ -346,8 +346,8 @@ async function floodLog(t) {
     JSON.stringify(chosen.slice(0, 120)));
 
   verdict.part = "log: reload";
-  check(await t.d.reload(`${part("Lines shown")} !== null`, 20000), "the page loads again");
-  check(await t.d.until(`${lineCount("Lines shown")} === 5000`, 20000) &&
+  check(await t.d.reload(`${part("Lines shown")} !== null`), "the page loads again");
+  check(await t.d.until(`${lineCount("Lines shown")} === 5000`) &&
     (await t.d.js(`${lines("Lines shown")}[4999]`)).startsWith("line 6599:") &&
     await t.d.until(atEnd("Lines shown")),
   "after a reload the log holds its 5000 lines again, with the newest in sight");
@@ -389,7 +389,7 @@ async function floodTable(t) {
   await accessible(t.d.js, "the fixture with a table of 20 rows and a log of 5000 lines");
   await t.write("Rows", "500");
   await t.press(part("Build"));
-  check(await t.d.until(`${part("Grid")}.querySelectorAll("tbody tr").length === 500`, 20000),
+  check(await t.d.until(`${part("Grid")}.querySelectorAll("tbody tr").length === 500`),
     "a table of 500 rows is built");
   check(await t.d.js(`(() => { const e = ${part("Grid")}; e.scrollTop = 4000;
     const head = e.querySelector("thead th").getBoundingClientRect(); const r = e.getBoundingClientRect();
@@ -502,7 +502,7 @@ async function floodFold(t) {
   let read = false;
   for (let tries = 0; tries < 5 && !read; tries++) {
     await t.press(part("Size"));
-    read = await t.d.until(`${textOf("said")} === "size " + outerWidth + " " + outerHeight`, 3000);
+    read = await t.d.until(`${textOf("said")} === "size " + outerWidth + " " + outerHeight`);
   }
   check(read, "the program reads the size the page reported",
     `${await t.d.js(textOf("said"))}, the window ${await t.d.js("outerWidth + ' ' + outerHeight")}`);

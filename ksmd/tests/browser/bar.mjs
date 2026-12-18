@@ -22,16 +22,18 @@ export function formulaBar({ js, settle, until, press, type, click, menu, load, 
     "label: b.getAttribute('aria-label') }; })()");
   // Waits until the bar shows `address`, and gives what it shows.
   const showing = async (address) => {
-    await until(`document.querySelector('.formula-address').textContent === ${JSON.stringify(address)}`, 3000);
+    await until(`document.querySelector('.formula-address').textContent === ${JSON.stringify(address)}`);
     return bar();
   };
   // Presses the bar's box: the chosen cell opens for editing there.
   const intoBar = async () => {
     await click(BOX);
-    await until(`document.activeElement === document.querySelector('${BOX}')`, 3000);
+    await until(`document.activeElement === document.querySelector('${BOX}')`);
     await settle();
   };
-  const lineHeight = 18;
+  // The height of one line in the bar's box, as the page lays it out. **Read, not written here**:
+  // a line's height follows the font and the style sheet, which differ between platforms.
+  const lineHeight = () => js(`parseFloat(getComputedStyle(document.querySelector('${BOX}')).lineHeight)`);
 
   return {
     // The chosen cell's address and its whole text, as Excel's name box and formula bar show them.
@@ -53,8 +55,9 @@ export function formulaBar({ js, settle, until, press, type, click, menu, load, 
       await click(cellAt(1, 2));
       b = await showing("C2");
       const tall = await js(`document.querySelector('${BOX}').getBoundingClientRect().height`);
-      check(b.text === LONG && tall < 2 * lineHeight, "a long formula stands whole in the box, on one line",
-        `${tall}px; ${b.text}`);
+      const line = await lineHeight();
+      check(b.text === LONG && tall < 2 * line, "a long formula stands whole in the box, on one line",
+        `${tall}px, a line ${line}px; ${b.text}`);
       check(await js("!document.querySelector('.status-bar .status-address, .status-bar .status-content')"),
         "the status bar no longer repeats the chosen cell");
       await click("#doc p");
@@ -135,13 +138,14 @@ export function formulaBar({ js, settle, until, press, type, click, menu, load, 
       const [tall, most, scrolls] = await js(`(() => { const b = document.querySelector('${BOX}'); ` +
         "return [b.getBoundingClientRect().height, parseFloat(getComputedStyle(b).maxHeight), " +
         "b.scrollWidth <= b.clientWidth]; })()");
-      check(tall > 2 * lineHeight && tall <= most && scrolls,
-        "a long formula wraps onto several lines while it is edited in the bar", `${tall}px of ${most}px`);
+      const line = await lineHeight();
+      check(tall > 2 * line && tall <= most && scrolls,
+        "a long formula wraps onto several lines while it is edited in the bar", `${tall}px of ${most}px, a line ${line}px`);
       await press("Escape");
       // The bar puts a fresh box in place once it is shown again after the edit.
-      await until(`!document.querySelector('.formula-bar').classList.contains('editing')`, 3000);
+      await until(`!document.querySelector('.formula-bar').classList.contains('editing')`);
       const back = await js(`document.querySelector('${BOX}').getBoundingClientRect().height`);
-      check(back < 2 * lineHeight, "and the bar is one line again once the edit ends", `${back}px`);
+      check(back < 2 * line, "and the bar is one line again once the edit ends", `${back}px, a line ${line}px`);
     },
 
     // The bar is a stop of Tab after the quick access bar, and names the cell it edits.
@@ -152,7 +156,7 @@ export function formulaBar({ js, settle, until, press, type, click, menu, load, 
       await press("F10");
       await press("Tab");
       await press("Tab");
-      await until(`document.activeElement === document.querySelector('${BOX}')`, 3000);
+      await until(`document.activeElement === document.querySelector('${BOX}')`);
       await settle();
       const b = await bar();
       check(b.focused && b.editing && b.mirror === "=hex_to_dec(A1)" && b.label === "Formula bar, Cell B1",

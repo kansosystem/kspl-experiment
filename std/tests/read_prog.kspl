@@ -7,13 +7,16 @@
 //< the reader read, must read back the same.
 //< Usage: `read_prog <kind> <file>` (the kinds are the names that `read_one` below lists).
 import "std/argparse"
+import "std/bytes" // `copy_from`
 import "std/chars"
 import "std/http" + { Headers }
+import "std/http_body"
 import "std/io"
 import "std/json"
 import "std/jsonrpc"
 import "std/list" { List }
 import "std/mem" { Arena, dealloc }
+import "std/net"
 import "std/regex" { Match, Regex }
 import "std/str" { Str }
 import "std/sys"
@@ -313,6 +316,113 @@ priv fn same_headers(got: Headers, given: Headers, length: Sz, arena: Arena$@) /
     assert(gs.next().is_none(), "http: a header the writer never wrote reads back")
 
 // ---------------------------------------------------------
+// HTTP, a response read as it arrives (`std/http_body`)
+// ---------------------------------------------------------
+
+priv const BODY_LIMIT: Sz = 1024 * 1024 //< the largest body the reader takes
+priv const BODY_WAIT_MS: I32 = 5000 //< how long one response may take
+    //< The bytes are all there from the start, so no read waits for them.
+
+priv const BODY_RUNS: Sz[3] = ::{ 0, 1, 7 } //<
+    //< How many bytes one read hands out: all at once (0), a byte at a time, and in runs of seven
+priv const CHUNK_RUN: Sz = 5 //< the size of each chunk when a body is written in chunks again
+
+priv struct Byte_feed //< prepared bytes as a connection: at most `run` a read, then the end
+    //< **No socket and no thread**: `std/http_body` reads through `net.Byte_stream`, so a reader
+    //< over bytes stands in for the connection.
+    src: U8[]
+    at: Sz
+    run: Sz //< the most bytes one read hands out; 0 for as many as the reader asks
+
+impl Byte_feed: net.Byte_stream
+    fn read_for(r: Self$@, buf: U8$[], _timeout_ms: I32): Sz!net.Net_error
+        $n: = r.src.len - r.at
+        if r.run > 0 && n > r.run
+            n = r.run
+        got: = buf.copy_from(0, r.src.sub(r.at, n))
+        r.at += got
+        return got
+
+    fn write_all_for(_r: Self$@, _buf: U8[], _timeout_ms: I32): Void!net.Net_error
+        throw .io_failed // the reader under test never writes
+
+priv struct Body_read //< what reading one response gave
+    ok: Bool //< it was read; false where it was refused
+    status: I32
+    body: U8[]
+
+priv fn read_response_at(src: U8[], run: Sz, arena: Arena$@): Body_read //<
+    //< The response read whole (`read_response`), its bytes arriving `run` at a time
+    $feed: = Byte_feed::{ .src = src, .at = 0, .run = run }
+    res: = http_body.read_response(feed@, arena, BODY_LIMIT, BODY_WAIT_MS) catch
+        return Body_read::{ .ok = false, .status = 0, .body = "" }
+    use_headers(res.headers)
+    return Body_read::{ .ok = true, .status = res.status, .body = res.body }
+
+priv fn read_pieces_at(src: U8[], run: Sz, arena: Arena$@): Body_read //<
+    //< The response read head first, then its body piece by piece (`Body_reader.next`)
+    $feed: = Byte_feed::{ .src = src, .at = 0, .run = run }
+    refused: = Body_read::{ .ok = false, .status = 0, .body = "" }
+    defer head: =
+        http_body.read_response_head(feed@, null, BODY_LIMIT, BODY_WAIT_MS) catch
+            return refused
+    defer $body: = Str()
+    for
+        piece: = head.body.next(BODY_WAIT_MS) catch
+            return refused
+        switch piece
+        case .data(bytes)
+            body.s(bytes)
+        case .waiting {}
+        case .done
+            return Body_read::{ .ok = true, .status = head.status,
+                .body = arena.dup_str(body.slice()) }
+
+priv fn same_read(left: Body_read, right: Body_read): Bool
+    if left.ok != right.ok
+        return false
+    return !left.ok || left.status == right.status && left.body.equals(right.body)
+
+priv fn read_http_body(src: U8[], arena: Arena$@): I32 //<
+    //< Reads the response as it arrives, then writes its body again by length and in chunks
+    //< **Where a read ends must not matter**: a connection splits a response anywhere. Whole, a
+    //< byte at a time and in runs of seven, and through `next` piece by piece, the response is
+    //< read or refused alike, with the same body. Why one is refused may differ: a check that
+    //< needs the whole line can come after one that needs only its start.
+    whole: = read_response_at(src, BODY_RUNS[0], arena)
+    for run in BODY_RUNS
+        assert(same_read(read_response_at(src, run, arena), whole),
+            "http_body: what is read depends on where a read ends")
+        assert(same_read(read_pieces_at(src, run, arena), whole),
+            "http_body: read piece by piece, the body is another")
+    if !whole.ok
+        return 1
+    use_len(whole.status)
+    use_bytes(whole.body)
+    body_reads_back(whole.body, arena)
+    return 0
+
+priv fn body_reads_back(body: U8[], arena: Arena$@) //<
+    //< Writes the body in a response by its length, then in chunks, and reads each back
+    none: = http.headers(arena).build()
+    defer $by_length: = Str()
+    http.format_response(by_length@, 200, none, body) catch
+        panic("http_body: a body read is refused by the writer")
+    defer $by_chunks: = Str()
+    http.format_chunked_head(by_chunks@, 200, none) catch
+        panic("http_body: a chunked head with no header is refused by the writer")
+    $at: Sz = 0
+    for at < body.len
+        n: = CHUNK_RUN if CHUNK_RUN < body.len - at else body.len - at
+        http.format_chunk(by_chunks@, body.sub(at, n))
+        at += n
+    http.format_last_chunk(by_chunks@)
+    for written in U8[][]::{ by_length.slice(), by_chunks.slice() }
+        back: = read_response_at(written, BODY_RUNS[0], arena)
+        assert(back.ok && back.status == 200 && back.body.equals(body),
+            "http_body: a body the writer wrote reads back as another")
+
+// ---------------------------------------------------------
 // JSON-RPC framing
 // ---------------------------------------------------------
 
@@ -472,6 +582,8 @@ priv fn read_one(kind: U8[], src: U8[], arena: Arena$@): I32
         return read_http_response(src, arena)
     if kind.equals("http-write")
         return read_http_written(src, arena)
+    if kind.equals("http-body")
+        return read_http_body(src, arena)
     if kind.equals("jsonrpc")
         return read_rpc(src, arena)
     if kind.equals("argv")

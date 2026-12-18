@@ -296,7 +296,7 @@ The verdict is two functions in `gen/c/expr.kspl`, used by both `emit_binary_exp
 
 | Shape | Written as | Where | Saving |
 | :-- | :-- | :-- | --: |
-| A string slice | A `static const` named `kspl_lit_N`, written once per unit before the first function using it | `name_string_literals` in `gen/c/literal.kspl` | about 4% |
+| A string slice | A `static const`, written once per unit before the first function using it. Its name holds the CRC-32 of its type and text (`kspl_lit_ab753615`), so an added text renames no other in the seed | `name_string_literals` in `gen/c/literal.kspl` | about 4% |
 | `a && b`, `a \|\| b` | C's own operator where the right side hoists nothing | `lower_logical_op` in `lower/expr.kspl` | about 3% |
 | A `for … in` over a slice | The element read as `(coll.ptr + idx)$`; the loop condition already bounds the index | `build_index_loop` in `sema/body/for_in.kspl` | about 1% |
 

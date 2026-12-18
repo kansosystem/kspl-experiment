@@ -32,7 +32,7 @@ export const fnShows = (d, text, ms = 20000) =>
 // that offers it. The menu opens from the status bar first, and the button is waited for.
 export async function fnPress(d, kind, file = null) {
   const button = `.functions-menu .functions-${kind}${file === null ? "" : `[data-to="${file}"]`}`;
-  await d.until("!document.querySelector('.status-functions').hidden", 20000);
+  await d.until("!document.querySelector('.status-functions').hidden");
   if (!(await d.js("!!document.querySelector('.functions-menu')"))) await d.click(".status-functions");
   await d.until(`!!document.querySelector('${button}')`, 60000);
   await d.click(button);
@@ -51,7 +51,7 @@ export function trust({ withTab }) {
   const direct = (d) => d.js(`fetch("/api/build?path=trust%2Fmine.kspl", { method: "POST",
     headers: { Authorization: "Bearer " + sessionStorage.getItem("ksmd.token") } }).then((r) => r.status)`);
   const inTab = (ctx, fn, script = null) => withTab(ctx, "?doc=trust/sheet.ksmd", fn, script);
-  const blocked = (d) => d.until(`document.querySelector('${B1}').textContent === "#BLOCKED!"`, 20000);
+  const blocked = (d) => d.until(`document.querySelector('${B1}').textContent === "#BLOCKED!"`);
   const calculated = (d, want) => d.until(`document.querySelector('${B1}').textContent === "${want}"`, 60000);
 
   return {
@@ -66,7 +66,7 @@ export function trust({ withTab }) {
 
       // **Opening asks, and builds nothing.**
       await inTab(ctx, async (d) => {
-        check(await d.until("!document.querySelector('.own-ask').hidden", 20000) &&
+        check(await d.until("!document.querySelector('.own-ask').hidden") &&
           (await bar(d)).includes("(trust/mine.kspl). They run only if you allow them."),
         "opening a document with its own functions asks, naming the file", await bar(d));
         check(await blocked(d), "a cell that calls one of them shows #BLOCKED!", await cell(d));
@@ -142,7 +142,7 @@ export function trust({ withTab }) {
       // **Changed bytes ask again.** "Not now" puts it off for this opening alone.
       fs.writeFileSync(path.join(ctx.root, "trust/mine.kspl"), CHANGED);
       await inTab(ctx, async (changed) => {
-        check(await changed.until("!document.querySelector('.own-ask').hidden", 20000) && await blocked(changed),
+        check(await changed.until("!document.querySelector('.own-ask').hidden") && await blocked(changed),
           "a file changed since it was allowed asks again, and runs nothing", await cell(changed));
         check(await asked(changed) === 0, "and nothing is built");
         await changed.click(".own-ask .own-not-now");
@@ -151,7 +151,7 @@ export function trust({ withTab }) {
         await box(changed));
       }, ASKED);
       await inTab(ctx, async (later) => {
-        check(await later.until("!document.querySelector('.own-ask').hidden", 20000),
+        check(await later.until("!document.querySelector('.own-ask').hidden"),
           "after Not now, the next opening asks again", await bar(later));
 
         // **The functions menu's Allow does the same**, and its Stop allowing takes the allow back.
@@ -170,7 +170,7 @@ export function trust({ withTab }) {
         check(await direct(later) === 403, "and the server refuses to build the file again");
       });
       await inTab(ctx, async (taken) => {
-        check(await taken.until("!document.querySelector('.own-ask').hidden", 20000) && await blocked(taken),
+        check(await taken.until("!document.querySelector('.own-ask').hidden") && await blocked(taken),
           "a file whose allow was taken back asks again when opened", await bar(taken));
       });
       fs.rmSync(path.join(ctx.root, "trust"), { recursive: true, force: true });
@@ -197,7 +197,7 @@ export function trust({ withTab }) {
       const boxes = fnSaid;
       const cells = (d) => d.js(`${at(0)} + " " + ${at(1)}`);
       await withTab(ctx, "?doc=pair/sheet.ksmd", async (d) => {
-        await d.until("!document.querySelector('.own-ask').hidden", 20000);
+        await d.until("!document.querySelector('.own-ask').hidden");
         await d.click(".own-ask .own-allow");
         check(await shows(d, "2", "6"), "where two files give f, the first file's is called", await cells(d));
         check(await fnItem(d) === "ƒ 2 files", "the status bar counts the two files", await fnItem(d));

@@ -142,11 +142,13 @@ suite_times = $(SUITE_LOG_DIR)/$(1).times
 
 # KANSO_SUITE labels each per-item line; **the table above is its sole origin**, not the suite side.
 # `times` goes to a file (in a pipe it counts no children) with the wall seconds after it, and the
-# status is returned after them.
+# status is returned after them. A suite that times its sections writes them to the file
+# KANSO_SECTION_TIMES names, beside it (the extract suites, one section per package).
 ## Local-cycle|test-*|One suite (the names are `SUITES` in `mk/test.mk` and in `ksplc/Makefile`; what it pins is in its header)
 define suite_rule
 test-$(1): $$(STAGE1_EXE) $$(SEED_EXE)
 	@start=$$$$(date +%s); KANSO_ROOT="$$(CURDIR)" KANSO_MAKE="$$(MAKE)" KANSO_SUITE="$(1)" \
+	  KANSO_SECTION_TIMES="$$(abspath $$(SUITE_LOG_DIR))/$(1)-sections.times" \
 	  $$(call suite_cmd,$$(call suite_file,$(1))); r=$$$$?; \
 	  { times; echo "wall $$$$(( $$$$(date +%s) - start ))"; } > $$(call suite_times,$(1)); exit $$$$r
 endef
@@ -190,8 +192,11 @@ fuzz-long: $(STAGE1_EXE) $(SEED_EXE)
 # * ksplc: the compiler, built so, runs ksplc's tests and translates std's. It is also the
 #   compiler that ksplc's suites inspect (`UNDER`), so all of `make test` in `ksplc/` is counted.
 # * std: std's tests (`make test` in `std/`), built so.
-# **The LSP worker's counts are lost**: the server kills it (`stop_worker`), and a process that
-# does not exit writes no counts. The LSP files therefore read lower than the tests reach.
+# **A process that is killed keeps its counts only in clang's continuous mode** (`%c` in the
+# counts' file name): the counts go to the file as they change, not at the exit. The language
+# server kills its worker (`stop_worker`), so without the mode the LSP files read lower than the
+# tests reach. `cov_continuous` checks the mode on a small program first, and the run says so
+# where this clang lacks it.
 # **clang counts the generated C and does not follow `#line`.** So `cov_by_source_prog` counts
 # each C line back to the `.kspl` line its last `#line` names: that line itself, as one `.kspl`
 # line can become many C lines, and a `}` after a `return` belongs to the `return`. A runtime `.c`
@@ -200,7 +205,19 @@ fuzz-long: $(STAGE1_EXE) $(SEED_EXE)
 # follows the clang that wrote it.
 COV_DIR := $(OUT_DIR)/coverage
 COV_ABS = $(abspath $(COV_DIR))
-COV_CFLAGS := -O0 -fprofile-instr-generate -fcoverage-mapping
+# **ELF needs the counters relocated for the mode.** `-mllvm -runtime-counter-relocation` does it
+# in clang 11 and later, Apple's too; `-fprofile-continuous` names it only from clang 20.
+COV_RELOCATE := -mllvm -runtime-counter-relocation
+# `%c` where a program built so runs with it and says nothing on its standard error, else empty.
+# Caution: **Do not give `%c` to a program built without the flag**: each run then prints an error.
+cov_continuous = $(shell d="$(OUT_DIR)/coverage-probe"; rm -rf "$$d" && mkdir -p "$$d" && \
+  printf 'int main(void) { return 0; }\n' > "$$d/p.c" && \
+  $(CC) -fprofile-instr-generate $(COV_RELOCATE) "$$d/p.c" -o "$$d/p.exe" > /dev/null 2>&1 && \
+  LLVM_PROFILE_FILE="$$d/p-%c.profraw" "$$d/p.exe" 2> "$$d/err.txt" && [ ! -s "$$d/err.txt" ] && \
+  echo %c)
+# Probed once, at its first use.
+COV_MODE = $(eval COV_MODE := $(cov_continuous))$(COV_MODE)
+COV_CFLAGS = -O0 -fprofile-instr-generate -fcoverage-mapping $(if $(COV_MODE),$(COV_RELOCATE))
 LLVM_PROFDATA ?= $(shell $(CC) -print-prog-name=llvm-profdata)
 LLVM_COV ?= $(shell $(CC) -print-prog-name=llvm-cov)
 # Reads the generated C, then llvm-cov's lcov lines (`DA:<C line>,<count>`). Prints one row a
@@ -230,7 +247,7 @@ cov_by_source_prog := FNR == NR { if ($$0 ~ /^\#line [0-9]+ "/) { split($$0, q, 
 coverage_build = KSPLC_STD_DIR="$(abspath std)" "$(STAGE1_EXE)" --cflags="$(COV_CFLAGS)" \
   $(2) "$(COV_DIR)/$(1)_cov.exe"
 # $(call coverage_env,<name>): where a run writes its counts; `%p` keeps each process apart.
-coverage_env = LLVM_PROFILE_FILE="$(COV_ABS)/$(1)-%p.profraw" KSPLC_STD_DIR="$(abspath std)" \
+coverage_env = LLVM_PROFILE_FILE="$(COV_ABS)/$(1)-%p$(COV_MODE).profraw" KSPLC_STD_DIR="$(abspath std)" \
   KSPLC_CACHE_DIR="$(COV_ABS)/cache"
 
 # $(1): the name the counts were written under. Merges them, then prints llvm-cov's summary of the
@@ -264,13 +281,15 @@ cov_failed = || echo "\# $(1) failed; the counts cover the run so far ($(2))"
 coverage: $(STAGE1_EXE) $(SEED_EXE)
 	rm -rf "$(COV_DIR)"
 	@mkdir -p "$(COV_DIR)"
+	@$(if $(COV_MODE),true,echo "# $(CC) has no continuous mode: a killed process's counts are \
+		lost, the LSP worker's among them")
 	@echo "# COVERAGE: the compiler, over ksplc's tests, its suites and std's tests"
 	$(call coverage_build,ksplc,ksplc/main.kspl)
 	cd ksplc && $(call coverage_env,ksplc) "$(COV_ABS)/ksplc_cov.exe" run \
 		"$(abspath ksplc/tests/main.kspl)" > "$(COV_ABS)/ksplc_tests.log" 2>&1 \
 		$(call cov_failed,ksplc's tests,$(COV_DIR)/ksplc_tests.log)
 	$(call pkg_make,ksplc) test-suites UNDER="$(COV_ABS)/ksplc_cov.exe" \
-		LLVM_PROFILE_FILE="$(COV_ABS)/ksplc-%p.profraw" > "$(COV_ABS)/ksplc_suites.log" 2>&1 \
+		LLVM_PROFILE_FILE="$(COV_ABS)/ksplc-%p$(COV_MODE).profraw" > "$(COV_ABS)/ksplc_suites.log" 2>&1 \
 		$(call cov_failed,ksplc's suites,$(COV_DIR)/ksplc_suites.log)
 	$(call coverage_env,ksplc) "$(COV_ABS)/ksplc_cov.exe" std/tests/main.kspl \
 		"$(COV_DIR)/std_tests_translated.c"

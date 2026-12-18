@@ -67,6 +67,9 @@ static int kspl_net_wouldblock(void) {
     return errno == EWOULDBLOCK || errno == EAGAIN || errno == EINPROGRESS;
 }
 
+/* The OS's number for why the last socket call failed. */
+static I32 kspl_net_os_error(void) { return (I32)errno; }
+
 /* A write to a peer that has gone is a failed write, never a SIGPIPE. This holds in a library too,
  * where the program linking it can keep the signal's default (hosted.c's SIGPIPE section).
  * MSG_NOSIGNAL goes on each send where the OS has it, SO_NOSIGPIPE on the socket where it does not
@@ -227,6 +230,9 @@ static int kspl_net_wouldblock(void) {
     int e = WSAGetLastError();
     return e == WSAEWOULDBLOCK || e == WSAEINPROGRESS;
 }
+
+/* The OS's number for why the last socket call failed. */
+static I32 kspl_net_os_error(void) { return (I32)WSAGetLastError(); }
 
 /* The POSIX functions' roles. `socket()` makes an inheritable handle, so the flag is asked of
  * WSASocketW. accept has no flag, so its socket is marked right after and put back to blocking
@@ -506,6 +512,13 @@ static kspl_socket_t *kspl_socket_of(I64 handle) {
     return (kspl_socket_t *)(intptr_t)handle;
 }
 
+/* Why the last connect attempt on this thread failed: the OS's error number (errno on POSIX,
+ * WSAGetLastError on Windows). Set to 0 when an attempt starts, and set where one fails: at its
+ * start, or when it is settled as refused. std/net.kspl reads it back (kspl_net_connect_error).
+ * Caution: **Read the number before closing the socket.** A close can change errno. */
+static KSPL_PER_THREAD I32 kspl_connect_error = 0;
+KSPL_LINK I32 kspl_net_connect_error(void) { return kspl_connect_error; }
+
 /* Whether a connection started non-blocking has finished connecting.
    Caution: **Do not settle it by `poll`'s answer alone.** Windows's `WSAPoll` does not report a
  * failed connection, so a timeout and a refusal look the same; `getpeername` passes only once
@@ -520,7 +533,11 @@ static int kspl_fd_connected(kspl_fd_t fd) {
 static int kspl_fd_refused(kspl_fd_t fd) {
     int err = 0;
     kspl_socklen_t len = sizeof(err);
-    if (getsockopt(fd, SOL_SOCKET, SO_ERROR, (char *)&err, &len) != 0) return 1;
+    if (getsockopt(fd, SOL_SOCKET, SO_ERROR, (char *)&err, &len) != 0) {
+        kspl_connect_error = kspl_net_os_error();
+        return 1;
+    }
+    if (err != 0) kspl_connect_error = (I32)err;
     return err != 0;
 }
 
@@ -776,16 +793,26 @@ KSPL_LINK I64 kspl_tcp_connect_nonblocking(const U8 *host_ptr, Sz host_len, I32 
     kspl_cand_t cands[KSPL_ADDR_MAX];
     int n = kspl_resolve(host_ptr, host_len, port, SOCK_STREAM, AI_NUMERICHOST, cands);
     int i;
+    kspl_connect_error = 0;
     if (n == 0) return -1;
     for (i = 0; i < n; i++) {
         kspl_fd_t fd = kspl_socket_for(&cands[i], SOCK_STREAM);
-        if (kspl_fd_bad(fd)) continue;
-        if (!kspl_net_set_nb(fd)) { kspl_net_closefd(fd); continue; }
-        if (connect(fd, (struct sockaddr *)&cands[i].sa, cands[i].sa_len) != 0 &&
-            !kspl_net_wouldblock()) {
+        if (kspl_fd_bad(fd)) {
+            kspl_connect_error = kspl_net_os_error();
+            continue;
+        }
+        if (!kspl_net_set_nb(fd)) {
+            kspl_connect_error = kspl_net_os_error();
             kspl_net_closefd(fd);
             continue;
         }
+        if (connect(fd, (struct sockaddr *)&cands[i].sa, cands[i].sa_len) != 0 &&
+            !kspl_net_wouldblock()) {
+            kspl_connect_error = kspl_net_os_error();
+            kspl_net_closefd(fd);
+            continue;
+        }
+        kspl_connect_error = 0;
         return kspl_socket_wrap(fd);
     }
     return 0;

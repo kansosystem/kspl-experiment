@@ -70,10 +70,10 @@ export async function benchHolders(t) {
   check(await t.d.until(`${textOf("served")} === 'Listening on port 9200' && ${part("Port")}.disabled`) &&
     await t.d.js(`${lines("Server log")}[0]`) === "listen 9200",
   "the second tab's parts are used, and the program answers");
-  check(await t.d.until(`${lineCount("Traffic")} > ${hiddenLines}`, 5000),
+  check(await t.d.until(`${lineCount("Traffic")} > ${hiddenLines}`),
     "a log on the tab that does not show still takes the lines of the program's timer");
   verdict.part = "tabs: reload";
-  check(await t.d.reload(`${part("served")} !== null`, 20000), "the page loads again");
+  check(await t.d.reload(`${part("served")} !== null`), "the page loads again");
   check(await t.d.js(`${shows("Counterpart")} && !${shows("Device")}`) &&
     await t.d.js(`${tab("Counterpart")}.getAttribute("aria-selected")`) === "true" &&
     await t.d.js(textOf("served")) === "Listening on port 9200",
@@ -134,7 +134,7 @@ export async function benchHolders(t) {
     await t.d.until(sentSince(from, "e.kind === 'number' && e.value === 58")),
   "the up arrow makes its upper pane lower");
   verdict.part = "splitter: reload";
-  check(await t.d.reload(`${part("Device and tables")} !== null`, 20000), "the page loads again");
+  check(await t.d.reload(`${part("Device and tables")} !== null`), "the page loads again");
   check(await t.d.js(`${bar}.getAttribute("aria-valuenow")`) === "35" && Math.abs(await t.d.js(firstWide) / room - 0.35) < 0.01 &&
     await t.d.js(`${level}.getAttribute("aria-valuenow")`) === "58",
   "after a reload both dividers stand where they were left");
@@ -301,7 +301,7 @@ export async function benchQuestions(t, server) {
   await t.press(barItem("Help", "About"));
   check(await t.d.until(`${DIALOG} !== null`) && await t.d.js(focusName) === "OK", "a notice is a dialog with one button");
   await accessible(t.d.js, "the bench with a message standing");
-  check(await t.d.reload(`${DIALOG} !== null`, 20000) &&
+  check(await t.d.reload(`${DIALOG} !== null`) &&
     await t.d.js(`document.getElementById(${DIALOG}.getAttribute("aria-labelledby")).textContent`) === "About the valve bench",
   "after a reload the dialog that stood stands again");
   await t.watchEvents();

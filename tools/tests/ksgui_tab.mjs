@@ -48,7 +48,7 @@ export function tab(page) {
     };
     return true;
   })()`);
-  const shown = (name) => d.until(`${part(name)} !== null && ${NOTICE} === ''`, 20000);
+  const shown = (name) => d.until(`${part(name)} !== null && ${NOTICE} === ''`);
   // Writes a text into the field of that name, in place of what it holds, by real keys.
   async function write(name, text) {
     await press(part(name));

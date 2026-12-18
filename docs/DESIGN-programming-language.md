@@ -921,7 +921,7 @@ It lowers to `return (Shape){ .obj = (void*)&s, … };`, with no `@` written. **
 * **Only a body that surely returns its receiver counts.** Each `return` gives back the receiver by its own name, the receiver is not `$`, and nothing binds that name again. Any other body passes, so the refusal stays always right.
 * **The call counts as a written `@`, so only `return` and `throw` refuse it.** The receiver's name stands on the page, as the local stands before an `@`. A store of the call (`ctx.out = b.s("a")`) is the writer's, for the same reason as a store of `b@`.
 
-**A method that returns its receiver's own type gives a view of the receiver.** `(U8[]::a).sub(0, 2)` points into `a` as `U8[]::a` does. Before this rule, it passed every check: the cast is no longer at the top of the value, and a call's result was not followed.
+**A method that returns its receiver's own type gives a view of the receiver.** `(U8[]::a).sub(0, 2)` points into `a` as `U8[]::a` does. Without this rule, such a view passes every check, since the cast no longer stands at the top of the value.
 
 * **The signature alone decides, with no body read.** The receiver is not a pointer, it can hold one, and the result is its type, an optional of it or a `T!E` of it. `sub`, `sub_from`, `trim_spaces` and a type's own view methods all have that shape.
 * **Why only that shape:** a method returning another type, or a function taking a slice, often returns memory it allocated (`run(argv)`, `arena.dup_str(s)`). Reading every call's result as a view of its arguments refused more than ten correct functions in this repository. A method returning its receiver's own type rarely allocates.

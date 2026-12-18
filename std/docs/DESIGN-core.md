@@ -33,7 +33,7 @@ flowchart TD
 
 **The decisions live in the KSPL layer wherever they can**, such as a connection's schedule and the timeouts. The C layer keeps only what needs the OS's own types or calls. C is written twice, for POSIX and for Windows, and the Windows copy cannot run locally.
 
-## What was inherited, and what was changed
+## What other libraries get wrong, and what std does instead
 
 ### Known problems KSPL handles
 
@@ -331,6 +331,13 @@ Caution: **Do not express a requirement by name agreement alone.** It is then wr
 
 **A resize that finds at most a quarter of the slots live drops the tombstones in place, and keeps the capacity.** Only a fuller table doubles. Otherwise a map that holds a handful of pairs, such as a cache of open connections, would grow without end as keys come and go. The rehash leaves the table at most a quarter full, so each insertion pays O(1) for it, and it allocates nothing. **The capacity never shrinks on its own**, since a map emptied once is usually filled again. A program that needs the memory back builds a new map and frees the old one.
 
+### A value is changed where it stands
+
+**`at_or_add(key, initial)` gives a pointer to the key's value**, adding `initial` first where the key is absent. Gathering lists by key and counting are then one line each, with no read, change and write back. `get` gives a copy, so changing that copy would change nothing in the map.
+
+* **`initial` is made even where the key is present.** An empty `List` or a number costs nothing. A value that allocates when it is made would be wasted.
+* **The pointer ends at the next change to the map**, since an addition can move every value. `at_or_add` is marked `#gives_view` and `#ends_views`, so lint W0111 reports a pointer used past a later change.
+
 ### Returning every entry builds no nested generic
 
 `Map` hands out its entries through an iterator, `items()`, not as a ready-made list. A listing would be `List<|Map_entry<|K, V|>$@|>`: one generic inside another (*nested generics*). So every `Map` type would specialize a whole set of `List`: the container and its chain. In a large program, one nine-line function that returns such a listing shows in translation time, peak memory and generated C. Every caller walks it once, so an iterator loses nothing.
@@ -358,6 +365,8 @@ Every loop over a collection is written `for x in xs`, and the type of `xs` deci
 **A function that returns elements in order and can allocate them all is eager, and returns a `List`.** A `List` is walked by index, so it is not given `Iter`, which would win over the index. **A walk of a chain that a value already holds is an `Iter`** (`http.Headers.each`, `url.Query.each`, `json.Value.obj_members`). It hands out each link where it stands, so it allocates nothing and takes no arena. The eager side allocates more, so only code that tolerates a slowdown can rely on it. Which code that is, `std/` included, is said in "Where it is fine to move to a chain" in `docs/DESIGN-programming-language.md`.
 
 **`order_by` is the one sort, and it is stable**: equal keys keep their order. So an answer built from a sorted list is the same on every run, and sorts by two keys compose. Its algorithm is described at `order_by` in `std/list.kspl`. There is no unstable variant: its one gain, a sort in place, does not suit operations that return a new list anyway.
+
+**A comparison is written with the key's own `compare`**: `U8[]`'s in `std/chars`, and `I32`'s, `I64`'s and `Sz`'s in `std/list`. A reversed order swaps the two sides, and a second key is compared where the first gives 0. So no `then_by` or descending sort stands beside `order_by`: each would be a second way to write those two lines. A floating-point `compare` waits for a rule for NaN, which is neither below nor above any number.
 
 **What eagerness costs** is the list's own storage (16 bytes per element), allocated up front; the elements are not copied. A caller that streams a huge input must allow for it. These functions take an `arena`, and with `null` the caller frees the result with a `defer`. So `for x in s.split(…)` can be written directly only when an arena is passed.
 
@@ -910,9 +919,9 @@ A part keeps `seq: Sequence<|Modem, At|>`, made by `Sequence<|Modem, At|>.of(SET
 * **The procedure is data, not code that waits.** A table is a `const` array, so it needs no allocation and reads as a list. Display drivers commonly write their start-up commands as such tables. Those tables hold only commands and delays, so a retry or a check sends the driver back to code. The rows here add the check, the tries and the failure path.
 * **The value is fixed in size and allocates nothing.** It holds the table, the current step, the tries left, the deadline and the poll: 56 bytes on a 64-bit host, 40 on a 32-bit Cortex-M. `A` lives in the table, not in the value, so its size does not change with `A`. A suspended `async` function hides an allocation of its locals; here every value that lives across a wait is a field the reader can see.
 * **`act` and `check` are function pointers that take the part, not closures.** A closure cannot stand at the top level, where the table is. Nor can it outlive the function that made it ("Why capture is made explicit and escape is forbidden" in [`../../docs/DESIGN-programming-language.md`](../../docs/DESIGN-programming-language.md#why-capture-is-made-explicit-and-escape-is-forbidden)). The type argument `S` lets the compiler check that each function takes the part's type, which a `Void$@` would not.
-* **Each row holds a value of its own type `A`, not a number.** With a number, the command text and the replies lived in a second table, found by that number. The compiler could not check that the two tables agreed. With `A`, a row holds its own data, and the compiler checks that `act` and `check` take that type. KSPL has no default type arguments, so a row that needs only a number writes `Sz`.
-* **`check` has three answers, not two.** With a `Bool`, `false` meant "not yet". A step that already knew the try had failed, such as a modem that answered `ERROR`, could only wait for the deadline. That could be minutes. `.failed` ends the try at once, and then the tries, `gap` and `on_fail` apply as for a timeout.
-* **`.abort` is a fourth answer, for a failure that another try cannot mend.** A modem with no SIM card answers the same at every try. With only `.failed`, each try and gap still ran before `on_fail`.
+* **Each row holds a value of its own type `A`, not a number.** A number would put the command text and the replies in a second table, found by that number. The compiler could not check that the two tables agree. With `A`, a row holds its own data, and the compiler checks that `act` and `check` take that type. KSPL has no default type arguments, so a row that needs only a number writes `Sz`.
+* **`check` has three answers, not two.** With a `Bool`, `false` would mean "not yet". A step that already knows the try has failed, such as a modem that answers `ERROR`, could then only wait for the deadline. That can be minutes. `.failed` ends the try at once, and then the tries, `gap` and `on_fail` apply as for a timeout.
+* **`.abort` is a fourth answer, for a failure that another try cannot mend.** A modem with no SIM card answers the same at every try. With only `.failed`, each try and gap would still run before `on_fail`.
 * **`check` is polled, since what it reads changes outside the sequence**, such as a byte arriving on a line. `poll` is the longest time between two calls while a check waits. A `poll` of 0 calls it only at the deadline, for a loop that calls `step` early when an event arrives.
 * **At the deadline, `check` runs before the timeout counts.** An answer that arrived just before a late call still counts, so a slow loop does not turn a success into a retry. `.passed` at the deadline still passes, and `.pending` there is a failed try.
 * **Each wait starts at the `now` of the call that ran `act`.** A loop that calls late never shortens the wait that follows. A time past the clock's end is held at its largest value instead of wrapping, which would end every wait at once. A 32-bit millisecond counter wraps after 49 days, the classic fault of hand-written timing; the time here is a `U64`.

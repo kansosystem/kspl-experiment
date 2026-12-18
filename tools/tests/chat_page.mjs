@@ -32,8 +32,12 @@ const LEAVE = "# Leave\n\nA new employee receives 10 days of paid leave\nafter s
 const KYUKA = "# 休暇規程\n\n第3条 年次有給休暇は、入社6か月後に10日付与する。\n";
 
 // What the stand-in answers, by the words of the question: the text, its sources, and the
-// milliseconds between two pieces of the stream.
+// milliseconds between two pieces of the stream. The first that matches answers.
 const REPLIES = [
+  // The case that asks this checks only that an answer comes, so it is not paced.
+  { when: "once more", ms: 0, text: "**10 days** of paid leave.",
+    sources: [{ path: "rules/leave.md", from_line: 3, to_line: 3,
+      quote: "receives 10 days of paid leave" }] },
   { when: "paid leave", ms: 120, text: "**10 days** of paid leave.\n\n- after six months\n" +
     "- unused days carry over\n\n| Kind | Days |\n| -- | --: |\n| Paid | 10 |",
     sources: [{ path: "rules/leave.md", from_line: 3, to_line: 4,
@@ -300,14 +304,14 @@ async function main() {
       "the answer grows on the page while it is written", await d.js(stateOf(0)));
     check(await d.js("window.badgeWriting") === "Being written: sources not checked yet",
       "the growing answer says it is not checked", await d.js("window.badgeWriting"));
-    check(await d.until(`${stateOf(0)} === 'checked'`, 30000), "the checked answer replaces it",
+    check(await d.until(`${stateOf(0)} === 'checked'`), "the checked answer replaces it",
       await d.js(stateOf(0)));
     check(await d.until(`(() => { const t = ${turn(0)};
       return t.querySelector('.md strong').textContent === '10 days' &&
         t.querySelectorAll('.md li').length === 2 && t.querySelector('.md table') !== null &&
         t.querySelector('.sources code').textContent === 'rules/leave.md' &&
-        t.querySelector('.unchecked') === null && t.querySelector('.badge').textContent === 'Sources checked'; })()`,
-      15000), "it shows bold text, a list, a table and its checked source, and nothing unchecked");
+        t.querySelector('.unchecked') === null && t.querySelector('.badge').textContent === 'Sources checked'; })()`),
+      "it shows bold text, a list, a table and its checked source, and nothing unchecked");
     await accessible(d.js, "a checked answer, with its table and its source");
     const turns = await withRoles(browser.page, ["article"]);
     check(turns.includes("article:How much paid leave does a new employee get?"),
@@ -417,12 +421,12 @@ async function main() {
     // The page shows it stopped from the live file, before ksagent records it.
     const stoppedRecord = () => disk(`${name}.chat.jsonl`).includes("\"state\":\"stopped\"") &&
       disk(`${name}.chat.jsonl`).includes("stopped on the page");
-    check(await waitFor(stoppedRecord, 15000), "the chat file records it as stopped",
+    check(await waitFor(stoppedRecord), "the chat file records it as stopped",
       disk(`${name}.chat.jsonl`));
 
     // A model's answer holding markup stays text.
     await ask("Show some markup");
-    check(await d.until(`${stateOf(2)} === 'unverified'`, 15000), "an answer with no source is unverified",
+    check(await d.until(`${stateOf(2)} === 'unverified'`), "an answer with no source is unverified",
       await d.js(stateOf(2)));
     check(await d.until(`(() => { const t = ${turn(2)};
       return t.querySelector('script, img, iframe') === null && window.pwned === undefined &&
@@ -430,18 +434,18 @@ async function main() {
         t.querySelector('a[href="https://example.com/"]') !== null &&
         t.querySelector('a[href="https://example.com/p.png"]') !== null &&
         t.querySelector('.md').textContent.includes('<script>window.pwned = 1</script>') &&
-        t.querySelector('.md').textContent.includes('onerror'); })()`, 15000),
+        t.querySelector('.md').textContent.includes('onerror'); })()`),
       "a <script> and an <img onerror> stay text, a javascript: link is no link, nothing ran");
 
     // Japanese.
     await ask("有給休暇は何日ですか?");
-    check(await d.until(`${stateOf(3)} === 'checked'`, 15000), "a Japanese question gets a checked answer",
+    check(await d.until(`${stateOf(3)} === 'checked'`), "a Japanese question gets a checked answer",
       await d.js(stateOf(3)));
     check(await d.until(`${turn(3)}.querySelector('.q').textContent === '有給休暇は何日ですか?' &&
-      ${turn(3)}.querySelector('.md strong').textContent === '10日'`, 15000),
+      ${turn(3)}.querySelector('.md strong').textContent === '10日'`),
       "the Japanese question and answer show as written", await d.js(`${turn(3)}.textContent`));
     const excelSource = `(${turn(3)}.querySelectorAll('.sources li')[1] || {textContent: ''}).textContent`;
-    check(await d.until(`${excelSource}.startsWith('規程/leave.xlsx sheet 規程一覧, row 9')`, 15000),
+    check(await d.until(`${excelSource}.startsWith('規程/leave.xlsx sheet 規程一覧, row 9')`),
       "an Excel source shows the sheet and row Excel shows, not the view's line",
       await d.js(excelSource));
     check(disk(`${name}.chat.jsonl`).includes("\"lang\":\"ja\""), "the chat file records its language");
@@ -465,10 +469,10 @@ async function main() {
       };
     })()`);
     await ask("Asked while another tab writes");
-    await d.until("document.querySelectorAll('.turn').length >= 6", 15000);
+    await d.until("document.querySelectorAll('.turn').length >= 6");
     const bothAsked = () => disk(`${name}.ask.jsonl`).includes("other-tab") &&
       disk(`${name}.ask.jsonl`).includes("Asked while another tab writes");
-    await waitFor(bothAsked, 15000);
+    await waitFor(bothAsked);
     const asked = disk(`${name}.ask.jsonl`);
     check(await d.js("window.otherTab") === "refused 409" && bothAsked(),
       "the write that meets another tab's is refused, and both questions then stand in the file",
@@ -486,11 +490,11 @@ async function main() {
       "ksagentMarkdown.parse = () => { throw new Error('the reader broke'); }");
     await ask("Ask while the reader breaks");
     check(await d.until(`${stateOf(broke)} === 'failed' && ` +
-      `${turn(broke)}.textContent.includes('cannot be shown: the reader broke')`, 15000),
+      `${turn(broke)}.textContent.includes('cannot be shown: the reader broke')`),
       "a turn whose reading throws says it cannot be shown", await d.js(stateOf(broke)));
     await d.js("ksagentMarkdown.parse = window.plainParse");
     await ask("How much paid leave, once more?");
-    check(await d.until(`${stateOf(broke + 1)} === 'checked'`, 15000),
+    check(await d.until(`${stateOf(broke + 1)} === 'checked'`),
       "the page goes on: the next question is answered", await d.js(stateOf(broke + 1)));
 
     // A request the local server takes and never answers ends at the page's time limit, the page
@@ -506,12 +510,12 @@ async function main() {
         window.unanswered(how) : plain(url, how));
       window.hang = true;
     })()`);
-    check(await d.until(`${notice}.includes('did not answer within 15 seconds')`, 15000),
+    check(await d.until(`${notice}.includes('did not answer within 15 seconds')`),
       "a request the local server never answers ends, and the page says so", await d.js(notice));
     check(await d.js("[...window.limits].join()") === "15000", "every request asks for a 15 s limit",
       await d.js("[...window.limits].join()"));
     await d.js("window.hang = false");
-    check(await d.until(`!${notice}.includes('did not answer')`, 15000),
+    check(await d.until(`!${notice}.includes('did not answer')`),
       "the next look that gets through clears the notice", await d.js(notice));
 
     // A question whose save the local server never answers. **Its text must not be lost**, the
@@ -542,11 +546,11 @@ async function main() {
     const questionsSaved = () => new Set(disk(`${name}.ask.jsonl`).split("\n").map((line) => {
       try { const r = JSON.parse(line); return r && r.type === "question" ? r.id : null; } catch (_) { return null; }
     }).filter((id) => id !== null)).size;
-    check(await d.until(`document.querySelectorAll('.turn').length === ${questionsSaved()}`, 15000),
+    check(await d.until(`document.querySelectorAll('.turn').length === ${questionsSaved()}`),
       "before the lost saves, the page shows a turn for each question in the ask file", await count());
     const before = await count();
     await ask("A question whose save is lost");
-    check(await d.until(`${notice}.includes('may not be saved')`, 15000),
+    check(await d.until(`${notice}.includes('may not be saved')`),
       "a save that is never answered says the question may not be saved", await d.js(notice));
     check(!(await d.js(notice)).includes("asks again"), "it promises no resend the page does not make",
       await d.js(notice));
@@ -554,36 +558,36 @@ async function main() {
       await d.js(box));
     await d.js("window.put = ''; document.getElementById('text').focus()");
     await d.press("Enter");
-    check(await d.until(`!${notice}.includes('may not be saved') && ${box} === ''`, 15000),
+    check(await d.until(`!${notice}.includes('may not be saved') && ${box} === ''`),
       "asked again, it is saved, and the notice clears", await d.js(notice));
-    check(await waitFor(() => times("A question whose save is lost") === 1, 15000),
+    check(await waitFor(() => times("A question whose save is lost") === 1),
       "the ask file holds it once", disk(`${name}.ask.jsonl`));
     // The save reaches the file late: the page sees it there, empties the box and clears the
     // notice, and writes nothing more.
     await d.js("window.put = 'late'");
     await ask("A question saved late");
     check(await d.until(`!${notice}.includes('may not be saved') && ${box} === '' && ` +
-      `document.querySelectorAll('.turn').length === ${before + 2}`, 15000),
+      `document.querySelectorAll('.turn').length === ${before + 2}`),
       "a save that reaches the file late shows as saved, and the notice clears", await d.js(notice));
     // Asked again before the page sees the late save (its looks hang meanwhile): written once.
     await d.js("window.hang = true");
     await ask("A question saved late, asked again");
-    check(await d.until(`${notice}.includes('may not be saved')`, 15000),
+    check(await d.until(`${notice}.includes('may not be saved')`),
       "the second late save says it may not be saved", await d.js(notice));
     await d.js("window.put = ''");
-    check(await waitFor(() => times("A question saved late, asked again") === 1, 15000),
+    check(await waitFor(() => times("A question saved late, asked again") === 1),
       "the late save reaches the file", disk(`${name}.ask.jsonl`));
     check(await d.js(box) === "A question saved late, asked again",
       "the page has not seen it yet, so the question is still in the text box", await d.js(box));
     await d.js("document.getElementById('text').focus()");
     await d.press("Enter");
-    check(await d.until(`${box} === ''`, 15000), "asking it again goes through", await d.js(box));
+    check(await d.until(`${box} === ''`), "asking it again goes through", await d.js(box));
     await d.js("window.hang = false");
-    check(await d.until(`!${notice}.includes('may not be saved') && !${notice}.includes('did not answer')`,
-      15000), "the notice clears", await d.js(notice));
+    check(await d.until(`!${notice}.includes('may not be saved') && !${notice}.includes('did not answer')`),
+      "the notice clears", await d.js(notice));
     check(times("A question saved late, asked again") === 1,
       "a late save and the same question asked again are written once", disk(`${name}.ask.jsonl`));
-    check(await d.until(`document.querySelectorAll('.turn').length === ${before + 3}`, 15000) &&
+    check(await d.until(`document.querySelectorAll('.turn').length === ${before + 3}`) &&
       questionsSaved() === before + 3, "each of the three questions shows once",
       `${await count()} turns, ${questionsSaved()} questions saved`);
     await d.js("window.fetch = window.plainFetch");
@@ -600,11 +604,11 @@ async function main() {
       const re = new RegExp(`${name}\\.ask\\.jsonl, (line \\d+: [^\\n]*?); that line is passed over`, "g");
       return [...new Set([...log.matchAll(re)].map((m) => m[1]))];
     };
-    await waitFor(() => told().length >= 6, 15000);
+    await waitFor(() => told().length >= 6);
     const said = told();
     // **The page reads the ask file on its own beat**, so it may name the lines after ksagent has.
     await d.until(`(() => { const n = document.getElementById('notice').textContent;
-      return ${JSON.stringify(said)}.every((x) => n.includes(x)); })()`, 15000);
+      return ${JSON.stringify(said)}.every((x) => n.includes(x)); })()`);
     const named = await d.js(notice);
     check(said.length === 6 && said.every((x) => named.includes(x)),
       "each line ksagent passes over is named on the page, in ksagent's words",
@@ -614,14 +618,14 @@ async function main() {
     // An answer ksagent could not record shows as stopped, with why, and can be asked again.
     await ask("An answer that will not be recorded");
     const lost = broke + 5;
-    check(await d.until(`${stateOf(lost)} === 'writing'`, 15000), "that answer starts growing");
+    check(await d.until(`${stateOf(lost)} === 'writing'`), "that answer starts growing");
     fs.appendFileSync(path.join(root, `${name}.chat.jsonl`), "{broken\n");
-    check(await d.until(`${stateOf(lost)} === 'stopped'`, 30000),
+    check(await d.until(`${stateOf(lost)} === 'stopped'`),
       "once ksagent gives up recording it, the turn shows as stopped", await d.js(stateOf(lost)));
     check(await d.until(`(() => { const t = ${turn(lost)}; const n = t.querySelector('.notes');
       return n !== null && n.textContent.includes('could not record an answer') &&
         n.textContent.includes('not one JSON value') &&
-        t.querySelector('.unchecked') !== null && t.querySelector('.actions button') !== null; })()`, 15000),
+        t.querySelector('.unchecked') !== null && t.querySelector('.actions button') !== null; })()`),
       "it says why, keeps its text unchecked, and offers Ask again", await d.js(`${turn(lost)}.textContent`));
 
     // Switching to another conversation while the old one's chat file is read. **The old
@@ -631,7 +635,7 @@ async function main() {
     fs.writeFileSync(otherAsk, '{"type": "question", "id": "other-1", "text": "Asked in the other conversation"}\n');
     check(await d.reload("document.documentElement.dataset.chat === 'ready'"), "the page reloads with the other conversation listed");
     const shownIds = "[...document.querySelectorAll('.turn')].map((t) => t.dataset.id).join()";
-    await d.until(`document.querySelectorAll('.turn').length === ${lost + 1}`, 15000);
+    await d.until(`document.querySelectorAll('.turn').length === ${lost + 1}`);
     await d.js(`(() => {
       const plain = window.fetch;
       window.fetch = async (url, how = {}) => {
@@ -649,9 +653,9 @@ async function main() {
     })()`);
     fs.appendFileSync(path.join(root, `${name}.chat.jsonl`),
       '{"type": "question", "id": "late-1", "text": "Recorded while the page switched"}\n');
-    check(await d.until("window.slowHit === true", 15000), "the page starts reading the old chat file");
+    check(await d.until("window.slowHit === true"), "the page starts reading the old chat file");
     await d.js("[...document.querySelectorAll('#chats a')].find((a) => a.textContent === 'other').click()");
-    check(await d.until("window.slowDone !== undefined && Date.now() - window.slowDone > 2500", 15000),
+    check(await d.until("window.slowDone !== undefined && Date.now() - window.slowDone > 2500"),
       "the held read comes back, and two looks pass");
     check(await d.js(shownIds) === "other-1",
       "the other conversation shows only its own turn", await d.js(shownIds));
@@ -659,28 +663,27 @@ async function main() {
     // ksagent never takes it, and only the ask file holds it.
     fs.appendFileSync(otherAsk, '{"type": "question", "id": "other-2", "text": "Asked, then taken out"}\n' +
       '{"type": "stop", "id": "other-2"}\n');
-    check(await d.until(`${shownIds} === "other-1,other-2"`, 15000), "a question added shows",
+    check(await d.until(`${shownIds} === "other-1,other-2"`), "a question added shows",
       await d.js(shownIds));
     fs.writeFileSync(otherAsk, '{"type": "question", "id": "other-1", "text": "Asked in the other conversation"}\n');
-    check(await d.until(`${shownIds} === "other-1"`, 15000),
+    check(await d.until(`${shownIds} === "other-1"`),
       "a question taken out of the ask file goes from the page", await d.js(shownIds));
 
     // With the local server gone, the notice says so once, though both a look and a save failed,
     // and New conversation still opens one, with no error left unhandled.
     await d.js("window.liveFetch = window.fetch; " +
       "window.fetch = () => Promise.reject(new TypeError('Failed to fetch'))");
-    check(await d.until(`${notice}.includes('Failed to fetch')`, 15000),
+    check(await d.until(`${notice}.includes('Failed to fetch')`),
       "with the server gone, the page says so", await d.js(notice));
     await ask("Asked while the server is gone");
-    check(await d.until(`document.getElementById('text').value === 'Asked while the server is gone'`, 15000) &&
+    check(await d.until(`document.getElementById('text').value === 'Asked while the server is gone'`) &&
       (await d.js(notice)).split("\n").filter((l) => l.includes("Failed to fetch")).length === 1,
       "a save that fails too leaves one line saying so, and the question back in the text box",
       await d.js(notice));
     const errorsBefore = browser.page.errors.length;
     const oldTitle = await d.js("document.title");
     await d.js("document.getElementById('new').click()");
-    check(await d.until(`document.title !== ${JSON.stringify(oldTitle)} && document.title.startsWith('chat-')`,
-      15000) && await d.until(`${notice}.includes('Failed to fetch')`, 15000),
+    check(await d.until(`document.title !== ${JSON.stringify(oldTitle)} && document.title.startsWith('chat-')`) && await d.until(`${notice}.includes('Failed to fetch')`),
       "New conversation opens one, and the notice still says the server is gone", await d.js(notice));
     // The fixed wait proves that no error comes late.
     await wait(500);
@@ -692,8 +695,8 @@ async function main() {
     fs.writeFileSync(path.join(root, "big.ask.jsonl"),
       `{"type": "question", "id": "big1", "text": "${"x".repeat(1100000)}"}\n`);
     await browser.page("Page.navigate", { url: `${child.base}?chat=big` });
-    check(await d.until("document.getElementById('notice').textContent.includes('larger than 1 MiB')",
-      20000), "a conversation whose ask file is past its cap says so on the page",
+    check(await d.until("document.getElementById('notice').textContent.includes('larger than 1 MiB')"),
+      "a conversation whose ask file is past its cap says so on the page",
       await d.js("document.getElementById('notice').textContent"));
 
     // A live file that stops changing, as one that a ksagent stopped by Ctrl+C leaves: the turn
@@ -707,17 +710,17 @@ async function main() {
     fs.writeFileSync(quietLive, '{"id": "quiet-1", "phase": "writing", "tools": "", "text": "Half an answer"}\n');
     await browser.page("Page.navigate", { url: `${child.base}?chat=quiet` });
     const quietTurn = "(document.querySelector('.turn') || { textContent: '', dataset: {} })";
-    check(await d.until(`${quietTurn}.dataset.state === 'writing'`, 15000),
+    check(await d.until(`${quietTurn}.dataset.state === 'writing'`),
       "the turn whose live file says writing shows as written", await d.js(`${quietTurn}.textContent`));
     check(!(await d.js(`${quietTurn}.textContent`)).includes("written nothing"),
       "while the live file is new, it says nothing more", await d.js(`${quietTurn}.textContent`));
     await d.js("window.realNow = Date.now; Date.now = () => window.realNow.call(Date) + 20000");
-    check(await d.until(`${quietTurn}.textContent.includes('ksagent has written nothing for over 15 seconds')`,
-      15000), "once the live file is older than 15 seconds, the turn says to check ksagent watch",
+    check(await d.until(`${quietTurn}.textContent.includes('ksagent has written nothing for over 15 seconds')`),
+      "once the live file is older than 15 seconds, the turn says to check ksagent watch",
       await d.js(`${quietTurn}.textContent`));
     const later = new Date(Date.now() + 60000);
     fs.utimesSync(quietLive, later, later);
-    check(await d.until(`!${quietTurn}.textContent.includes('written nothing')`, 15000),
+    check(await d.until(`!${quietTurn}.textContent.includes('written nothing')`),
       "a live file written again takes the line away", await d.js(`${quietTurn}.textContent`));
     await d.js("Date.now = window.realNow");
     check(browser.page.errors.length === 0, "the page threw nothing", browser.page.errors.join("; "));

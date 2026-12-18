@@ -330,9 +330,9 @@ Caution: **Decode a path with `decode_component`, which keeps a `+`.** `+` means
 
 **A name longer than the file system holds returns 404, not 403**, on every OS. No file can stand there, so it is not found; nothing was refused. The OS cannot look such a name up, so `fs.join_under` takes it as absent. The rule is "A path stays under the root by refusal, not comparison" in `std/docs/DESIGN-system.md`. `fs.join_under` also refuses every spelling that Windows reads as another name, on every OS: a `\`, a short name's `~1`, a wildcard, a device name and the rest. A read of `COM1` never returns when nothing is attached, so one request would stop this single-loop server. The forms and their reasons are "A path from outside goes through one door" in `std/docs/DESIGN-system.md`.
 
-Caution: **Do not add a check of a path's parts here.** Each of the four Windows holes that kssrv once fixed alone was a form that one check missed. A form found later is added to `fs.join_under`, which ksagent shares.
+Caution: **Do not add a check of a path's parts here.** A hole is a form of path that one check misses. A form found later is added to `fs.join_under`, which ksagent shares.
 
-**A test made of generated paths holds the door to its outcome, not to a list of forms** (`kssrv/tests/paths.kspl`). Each hole so far was found by a review, never by a test, since each was a form nobody had listed. So the test builds paths at random from pieces each OS reads in its own way. It checks each path two ways:
+**A test made of generated paths holds the door to its outcome, not to a list of forms** (`kssrv/tests/paths.kspl`). A list of forms tests only the forms someone listed, and a hole is a form nobody listed. So the test builds paths at random from pieces each OS reads in its own way. It checks each path two ways:
 
 * **At the door alone**, against a model of how POSIX and Windows read the text, on every OS. The model follows each OS, not the door's list. So a form the door forgets fails, whichever rule it slips past.
 * **Through a running server**, where every answer must agree with the door. Afterwards nothing outside the root and no dot name under it may have changed.

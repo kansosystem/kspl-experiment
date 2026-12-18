@@ -42,14 +42,14 @@ export function sizes({ page, media, js, settle, until, press, type, click, drag
     const resized = async (step) => {
       const was = await js(shownWidths);
       await step();
-      return until(`${shownWidths} !== ${JSON.stringify(was)}`, 3000);
+      return until(`${shownWidths} !== ${JSON.stringify(was)}`);
     };
     // Alt+Left outside a cell goes back in the browser's history, so a cell that does not open
     // stops the section.
     const openAt = async (column) => {
       await openCell(`#doc td[data-r="0"][data-c="${column}"]`);
       const name = `Cell ${"ABC"[column]}1`;
-      if (!await until(`document.activeElement.getAttribute("aria-label") === "${name}"`, 3000)) {
+      if (!await until(`document.activeElement.getAttribute("aria-label") === "${name}"`)) {
         throw new Error(`${name} did not open; the focus is on ${await js("document.activeElement.outerHTML.slice(0, 80)")}`);
       }
     };
@@ -90,7 +90,7 @@ export function sizes({ page, media, js, settle, until, press, type, click, drag
     await openAt(1);
     check(true, "a press on a cell opens it, although the empty line above the table goes");
     await resized(() => press("ArrowRight", ALT));
-    check(await until("document.activeElement.getAttribute('aria-label') === 'Cell B1'", 3000),
+    check(await until("document.activeElement.getAttribute('aria-label') === 'Cell B1'"),
       "the cell stays open after Alt+Right");
     await resized(() => press("ArrowRight", ALT));
     check((await widths()).join() === "10,12,20", "Alt+Right in a cell makes its column one character wider",
@@ -151,14 +151,14 @@ export function sizes({ page, media, js, settle, until, press, type, click, drag
     await page("Input.dispatchMouseEvent", { type: "mousePressed", x: ex, y: ey, button: "left", clickCount: 1 });
     await page("Input.dispatchMouseEvent", { type: "mouseMoved", x: ex, y: ey + 30, button: "left", buttons: 1 });
     await page("Input.dispatchMouseEvent", { type: "mouseReleased", x: ex, y: ey + 30, button: "left", clickCount: 1 });
-    await waitFor(async () => / heights="\d+,"/.test(await source()), 3000);
+    await waitFor(async () => / heights="\d+,"/.test(await source()));
     const height = (await source()).match(/ heights="(\d+),"/);
     check(!!height && Math.abs(Number(height[1]) / 0.75 - was - 30) <= 4,
       "dragging row 1's bottom edge down gives it a height in points", `${was} ${height && height[1]}`);
     check(Math.abs(await tall() - Number(height ? height[1] : 0) / 0.75) <= 1, "and the row stands that tall",
       String(await tall()));
     await doubleClickAt(...await middleOf('#doc .row-edge[data-edge="0"]'));
-    await waitFor(async () => !(await source()).includes("heights="), 3000);
+    await waitFor(async () => !(await source()).includes("heights="));
     check(!(await source()).includes("heights="), "a double-click on the edge fits the row to its lines again");
   },
 
@@ -233,7 +233,7 @@ export function sizes({ page, media, js, settle, until, press, type, click, drag
       // The item cannot be pressed, so its menu stays open; Esc closes it before the next press,
       // which would land on the menu instead.
       await press("Escape");
-      await until("document.querySelector('.menu.context').hidden", 3000);
+      await until("document.querySelector('.menu.context').hidden");
       return off;
     };
     await click('#doc th.name[data-c="0"]');
@@ -242,7 +242,7 @@ export function sizes({ page, media, js, settle, until, press, type, click, drag
     await load(t1(' filter="not:2"'));
     await click('#doc td[data-r="0"][data-c="0"]');
     // Shift+click reaches from the chosen cell, so the first must be chosen before it.
-    check(await until("!!document.querySelector('#doc td.chosen[data-r=\"0\"]')", 3000),
+    check(await until("!!document.querySelector('#doc td.chosen[data-r=\"0\"]')"),
       "a press chooses the first row's cell");
     await click('#doc td[data-r="2"][data-c="0"]', SHIFT);
     await answer("30");
@@ -353,7 +353,7 @@ export function sizes({ page, media, js, settle, until, press, type, click, drag
       return [(text.left + text.right) / 2, (cell(0).left + cell(${to}).right) / 2]; })()`);
     await load(t("", ""));
     await click('#doc td[data-r="0"][data-c="0"]');
-    check(await until("!!document.querySelector('#doc td.chosen[data-r=\"0\"][data-c=\"0\"]')", 3000),
+    check(await until("!!document.querySelector('#doc td.chosen[data-r=\"0\"][data-c=\"0\"]')"),
       "a press chooses A1");
     await click('#doc td[data-r="0"][data-c="1"]', SHIFT);
     await menu("align-across");
@@ -382,9 +382,9 @@ export function sizes({ page, media, js, settle, until, press, type, click, drag
     await resize(800, 400);
     // Each step waits for what it shows, as a busy machine lays the narrower window out late.
     await click('#doc td[data-r="1"][data-c="0"]');
-    await until("!!document.querySelector('#doc td.chosen[data-r=\"1\"][data-c=\"0\"]')", 3000);
+    await until("!!document.querySelector('#doc td.chosen[data-r=\"1\"][data-c=\"0\"]')");
     await rightClick('#doc td[data-r="1"][data-c="0"]');
-    if (!await until("!document.querySelector('.menu.context').hidden", 3000)) {
+    if (!await until("!document.querySelector('.menu.context').hidden")) {
       await resize();
       check(false, "the right-click menu opens in a window 400 pixels tall");
       return;
@@ -428,10 +428,10 @@ export function sizes({ page, media, js, settle, until, press, type, click, drag
     // The window is restored however the check ends, or every later section runs in it.
     try {
     await click('#doc td[data-r="1"][data-c="0"]');
-    await until("!!document.querySelector('#doc td.chosen[data-r=\"1\"][data-c=\"0\"]')", 3000);
+    await until("!!document.querySelector('#doc td.chosen[data-r=\"1\"][data-c=\"0\"]')");
     await js(menuSeen);
     await rightClick('#doc td[data-r="1"][data-c="0"]');
-    if (!await until("!document.querySelector('.menu.context').hidden", 3000)) {
+    if (!await until("!document.querySelector('.menu.context').hidden")) {
       check(false, "the right-click menu opens in a window 200 pixels tall", await js(
         "JSON.stringify({ bars: document.querySelector('.top').getBoundingClientRect().bottom, " +
         "seen: window.__menuSeen })"));
@@ -512,12 +512,12 @@ export function sizes({ page, media, js, settle, until, press, type, click, drag
       "a table the page cannot scroll past sideways pins no column", await js(sticky));
     try {
       await resize(400, 700);
-      check(await until(pinned, 3000) && await js(sticky) === "sticky",
+      check(await until(pinned) && await js(sticky) === "sticky",
         "a window too narrow for it pins the row numbers and the first column", await js(sticky));
     } finally {
       await resize();
     }
-    check(await until(`!${pinned}`, 3000), "and the window made wide again lets them go");
+    check(await until(`!${pinned}`), "and the window made wide again lets them go");
   },
 
   // The room the paper leaves for a table needs the print's margin, measured with an element put

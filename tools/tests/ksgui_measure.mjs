@@ -86,7 +86,7 @@ async function main() {
   await page("Performance.enable");
   await page("Page.addScriptToEvaluateOnNewDocument", { source: COUNTERS });
   await page("Page.navigate", { url: server.url });
-  await d.until(`${part("said")} !== null`, 20000);
+  await d.until(`${part("said")} !== null`);
 
   const metric = async (name) => (await page("Performance.getMetrics")).metrics.find((m) => m.name === name).value;
   const press = (name) => d.js(`${part(name)}.click()`);
@@ -169,7 +169,7 @@ async function main() {
   await load("the filter taken off again, so that all 100,000 lines show",
     () => write("Filter", "", 0), 0, `${lineCount("Lines shown")} === 100000`);
   const from = Date.now();
-  await d.reload(`${part("Lines shown")} !== null`, 20000);
+  await d.reload(`${part("Lines shown")} !== null`);
   await d.until(`${lineCount("Lines shown")} === 100000`, 120000);
   console.log(`a reload with the full log: all 100,000 lines show again after ${((Date.now() - from) / 1000).toFixed(1)} s`);
   console.log(`the page threw: ${page.errors.length === 0 ? "nothing" : page.errors.join("; ")}`);

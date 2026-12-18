@@ -64,7 +64,7 @@ export function own(helpers) {
   const { withTab, idle, said } = helpers;
   // Allows the open document's functions at the bar, once it asks.
   const allow = async (d) => {
-    await d.until("!document.querySelector('.own-ask').hidden", 20000);
+    await d.until("!document.querySelector('.own-ask').hidden");
     await d.click(".own-ask .own-allow");
   };
   const cell = (d, r) => cellText(d.js, r, 1);
@@ -117,10 +117,10 @@ export function own(helpers) {
         check(await cell(d, 1) === "hello, kanso", "a function's text shows in its cell", await cell(d, 1));
         check(await cell(d, 2) === "#SYNTAX!",
           "too many arguments is a formula that does not read, as for ksmd's own", await cell(d, 2));
-        check(await d.until(`document.querySelector('#doc td[data-r="3"][data-c="1"]').textContent === "#TIME!"`,
-          15000), "a function that never ends shows #TIME! once its time is up", await cell(d, 3));
-        check(await d.until(`document.querySelector('#doc td[data-r="4"][data-c="1"]').textContent === "#STOPPED!"`,
-          15000), "a function that panics shows #STOPPED!", await cell(d, 4));
+        check(await d.until(`document.querySelector('#doc td[data-r="3"][data-c="1"]').textContent === "#TIME!"`),
+          "a function that never ends shows #TIME! once its time is up", await cell(d, 3));
+        check(await d.until(`document.querySelector('#doc td[data-r="4"][data-c="1"]').textContent === "#STOPPED!"`),
+          "a function that panics shows #STOPPED!", await cell(d, 4));
         // The worker that stopped starts afresh, so the next call still answers.
         // A failure says where the typed keys went: what the open cell held before Enter, where the
         // focus stood, and the row as the document holds it. Twice on Windows the row came out
@@ -136,8 +136,8 @@ export function own(helpers) {
           "{ value: null }).value, focus: document.activeElement.className || document.activeElement.tagName, " +
           "seen: window.__seen.join(' ') })");
         await d.press("Enter");
-        check(await d.until(`document.querySelector('#doc td[data-r="0"][data-c="1"]').textContent === "220"`,
-          15000), "after a panic, a later call answers from a new worker",
+        check(await d.until(`document.querySelector('#doc td[data-r="0"][data-c="1"]').textContent === "220"`),
+          "after a panic, a later call answers from a new worker",
         `${await cell(d, 0)}; typed ${typed}; row ` +
           await d.js("ksmd.source().split('\\n').find((l) => l.includes('=tax(A1)'))"));
         // **A cell open while its table is drawn again keeps what is typed.** A call that runs past
@@ -150,11 +150,11 @@ export function own(helpers) {
         await d.click('#doc td[data-r="0"][data-c="0"]');
         await d.type("3");
         const mark = await d.js("window.__seen.length");
-        const drawn = await d.until(`window.__seen.slice(${mark}).includes("drawn")`, 15000);
+        const drawn = await d.until(`window.__seen.slice(${mark}).includes("drawn")`);
         await d.type("00");
         await d.press("Enter");
-        check(drawn && await d.until(`document.querySelector('#doc td[data-r="0"][data-c="1"]').textContent === "330"`,
-          15000), "a cell open while its table is drawn again keeps what was typed, the caret after it",
+        check(drawn && await d.until(`document.querySelector('#doc td[data-r="0"][data-c="1"]').textContent === "330"`),
+          "a cell open while its table is drawn again keeps what was typed, the caret after it",
         `drawn ${drawn}; ${await cell(d, 0)}; seen ${await d.js("window.__seen.slice(-12).join(' ')")}`);
       });
 

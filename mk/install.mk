@@ -180,17 +180,6 @@ for f in $(KSMD_INSTALL_SRCS); do \
 done
 endef
 
-# **It writes only into a folder that does not exist yet**, so it never mixes with or removes
-# earlier files.
-## Build-and-install|ksmd-bundle|Copy ksmd's folder, as `make install` lays it out, into a new folder `KSMD_BUNDLE=<dir>` (the release zip's `ksmd/`)
-ksmd-bundle: ksmd-web $(KSMD_SERVER_EXE) $(KSMD_EXE) $(KSMD_BUILDER_EXE)
-	@test -n "$(KSMD_BUNDLE)" || { echo "usage: make ksmd-bundle KSMD_BUNDLE=<new folder>"; exit 1; }
-	@test ! -e "$(KSMD_BUNDLE)" || { echo "$(KSMD_BUNDLE) exists already; name a new folder"; exit 1; }
-	@mkdir -p "$(KSMD_BUNDLE)" && $(call ksmd_copy,$(KSMD_BUNDLE))
-	@echo "# bundled -> $(KSMD_BUNDLE)"
-
-.PHONY: ksmd-bundle
-
 # **Where ksmd cannot be built it is a note**, so `ksplc` still installs with a C compiler and Make
 # alone. The page needs clang's wasm32 tools, which building ksplc does not; `ksmd/Makefile`'s
 # `web-tools` says what is missing. ksmd's server links no OpenSSL, so it needs nothing more.

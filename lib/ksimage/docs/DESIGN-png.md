@@ -1,4 +1,4 @@
-# How ksimage writes a PNG file
+# How ksimage writes and reads a PNG file
 
 ## What is written in KSPL, and what zlib does
 
@@ -10,7 +10,7 @@
 
 ## Each row is filtered with None
 
-**A row opens with its filter byte, and ksimage writes 0, None.** The other filters (Sub, Up, Average, Paeth) make some images smaller. zlib already finds the repeats in a plot or a map of values. So the first version leaves the choice out, and can add it later with the same API.
+**A row opens with its filter byte, and ksimage writes 0, None.** The other filters (Sub, Up, Average, Paeth) make some images smaller. zlib already finds the repeats in a plot or a map of values. So ksimage offers no choice of filter. One can be added without a change to the API.
 
 ## How zlib's `unsigned long` crosses
 
@@ -29,6 +29,21 @@
 * **The CRC of each chunk is std's `crc32`**, written in KSPL over a slice, so no length reaches C there.
 
 **The test sets both limits small**: zlib is fed 7 bytes at a time, and each IDAT holds 5. The joined IDATs must inflate to the same rows as one IDAT does. An image of 4 GiB would take too much memory and time for a test.
+
+## How a PNG file is read
+
+**A PNG file can come from anyone, so nothing in it is believed before it is checked.** `ksimage/png_read` reads it in four steps:
+
+1. **The chunks.** Each length must stay inside the file, and each CRC must match. IHDR comes first, the IDATs stand together, and IEND closes the file. A critical chunk not known is refused, since the image cannot be shown right without it.
+2. **The rows unpack into a buffer of the size IHDR gives.** A zlib stream that would make more, or less, is refused as `bad_data`. The size is checked against `Limits.bytes` before anything is unpacked. So is the size of the pixels given back, which can be 32 times the rows: a 1-bit palette comes back as RGBA at 8 bits. So a small file that claims a huge image costs nothing.
+3. **The filters are undone**, all five of them, row by row in place.
+4. **The samples are given out.** A palette is looked up into RGB or RGBA. Other samples keep the file's depth, so 16-bit data loses nothing.
+
+**An interlaced image is refused** (`interlaced`). Adam7 splits an image into seven passes. Reading it is about as much code again, and an encoder writes it only when asked. A caller that meets one gets an error that names it, not a wrong image.
+
+**A `tRNS` chunk on a grey or RGB image is ignored.** It names one colour as transparent. A caller that needs that can compare the pixels with it. A `tRNS` chunk on a palette image gives the alpha, so that image comes back as RGBA.
+
+**The reader is tested against files another encoder made**: small images from Pillow, one of each colour type and depth. It is also tested against ksimage's own writer, and with each of the five filters.
 
 ## Why the package is named for images, not for PNG
 

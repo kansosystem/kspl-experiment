@@ -85,6 +85,7 @@ fn main(): I32
 | `tree.read(data, arena)` | The root `Element`, or the reader's `Xml_error`, within `xml.DEFAULT_LIMITS` |
 | `tree.read_within(data, limits, arena)` | The same, within the caller's caps |
 | `tree.read_from(r, arena)` | The element at the reader's `start`, or the next one, built in `arena`; `r.position()` says where an error is |
+| `tree.read_next(r, uri, local, arena)` | The next element of that name at any depth, built in `arena` after clearing it, or none at the document's end |
 | `e.name` | The element's `Name`, as the reader gives it |
 | `e.attr(uri, local)` / `e.attributes()` | One attribute's value, or none / every attribute, `xmlns` ones left out |
 | `e.text()` | Its own text, the runs between its children joined |
@@ -93,14 +94,15 @@ fn main(): I32
 | `e.find(uri, local)` | Its first child of that name, or none |
 | `e.iter(uri, local)` | It and its descendants of that name, in document order; the element itself first where it matches |
 | `….not_inside(uri, local)` | The same elements, leaving out the inside of each element of that name |
+| `….joined_text()` | The own text of each of those elements, joined in order (Python's `"".join(t.text for t in e.iter(T))`) |
 
 * **`find`, `attr` and `text` also work on an `Element?`**, and give none where there is no element. So a path of `find` calls stays one line, with one `unwrap_or` or `if` at its end.
 * **The tree lives in the arena it is built in.** It costs about 100 bytes an element, 80 an attribute and 24 a run of text. The document's bytes must stay too: names and most text are views into them.
-* **A document too large for a tree reads with the reader.** `tree.read_from` builds one part at a time, such as one row of a sheet, and leaves the reader at that part's end.
+* **A document too large for a tree reads with the reader.** `tree.read_next` builds one part at a time, such as one row of a sheet, and leaves the reader at that part's end. `tree.read_from` does the same for a part the program found itself.
 
 ### Read a large part one row at a time
 
-Give `read_from` an arena of its own, and clear it before each row. Memory then holds one row's tree, however many rows the sheet has:
+Give `read_next` an arena of its own. It clears that arena before each row, so memory holds one row's tree, however many rows the sheet has:
 
 ```kspl
 import "ksxml/tree"
@@ -117,22 +119,17 @@ fn main(): I32
         return 1
     $r: = xml.open(data, arena)
     for
-        ev: = r.next() catch
+        got: = tree.read_next(r@, S, "row", rows) catch
             return 2
-        if ev == xml.Event.done
+        row: = got catch
             break
-        if ev != xml.Event.start || !r.name.is(S, "row")
-            continue
-        rows.reset()
-        row: = tree.read_from(r@, rows) catch
-            return 2
         for v in row.iter(S, "v")
             io.out().s(v.text()).s(" ")
         io.out().s("\n")
     return 0
 ```
 
-* **What outlives `rows.reset()`**: names, attribute values and text the tree gave. They lie in the document's bytes or the reader's arena (`arena` here), which the reader never reuses.
+* **What outlives the next `read_next`**: names, attribute values and text the tree gave. They lie in the document's bytes or the reader's arena (`arena` here), which the reader never reuses.
 * **What ends with it**: each `Element`, and text that `text()` or `all_text()` joined from several runs. Copy such text to another arena to keep it.
 * **Each tree counts its own elements and attributes** against `Limits.elements` and `Limits.tree_attributes`. Rows read one after another never add up toward the caps.
 

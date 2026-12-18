@@ -701,17 +701,17 @@ const sections = {
     await accessible(js, "the same document in the dark scheme");
     await scheme("");
     await click(".top-menu:has([data-cmd=print]) > .menu-name");
-    check(await until("!!document.querySelector('.top-menu:has([data-cmd=print]) .menu:not([hidden])')", 3000),
+    check(await until("!!document.querySelector('.top-menu:has([data-cmd=print]) .menu:not([hidden])')"),
       "the File menu opens");
     await accessible(js, "the File menu open");
     await press("Escape");
     await click("#doc td[data-r='0'][data-c='1']");
     await menu("insert-function");
-    check(await until("document.querySelector('.fx-dialog').open", 3000), "the dialog of functions opens");
+    check(await until("document.querySelector('.fx-dialog').open"), "the dialog of functions opens");
     await accessible(js, "the dialog of functions open");
     await press("Escape");
     await menu("page-setup");
-    check(await until("!!document.querySelector('.settings-panel:not([hidden])')", 3000), "Page setup opens");
+    check(await until("!!document.querySelector('.settings-panel:not([hidden])')"), "Page setup opens");
     await accessible(js, "Page setup open");
     await press("Escape");
   },
@@ -729,7 +729,7 @@ const sections = {
     // the gap away on the next `selectionchange` (`ksmd/port/web/input.js`), and the text moves. Measured
     // before that, the Ctrl+press landed where the link had stood, on a slow Windows runner. Two
     // frames were not always enough there, so it waits for the gap itself to go.
-    await until("!document.querySelector('#doc .gap')", 3000);
+    await until("!document.querySelector('#doc .gap')");
     await frames();
     // **Each event of the press is written down**, with what it met and whether Ctrl was down. A
     // failure on GitHub's Windows runner said only that nothing opened, twice, after two guesses

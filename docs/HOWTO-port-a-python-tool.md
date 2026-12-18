@@ -19,7 +19,7 @@ Three differences meet a Python programmer on every line:
 
 | Python | KSPL | File | Import |
 | :-- | :-- | :-- | :-- |
-| `s.strip()`, `lstrip()`, `rstrip()` | `s.trim_spaces()`, `trim_start()`, `trim_end()`: views, no copy | `std/chars` | `import "std/chars"` |
+| `s.strip()`, `lstrip()`, `rstrip()` | `s.trim_spaces()`, `trim_start()`, `trim_end()`: views, no copy. **They drop only space, tab, CR and LF.** For Python's whole set (NBSP, U+3000), walk the ends with `codepoint_at` and `I32.is_unicode_space` | `std/chars` | `import "std/chars"` |
 | `s.split(",")` | `s.split(',', arena)`: one separator byte, gives a `List` of views | `std/str` | `import "std/str"` |
 | `s.splitlines()` | `s.lines(arena)` | `std/str` | `import "std/str"` |
 | `s.replace(a, b)` | `s.replace(a, b, arena)` | `std/str` | `import "std/str"` |
@@ -30,6 +30,7 @@ Three differences meet a Python programmer on every line:
 | `t in s` | `s.find_str(t).is_some()` | `std/chars` | `import "std/chars"` |
 | `a == b` on text | `a.equals(b)` | `std/list` | `import "std/list"` |
 | `int(s)` | `s.to_i64()`, which fails with `Strnum_error` | `std/strnum` | `import "std/strnum"` |
+| `int(s, 16)` | `s.to_u64_hex()`: with or without `0x`, no sign | `std/strnum` | `import "std/strnum"` |
 | `f"{x} and {y}"` | `arena.text().s("\{x\} and \{y\}").take()` | `std/str` | `import "std/str"` |
 | `print(f"{x}")` | `io.out().s("\{x\}\n")`: a literal formats `\{x\}` itself | `std/io` | `import "std/io"` |
 | `len(s)` | `s.len`, in bytes | None | None |
@@ -77,11 +78,12 @@ A Python list becomes a `List` when it grows, and a slice (`T[]`) when it is fix
 | `xs == ys` | `xs.equals(ys)`, on a `List` or a slice; another `List` passes `ys.view()` | `std/list` | `import "std/list"` |
 | `[f(x) for x in xs if p(x)]` | `xs.where(p).select(f).to_list(arena)`, on a `List` or a slice | `std/list` | `import "std/list"` |
 | `any(p(x) for x in xs)`, `all(...)` | `xs.any(p)`, `xs.all(p)`, on a `List` or a slice | `std/list` | `import "std/list"` |
-| `sorted(xs)`, `sorted(xs, key=...)` | `xs.order_by(compare, arena)`: stable, as Python's | `std/list` | `import "std/list"` |
+| `sorted(xs)`, `sorted(xs, key=...)` | `xs.order_by(compare, arena)`: stable, as Python's. Compare a key with its `compare` (`a.n.compare(b.n)`); `b.n.compare(a.n)` is `reverse=True`, and a second key is compared only where the first gives 0 | `std/list` | `import "std/list"` |
 | `{}`, `d[k] = v` | `$d: = Map<\|K, V\|>(arena)`, `d[k] = v` | `std/map` | `import "std/map" { Map }` |
 | `d.get(k, default)` | `d[k].unwrap_or(default)`: `d[k]` is a `V?` | `std/map` | `import "std/map" { Map }` |
 | `for k, v in d.items()` | `for e in d.items()`, then `e.key` and `e.value` | `std/map` | `import "std/map" { Map }` |
-| `collections.Counter(xs)` | A `Map` from the element to an `I32`, counted in a `for` loop | `std/map` | `import "std/map" { Map }` |
+| `d.setdefault(k, []).append(x)` | `d.at_or_add(k, List<\|T\|>(arena)).push(x)`: the value in place | `std/map` | `import "std/map" { Map }` |
+| `collections.Counter(xs)` | A `Map` from the element to an `I32`: `d.at_or_add(x, 0)$ += 1` in a `for` loop | `std/map` | `import "std/map" { Map }` |
 | `sum(xs)` | A `for` loop: `std/list` has no `sum` | None | None |
 
 A test passed to `where`, `any` or `all` receives a read-only pointer to the element (`T@`). `select` receives the element itself. Write the `;` in an anonymous function even where it captures nothing, as `fn(word: U8[]@; ): Bool`.
@@ -114,7 +116,7 @@ fn main()
     sorted: = words.order_by(by_text, arena) // sorted(words)
     $counts: = Map<|U8[], I32|>(arena) // collections.Counter(words)
     for item in words
-        counts[item] = counts[item].unwrap_or(0) + 1
+        counts.at_or_add(item, 0)$ += 1
     $ages: = Map<|U8[], I32|>(arena) // ages = {"ann": 31}
     ages["ann"] = 31
     found: = ages["bob"].unwrap_or(-1) // ages.get("bob", -1)

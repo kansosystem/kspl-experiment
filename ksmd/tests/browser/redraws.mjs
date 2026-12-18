@@ -91,7 +91,7 @@ export function redraws({ withTab }) {
         await d.type("par");
         fs.writeFileSync(path.join(ctx.root, `redraw-${n}.ksmd`), DOC.replace("First", "Changed"));
         await d.js("window.dispatchEvent(new Event('focus'))");
-        const opened = await d.until("document.getElementById('status').textContent.includes('changed on disk')", 10000);
+        const opened = await d.until("document.getElementById('status').textContent.includes('changed on disk')");
         await d.type("ag");
         check(opened && await d.js("document.querySelector('.find-text').value") === "parag" &&
           await line(d, 2) === "Changed paragraph.", "keys typed in the find bar while the changed file opens again stay in it",
@@ -136,7 +136,7 @@ export function redraws({ withTab }) {
         const during = await d.js(`window.__drawn > ${before}`);
         await d.page("Input.imeSetComposition", { text: "かんそ", selectionStart: 3, selectionEnd: 3 });
         await d.page("Input.insertText", { text: "漢素" });
-        const drawn = await d.until(`window.__drawn > ${before}`, 10000);
+        const drawn = await d.until(`window.__drawn > ${before}`);
         const box = await d.js("(document.querySelector('#doc .cell-input') || { value: null }).value");
         await d.press("Enter");
         check(!during && drawn && box === "漢素" && (await rows(d)).includes('| \\"漢素\\" |'),
@@ -156,14 +156,14 @@ export function redraws({ withTab }) {
           data.items.add(new File([b], "dot.png", { type: "image/png" }));
           document.getElementById("doc").dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
         })()`);
-        await d.until("!!window.__go", 10000);
+        await d.until("!!window.__go");
         await d.openCell('#doc .table[data-name="t"] td[data-r="0"][data-c="0"]');
         await d.until("!!document.querySelector('#doc .cell-input')");
         await d.js("document.querySelector('#doc .cell-input').select()");
         await d.type("12");
         await d.js("window.__go()");
         // Caution: **Watch the page, not `ksmd.source()`**: reading the source takes the open cell.
-        await d.until("!!document.querySelector('#doc .figure')", 10000);
+        await d.until("!!document.querySelector('#doc .figure')");
         await d.type("3");
         await d.press("Enter");
         const lines = (await d.js("ksmd.source()")).split("\n");

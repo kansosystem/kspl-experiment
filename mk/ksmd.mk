@@ -80,6 +80,20 @@ $(KSMD_BUILDER_EXE): $(STAGE1_EXE) $(KSMD_BUILDER_SRCS)
 	$(call kspl_build,ksmd/port/own_build.kspl,ksmd_own_build,,)
 	@echo "# built -> $(KSMD_BUILDER_EXE)"
 
+# **This rule stands here, after the names of ksmd's programs are set**: make reads a rule's
+# prerequisites as it meets the rule, so in `mk/install.mk`, read earlier, they were empty and
+# nothing but the page was built. `set -e` stops it at a copy that fails.
+# **It writes only into a folder that does not exist yet**, so it never mixes with or removes
+# earlier files.
+## Build-and-install|ksmd-bundle|Copy ksmd's folder, as `make install` lays it out, into a new folder `KSMD_BUNDLE=<dir>` (the release zip's `ksmd/`)
+ksmd-bundle: ksmd-web $(KSMD_SERVER_EXE) $(KSMD_EXE) $(KSMD_BUILDER_EXE)
+	@test -n "$(KSMD_BUNDLE)" || { echo "usage: make ksmd-bundle KSMD_BUNDLE=<new folder>"; exit 1; }
+	@test ! -e "$(KSMD_BUNDLE)" || { echo "$(KSMD_BUNDLE) exists already; name a new folder"; exit 1; }
+	@set -e; mkdir -p "$(KSMD_BUNDLE)"; $(call ksmd_copy,$(KSMD_BUNDLE))
+	@echo "# bundled -> $(KSMD_BUNDLE)"
+
+.PHONY: ksmd-bundle
+
 ## Run|ksmd-open|Open one `.ksmd` document in a browser (`FILE=` is wanted)
 ksmd-open: ksmd-web $(KSMD_SERVER_EXE) $(KSMD_EXE) $(KSMD_BUILDER_EXE)
 	@test -n $(call shq,$(FILE)) || { echo "usage: make ksmd-open FILE=<path to a .ksmd document>"; exit 1; }
