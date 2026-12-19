@@ -205,8 +205,8 @@ Caution: **A tint must not be the only sign of a state.** Change the text too, a
 A program sets the three switches from its own toggle buttons, and says so where a pattern does not read:
 
 ```kspl
-import "ksgui/gui" + { Window }
-import "ksgui/log" + { Filter }
+import "ksgui/gui" { ., Window }
+import "ksgui/log" { ., Filter }
 
 fn main(): Void!gui.Run_error
     defer win: = Window("Traffic")
@@ -320,7 +320,7 @@ win.dialog()
 
 ```kspl
 import "ksgui/dialog"
-import "ksgui/gui" + { Window }
+import "ksgui/gui" { ., Window }
 
 fn main(): Void!gui.Run_error
     defer win: = Window("Logger")

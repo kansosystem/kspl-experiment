@@ -813,6 +813,10 @@ A summary is its run's first line, so it runs past the width instead of being cu
 * **A blank line separates groups**, and nothing moves across one; a comment at a group's head stays, as its heading.
 * Each `import` moves **with the comments and attributes (`#cfg` and so on) directly above it and the comment ending its line**.
 * Two lines importing the same path (an `as` and a `{ }` written together) stay adjacent in their written order (the sort is stable).
+* **A folder's plain imports in a group join one line** (`import "std/{fs, io}"`), its files in name order. A plain import has no `as`, no `{ }`, no attribute, and no comment of its own.
+  * A group that would pass the column limit is cut into groups that fit, since a path cannot be split.
+  * An import of a file beside this one (`import "ctx"`) names no folder, so it keeps its line.
+  * The group sorts by its first file.
 * **A file's heading does not move**: sorting starts at the first `import`, so nothing before it (the shebang, the heading's comments) is touched.
 
 ### 3.3 Skipping what is already formatted

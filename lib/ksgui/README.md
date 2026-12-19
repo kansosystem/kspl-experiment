@@ -7,7 +7,7 @@ ksgui gives a native KSPL program a window. The window is a page in a browser th
 ## Run it
 
 ```kspl
-import "ksgui/gui" + { Label, Window }
+import "ksgui/gui" { ., Label, Window }
 import "std/strfmt" as _strfmt
 
 struct Counter //< the program's state: what its handlers read and change

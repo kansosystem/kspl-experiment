@@ -1,6 +1,10 @@
-//< Sorts the run of `import`s by name (a stage before the formatter)
+//< Sorts the run of `import`s by name, and joins the plain ones of a folder into a group (a stage
+//< before the formatter)
 //< It rebuilds the original text in the new order and parses it again, rather than reordering the
-//< tree. The rewritten region starts at the first import, and a blank line separates groups.
+//< tree. The rewritten region starts at the first import, and a blank line separates runs.
+//< **Each folder's plain imports in a run become one group** (`import "std/{fs, io}"`), so a file
+//< is imported one way ("Files and import" in `../../docs/SPEC-programming-language.md`). An import
+//< with an `as`, a `{ … }`, an attribute or a comment of its own stays on its line.
 //< Caution: **Do not reorder by looking at lines**: a test fixture (`"""…"""`) can hold an
 //< `import` line.
 import "ksplc/base/ast" { Ast_node }
@@ -8,6 +12,7 @@ import "ksplc/base/ast_ext" as base_ast_ext
 import "ksplc/base/ast_spell" as base_ast_spell
 import "ksplc/base/lines" { line_end, line_start, skip_blanks }
 import "ksplc/base/literal" { literal_end }
+import "ksplc/parse/normalize_decl" as _parse_normalize_decl // `import_group_files`
 import "std/chars" // the one-character checks
 import "std/list" { List }
 import "std/math"
@@ -24,8 +29,11 @@ priv struct Item //< the unit of reordering
     lead: Sz //< the start of the comments and attributes directly above
     own: Sz //< where the item's own lines start: its first attribute line, else `body`
     body: Sz //< the start of the `import` (or attribute) itself
+    stmt_end: Sz //< the end of the `import` itself, before a comment on its line
     end: Sz
     new_group: Bool //< a blank line sits before this item (a new group starts here)
+    files: List<|U8[]|> //< the path of each file it names; empty where it names none to group
+    plain: Bool //< it is a bare path or group with nothing of its own, so it can join a group
 
 priv fn stmt_end_from(src: U8[], from: Sz): Sz //< it returns just after the `import`'s `;`
     //< A `;` inside a string literal is not counted.
@@ -106,72 +114,124 @@ priv fn collect_items(src: U8[], root: Ast_node@, arena: Arena$@): List<|Item|> 
         body_start: = inner.loc.offset
         if body_start >= src.len
             break
-        end: = with_trailing_comment(src, stmt_end_from(src, body_start))
+        stmt_end: = stmt_end_from(src, body_start)
+        end: = with_trailing_comment(src, stmt_end)
         // Caution: **The first item's floor is its declaration's start, attributes included.** A
         // `#cfg` above the first `import` belongs to it. Left outside the region, it stays put
         // while its import moves. The file's heading comments stay outside.
         decl_start: = math.min(top.loc.offset, body_start)
         floor: = prev_end if items.len > 0 else decl_start
         start: = lead_start(src, body_start, floor)
+        own: = first_attribute(src, start, body_start)
+        files: = top.import_group_files(arena)
+        list: = inner.get_decl_import_selector_list()
+        // **A comment above it is its own, unless it heads the run** (the first item's lead).
+        new_group: = has_blank_line(src, prev_end, start) if items.len > 0 else false
+        heads: = items.len == 0 || new_group
+        bare: =
+            list == null && inner.get_import_alias().len == 0 && own == body_start &&
+            (heads || start == body_start) && end == stmt_end
+        path: = path_opt.unwrap_or("")
         items
-            .push(Item::{ .key = path_opt.unwrap_or(""), .lead = start,
-            .own = first_attribute(src, start, body_start), .body = body_start, .end = end,
-            .new_group = has_blank_line(src, prev_end, start) if items.len > 0 else false })
+            .push(Item::{ .key = files.get(0) if files.len > 0 else path, .lead = start, .own = own,
+            .body = body_start, .stmt_end = stmt_end, .end = end, .new_group = new_group,
+            .files = files,
+            .plain = bare && files.len > 0 && path.find_char('/').is_some() })
         prev_end = end
     return items
 
-priv fn sorted_indices(items: List<|Item|>@, lo: Sz, hi: Sz, arena: Arena$@): List<|Sz|> //<
-    //< The indices of one group [lo, hi) in key order (stable)
-    $group: = List<|Sz|>(arena)
-    for idx in Range.from(lo, hi)
-        group.push(idx)
-    return group.order_by(fn(left, right; items) {
-        return items.get(left$).key.compare(items.get(right$).key);
-    }, arena)
+priv struct Line //< one line the rewritten run holds, with the key it is sorted by
+    key: U8[]
+    text: U8[]
 
-fn reorder(src: U8[], root: Ast_node$@, arena: Arena$@): U8[] //<
-    //< It returns the original with the run of imports put into name order
-    //< Where nothing moves it returns `src` unchanged.
+priv fn group_lines(files: List<|U8[]|>@, column_limit: Sz, out: List<|Line|>$@, arena: Arena$@) //<
+    //< The plain imports of one folder (`files` in name order): one line, or a group per line
+    //< **A group longer than the line is cut into groups that fit**, as a path cannot be split.
+    $at: Sz = 0
+    for at < files.len
+        dir: = files.get(at).sub(0, files.get(at).rfind_char('/').unwrap_or(0) + 1)
+        line: = arena.text()
+        // `import "` + the folder + `{` + the names + `}"`; the `;` is not in the line written
+        $width: = "import \"".len + dir.len + 3
+        $n: Sz = 0
+        for at + n < files.len
+            name: = files.get(at + n).sub_from(dir.len)
+            more: = name.len + (2 if n > 0 else 0)
+            if n > 0 && width + more > column_limit
+                break
+            if n > 0
+                line.s(", ")
+            line.s(name)
+            width += more
+            n += 1
+        names: = line.take()
+        text: =
+            (arena.text().s("import \"").s(files.get(at)).s("\";").take() if n == 1
+            else arena.text().s("import \"").s(dir).c('{').s(names).s("}\";").take())
+        out.push(Line::{ .key = files.get(at), .text = text })
+        at += n
+
+priv fn run_lines(src: U8[], items: List<|Item|>@, lo: Sz, hi: Sz, column_limit: Sz,
+    arena: Arena$@): List<|Line|> //<
+        //< The lines of one run [lo, hi) in name order, its plain imports joined per folder
+        //< The run's heading (the first item's lead) is not among them.
+    $lines: = List<|Line|>(arena)
+    $plain: = List<|U8[]|>(arena)
+    for idx in Range.from(lo, hi)
+        $it: = items.get(idx)
+        if it.plain
+            plain.push_all(it.files.slice())
+            continue
+        from: = it.own if idx == lo else it.lead
+        lines
+            .push(Line::{ .key = it.key,
+            .text = arena.text().s(src.sub(from, it.body - from))
+            .s(src.sub(it.body, it.stmt_end - it.body))
+            .s(src.sub(it.stmt_end, it.end - it.stmt_end)).take() })
+    sorted: = plain.order_by(fn(left, right; ) { return left.compare(right$) }, arena)
+    $at: Sz = 0
+    for at < sorted.len
+        dir: = sorted.get(at)
+            .sub(0, sorted.get(at).rfind_char('/').unwrap_or(0) + 1)
+        $same: = List<|U8[]|>(arena)
+        for at < sorted.len && sorted.get(at).starts_with(dir) &&
+            sorted.get(at).sub_from(dir.len).find_char('/').is_none()
+            same.push(sorted.get(at))
+            at += 1
+        group_lines(same@, column_limit, lines@, arena)
+    return lines.order_by(fn(left, right; ) { return left.key.compare(right.key) }, arena)
+
+fn reorder(src: U8[], root: Ast_node$@, column_limit: Sz, arena: Arena$@): U8[] //<
+    //< It returns the original with the run of imports in name order, each folder's plain ones
+    //< joined into a group
+    //< Where nothing changes it returns `src` unchanged.
     //< Caution: **Where it returns something other than `src`, the caller must parse again.** The
     //< positions move, and the old tree would attach the comments to other lines.
     if root == null
         return src
     items: = collect_items(src, root, arena)
-    if items.len < 2
-        return src
-    // Sort each group and check whether anything moved.
-    $order: = List<|Sz|>(arena)
-    $lo: Sz = 0
-    for i in Range(items.len)
-        if i > 0 && items.get(i).new_group
-            for v in sorted_indices(items@, lo, i, arena)
-                order.push(v)
-            lo = i
-    for v in sorted_indices(items@, lo, items.len, arena)
-        order.push(v)
-    $changed: = false
-    for i in Range(order.len)
-        if order.get(i) != i
-            changed = true
-    if !changed
+    if items.len == 0
         return src
     // The region [items[0].lead, items[len-1].end) is rebuilt; the text around it is copied as is.
     region_from: = items.get(0).lead
     region_to: = items.get(items.len - 1).end
     out: = arena.text()
-    out.s(U8[]::{ .ptr = src.ptr, .len = region_from })
-    for i in Range(order.len)
-        slot: = items.get(i) // the output slot; the slot, not the item, holds separators and headings
-        idx: = order.get(i)
-        it: = items.get(idx)
-        if i > 0
-            out.s("\n\n" if slot.new_group else "\n")
-        if i == 0 || slot.new_group
-            // The group's heading stays first, whichever item moves to the front.
-            out.s(U8[]::{ .ptr = src.ptr + slot.lead, .len = slot.own - slot.lead })
-        // Caution: **Write a group's original first item from its `own`**: the lines before it are
-        // already written as the heading and would appear twice.
-        from: = it.own if idx == 0 || it.new_group else it.lead
-        out.s(U8[]::{ .ptr = src.ptr + from, .len = it.end - from })
-    out.s(U8[]::{ .ptr = src.ptr + region_to, .len = src.len - region_to })
-    return out.take()
+    out.s(src.sub(0, region_from))
+    $lo: Sz = 0
+    for i in Range.from(1, items.len + 1)
+        if i < items.len && !items.get(i).new_group
+            continue
+        if lo > 0
+            out.s("\n\n")
+        // The run's heading stays first, whichever line moves to the front.
+        first: = items.get(lo)
+        out.s(src.sub(first.lead, first.own - first.lead))
+        lines: = run_lines(src, items@, lo, i, column_limit, arena)
+        for k in Range(lines.len)
+            if k > 0
+                out.c('\n')
+            out.s(lines.get(k).text)
+        lo = i
+    out.s(src.sub_from(region_to))
+    got: = out.take()
+    return src if got.equals(src) else got

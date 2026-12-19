@@ -42,7 +42,7 @@ The program below runs a control loop as one task, which sleeps with `Task.delay
 
 ```kspl
 import "ksos/kernel/sync"
-import "ksos/kernel/task" + { Task }
+import "ksos/kernel/task" { ., Task }
 import "ksos/port/posix/port" as _port // runs the tasks on a POSIX host
 import "std/io"
 

@@ -698,17 +698,18 @@ typedef struct ksplc_base_literal_Literal_check ksplc_base_literal_Literal_check
 typedef struct ksplc_base_literal_Literal_step ksplc_base_literal_Literal_step;
 typedef struct ksplc_base_literal_Literal_walk ksplc_base_literal_Literal_walk;
 typedef struct ksplc_base_literal_Str_span ksplc_base_literal_Str_span;
+typedef struct ksplc_parse_normalize_stmt_Jump_label_info ksplc_parse_normalize_stmt_Jump_label_info;
+typedef I32 ksplc_parse_normalize_stmt_Loop_phase;
+typedef struct ksplc_parse_normalize_Decl_kind_info ksplc_parse_normalize_Decl_kind_info;
+typedef I32 ksplc_parse_normalize_decl_Var_decl_phase;
 typedef struct ksplc_fmt_import_Item ksplc_fmt_import_Item;
+typedef struct ksplc_fmt_import_Line ksplc_fmt_import_Line;
 typedef struct ksplc_fmt_kinds_Fmt_rules ksplc_fmt_kinds_Fmt_rules;
 typedef struct ksplc_fmt_space_Fmt_flags ksplc_fmt_space_Fmt_flags;
 typedef struct ksplc_fmt_printer_Outer_layout ksplc_fmt_printer_Outer_layout;
 typedef struct ksplc_fmt_printer_Formatter ksplc_fmt_printer_Formatter;
 typedef struct ksplc_fmt_printer_Brace_shape ksplc_fmt_printer_Brace_shape;
 typedef struct ksplc_fmt_printer_Body_scan ksplc_fmt_printer_Body_scan;
-typedef I32 ksplc_parse_normalize_decl_Var_decl_phase;
-typedef struct ksplc_parse_normalize_stmt_Jump_label_info ksplc_parse_normalize_stmt_Jump_label_info;
-typedef I32 ksplc_parse_normalize_stmt_Loop_phase;
-typedef struct ksplc_parse_normalize_Decl_kind_info ksplc_parse_normalize_Decl_kind_info;
 typedef struct ksplc_parse_ast_cache_Stats ksplc_parse_ast_cache_Stats;
 typedef struct ksplc_parse_ast_cache_Entry_place ksplc_parse_ast_cache_Entry_place;
 typedef struct ksplc_parse_ast_cache_Str_table ksplc_parse_ast_cache_Str_table;
@@ -1150,12 +1151,12 @@ typedef struct Slice_std_checked_int_Checked_error Slice_std_checked_int_Checked
 typedef struct Option_std_checked_int_Checked_error Option_std_checked_int_Checked_error;
 typedef struct Slice_ksplc_base_literal_Literal_fault Slice_ksplc_base_literal_Literal_fault;
 typedef struct Option_ksplc_base_literal_Literal_fault Option_ksplc_base_literal_Literal_fault;
-typedef struct std_list_List_ksplc_fmt_import_Item std_list_List_ksplc_fmt_import_Item;
-typedef struct std_list_List_Sz std_list_List_Sz;
-typedef struct Slice_ksplc_parse_normalize_decl_Var_decl_phase Slice_ksplc_parse_normalize_decl_Var_decl_phase;
-typedef struct Option_ksplc_parse_normalize_decl_Var_decl_phase Option_ksplc_parse_normalize_decl_Var_decl_phase;
 typedef struct Slice_ksplc_parse_normalize_stmt_Loop_phase Slice_ksplc_parse_normalize_stmt_Loop_phase;
 typedef struct Option_ksplc_parse_normalize_stmt_Loop_phase Option_ksplc_parse_normalize_stmt_Loop_phase;
+typedef struct Slice_ksplc_parse_normalize_decl_Var_decl_phase Slice_ksplc_parse_normalize_decl_Var_decl_phase;
+typedef struct Option_ksplc_parse_normalize_decl_Var_decl_phase Option_ksplc_parse_normalize_decl_Var_decl_phase;
+typedef struct std_list_List_ksplc_fmt_import_Item std_list_List_ksplc_fmt_import_Item;
+typedef struct std_list_List_ksplc_fmt_import_Line std_list_List_ksplc_fmt_import_Line;
 typedef struct Option_ksplc_parse_ast_cache_Entry_place Option_ksplc_parse_ast_cache_Entry_place;
 typedef struct std_list_List_ksplc_parse_layout_Phys std_list_List_ksplc_parse_layout_Phys;
 typedef struct std_list_List_ksplc_parse_layout_Logical std_list_List_ksplc_parse_layout_Logical;
@@ -1190,6 +1191,7 @@ typedef struct Option_ksplc_sema_type_env_Builtin_type_id Option_ksplc_sema_type
 typedef struct Option_ksplc_sema_session_state_Alias_info_Ptr Option_ksplc_sema_session_state_Alias_info_Ptr;
 typedef struct Option_ksplc_sema_session_state_Import_symbol_info_Ptr Option_ksplc_sema_session_state_Import_symbol_info_Ptr;
 typedef struct Option_ksplc_sema_session_state_Generic_arg Option_ksplc_sema_session_state_Generic_arg;
+typedef struct std_list_List_Sz std_list_List_Sz;
 typedef struct Slice_ksplc_sema_session_ctx_Sema_error Slice_ksplc_sema_session_ctx_Sema_error;
 typedef struct Option_ksplc_sema_session_ctx_Sema_error Option_ksplc_sema_session_ctx_Sema_error;
 typedef struct std_list_List_ksplc_tools_interface_Named std_list_List_ksplc_tools_interface_Named;
@@ -1491,22 +1493,22 @@ typedef struct kspl_vtable_Index_place_Sz_ksplc_base_literal_Literal_fault kspl_
 typedef struct Index_place_Sz_ksplc_base_literal_Literal_fault Index_place_Sz_ksplc_base_literal_Literal_fault;
 typedef struct kspl_vtable_Index_ref_Sz_ksplc_base_literal_Literal_fault kspl_vtable_Index_ref_Sz_ksplc_base_literal_Literal_fault;
 typedef struct Index_ref_Sz_ksplc_base_literal_Literal_fault Index_ref_Sz_ksplc_base_literal_Literal_fault;
-typedef struct kspl_vtable_Index_place_Sz_ksplc_fmt_import_Item kspl_vtable_Index_place_Sz_ksplc_fmt_import_Item;
-typedef struct Index_place_Sz_ksplc_fmt_import_Item Index_place_Sz_ksplc_fmt_import_Item;
-typedef struct kspl_vtable_Index_ref_Sz_ksplc_fmt_import_Item kspl_vtable_Index_ref_Sz_ksplc_fmt_import_Item;
-typedef struct Index_ref_Sz_ksplc_fmt_import_Item Index_ref_Sz_ksplc_fmt_import_Item;
-typedef struct kspl_vtable_Index_place_Sz_Sz kspl_vtable_Index_place_Sz_Sz;
-typedef struct Index_place_Sz_Sz Index_place_Sz_Sz;
-typedef struct kspl_vtable_Index_ref_Sz_Sz kspl_vtable_Index_ref_Sz_Sz;
-typedef struct Index_ref_Sz_Sz Index_ref_Sz_Sz;
-typedef struct kspl_vtable_Index_place_Sz_ksplc_parse_normalize_decl_Var_decl_phase kspl_vtable_Index_place_Sz_ksplc_parse_normalize_decl_Var_decl_phase;
-typedef struct Index_place_Sz_ksplc_parse_normalize_decl_Var_decl_phase Index_place_Sz_ksplc_parse_normalize_decl_Var_decl_phase;
-typedef struct kspl_vtable_Index_ref_Sz_ksplc_parse_normalize_decl_Var_decl_phase kspl_vtable_Index_ref_Sz_ksplc_parse_normalize_decl_Var_decl_phase;
-typedef struct Index_ref_Sz_ksplc_parse_normalize_decl_Var_decl_phase Index_ref_Sz_ksplc_parse_normalize_decl_Var_decl_phase;
 typedef struct kspl_vtable_Index_place_Sz_ksplc_parse_normalize_stmt_Loop_phase kspl_vtable_Index_place_Sz_ksplc_parse_normalize_stmt_Loop_phase;
 typedef struct Index_place_Sz_ksplc_parse_normalize_stmt_Loop_phase Index_place_Sz_ksplc_parse_normalize_stmt_Loop_phase;
 typedef struct kspl_vtable_Index_ref_Sz_ksplc_parse_normalize_stmt_Loop_phase kspl_vtable_Index_ref_Sz_ksplc_parse_normalize_stmt_Loop_phase;
 typedef struct Index_ref_Sz_ksplc_parse_normalize_stmt_Loop_phase Index_ref_Sz_ksplc_parse_normalize_stmt_Loop_phase;
+typedef struct kspl_vtable_Index_place_Sz_ksplc_parse_normalize_decl_Var_decl_phase kspl_vtable_Index_place_Sz_ksplc_parse_normalize_decl_Var_decl_phase;
+typedef struct Index_place_Sz_ksplc_parse_normalize_decl_Var_decl_phase Index_place_Sz_ksplc_parse_normalize_decl_Var_decl_phase;
+typedef struct kspl_vtable_Index_ref_Sz_ksplc_parse_normalize_decl_Var_decl_phase kspl_vtable_Index_ref_Sz_ksplc_parse_normalize_decl_Var_decl_phase;
+typedef struct Index_ref_Sz_ksplc_parse_normalize_decl_Var_decl_phase Index_ref_Sz_ksplc_parse_normalize_decl_Var_decl_phase;
+typedef struct kspl_vtable_Index_place_Sz_ksplc_fmt_import_Item kspl_vtable_Index_place_Sz_ksplc_fmt_import_Item;
+typedef struct Index_place_Sz_ksplc_fmt_import_Item Index_place_Sz_ksplc_fmt_import_Item;
+typedef struct kspl_vtable_Index_ref_Sz_ksplc_fmt_import_Item kspl_vtable_Index_ref_Sz_ksplc_fmt_import_Item;
+typedef struct Index_ref_Sz_ksplc_fmt_import_Item Index_ref_Sz_ksplc_fmt_import_Item;
+typedef struct kspl_vtable_Index_place_Sz_ksplc_fmt_import_Line kspl_vtable_Index_place_Sz_ksplc_fmt_import_Line;
+typedef struct Index_place_Sz_ksplc_fmt_import_Line Index_place_Sz_ksplc_fmt_import_Line;
+typedef struct kspl_vtable_Index_ref_Sz_ksplc_fmt_import_Line kspl_vtable_Index_ref_Sz_ksplc_fmt_import_Line;
+typedef struct Index_ref_Sz_ksplc_fmt_import_Line Index_ref_Sz_ksplc_fmt_import_Line;
 typedef struct kspl_vtable_Index_place_Sz_ksplc_parse_layout_Phys kspl_vtable_Index_place_Sz_ksplc_parse_layout_Phys;
 typedef struct Index_place_Sz_ksplc_parse_layout_Phys Index_place_Sz_ksplc_parse_layout_Phys;
 typedef struct kspl_vtable_Index_ref_Sz_ksplc_parse_layout_Phys kspl_vtable_Index_ref_Sz_ksplc_parse_layout_Phys;
@@ -1539,6 +1541,10 @@ typedef struct kspl_vtable_Index_place_Sz_ksplc_sema_type_env_Builtin_type_id ks
 typedef struct Index_place_Sz_ksplc_sema_type_env_Builtin_type_id Index_place_Sz_ksplc_sema_type_env_Builtin_type_id;
 typedef struct kspl_vtable_Index_ref_Sz_ksplc_sema_type_env_Builtin_type_id kspl_vtable_Index_ref_Sz_ksplc_sema_type_env_Builtin_type_id;
 typedef struct Index_ref_Sz_ksplc_sema_type_env_Builtin_type_id Index_ref_Sz_ksplc_sema_type_env_Builtin_type_id;
+typedef struct kspl_vtable_Index_place_Sz_Sz kspl_vtable_Index_place_Sz_Sz;
+typedef struct Index_place_Sz_Sz Index_place_Sz_Sz;
+typedef struct kspl_vtable_Index_ref_Sz_Sz kspl_vtable_Index_ref_Sz_Sz;
+typedef struct Index_ref_Sz_Sz Index_ref_Sz_Sz;
 typedef struct kspl_vtable_Index_place_Sz_ksplc_sema_session_ctx_Sema_error kspl_vtable_Index_place_Sz_ksplc_sema_session_ctx_Sema_error;
 typedef struct Index_place_Sz_ksplc_sema_session_ctx_Sema_error Index_place_Sz_ksplc_sema_session_ctx_Sema_error;
 typedef struct kspl_vtable_Index_ref_Sz_ksplc_sema_session_ctx_Sema_error kspl_vtable_Index_ref_Sz_ksplc_sema_session_ctx_Sema_error;
@@ -2523,6 +2529,14 @@ typedef struct kspl_vtable_Callable1_ksplc_base_literal_Literal_fault_Const_Ptr_
 typedef struct Callable1_ksplc_base_literal_Literal_fault_Const_Ptr_Bool Callable1_ksplc_base_literal_Literal_fault_Const_Ptr_Bool;
 typedef struct kspl_vtable_Iter_ksplc_base_literal_Literal_fault kspl_vtable_Iter_ksplc_base_literal_Literal_fault;
 typedef struct Iter_ksplc_base_literal_Literal_fault Iter_ksplc_base_literal_Literal_fault;
+typedef struct kspl_vtable_Callable1_ksplc_parse_normalize_stmt_Loop_phase_Const_Ptr_Bool kspl_vtable_Callable1_ksplc_parse_normalize_stmt_Loop_phase_Const_Ptr_Bool;
+typedef struct Callable1_ksplc_parse_normalize_stmt_Loop_phase_Const_Ptr_Bool Callable1_ksplc_parse_normalize_stmt_Loop_phase_Const_Ptr_Bool;
+typedef struct kspl_vtable_Iter_ksplc_parse_normalize_stmt_Loop_phase kspl_vtable_Iter_ksplc_parse_normalize_stmt_Loop_phase;
+typedef struct Iter_ksplc_parse_normalize_stmt_Loop_phase Iter_ksplc_parse_normalize_stmt_Loop_phase;
+typedef struct kspl_vtable_Callable1_ksplc_parse_normalize_decl_Var_decl_phase_Const_Ptr_Bool kspl_vtable_Callable1_ksplc_parse_normalize_decl_Var_decl_phase_Const_Ptr_Bool;
+typedef struct Callable1_ksplc_parse_normalize_decl_Var_decl_phase_Const_Ptr_Bool Callable1_ksplc_parse_normalize_decl_Var_decl_phase_Const_Ptr_Bool;
+typedef struct kspl_vtable_Iter_ksplc_parse_normalize_decl_Var_decl_phase kspl_vtable_Iter_ksplc_parse_normalize_decl_Var_decl_phase;
+typedef struct Iter_ksplc_parse_normalize_decl_Var_decl_phase Iter_ksplc_parse_normalize_decl_Var_decl_phase;
 typedef struct Option_ksplc_fmt_import_Item Option_ksplc_fmt_import_Item;
 typedef struct kspl_vtable_Callable1_ksplc_fmt_import_Item_Const_Ptr_Bool kspl_vtable_Callable1_ksplc_fmt_import_Item_Const_Ptr_Bool;
 typedef struct Callable1_ksplc_fmt_import_Item_Const_Ptr_Bool Callable1_ksplc_fmt_import_Item_Const_Ptr_Bool;
@@ -2532,15 +2546,17 @@ typedef struct kspl_vtable_Callable2_ksplc_fmt_import_Item_Const_Ptr_ksplc_fmt_i
 typedef struct Callable2_ksplc_fmt_import_Item_Const_Ptr_ksplc_fmt_import_Item_Const_Ptr_I32 Callable2_ksplc_fmt_import_Item_Const_Ptr_ksplc_fmt_import_Item_Const_Ptr_I32;
 typedef struct kspl_vtable_Iter_ksplc_fmt_import_Item kspl_vtable_Iter_ksplc_fmt_import_Item;
 typedef struct Iter_ksplc_fmt_import_Item Iter_ksplc_fmt_import_Item;
-typedef struct ksplc_fmt_import__anon_env_1_Sz_Const_Ptr_Sz_Const_Ptr_I32_Const_std_list_List_ksplc_fmt_import_Item_Ptr ksplc_fmt_import__anon_env_1_Sz_Const_Ptr_Sz_Const_Ptr_I32_Const_std_list_List_ksplc_fmt_import_Item_Ptr;
-typedef struct kspl_vtable_Callable1_ksplc_parse_normalize_decl_Var_decl_phase_Const_Ptr_Bool kspl_vtable_Callable1_ksplc_parse_normalize_decl_Var_decl_phase_Const_Ptr_Bool;
-typedef struct Callable1_ksplc_parse_normalize_decl_Var_decl_phase_Const_Ptr_Bool Callable1_ksplc_parse_normalize_decl_Var_decl_phase_Const_Ptr_Bool;
-typedef struct kspl_vtable_Iter_ksplc_parse_normalize_decl_Var_decl_phase kspl_vtable_Iter_ksplc_parse_normalize_decl_Var_decl_phase;
-typedef struct Iter_ksplc_parse_normalize_decl_Var_decl_phase Iter_ksplc_parse_normalize_decl_Var_decl_phase;
-typedef struct kspl_vtable_Callable1_ksplc_parse_normalize_stmt_Loop_phase_Const_Ptr_Bool kspl_vtable_Callable1_ksplc_parse_normalize_stmt_Loop_phase_Const_Ptr_Bool;
-typedef struct Callable1_ksplc_parse_normalize_stmt_Loop_phase_Const_Ptr_Bool Callable1_ksplc_parse_normalize_stmt_Loop_phase_Const_Ptr_Bool;
-typedef struct kspl_vtable_Iter_ksplc_parse_normalize_stmt_Loop_phase kspl_vtable_Iter_ksplc_parse_normalize_stmt_Loop_phase;
-typedef struct Iter_ksplc_parse_normalize_stmt_Loop_phase Iter_ksplc_parse_normalize_stmt_Loop_phase;
+typedef struct Option_ksplc_fmt_import_Line Option_ksplc_fmt_import_Line;
+typedef struct kspl_vtable_Callable1_ksplc_fmt_import_Line_Const_Ptr_Bool kspl_vtable_Callable1_ksplc_fmt_import_Line_Const_Ptr_Bool;
+typedef struct Callable1_ksplc_fmt_import_Line_Const_Ptr_Bool Callable1_ksplc_fmt_import_Line_Const_Ptr_Bool;
+typedef struct kspl_vtable_Callable2_ksplc_fmt_import_Line_Const_Ptr_ksplc_fmt_import_Line_Const_Ptr_Bool kspl_vtable_Callable2_ksplc_fmt_import_Line_Const_Ptr_ksplc_fmt_import_Line_Const_Ptr_Bool;
+typedef struct Callable2_ksplc_fmt_import_Line_Const_Ptr_ksplc_fmt_import_Line_Const_Ptr_Bool Callable2_ksplc_fmt_import_Line_Const_Ptr_ksplc_fmt_import_Line_Const_Ptr_Bool;
+typedef struct kspl_vtable_Callable2_ksplc_fmt_import_Line_Const_Ptr_ksplc_fmt_import_Line_Const_Ptr_I32 kspl_vtable_Callable2_ksplc_fmt_import_Line_Const_Ptr_ksplc_fmt_import_Line_Const_Ptr_I32;
+typedef struct Callable2_ksplc_fmt_import_Line_Const_Ptr_ksplc_fmt_import_Line_Const_Ptr_I32 Callable2_ksplc_fmt_import_Line_Const_Ptr_ksplc_fmt_import_Line_Const_Ptr_I32;
+typedef struct kspl_vtable_Iter_ksplc_fmt_import_Line kspl_vtable_Iter_ksplc_fmt_import_Line;
+typedef struct Iter_ksplc_fmt_import_Line Iter_ksplc_fmt_import_Line;
+typedef struct ksplc_fmt_import__anon_env_1_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32 ksplc_fmt_import__anon_env_1_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32;
+typedef struct ksplc_fmt_import__anon_env_2_ksplc_fmt_import_Line_Const_Ptr_ksplc_fmt_import_Line_Const_Ptr_I32 ksplc_fmt_import__anon_env_2_ksplc_fmt_import_Line_Const_Ptr_ksplc_fmt_import_Line_Const_Ptr_I32;
 typedef struct std_list_List_ksplc_parse_layout_Insert std_list_List_ksplc_parse_layout_Insert;
 typedef struct kspl_vtable_Index_place_Sz_ksplc_parse_layout_Insert kspl_vtable_Index_place_Sz_ksplc_parse_layout_Insert;
 typedef struct Index_place_Sz_ksplc_parse_layout_Insert Index_place_Sz_ksplc_parse_layout_Insert;
@@ -3475,6 +3491,7 @@ typedef struct std_mem_Raw_value_ksplc_base_lint_codes_Global_setting std_mem_Ra
 typedef struct std_mem_Raw_value_ksplc_base_ast_doc_Param_doc std_mem_Raw_value_ksplc_base_ast_doc_Param_doc;
 typedef struct std_mem_Raw_value_ksplc_base_ast_spell_Sig_part std_mem_Raw_value_ksplc_base_ast_spell_Sig_part;
 typedef struct std_mem_Raw_value_ksplc_fmt_import_Item std_mem_Raw_value_ksplc_fmt_import_Item;
+typedef struct std_mem_Raw_value_ksplc_fmt_import_Line std_mem_Raw_value_ksplc_fmt_import_Line;
 typedef struct std_mem_Raw_value_ksplc_parse_ast_cache_Str_table std_mem_Raw_value_ksplc_parse_ast_cache_Str_table;
 typedef struct std_mem_Raw_value_ksplc_parse_layout_Phys std_mem_Raw_value_ksplc_parse_layout_Phys;
 typedef struct std_mem_Raw_value_ksplc_parse_layout_Note std_mem_Raw_value_ksplc_parse_layout_Note;
@@ -3669,6 +3686,7 @@ typedef struct std_mem_Raw_value_ksplc_base_config_file_Cfg_file_Ptr std_mem_Raw
 typedef struct std_mem_Raw_value_ksplc_base_package_Package_decl std_mem_Raw_value_ksplc_base_package_Package_decl;
 typedef struct std_mem_Live_value_ksplc_base_ast_doc_Param_doc std_mem_Live_value_ksplc_base_ast_doc_Param_doc;
 typedef struct std_mem_Live_value_ksplc_base_ast_spell_Sig_part std_mem_Live_value_ksplc_base_ast_spell_Sig_part;
+typedef struct std_mem_Live_value_ksplc_fmt_import_Line std_mem_Live_value_ksplc_fmt_import_Line;
 typedef struct std_mem_Raw_value_std_list_List_ksplc_parse_layout_Note_Ptr std_mem_Raw_value_std_list_List_ksplc_parse_layout_Note_Ptr;
 typedef struct std_mem_Live_value_ksplc_base_ast_Loc std_mem_Live_value_ksplc_base_ast_Loc;
 typedef struct std_mem_Live_value_ksplc_sema_type_def_Entry_Ptr std_mem_Live_value_ksplc_sema_type_def_Entry_Ptr;
@@ -3721,9 +3739,9 @@ typedef struct Slice_U8_Array_6 Slice_U8_Const_Array_6;
 typedef struct ksplc_base_ast_doc_Summary_fault_Array_2 Const_ksplc_base_ast_doc_Summary_fault_Array_2;
 typedef struct std_checked_int_Checked_error_Array_2 Const_std_checked_int_Checked_error_Array_2;
 typedef struct ksplc_base_literal_Literal_fault_Array_7 Const_ksplc_base_literal_Literal_fault_Array_7;
-typedef struct Slice_U8_Array_1 Slice_U8_Const_Array_1;
-typedef struct ksplc_parse_normalize_decl_Var_decl_phase_Array_3 Const_ksplc_parse_normalize_decl_Var_decl_phase_Array_3;
 typedef struct ksplc_parse_normalize_stmt_Loop_phase_Array_3 Const_ksplc_parse_normalize_stmt_Loop_phase_Array_3;
+typedef struct ksplc_parse_normalize_decl_Var_decl_phase_Array_3 Const_ksplc_parse_normalize_decl_Var_decl_phase_Array_3;
+typedef struct Slice_U8_Array_1 Slice_U8_Const_Array_1;
 typedef struct Slice_U8_Array_14 Slice_U8_Const_Array_14;
 typedef struct Slice_U8_Array_5 Slice_U8_Const_Array_5;
 typedef struct ksplc_sema_type_scope_Visibility_Array_3 Const_ksplc_sema_type_scope_Visibility_Array_3;
@@ -3821,9 +3839,9 @@ typedef struct Slice_U8_Array_6 Slice_U8_Array_6;
 typedef struct ksplc_base_ast_doc_Summary_fault_Array_2 ksplc_base_ast_doc_Summary_fault_Array_2;
 typedef struct std_checked_int_Checked_error_Array_2 std_checked_int_Checked_error_Array_2;
 typedef struct ksplc_base_literal_Literal_fault_Array_7 ksplc_base_literal_Literal_fault_Array_7;
-typedef struct Slice_U8_Array_1 Slice_U8_Array_1;
-typedef struct ksplc_parse_normalize_decl_Var_decl_phase_Array_3 ksplc_parse_normalize_decl_Var_decl_phase_Array_3;
 typedef struct ksplc_parse_normalize_stmt_Loop_phase_Array_3 ksplc_parse_normalize_stmt_Loop_phase_Array_3;
+typedef struct ksplc_parse_normalize_decl_Var_decl_phase_Array_3 ksplc_parse_normalize_decl_Var_decl_phase_Array_3;
+typedef struct Slice_U8_Array_1 Slice_U8_Array_1;
 typedef struct Slice_U8_Array_14 Slice_U8_Array_14;
 typedef struct Slice_U8_Array_5 Slice_U8_Array_5;
 typedef struct ksplc_sema_type_scope_Visibility_Array_3 ksplc_sema_type_scope_Visibility_Array_3;
@@ -4662,6 +4680,23 @@ struct ksplc_base_literal_Str_span {
   Bool is_raw;
 };
 
+struct ksplc_parse_normalize_stmt_Jump_label_info {
+  ksplc_base_ast_Ast_node *label;
+  Sz start_idx;
+};
+
+enum {
+  kspl_ksplc_parse_normalize_stmt_Loop_phase_init = 0,
+  kspl_ksplc_parse_normalize_stmt_Loop_phase_cond = 1,
+  kspl_ksplc_parse_normalize_stmt_Loop_phase_step = 2,
+};
+
+enum {
+  kspl_ksplc_parse_normalize_decl_Var_decl_phase_id = 0,
+  kspl_ksplc_parse_normalize_decl_Var_decl_phase_type_expr = 1,
+  kspl_ksplc_parse_normalize_decl_Var_decl_phase_init_expr = 2,
+};
+
 struct ksplc_fmt_space_Fmt_flags {
   Bool is_line_start;
   Bool wrap_indent;
@@ -4692,23 +4727,6 @@ struct ksplc_fmt_printer_Body_scan {
   ksplc_base_ast_Ast_node *body_inner;
   Sz open_brace_off;
   Sz close_brace_off;
-};
-
-enum {
-  kspl_ksplc_parse_normalize_decl_Var_decl_phase_id = 0,
-  kspl_ksplc_parse_normalize_decl_Var_decl_phase_type_expr = 1,
-  kspl_ksplc_parse_normalize_decl_Var_decl_phase_init_expr = 2,
-};
-
-struct ksplc_parse_normalize_stmt_Jump_label_info {
-  ksplc_base_ast_Ast_node *label;
-  Sz start_idx;
-};
-
-enum {
-  kspl_ksplc_parse_normalize_stmt_Loop_phase_init = 0,
-  kspl_ksplc_parse_normalize_stmt_Loop_phase_cond = 1,
-  kspl_ksplc_parse_normalize_stmt_Loop_phase_step = 2,
 };
 
 struct ksplc_parse_ast_cache_Stats {
@@ -6177,18 +6195,9 @@ struct Slice_ksplc_base_literal_Literal_fault {
   Sz len;
 };
 
-struct std_list_List_ksplc_fmt_import_Item {
-  ksplc_fmt_import_Item *ptr;
+struct Slice_ksplc_parse_normalize_stmt_Loop_phase {
+  ksplc_parse_normalize_stmt_Loop_phase *ptr;
   Sz len;
-  Sz cap;
-  std_mem_Arena *arena;
-};
-
-struct std_list_List_Sz {
-  Sz *ptr;
-  Sz len;
-  Sz cap;
-  std_mem_Arena *arena;
 };
 
 struct Slice_ksplc_parse_normalize_decl_Var_decl_phase {
@@ -6196,9 +6205,18 @@ struct Slice_ksplc_parse_normalize_decl_Var_decl_phase {
   Sz len;
 };
 
-struct Slice_ksplc_parse_normalize_stmt_Loop_phase {
-  ksplc_parse_normalize_stmt_Loop_phase *ptr;
+struct std_list_List_ksplc_fmt_import_Item {
+  ksplc_fmt_import_Item *ptr;
   Sz len;
+  Sz cap;
+  std_mem_Arena *arena;
+};
+
+struct std_list_List_ksplc_fmt_import_Line {
+  ksplc_fmt_import_Line *ptr;
+  Sz len;
+  Sz cap;
+  std_mem_Arena *arena;
 };
 
 struct std_list_List_ksplc_parse_layout_Phys {
@@ -6426,6 +6444,13 @@ struct Option_ksplc_sema_session_state_Import_symbol_info_Ptr {
       ksplc_sema_session_state_Import_symbol_info *value;
     } some;
   } payload;
+};
+
+struct std_list_List_Sz {
+  Sz *ptr;
+  Sz len;
+  Sz cap;
+  std_mem_Arena *arena;
 };
 
 struct Slice_ksplc_sema_session_ctx_Sema_error {
@@ -7989,8 +8014,12 @@ struct std_list_List_ksplc_base_ast_spell_Sig_part {
   std_mem_Arena *arena;
 };
 
-struct ksplc_fmt_import__anon_env_1_Sz_Const_Ptr_Sz_Const_Ptr_I32_Const_std_list_List_ksplc_fmt_import_Item_Ptr {
-  const std_list_List_ksplc_fmt_import_Item *const *items;
+struct ksplc_fmt_import__anon_env_1_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32 {
+  U8 _empty;
+};
+
+struct ksplc_fmt_import__anon_env_2_ksplc_fmt_import_Line_Const_Ptr_ksplc_fmt_import_Line_Const_Ptr_I32 {
+  U8 _empty;
 };
 
 struct std_list_List_ksplc_parse_layout_Insert {
@@ -10034,23 +10063,6 @@ struct ksplc_base_literal_Literal_check {
   Sz len;
 };
 
-struct ksplc_parse_normalize_decl_Var_decl_phase_Array_3 {
-  ksplc_parse_normalize_decl_Var_decl_phase data[3];
-};
-typedef enum {
-  kspl_Option_ksplc_parse_normalize_decl_Var_decl_phase_none = 0,
-  kspl_Option_ksplc_parse_normalize_decl_Var_decl_phase_some = 1,
-} kspl_Option_ksplc_parse_normalize_decl_Var_decl_phase_Tag;
-
-struct Option_ksplc_parse_normalize_decl_Var_decl_phase {
-  I32 tag;
-  union {
-    struct {
-      ksplc_parse_normalize_decl_Var_decl_phase value;
-    } some;
-  } payload;
-};
-
 struct ksplc_parse_normalize_stmt_Loop_phase_Array_3 {
   ksplc_parse_normalize_stmt_Loop_phase data[3];
 };
@@ -10064,6 +10076,23 @@ struct Option_ksplc_parse_normalize_stmt_Loop_phase {
   union {
     struct {
       ksplc_parse_normalize_stmt_Loop_phase value;
+    } some;
+  } payload;
+};
+
+struct ksplc_parse_normalize_decl_Var_decl_phase_Array_3 {
+  ksplc_parse_normalize_decl_Var_decl_phase data[3];
+};
+typedef enum {
+  kspl_Option_ksplc_parse_normalize_decl_Var_decl_phase_none = 0,
+  kspl_Option_ksplc_parse_normalize_decl_Var_decl_phase_some = 1,
+} kspl_Option_ksplc_parse_normalize_decl_Var_decl_phase_Tag;
+
+struct Option_ksplc_parse_normalize_decl_Var_decl_phase {
+  I32 tag;
+  union {
+    struct {
+      ksplc_parse_normalize_decl_Var_decl_phase value;
     } some;
   } payload;
 };
@@ -13985,6 +14014,24 @@ struct kspl_vtable_Index_place_Sz_ksplc_sema_session_ctx_Sema_error {
   ksplc_sema_session_ctx_Sema_error *(*at)(void *r, Sz index, Slice_U8 file, Sz line);
 };
 
+struct Index_ref_Sz_Sz {
+  void *obj;
+  const struct kspl_vtable_Index_ref_Sz_Sz *vtable;
+};
+
+struct kspl_vtable_Index_ref_Sz_Sz {
+  const Sz *(*at_ref)(void *r, Sz index, Slice_U8 file, Sz line);
+};
+
+struct Index_place_Sz_Sz {
+  void *obj;
+  const struct kspl_vtable_Index_place_Sz_Sz *vtable;
+};
+
+struct kspl_vtable_Index_place_Sz_Sz {
+  Sz *(*at)(void *r, Sz index, Slice_U8 file, Sz line);
+};
+
 struct Index_ref_Sz_ksplc_sema_type_env_Builtin_type_id {
   void *obj;
   const struct kspl_vtable_Index_ref_Sz_ksplc_sema_type_env_Builtin_type_id *vtable;
@@ -14111,22 +14158,40 @@ struct kspl_vtable_Index_place_Sz_ksplc_parse_layout_Phys {
   ksplc_parse_layout_Phys *(*at)(void *r, Sz index, Slice_U8 file, Sz line);
 };
 
-struct Index_ref_Sz_ksplc_parse_normalize_stmt_Loop_phase {
+struct Index_ref_Sz_ksplc_fmt_import_Line {
   void *obj;
-  const struct kspl_vtable_Index_ref_Sz_ksplc_parse_normalize_stmt_Loop_phase *vtable;
+  const struct kspl_vtable_Index_ref_Sz_ksplc_fmt_import_Line *vtable;
 };
 
-struct kspl_vtable_Index_ref_Sz_ksplc_parse_normalize_stmt_Loop_phase {
-  const ksplc_parse_normalize_stmt_Loop_phase *(*at_ref)(void *r, Sz index, Slice_U8 file, Sz line);
+struct kspl_vtable_Index_ref_Sz_ksplc_fmt_import_Line {
+  const ksplc_fmt_import_Line *(*at_ref)(void *r, Sz index, Slice_U8 file, Sz line);
 };
 
-struct Index_place_Sz_ksplc_parse_normalize_stmt_Loop_phase {
+struct Index_place_Sz_ksplc_fmt_import_Line {
   void *obj;
-  const struct kspl_vtable_Index_place_Sz_ksplc_parse_normalize_stmt_Loop_phase *vtable;
+  const struct kspl_vtable_Index_place_Sz_ksplc_fmt_import_Line *vtable;
 };
 
-struct kspl_vtable_Index_place_Sz_ksplc_parse_normalize_stmt_Loop_phase {
-  ksplc_parse_normalize_stmt_Loop_phase *(*at)(void *r, Sz index, Slice_U8 file, Sz line);
+struct kspl_vtable_Index_place_Sz_ksplc_fmt_import_Line {
+  ksplc_fmt_import_Line *(*at)(void *r, Sz index, Slice_U8 file, Sz line);
+};
+
+struct Index_ref_Sz_ksplc_fmt_import_Item {
+  void *obj;
+  const struct kspl_vtable_Index_ref_Sz_ksplc_fmt_import_Item *vtable;
+};
+
+struct kspl_vtable_Index_ref_Sz_ksplc_fmt_import_Item {
+  const ksplc_fmt_import_Item *(*at_ref)(void *r, Sz index, Slice_U8 file, Sz line);
+};
+
+struct Index_place_Sz_ksplc_fmt_import_Item {
+  void *obj;
+  const struct kspl_vtable_Index_place_Sz_ksplc_fmt_import_Item *vtable;
+};
+
+struct kspl_vtable_Index_place_Sz_ksplc_fmt_import_Item {
+  ksplc_fmt_import_Item *(*at)(void *r, Sz index, Slice_U8 file, Sz line);
 };
 
 struct Index_ref_Sz_ksplc_parse_normalize_decl_Var_decl_phase {
@@ -14147,40 +14212,22 @@ struct kspl_vtable_Index_place_Sz_ksplc_parse_normalize_decl_Var_decl_phase {
   ksplc_parse_normalize_decl_Var_decl_phase *(*at)(void *r, Sz index, Slice_U8 file, Sz line);
 };
 
-struct Index_ref_Sz_Sz {
+struct Index_ref_Sz_ksplc_parse_normalize_stmt_Loop_phase {
   void *obj;
-  const struct kspl_vtable_Index_ref_Sz_Sz *vtable;
+  const struct kspl_vtable_Index_ref_Sz_ksplc_parse_normalize_stmt_Loop_phase *vtable;
 };
 
-struct kspl_vtable_Index_ref_Sz_Sz {
-  const Sz *(*at_ref)(void *r, Sz index, Slice_U8 file, Sz line);
+struct kspl_vtable_Index_ref_Sz_ksplc_parse_normalize_stmt_Loop_phase {
+  const ksplc_parse_normalize_stmt_Loop_phase *(*at_ref)(void *r, Sz index, Slice_U8 file, Sz line);
 };
 
-struct Index_place_Sz_Sz {
+struct Index_place_Sz_ksplc_parse_normalize_stmt_Loop_phase {
   void *obj;
-  const struct kspl_vtable_Index_place_Sz_Sz *vtable;
+  const struct kspl_vtable_Index_place_Sz_ksplc_parse_normalize_stmt_Loop_phase *vtable;
 };
 
-struct kspl_vtable_Index_place_Sz_Sz {
-  Sz *(*at)(void *r, Sz index, Slice_U8 file, Sz line);
-};
-
-struct Index_ref_Sz_ksplc_fmt_import_Item {
-  void *obj;
-  const struct kspl_vtable_Index_ref_Sz_ksplc_fmt_import_Item *vtable;
-};
-
-struct kspl_vtable_Index_ref_Sz_ksplc_fmt_import_Item {
-  const ksplc_fmt_import_Item *(*at_ref)(void *r, Sz index, Slice_U8 file, Sz line);
-};
-
-struct Index_place_Sz_ksplc_fmt_import_Item {
-  void *obj;
-  const struct kspl_vtable_Index_place_Sz_ksplc_fmt_import_Item *vtable;
-};
-
-struct kspl_vtable_Index_place_Sz_ksplc_fmt_import_Item {
-  ksplc_fmt_import_Item *(*at)(void *r, Sz index, Slice_U8 file, Sz line);
+struct kspl_vtable_Index_place_Sz_ksplc_parse_normalize_stmt_Loop_phase {
+  ksplc_parse_normalize_stmt_Loop_phase *(*at)(void *r, Sz index, Slice_U8 file, Sz line);
 };
 
 struct Index_ref_Sz_ksplc_base_literal_Literal_fault {
@@ -15677,13 +15724,9 @@ struct ksplc_parse_ast_cache_Entry_place {
   Slice_U8 key;
 };
 
-struct ksplc_fmt_import_Item {
+struct ksplc_fmt_import_Line {
   Slice_U8 key;
-  Sz lead;
-  Sz own;
-  Sz body;
-  Sz end;
-  Bool new_group;
+  Slice_U8 text;
 };
 
 struct ksplc_base_ast_spell_Sig_part {
@@ -16063,6 +16106,18 @@ struct std_subproc_Run_result {
 struct std_fs_Glob_pattern {
   Slice_U8 base;
   std_list_List_Slice_U8_Const names;
+};
+
+struct ksplc_fmt_import_Item {
+  Slice_U8 key;
+  Sz lead;
+  Sz own;
+  Sz body;
+  Sz stmt_end;
+  Sz end;
+  Bool new_group;
+  std_list_List_Slice_U8_Const files;
+  Bool plain;
 };
 
 struct std_mem_Raw_value_std_list_List_Slice_U8_Const {
@@ -16730,6 +16785,24 @@ struct kspl_vtable_Callable1_ksplc_base_literal_Literal_fault_Const_Ptr_Bool {
   Bool (*call)(void *r, const ksplc_base_literal_Literal_fault *argument);
 };
 
+struct Callable1_ksplc_parse_normalize_stmt_Loop_phase_Const_Ptr_Bool {
+  void *obj;
+  const struct kspl_vtable_Callable1_ksplc_parse_normalize_stmt_Loop_phase_Const_Ptr_Bool *vtable;
+};
+
+struct kspl_vtable_Callable1_ksplc_parse_normalize_stmt_Loop_phase_Const_Ptr_Bool {
+  Bool (*call)(void *r, const ksplc_parse_normalize_stmt_Loop_phase *argument);
+};
+
+struct Callable1_ksplc_parse_normalize_decl_Var_decl_phase_Const_Ptr_Bool {
+  void *obj;
+  const struct kspl_vtable_Callable1_ksplc_parse_normalize_decl_Var_decl_phase_Const_Ptr_Bool *vtable;
+};
+
+struct kspl_vtable_Callable1_ksplc_parse_normalize_decl_Var_decl_phase_Const_Ptr_Bool {
+  Bool (*call)(void *r, const ksplc_parse_normalize_decl_Var_decl_phase *argument);
+};
+
 struct Callable2_ksplc_fmt_import_Item_Const_Ptr_ksplc_fmt_import_Item_Const_Ptr_I32 {
   void *obj;
   const struct kspl_vtable_Callable2_ksplc_fmt_import_Item_Const_Ptr_ksplc_fmt_import_Item_Const_Ptr_I32 *vtable;
@@ -16757,94 +16830,31 @@ struct kspl_vtable_Callable1_ksplc_fmt_import_Item_Const_Ptr_Bool {
   Bool (*call)(void *r, const ksplc_fmt_import_Item *argument);
 };
 
-struct ksplc_fmt_printer_Formatter {
-  std_str_Str out;
-  ksplc_fmt_style_Config config;
-  Sz indent_level;
-  Sz level_extra;
-  Sz block_head_col;
-  Bool head_wanted;
-  Sz head_col;
-  Sz current_col;
-  Slice_U8 src;
-  Sz last_offset;
-  U8 last_char;
-  Bool folded_space;
-  std_str_Str last_text;
-  Sz code_end;
-  Sz suppress_nl_depth;
-  Sz pending_seg_len;
-  Bool pending_dot_break_ok;
-  Bool link_next;
-  Bool stmt_start;
-  Bool from_layout;
-  Sz paren_depth;
-  Sz open_brackets;
-  Sz paren_indent_level;
-  Sz line_indent;
-  Bool line_wrapped;
-  Sz summary_cont_col;
-  Bool summary_run_open;
-  Bool summary_said;
-  Bool summary_last;
-  ksplc_fmt_space_Fmt_flags flags;
-  Sz ternary_depth;
-  Bool ternary_broke;
-  Bool block_on_one_line;
-  std_list_List_Sz paren_spans;
-  Bool postfix_mark_next;
-  Bool lit_body_next;
-  Bool bare_stmt_end;
-  Bool too_deep;
-};
-
-struct std_mem_Raw_value_std_list_List_Sz {
-  std_list_List_Sz value;
-};
-
-struct Callable2_Sz_Const_Ptr_Sz_Const_Ptr_I32 {
+struct Callable2_ksplc_fmt_import_Line_Const_Ptr_ksplc_fmt_import_Line_Const_Ptr_I32 {
   void *obj;
-  const struct kspl_vtable_Callable2_Sz_Const_Ptr_Sz_Const_Ptr_I32 *vtable;
+  const struct kspl_vtable_Callable2_ksplc_fmt_import_Line_Const_Ptr_ksplc_fmt_import_Line_Const_Ptr_I32 *vtable;
 };
 
-struct kspl_vtable_Callable2_Sz_Const_Ptr_Sz_Const_Ptr_I32 {
-  I32 (*call)(void *r, const Sz *first, const Sz *second);
+struct kspl_vtable_Callable2_ksplc_fmt_import_Line_Const_Ptr_ksplc_fmt_import_Line_Const_Ptr_I32 {
+  I32 (*call)(void *r, const ksplc_fmt_import_Line *first, const ksplc_fmt_import_Line *second);
 };
 
-struct Callable2_Sz_Const_Ptr_Sz_Const_Ptr_Bool {
+struct Callable2_ksplc_fmt_import_Line_Const_Ptr_ksplc_fmt_import_Line_Const_Ptr_Bool {
   void *obj;
-  const struct kspl_vtable_Callable2_Sz_Const_Ptr_Sz_Const_Ptr_Bool *vtable;
+  const struct kspl_vtable_Callable2_ksplc_fmt_import_Line_Const_Ptr_ksplc_fmt_import_Line_Const_Ptr_Bool *vtable;
 };
 
-struct kspl_vtable_Callable2_Sz_Const_Ptr_Sz_Const_Ptr_Bool {
-  Bool (*call)(void *r, const Sz *first, const Sz *second);
+struct kspl_vtable_Callable2_ksplc_fmt_import_Line_Const_Ptr_ksplc_fmt_import_Line_Const_Ptr_Bool {
+  Bool (*call)(void *r, const ksplc_fmt_import_Line *first, const ksplc_fmt_import_Line *second);
 };
 
-struct Callable1_Sz_Const_Ptr_Bool {
+struct Callable1_ksplc_fmt_import_Line_Const_Ptr_Bool {
   void *obj;
-  const struct kspl_vtable_Callable1_Sz_Const_Ptr_Bool *vtable;
+  const struct kspl_vtable_Callable1_ksplc_fmt_import_Line_Const_Ptr_Bool *vtable;
 };
 
-struct kspl_vtable_Callable1_Sz_Const_Ptr_Bool {
-  Bool (*call)(void *r, const Sz *argument);
-};
-
-struct Callable1_ksplc_parse_normalize_decl_Var_decl_phase_Const_Ptr_Bool {
-  void *obj;
-  const struct kspl_vtable_Callable1_ksplc_parse_normalize_decl_Var_decl_phase_Const_Ptr_Bool *vtable;
-};
-
-struct kspl_vtable_Callable1_ksplc_parse_normalize_decl_Var_decl_phase_Const_Ptr_Bool {
-  Bool (*call)(void *r, const ksplc_parse_normalize_decl_Var_decl_phase *argument);
-};
-
-struct Callable1_ksplc_parse_normalize_stmt_Loop_phase_Const_Ptr_Bool {
-  void *obj;
-  const struct kspl_vtable_Callable1_ksplc_parse_normalize_stmt_Loop_phase_Const_Ptr_Bool *vtable;
-};
-
-struct kspl_vtable_Callable1_ksplc_parse_normalize_stmt_Loop_phase_Const_Ptr_Bool {
-  Bool (*call)(void *r, const ksplc_parse_normalize_stmt_Loop_phase *argument);
+struct kspl_vtable_Callable1_ksplc_fmt_import_Line_Const_Ptr_Bool {
+  Bool (*call)(void *r, const ksplc_fmt_import_Line *argument);
 };
 
 struct Callable2_ksplc_parse_layout_Phys_Const_Ptr_ksplc_parse_layout_Phys_Const_Ptr_I32 {
@@ -17133,6 +17143,78 @@ struct Index_Slice_U8_Const_Option_ksplc_sema_session_state_Import_symbol_info_P
 
 struct kspl_vtable_Index_Slice_U8_Const_Option_ksplc_sema_session_state_Import_symbol_info_Ptr {
   Option_ksplc_sema_session_state_Import_symbol_info_Ptr (*get)(void *r, Slice_U8 index);
+};
+
+struct ksplc_fmt_printer_Formatter {
+  std_str_Str out;
+  ksplc_fmt_style_Config config;
+  Sz indent_level;
+  Sz level_extra;
+  Sz block_head_col;
+  Bool head_wanted;
+  Sz head_col;
+  Sz current_col;
+  Slice_U8 src;
+  Sz last_offset;
+  U8 last_char;
+  Bool folded_space;
+  std_str_Str last_text;
+  Sz code_end;
+  Sz suppress_nl_depth;
+  Sz pending_seg_len;
+  Bool pending_dot_break_ok;
+  Bool link_next;
+  Bool stmt_start;
+  Bool from_layout;
+  Sz paren_depth;
+  Sz open_brackets;
+  Sz paren_indent_level;
+  Sz line_indent;
+  Bool line_wrapped;
+  Sz summary_cont_col;
+  Bool summary_run_open;
+  Bool summary_said;
+  Bool summary_last;
+  ksplc_fmt_space_Fmt_flags flags;
+  Sz ternary_depth;
+  Bool ternary_broke;
+  Bool block_on_one_line;
+  std_list_List_Sz paren_spans;
+  Bool postfix_mark_next;
+  Bool lit_body_next;
+  Bool bare_stmt_end;
+  Bool too_deep;
+};
+
+struct std_mem_Raw_value_std_list_List_Sz {
+  std_list_List_Sz value;
+};
+
+struct Callable2_Sz_Const_Ptr_Sz_Const_Ptr_I32 {
+  void *obj;
+  const struct kspl_vtable_Callable2_Sz_Const_Ptr_Sz_Const_Ptr_I32 *vtable;
+};
+
+struct kspl_vtable_Callable2_Sz_Const_Ptr_Sz_Const_Ptr_I32 {
+  I32 (*call)(void *r, const Sz *first, const Sz *second);
+};
+
+struct Callable2_Sz_Const_Ptr_Sz_Const_Ptr_Bool {
+  void *obj;
+  const struct kspl_vtable_Callable2_Sz_Const_Ptr_Sz_Const_Ptr_Bool *vtable;
+};
+
+struct kspl_vtable_Callable2_Sz_Const_Ptr_Sz_Const_Ptr_Bool {
+  Bool (*call)(void *r, const Sz *first, const Sz *second);
+};
+
+struct Callable1_Sz_Const_Ptr_Bool {
+  void *obj;
+  const struct kspl_vtable_Callable1_Sz_Const_Ptr_Bool *vtable;
+};
+
+struct kspl_vtable_Callable1_Sz_Const_Ptr_Bool {
+  Bool (*call)(void *r, const Sz *argument);
 };
 
 struct Callable1_ksplc_sema_session_ctx_Sema_error_Const_Ptr_Bool {
@@ -20468,15 +20550,6 @@ struct kspl_vtable_Iter_ksplc_base_literal_Literal_fault {
   Option_ksplc_base_literal_Literal_fault (*next)(void *r);
 };
 
-struct Iter_ksplc_parse_normalize_decl_Var_decl_phase {
-  void *obj;
-  const struct kspl_vtable_Iter_ksplc_parse_normalize_decl_Var_decl_phase *vtable;
-};
-
-struct kspl_vtable_Iter_ksplc_parse_normalize_decl_Var_decl_phase {
-  Option_ksplc_parse_normalize_decl_Var_decl_phase (*next)(void *r);
-};
-
 struct Iter_ksplc_parse_normalize_stmt_Loop_phase {
   void *obj;
   const struct kspl_vtable_Iter_ksplc_parse_normalize_stmt_Loop_phase *vtable;
@@ -20484,6 +20557,15 @@ struct Iter_ksplc_parse_normalize_stmt_Loop_phase {
 
 struct kspl_vtable_Iter_ksplc_parse_normalize_stmt_Loop_phase {
   Option_ksplc_parse_normalize_stmt_Loop_phase (*next)(void *r);
+};
+
+struct Iter_ksplc_parse_normalize_decl_Var_decl_phase {
+  void *obj;
+  const struct kspl_vtable_Iter_ksplc_parse_normalize_decl_Var_decl_phase *vtable;
+};
+
+struct kspl_vtable_Iter_ksplc_parse_normalize_decl_Var_decl_phase {
+  Option_ksplc_parse_normalize_decl_Var_decl_phase (*next)(void *r);
 };
 
 struct std_mem_Raw_value_ksplc_parse_layout_Note {
@@ -22021,20 +22103,24 @@ struct Option_ksplc_parse_ast_cache_Entry_place {
   } payload;
 };
 
-struct std_mem_Raw_value_ksplc_fmt_import_Item {
-  ksplc_fmt_import_Item value;
+struct std_mem_Live_value_ksplc_fmt_import_Line {
+  ksplc_fmt_import_Line value;
+};
+
+struct std_mem_Raw_value_ksplc_fmt_import_Line {
+  ksplc_fmt_import_Line value;
 };
 
 typedef enum {
-  kspl_Option_ksplc_fmt_import_Item_none = 0,
-  kspl_Option_ksplc_fmt_import_Item_some = 1,
-} kspl_Option_ksplc_fmt_import_Item_Tag;
+  kspl_Option_ksplc_fmt_import_Line_none = 0,
+  kspl_Option_ksplc_fmt_import_Line_some = 1,
+} kspl_Option_ksplc_fmt_import_Line_Tag;
 
-struct Option_ksplc_fmt_import_Item {
+struct Option_ksplc_fmt_import_Line {
   I32 tag;
   union {
     struct {
-      ksplc_fmt_import_Item value;
+      ksplc_fmt_import_Line value;
     } some;
   } payload;
 };
@@ -22782,6 +22868,24 @@ struct Result_std_subproc_Run_result_std_subproc_Spawn_error {
     struct {
       std_subproc_Spawn_error error;
     } err;
+  } payload;
+};
+
+struct std_mem_Raw_value_ksplc_fmt_import_Item {
+  ksplc_fmt_import_Item value;
+};
+
+typedef enum {
+  kspl_Option_ksplc_fmt_import_Item_none = 0,
+  kspl_Option_ksplc_fmt_import_Item_some = 1,
+} kspl_Option_ksplc_fmt_import_Item_Tag;
+
+struct Option_ksplc_fmt_import_Item {
+  I32 tag;
+  union {
+    struct {
+      ksplc_fmt_import_Item value;
+    } some;
   } payload;
 };
 
@@ -23702,13 +23806,13 @@ struct kspl_vtable_Iter_ksplc_parse_layout_Logical {
   Option_ksplc_parse_layout_Logical (*next)(void *r);
 };
 
-struct Iter_ksplc_fmt_import_Item {
+struct Iter_ksplc_fmt_import_Line {
   void *obj;
-  const struct kspl_vtable_Iter_ksplc_fmt_import_Item *vtable;
+  const struct kspl_vtable_Iter_ksplc_fmt_import_Line *vtable;
 };
 
-struct kspl_vtable_Iter_ksplc_fmt_import_Item {
-  Option_ksplc_fmt_import_Item (*next)(void *r);
+struct kspl_vtable_Iter_ksplc_fmt_import_Line {
+  Option_ksplc_fmt_import_Line (*next)(void *r);
 };
 
 struct Iter_ksplc_base_ast_spell_Sig_part {
@@ -24169,6 +24273,15 @@ struct Option_Result_std_subproc_Run_result_std_subproc_Spawn_error {
       Result_std_subproc_Run_result_std_subproc_Spawn_error value;
     } some;
   } payload;
+};
+
+struct Iter_ksplc_fmt_import_Item {
+  void *obj;
+  const struct kspl_vtable_Iter_ksplc_fmt_import_Item *vtable;
+};
+
+struct kspl_vtable_Iter_ksplc_fmt_import_Item {
+  Option_ksplc_fmt_import_Item (*next)(void *r);
 };
 
 struct Iter_ksplc_sema_flow_track_Local_state {
@@ -24641,6 +24754,9 @@ extern const U32 kspl_priv_std_checked_int_U32_MAX;
 extern const Const_std_checked_int_Checked_error_Array_2 kspl_priv_std_checked_int__variants_of_Checked_error;
 extern const Sz kspl_priv_ksplc_base_literal_MAX_OPEN_INTERPOLATIONS;
 extern const Const_ksplc_base_literal_Literal_fault_Array_7 kspl_priv_ksplc_base_literal__variants_of_Literal_fault;
+extern const Const_ksplc_parse_normalize_stmt_Loop_phase_Array_3 kspl_priv_ksplc_parse_normalize_stmt__variants_of_Loop_phase;
+extern const Sz kspl_ksplc_parse_normalize_MAX_PARSE_TREE_DEPTH;
+extern const Const_ksplc_parse_normalize_decl_Var_decl_phase_Array_3 kspl_priv_ksplc_parse_normalize_decl__variants_of_Var_decl_phase;
 extern const I32 kspl_priv_ksplc_fmt_kinds_F_FLAG_BLOCK_KIND;
 extern const I32 kspl_priv_ksplc_fmt_kinds_F_FLAG_BRACE_CONTAINER;
 extern const I32 kspl_priv_ksplc_fmt_kinds_F_FLAG_LIST_KIND;
@@ -24649,9 +24765,6 @@ extern ksplc_fmt_kinds_Fmt_rules kspl_ksplc_fmt_kinds_rules;
 extern const Slice_U8_Const_Array_3 kspl_priv_ksplc_parse_line_cont_CONT_WORDS;
 extern const Slice_U8_Const_Array_1 kspl_priv_ksplc_parse_line_cont_LEAD_CONT_WORDS;
 extern const Sz kspl_priv_ksplc_fmt_printer_MAX_FMT_DEPTH;
-extern const Const_ksplc_parse_normalize_decl_Var_decl_phase_Array_3 kspl_priv_ksplc_parse_normalize_decl__variants_of_Var_decl_phase;
-extern const Const_ksplc_parse_normalize_stmt_Loop_phase_Array_3 kspl_priv_ksplc_parse_normalize_stmt__variants_of_Loop_phase;
-extern const Sz kspl_ksplc_parse_normalize_MAX_PARSE_TREE_DEPTH;
 extern const Slice_U8 kspl_priv_ksplc_parse_ast_cache_MAGIC;
 extern const U32 kspl_priv_ksplc_parse_ast_cache_FORMAT_VERSION;
 extern const Sz kspl_priv_ksplc_parse_ast_cache_MAX_NODES;
@@ -24961,7 +25074,8 @@ extern const kspl_vtable_Writer kspl_vtable_impl_ksplc_gen_llvm_ctx_Genllvm_ctx_
 extern const kspl_vtable_Callable2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32 kspl_vtable_impl_std_fs__anon_env_1_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32_Callable2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32;
 extern const kspl_vtable_Callable2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32 kspl_vtable_impl_std_fs__anon_env_2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32_Callable2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32;
 extern const kspl_vtable_Callable2_std_json_Key_at_Const_Ptr_std_json_Key_at_Const_Ptr_I32 kspl_vtable_impl_std_json__anon_env_1_std_json_Key_at_Const_Ptr_std_json_Key_at_Const_Ptr_I32_Callable2_std_json_Key_at_Const_Ptr_std_json_Key_at_Const_Ptr_I32;
-extern const kspl_vtable_Callable2_Sz_Const_Ptr_Sz_Const_Ptr_I32 kspl_vtable_impl_ksplc_fmt_import__anon_env_1_Sz_Const_Ptr_Sz_Const_Ptr_I32_Const_std_list_List_ksplc_fmt_import_Item_Ptr_Callable2_Sz_Const_Ptr_Sz_Const_Ptr_I32;
+extern const kspl_vtable_Callable2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32 kspl_vtable_impl_ksplc_fmt_import__anon_env_1_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32_Callable2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32;
+extern const kspl_vtable_Callable2_ksplc_fmt_import_Line_Const_Ptr_ksplc_fmt_import_Line_Const_Ptr_I32 kspl_vtable_impl_ksplc_fmt_import__anon_env_2_ksplc_fmt_import_Line_Const_Ptr_ksplc_fmt_import_Line_Const_Ptr_I32_Callable2_ksplc_fmt_import_Line_Const_Ptr_ksplc_fmt_import_Line_Const_Ptr_I32;
 extern const kspl_vtable_Callable2_ksplc_parse_load_Kspeg_prof_entry_Ptr_Const_Ptr_ksplc_parse_load_Kspeg_prof_entry_Ptr_Const_Ptr_I32 kspl_vtable_impl_ksplc_parse_load__anon_env_1_ksplc_parse_load_Kspeg_prof_entry_Ptr_Const_Ptr_ksplc_parse_load_Kspeg_prof_entry_Ptr_Const_Ptr_I32_Callable2_ksplc_parse_load_Kspeg_prof_entry_Ptr_Const_Ptr_ksplc_parse_load_Kspeg_prof_entry_Ptr_Const_Ptr_I32;
 extern const kspl_vtable_Callable2_ksplc_sema_session_prof_Body_prof_entry_Ptr_Const_Ptr_ksplc_sema_session_prof_Body_prof_entry_Ptr_Const_Ptr_I32 kspl_vtable_impl_ksplc_sema_session_prof__anon_env_1_ksplc_sema_session_prof_Body_prof_entry_Ptr_Const_Ptr_ksplc_sema_session_prof_Body_prof_entry_Ptr_Const_Ptr_I32_Callable2_ksplc_sema_session_prof_Body_prof_entry_Ptr_Const_Ptr_ksplc_sema_session_prof_Body_prof_entry_Ptr_Const_Ptr_I32;
 extern const kspl_vtable_Callable1_Slice_U8_Const_Slice_U8_Const kspl_vtable_impl_ksplc_lsp_nav__anon_env_1_Slice_U8_Const_Slice_U8_Const_ksplc_sema_session_ctx_Sema_ctx_Ptr_ksplc_base_ast_Ast_node_Ptr_Slice_U8_Const_ksplc_base_ast_Ast_node_Ptr_Callable1_Slice_U8_Const_Slice_U8_Const;
@@ -25383,6 +25497,8 @@ static Result_Slice_U8_Const_std_url_Url_error kspl_priv_std_url_decode_impl(Sli
 static Bool kspl_ksplc_base_locate_is_std_file(Slice_U8 file_path);
 static Slice_U8 kspl_ksplc_base_locate_std_name(Slice_U8 rest);
 static Slice_U8 kspl_ksplc_base_locate_package_of(Slice_U8 file_path);
+static Slice_U8 kspl_ksplc_base_locate_import_group_fault(Slice_U8 written);
+static std_list_List_Slice_U8_Const kspl_ksplc_base_locate_import_files(Slice_U8 written, std_mem_Arena *arena);
 static Slice_U8 kspl_ksplc_base_locate_std_dir(void);
 static Bool kspl_ksplc_base_locate_std_found(void);
 static Slice_U8 kspl_ksplc_base_locate_std_dir_origin(void);
@@ -25968,14 +26084,66 @@ static Sz kspl_priv_ksplc_base_literal_raw_end(Slice_U8 src, Sz at);
 static ksplc_base_literal_Literal_walk kspl_priv_ksplc_base_literal_walk_literal(Slice_U8 src, Sz at, Sz stop);
 static ksplc_base_literal_Literal_check kspl_ksplc_base_literal_literal_fault(Slice_U8 text, Bool one_byte);
 static U8 kspl_ksplc_base_literal_char_literal_byte(Slice_U8 text);
+static void kspl_ksplc_base_ast_Ast_node_normalize_if_stmt(ksplc_base_ast_Ast_node *r);
+static void kspl_ksplc_base_ast_Ast_node_normalize_defer_stmt(ksplc_base_ast_Ast_node *r);
+static void kspl_ksplc_base_ast_Ast_node_normalize_if_bind(ksplc_base_ast_Ast_node *r);
+static void kspl_ksplc_base_ast_Ast_node_normalize_switch_stmt(ksplc_base_ast_Ast_node *r);
+static void kspl_ksplc_base_ast_Ast_node_normalize_case_pattern(ksplc_base_ast_Ast_node *r);
+static void kspl_ksplc_base_ast_Ast_node_normalize_loop(ksplc_base_ast_Ast_node *r);
+static void kspl_ksplc_base_ast_Ast_node_flatten_c_style_loop(ksplc_base_ast_Ast_node *r, std_list_List_ksplc_base_ast_Ast_node_Ptr *flat, Sz start_idx);
+static ksplc_parse_normalize_stmt_Jump_label_info kspl_ksplc_base_ast_Ast_node_extract_jump_label(ksplc_base_ast_Ast_node *r, Slice_U8 kw);
+static ksplc_base_ast_Ast_node *kspl_ksplc_base_ast_Ast_node_treeify_expr(ksplc_base_ast_Ast_node *r);
+static ksplc_base_ast_Ast_node *kspl_ksplc_base_ast_Ast_node_treeify_postfix_chain(ksplc_base_ast_Ast_node *r);
+static Sz kspl_ksplc_base_ast_Ast_node_attach_call_args(ksplc_base_ast_Ast_node *r, ksplc_base_ast_Ast_node *op_node, Sz at, Sz ch_len, ksplc_base_ast_Loc loc);
+static Bool kspl_ksplc_parse_normalize_is_expr_wrapper_kind(ksplc_base_ast_kinds_Ast_kind kind_id);
+static Bool kspl_ksplc_base_ast_Ast_node_should_drop_by_cfg(ksplc_base_ast_Ast_node *r);
+static Option_ksplc_base_ast_Ast_node_Ptr kspl_ksplc_base_ast_Ast_node_normalize_ast(ksplc_base_ast_Ast_node *r, Slice_U8 src, Sz depth);
+static Bool kspl_ksplc_base_ast_Ast_node_is_modifier(ksplc_base_ast_Ast_node *r);
+static Bool kspl_ksplc_base_ast_Ast_node_is_decl_or_stmt(ksplc_base_ast_Ast_node *r);
+static Bool kspl_ksplc_base_ast_Ast_node_is_pass_through(ksplc_base_ast_Ast_node *r);
+static Bool kspl_ksplc_base_ast_Ast_node_is_modifier_target(ksplc_base_ast_Ast_node *r);
+static Option_ksplc_base_ast_Ast_node_Ptr kspl_ksplc_base_ast_Ast_node_elide_attributed_stmt(ksplc_base_ast_Ast_node *r);
+static Bool kspl_ksplc_base_ast_Ast_node_is_flatten_target(ksplc_base_ast_Ast_node *r);
+static Bool kspl_ksplc_base_ast_Ast_node_is_trivia_node(ksplc_base_ast_Ast_node *r, Slice_U8 parent_kind);
+static Bool kspl_ksplc_base_ast_Ast_node_wants_inline(ksplc_base_ast_Ast_node *r, ksplc_base_ast_Ast_node *node);
+static void kspl_ksplc_base_ast_Ast_node_flatten_inline_nodes(ksplc_base_ast_Ast_node *r);
+static void kspl_ksplc_base_ast_Ast_node_elide_type_paths(ksplc_base_ast_Ast_node *r);
+static void kspl_ksplc_base_ast_Ast_node_normalize_type_args_text(ksplc_base_ast_Ast_node *r);
+static void kspl_ksplc_base_ast_Ast_node_prepend_children(ksplc_base_ast_Ast_node *r, const std_list_List_ksplc_base_ast_Ast_node_Ptr *items);
+static void kspl_ksplc_base_ast_Ast_node_apply_modifiers_to_targets(ksplc_base_ast_Ast_node *r);
+static void kspl_ksplc_base_ast_Ast_node_clean_and_classify_stmt(ksplc_base_ast_Ast_node *r);
+static void kspl_ksplc_base_ast_Ast_node_normalize_type_atom(ksplc_base_ast_Ast_node *r);
+static Option_ksplc_base_ast_Ast_node_Ptr kspl_ksplc_base_ast_Ast_node_elide_node(ksplc_base_ast_Ast_node *r);
+static void kspl_ksplc_base_ast_Ast_node_normalize_type_postfix(ksplc_base_ast_Ast_node *r);
+static void kspl_ksplc_base_ast_Ast_node_rename_keywords_and_statements(ksplc_base_ast_Ast_node *r);
+static void kspl_ksplc_base_ast_Ast_node_normalize_implicit_enum(ksplc_base_ast_Ast_node *r);
+static ksplc_base_ast_Ast_node *kspl_ksplc_base_ast_Ast_node_normalize_by_kind(ksplc_base_ast_Ast_node *r);
+static Slice_U8 kspl_priv_ksplc_parse_normalize_wrap_child_text(Slice_U8 prefix, Slice_U8 inner_text, Slice_U8 suffix);
+static ksplc_parse_normalize_Decl_kind_info kspl_priv_ksplc_parse_normalize_map_keyword_to_decl_kind(Slice_U8 text);
+static void kspl_ksplc_base_ast_Ast_node_settle_top_level(ksplc_base_ast_Ast_node *r);
+static std_list_List_ksplc_base_ast_Ast_node_Ptr *kspl_ksplc_base_ast_Ast_node_import_group_entries(ksplc_base_ast_Ast_node *r);
+static Slice_U8 kspl_ksplc_base_ast_Ast_node_import_group_fault(ksplc_base_ast_Ast_node *r);
+static std_list_List_Slice_U8_Const kspl_ksplc_base_ast_Ast_node_import_group_files(ksplc_base_ast_Ast_node *r, std_mem_Arena *arena);
+static void kspl_ksplc_base_ast_Ast_node_lift_import_plus(ksplc_base_ast_Ast_node *r);
+static void kspl_ksplc_base_ast_Ast_node_splice_group(ksplc_base_ast_Ast_node *r, std_list_List_ksplc_base_ast_Ast_node_Ptr *out);
+static Bool kspl_ksplc_base_ast_Ast_node_brings_in_c(ksplc_base_ast_Ast_node *r);
+static ksplc_base_ast_Ast_node *kspl_ksplc_base_ast_Ast_node_into_extern_decl(ksplc_base_ast_Ast_node *r);
+static void kspl_ksplc_base_ast_Ast_node_drop_linkage(ksplc_base_ast_Ast_node *r);
+static void kspl_ksplc_base_ast_Ast_node_normalize_impl_decl(ksplc_base_ast_Ast_node *r);
+static void kspl_ksplc_base_ast_Ast_node_flatten_var_decl_lists(ksplc_base_ast_Ast_node *r);
+static void kspl_ksplc_base_ast_Ast_node_process_var_decl_group(ksplc_base_ast_Ast_node *r, std_list_List_ksplc_base_ast_Ast_node_Ptr *final_children);
+static Bool kspl_ksplc_base_ast_Ast_node_is_already_normalized_var_decl(ksplc_base_ast_Ast_node *r);
+static void kspl_ksplc_base_ast_Ast_node_normalize_enum_variant(ksplc_base_ast_Ast_node *r);
+static std_list_List_ksplc_base_ast_Ast_node_Ptr *kspl_ksplc_base_ast_Ast_node_normalize_var_item(ksplc_base_ast_Ast_node *r);
 static Sz kspl_priv_ksplc_fmt_import_stmt_end_from(Slice_U8 src, Sz from);
 static Sz kspl_priv_ksplc_fmt_import_with_trailing_comment(Slice_U8 src, Sz end);
 static Sz kspl_priv_ksplc_fmt_import_lead_start(Slice_U8 src, Sz body_start, Sz floor);
 static Sz kspl_priv_ksplc_fmt_import_first_attribute(Slice_U8 src, Sz from, Sz to);
 static Bool kspl_priv_ksplc_fmt_import_has_blank_line(Slice_U8 src, Sz from, Sz to);
 static std_list_List_ksplc_fmt_import_Item kspl_priv_ksplc_fmt_import_collect_items(Slice_U8 src, const ksplc_base_ast_Ast_node *root, std_mem_Arena *arena);
-static std_list_List_Sz kspl_priv_ksplc_fmt_import_sorted_indices(const std_list_List_ksplc_fmt_import_Item *items, Sz lo, Sz hi, std_mem_Arena *arena);
-static Slice_U8 kspl_ksplc_fmt_import_reorder(Slice_U8 src, ksplc_base_ast_Ast_node *root, std_mem_Arena *arena);
+static void kspl_priv_ksplc_fmt_import_group_lines(const std_list_List_Slice_U8_Const *files, Sz column_limit, std_list_List_ksplc_fmt_import_Line *out, std_mem_Arena *arena);
+static std_list_List_ksplc_fmt_import_Line kspl_priv_ksplc_fmt_import_run_lines(Slice_U8 src, const std_list_List_ksplc_fmt_import_Item *items, Sz lo, Sz hi, Sz column_limit, std_mem_Arena *arena);
+static Slice_U8 kspl_ksplc_fmt_import_reorder(Slice_U8 src, ksplc_base_ast_Ast_node *root, Sz column_limit, std_mem_Arena *arena);
 static Sz kspl_ksplc_fmt_comment_disp_width(Slice_U8 text);
 static Sz kspl_priv_ksplc_fmt_comment_cp_width(I32 cp);
 static Slice_U8 kspl_ksplc_fmt_comment_mark_of(Slice_U8 text);
@@ -26096,53 +26264,6 @@ static Bool kspl_priv_ksplc_fmt_printer_follows_a_block(Slice_U8 text);
 static Bool kspl_priv_ksplc_fmt_printer_is_arm_or_else(Slice_U8 text);
 static Slice_U8 kspl_ksplc_fmt_printer_with_parens(Slice_U8 src, const std_list_List_Sz *spans, std_mem_Arena *arena);
 static void kspl_ksplc_fmt_printer_Formatter_free(ksplc_fmt_printer_Formatter *r);
-static void kspl_ksplc_base_ast_Ast_node_settle_top_level(ksplc_base_ast_Ast_node *r);
-static void kspl_ksplc_base_ast_Ast_node_splice_group(ksplc_base_ast_Ast_node *r, std_list_List_ksplc_base_ast_Ast_node_Ptr *out);
-static Bool kspl_ksplc_base_ast_Ast_node_brings_in_c(ksplc_base_ast_Ast_node *r);
-static ksplc_base_ast_Ast_node *kspl_ksplc_base_ast_Ast_node_into_extern_decl(ksplc_base_ast_Ast_node *r);
-static void kspl_ksplc_base_ast_Ast_node_drop_linkage(ksplc_base_ast_Ast_node *r);
-static void kspl_ksplc_base_ast_Ast_node_normalize_impl_decl(ksplc_base_ast_Ast_node *r);
-static void kspl_ksplc_base_ast_Ast_node_flatten_var_decl_lists(ksplc_base_ast_Ast_node *r);
-static void kspl_ksplc_base_ast_Ast_node_process_var_decl_group(ksplc_base_ast_Ast_node *r, std_list_List_ksplc_base_ast_Ast_node_Ptr *final_children);
-static Bool kspl_ksplc_base_ast_Ast_node_is_already_normalized_var_decl(ksplc_base_ast_Ast_node *r);
-static void kspl_ksplc_base_ast_Ast_node_normalize_enum_variant(ksplc_base_ast_Ast_node *r);
-static std_list_List_ksplc_base_ast_Ast_node_Ptr *kspl_ksplc_base_ast_Ast_node_normalize_var_item(ksplc_base_ast_Ast_node *r);
-static void kspl_ksplc_base_ast_Ast_node_normalize_if_stmt(ksplc_base_ast_Ast_node *r);
-static void kspl_ksplc_base_ast_Ast_node_normalize_defer_stmt(ksplc_base_ast_Ast_node *r);
-static void kspl_ksplc_base_ast_Ast_node_normalize_if_bind(ksplc_base_ast_Ast_node *r);
-static void kspl_ksplc_base_ast_Ast_node_normalize_switch_stmt(ksplc_base_ast_Ast_node *r);
-static void kspl_ksplc_base_ast_Ast_node_normalize_case_pattern(ksplc_base_ast_Ast_node *r);
-static void kspl_ksplc_base_ast_Ast_node_normalize_loop(ksplc_base_ast_Ast_node *r);
-static void kspl_ksplc_base_ast_Ast_node_flatten_c_style_loop(ksplc_base_ast_Ast_node *r, std_list_List_ksplc_base_ast_Ast_node_Ptr *flat, Sz start_idx);
-static ksplc_parse_normalize_stmt_Jump_label_info kspl_ksplc_base_ast_Ast_node_extract_jump_label(ksplc_base_ast_Ast_node *r, Slice_U8 kw);
-static ksplc_base_ast_Ast_node *kspl_ksplc_base_ast_Ast_node_treeify_expr(ksplc_base_ast_Ast_node *r);
-static ksplc_base_ast_Ast_node *kspl_ksplc_base_ast_Ast_node_treeify_postfix_chain(ksplc_base_ast_Ast_node *r);
-static Sz kspl_ksplc_base_ast_Ast_node_attach_call_args(ksplc_base_ast_Ast_node *r, ksplc_base_ast_Ast_node *op_node, Sz at, Sz ch_len, ksplc_base_ast_Loc loc);
-static Bool kspl_ksplc_parse_normalize_is_expr_wrapper_kind(ksplc_base_ast_kinds_Ast_kind kind_id);
-static Bool kspl_ksplc_base_ast_Ast_node_should_drop_by_cfg(ksplc_base_ast_Ast_node *r);
-static Option_ksplc_base_ast_Ast_node_Ptr kspl_ksplc_base_ast_Ast_node_normalize_ast(ksplc_base_ast_Ast_node *r, Slice_U8 src, Sz depth);
-static Bool kspl_ksplc_base_ast_Ast_node_is_modifier(ksplc_base_ast_Ast_node *r);
-static Bool kspl_ksplc_base_ast_Ast_node_is_decl_or_stmt(ksplc_base_ast_Ast_node *r);
-static Bool kspl_ksplc_base_ast_Ast_node_is_pass_through(ksplc_base_ast_Ast_node *r);
-static Bool kspl_ksplc_base_ast_Ast_node_is_modifier_target(ksplc_base_ast_Ast_node *r);
-static Option_ksplc_base_ast_Ast_node_Ptr kspl_ksplc_base_ast_Ast_node_elide_attributed_stmt(ksplc_base_ast_Ast_node *r);
-static Bool kspl_ksplc_base_ast_Ast_node_is_flatten_target(ksplc_base_ast_Ast_node *r);
-static Bool kspl_ksplc_base_ast_Ast_node_is_trivia_node(ksplc_base_ast_Ast_node *r, Slice_U8 parent_kind);
-static Bool kspl_ksplc_base_ast_Ast_node_wants_inline(ksplc_base_ast_Ast_node *r, ksplc_base_ast_Ast_node *node);
-static void kspl_ksplc_base_ast_Ast_node_flatten_inline_nodes(ksplc_base_ast_Ast_node *r);
-static void kspl_ksplc_base_ast_Ast_node_elide_type_paths(ksplc_base_ast_Ast_node *r);
-static void kspl_ksplc_base_ast_Ast_node_normalize_type_args_text(ksplc_base_ast_Ast_node *r);
-static void kspl_ksplc_base_ast_Ast_node_prepend_children(ksplc_base_ast_Ast_node *r, const std_list_List_ksplc_base_ast_Ast_node_Ptr *items);
-static void kspl_ksplc_base_ast_Ast_node_apply_modifiers_to_targets(ksplc_base_ast_Ast_node *r);
-static void kspl_ksplc_base_ast_Ast_node_clean_and_classify_stmt(ksplc_base_ast_Ast_node *r);
-static void kspl_ksplc_base_ast_Ast_node_normalize_type_atom(ksplc_base_ast_Ast_node *r);
-static Option_ksplc_base_ast_Ast_node_Ptr kspl_ksplc_base_ast_Ast_node_elide_node(ksplc_base_ast_Ast_node *r);
-static void kspl_ksplc_base_ast_Ast_node_normalize_type_postfix(ksplc_base_ast_Ast_node *r);
-static void kspl_ksplc_base_ast_Ast_node_rename_keywords_and_statements(ksplc_base_ast_Ast_node *r);
-static void kspl_ksplc_base_ast_Ast_node_normalize_implicit_enum(ksplc_base_ast_Ast_node *r);
-static ksplc_base_ast_Ast_node *kspl_ksplc_base_ast_Ast_node_normalize_by_kind(ksplc_base_ast_Ast_node *r);
-static Slice_U8 kspl_priv_ksplc_parse_normalize_wrap_child_text(Slice_U8 prefix, Slice_U8 inner_text, Slice_U8 suffix);
-static ksplc_parse_normalize_Decl_kind_info kspl_priv_ksplc_parse_normalize_map_keyword_to_decl_kind(Slice_U8 text);
 static Sz kspl_priv_ksplc_parse_ast_cache_temp_nonce(void);
 static Bool kspl_priv_ksplc_parse_ast_cache_build_paths(Slice_U8 logical_name, Slice_U8 src, std_str_Str *path, std_str_Str *key);
 static Option_ksplc_parse_ast_cache_Entry_place kspl_ksplc_parse_ast_cache_place_of(Slice_U8 logical_name, Slice_U8 src);
@@ -29561,7 +29682,6 @@ static std_str_Arena_str *kspl_put_std_str_Arena_str_Ptr_Slice_U8_Const(std_str_
 static ksplc_base_locate_Package_folder *kspl_std_mem_Arena_create_ksplc_base_locate_Package_folder(std_mem_Arena *r, ksplc_base_locate_Package_folder init_val);
 static std_list_List_Sz kspl_std_list_List_Sz_new(std_mem_Arena *arena);
 static std_list_List_Sz *kspl_std_list_List_Sz_create(std_mem_Arena *arena);
-static std_list_List_Sz kspl_std_list_List_Sz_new_with_cap(Sz initial_cap, std_mem_Arena *arena);
 static void kspl_std_list_List_Sz_moved(std_list_List_Sz *r);
 static void kspl_std_list_List_Sz_ensure_cap(std_list_List_Sz *r);
 static void kspl_std_list_List_Sz_push(std_list_List_Sz *r, Sz item);
@@ -29569,9 +29689,6 @@ static Option_Sz kspl_std_list_List_Sz_pop(std_list_List_Sz *r);
 static void kspl_std_list_List_Sz_clear(std_list_List_Sz *r);
 static Sz kspl_std_list_List_Sz_get(const std_list_List_Sz *r, Sz index, Slice_U8 file, Sz line);
 static void kspl_std_list_List_Sz_set(std_list_List_Sz *r, Sz index, Sz item, Slice_U8 file, Sz line);
-static std_list_List_Sz kspl_std_list_List_Sz_copy_range(const std_list_List_Sz *r, Sz from, Sz to, std_mem_Arena *arena);
-static std_list_List_Sz kspl_std_list_List_Sz_order_by(const std_list_List_Sz *r, Callable2_Sz_Const_Ptr_Sz_Const_Ptr_I32 cmp, std_mem_Arena *arena);
-static Sz *kspl_std_list_List_Sz_at(std_list_List_Sz *r, Sz index, Slice_U8 file, Sz line);
 static const Sz *kspl_std_list_List_Sz_at_ref(const std_list_List_Sz *r, Sz index, Slice_U8 file, Sz line);
 static void kspl_std_list_List_Sz_free(std_list_List_Sz *r);
 static Writer kspl_put_Writer_Slice_U8_Const(Writer out, Slice_U8 value);
@@ -29742,8 +29859,21 @@ static void kspl_std_list_List_ksplc_fmt_import_Item_ensure_cap(std_list_List_ks
 static void kspl_std_list_List_ksplc_fmt_import_Item_push(std_list_List_ksplc_fmt_import_Item *r, ksplc_fmt_import_Item item);
 static ksplc_fmt_import_Item kspl_std_list_List_ksplc_fmt_import_Item_get(const std_list_List_ksplc_fmt_import_Item *r, Sz index, Slice_U8 file, Sz line);
 static I32 kspl_std_math_min_I32(I32 left, I32 right);
-static ksplc_fmt_import__anon_env_1_Sz_Const_Ptr_Sz_Const_Ptr_I32_Const_std_list_List_ksplc_fmt_import_Item_Ptr kspl_ksplc_fmt_import__anon_env_new_1_Sz_Const_Ptr_Sz_Const_Ptr_I32_Const_std_list_List_ksplc_fmt_import_Item_Ptr(const std_list_List_ksplc_fmt_import_Item *const *items);
-static I32 kspl_ksplc_fmt_import__anon_env_1_Sz_Const_Ptr_Sz_Const_Ptr_I32_Const_std_list_List_ksplc_fmt_import_Item_Ptr_call(KSPL_UNUSED const ksplc_fmt_import__anon_env_1_Sz_Const_Ptr_Sz_Const_Ptr_I32_Const_std_list_List_ksplc_fmt_import_Item_Ptr *__k_env, const Sz *left, const Sz *right);
+static std_list_List_ksplc_fmt_import_Line kspl_std_list_List_ksplc_fmt_import_Line_new(std_mem_Arena *arena);
+static std_list_List_ksplc_fmt_import_Line kspl_std_list_List_ksplc_fmt_import_Line_new_with_cap(Sz initial_cap, std_mem_Arena *arena);
+static void kspl_std_list_List_ksplc_fmt_import_Line_moved(std_list_List_ksplc_fmt_import_Line *r);
+static void kspl_std_list_List_ksplc_fmt_import_Line_ensure_cap(std_list_List_ksplc_fmt_import_Line *r);
+static void kspl_std_list_List_ksplc_fmt_import_Line_push(std_list_List_ksplc_fmt_import_Line *r, ksplc_fmt_import_Line item);
+static void kspl_std_list_List_ksplc_fmt_import_Line_clear(std_list_List_ksplc_fmt_import_Line *r);
+static ksplc_fmt_import_Line kspl_std_list_List_ksplc_fmt_import_Line_get(const std_list_List_ksplc_fmt_import_Line *r, Sz index, Slice_U8 file, Sz line);
+static void kspl_std_list_List_ksplc_fmt_import_Line_set(std_list_List_ksplc_fmt_import_Line *r, Sz index, ksplc_fmt_import_Line item, Slice_U8 file, Sz line);
+static std_list_List_ksplc_fmt_import_Line kspl_std_list_List_ksplc_fmt_import_Line_copy_range(const std_list_List_ksplc_fmt_import_Line *r, Sz from, Sz to, std_mem_Arena *arena);
+static std_list_List_ksplc_fmt_import_Line kspl_std_list_List_ksplc_fmt_import_Line_order_by(const std_list_List_ksplc_fmt_import_Line *r, Callable2_ksplc_fmt_import_Line_Const_Ptr_ksplc_fmt_import_Line_Const_Ptr_I32 cmp, std_mem_Arena *arena);
+static void kspl_std_list_List_ksplc_fmt_import_Line_free(std_list_List_ksplc_fmt_import_Line *r);
+static ksplc_fmt_import__anon_env_1_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32 kspl_ksplc_fmt_import__anon_env_new_1_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32(void);
+static I32 kspl_ksplc_fmt_import__anon_env_1_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32_call(KSPL_UNUSED const ksplc_fmt_import__anon_env_1_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32 *__k_env, const Slice_U8 *left, const Slice_U8 *right);
+static ksplc_fmt_import__anon_env_2_ksplc_fmt_import_Line_Const_Ptr_ksplc_fmt_import_Line_Const_Ptr_I32 kspl_ksplc_fmt_import__anon_env_new_2_ksplc_fmt_import_Line_Const_Ptr_ksplc_fmt_import_Line_Const_Ptr_I32(void);
+static I32 kspl_ksplc_fmt_import__anon_env_2_ksplc_fmt_import_Line_Const_Ptr_ksplc_fmt_import_Line_Const_Ptr_I32_call(KSPL_UNUSED const ksplc_fmt_import__anon_env_2_ksplc_fmt_import_Line_Const_Ptr_ksplc_fmt_import_Line_Const_Ptr_I32 *__k_env, const ksplc_fmt_import_Line *left, const ksplc_fmt_import_Line *right);
 static ksplc_parse_ast_cache_Str_table *kspl_std_mem_Arena_create_ksplc_parse_ast_cache_Str_table(std_mem_Arena *r, ksplc_parse_ast_cache_Str_table init_val);
 static std_list_List_ksplc_parse_layout_Phys kspl_std_list_List_ksplc_parse_layout_Phys_new(std_mem_Arena *arena);
 static void kspl_std_list_List_ksplc_parse_layout_Phys_ensure_cap(std_list_List_ksplc_parse_layout_Phys *r);
@@ -30676,6 +30806,7 @@ static std_list_List_ksplc_base_ast_doc_Param_doc *kspl_std_mem_Arena_create_std
 static void kspl_std_mem_init_at_ksplc_base_ast_doc_Param_doc(ksplc_base_ast_doc_Param_doc *dest, ksplc_base_ast_doc_Param_doc value);
 static void kspl_std_mem_init_at_ksplc_base_ast_spell_Sig_part(ksplc_base_ast_spell_Sig_part *dest, ksplc_base_ast_spell_Sig_part value);
 static void kspl_std_mem_init_at_ksplc_fmt_import_Item(ksplc_fmt_import_Item *dest, ksplc_fmt_import_Item value);
+static void kspl_std_mem_init_at_ksplc_fmt_import_Line(ksplc_fmt_import_Line *dest, ksplc_fmt_import_Line value);
 static void kspl_std_mem_init_at_ksplc_parse_ast_cache_Str_table(ksplc_parse_ast_cache_Str_table *dest, ksplc_parse_ast_cache_Str_table value);
 static void kspl_std_mem_init_at_ksplc_parse_layout_Phys(ksplc_parse_layout_Phys *dest, ksplc_parse_layout_Phys value);
 static std_list_List_ksplc_parse_layout_Note *kspl_std_mem_Arena_create_std_list_List_ksplc_parse_layout_Note(std_mem_Arena *r, std_list_List_ksplc_parse_layout_Note init_val);
@@ -30946,6 +31077,7 @@ static void kspl_std_mem_init_at_ksplc_base_config_file_Cfg_file_Ptr(ksplc_base_
 static void kspl_std_mem_init_at_ksplc_base_package_Package_decl(ksplc_base_package_Package_decl *dest, ksplc_base_package_Package_decl value);
 static void kspl_std_mem_drop_at_ksplc_base_ast_doc_Param_doc(ksplc_base_ast_doc_Param_doc *src);
 static void kspl_std_mem_drop_at_ksplc_base_ast_spell_Sig_part(ksplc_base_ast_spell_Sig_part *src);
+static void kspl_std_mem_drop_at_ksplc_fmt_import_Line(ksplc_fmt_import_Line *src);
 static void kspl_std_mem_init_at_std_list_List_ksplc_parse_layout_Note_Ptr(std_list_List_ksplc_parse_layout_Note **dest, std_list_List_ksplc_parse_layout_Note *value);
 static void kspl_std_mem_drop_at_ksplc_base_ast_Loc(ksplc_base_ast_Loc *src);
 static void kspl_std_mem_drop_at_ksplc_sema_type_def_Entry_Ptr(ksplc_sema_type_def_Entry **src);
@@ -30979,6 +31111,7 @@ static std_json_Key_at kspl_std_mem_take_at_std_json_Key_at(std_json_Key_at *src
 static ksplc_base_toml_Entry kspl_std_mem_take_at_ksplc_base_toml_Entry(ksplc_base_toml_Entry *src);
 static ksplc_base_ast_doc_Param_doc kspl_std_mem_take_at_ksplc_base_ast_doc_Param_doc(ksplc_base_ast_doc_Param_doc *src);
 static ksplc_base_ast_spell_Sig_part kspl_std_mem_take_at_ksplc_base_ast_spell_Sig_part(ksplc_base_ast_spell_Sig_part *src);
+static ksplc_fmt_import_Line kspl_std_mem_take_at_ksplc_fmt_import_Line(ksplc_fmt_import_Line *src);
 static ksplc_base_ast_Loc kspl_std_mem_take_at_ksplc_base_ast_Loc(ksplc_base_ast_Loc *src);
 static ksplc_sema_type_def_Entry *kspl_std_mem_take_at_ksplc_sema_type_def_Entry_Ptr(ksplc_sema_type_def_Entry **src);
 static ksplc_sema_session_state_Lint_setting_entry kspl_std_mem_take_at_ksplc_sema_session_state_Lint_setting_entry(ksplc_sema_session_state_Lint_setting_entry *src);
@@ -31030,7 +31163,8 @@ static Writer kspl_thunk_ksplc_gen_llvm_ctx_Genllvm_ctx_Writer_flush(void *r);
 static I32 kspl_thunk_std_fs__anon_env_1_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32_Callable2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32_call(void *r, const Slice_U8 *first, const Slice_U8 *second);
 static I32 kspl_thunk_std_fs__anon_env_2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32_Callable2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32_call(void *r, const Slice_U8 *first, const Slice_U8 *second);
 static I32 kspl_thunk_std_json__anon_env_1_std_json_Key_at_Const_Ptr_std_json_Key_at_Const_Ptr_I32_Callable2_std_json_Key_at_Const_Ptr_std_json_Key_at_Const_Ptr_I32_call(void *r, const std_json_Key_at *first, const std_json_Key_at *second);
-static I32 kspl_thunk_ksplc_fmt_import__anon_env_1_Sz_Const_Ptr_Sz_Const_Ptr_I32_Const_std_list_List_ksplc_fmt_import_Item_Ptr_Callable2_Sz_Const_Ptr_Sz_Const_Ptr_I32_call(void *r, const Sz *first, const Sz *second);
+static I32 kspl_thunk_ksplc_fmt_import__anon_env_1_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32_Callable2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32_call(void *r, const Slice_U8 *first, const Slice_U8 *second);
+static I32 kspl_thunk_ksplc_fmt_import__anon_env_2_ksplc_fmt_import_Line_Const_Ptr_ksplc_fmt_import_Line_Const_Ptr_I32_Callable2_ksplc_fmt_import_Line_Const_Ptr_ksplc_fmt_import_Line_Const_Ptr_I32_call(void *r, const ksplc_fmt_import_Line *first, const ksplc_fmt_import_Line *second);
 static I32 kspl_thunk_ksplc_parse_load__anon_env_1_ksplc_parse_load_Kspeg_prof_entry_Ptr_Const_Ptr_ksplc_parse_load_Kspeg_prof_entry_Ptr_Const_Ptr_I32_Callable2_ksplc_parse_load_Kspeg_prof_entry_Ptr_Const_Ptr_ksplc_parse_load_Kspeg_prof_entry_Ptr_Const_Ptr_I32_call(void *r, ksplc_parse_load_Kspeg_prof_entry *const *first, ksplc_parse_load_Kspeg_prof_entry *const *second);
 static I32 kspl_thunk_ksplc_sema_session_prof__anon_env_1_ksplc_sema_session_prof_Body_prof_entry_Ptr_Const_Ptr_ksplc_sema_session_prof_Body_prof_entry_Ptr_Const_Ptr_I32_Callable2_ksplc_sema_session_prof_Body_prof_entry_Ptr_Const_Ptr_ksplc_sema_session_prof_Body_prof_entry_Ptr_Const_Ptr_I32_call(void *r, ksplc_sema_session_prof_Body_prof_entry *const *first, ksplc_sema_session_prof_Body_prof_entry *const *second);
 static Slice_U8 kspl_thunk_ksplc_lsp_nav__anon_env_1_Slice_U8_Const_Slice_U8_Const_ksplc_sema_session_ctx_Sema_ctx_Ptr_ksplc_base_ast_Ast_node_Ptr_Slice_U8_Const_ksplc_base_ast_Ast_node_Ptr_Callable1_Slice_U8_Const_Slice_U8_Const_call(void *r, Slice_U8 argument);
@@ -31716,12 +31850,12 @@ static const uint8_t kspl_embed_data_kspl_ksplc_tools_explain_diagnostics_spec[]
     "\n"
     "### [W0502] A read through a name that hides a module\n"
     "A local or parameter has the name an import line binds to a module (`import \"std/io\"` binds `i"
-    "o`, and `import \"std/json\" + { Value }` binds `json`). In its scope, `io.out` reads the local."
-    " It is reported at such a read where the module also has the member read (`out`), since the read"
-    "er cannot tell which was meant. Where the local's type has no such member, an error follows at t"
-    "he same place, far from the declaration that caused it. Shadowing stays legal (\"4.5 Scope and s"
-    "hadowing\" in [`../../docs/SPEC-programming-language.md`](../../docs/SPEC-programming-language.m"
-    "d)).\n"
+    "o`, and `import \"std/json\" { ., Value }` binds `json`). In its scope, `io.out` reads the local"
+    ". It is reported at such a read where the module also has the member read (`out`), since the rea"
+    "der cannot tell which was meant. Where the local's type has no such member, an error follows at "
+    "the same place, far from the declaration that caused it. Shadowing stays legal (\"4.5 Scope and "
+    "shadowing\" in [`../../docs/SPEC-programming-language.md`](../../docs/SPEC-programming-language."
+    "md)).\n"
     "* **Fix**: rename the local or parameter. Where the file uses the module only for names a select"
     "ive import could bring (`json.Value`), import those names instead (`import \"std/json\" { Value "
     "}`).\n"
@@ -31957,6 +32091,9 @@ static const uint8_t kspl_embed_data_kspl_ksplc_tools_explain_diagnostics_spec[]
     "* **Fix**: delete the import, or the symbol from its braces. Where loading it is deliberate, mar"
     "k it ignored with a `_` on the alias (`import \"p\" as _p`). A symbol in braces takes no `_`: it"
     "s name must match the file's declaration.\n"
+    "  * **A file of a group is reported at its name inside the braces** (`import \"std/{fs, io}\"`)."
+    " Delete it from the group. A group takes no `as`, so a file kept deliberately goes on an import "
+    "line of its own, with the `_`.\n"
     "  * A file can be imported only so that its conformances hold (`import \"std/strfmt\" as _strfmt"
     "` for the `fmt` each type's `\\{x\\}` reaches). The call is made inside `put`'s instantiation, s"
     "o give it the `_`.\n"
@@ -32326,6 +32463,9 @@ const U32 kspl_priv_std_checked_int_U32_MAX = 4294967295U;
 const Const_std_checked_int_Checked_error_Array_2 kspl_priv_std_checked_int__variants_of_Checked_error = {.data = {(std_checked_int_Checked_error)kspl_std_checked_int_Checked_error_overflow, (std_checked_int_Checked_error)kspl_std_checked_int_Checked_error_div_by_zero}};
 const Sz kspl_priv_ksplc_base_literal_MAX_OPEN_INTERPOLATIONS = (Sz)16;
 const Const_ksplc_base_literal_Literal_fault_Array_7 kspl_priv_ksplc_base_literal__variants_of_Literal_fault = {.data = {(ksplc_base_literal_Literal_fault)kspl_ksplc_base_literal_Literal_fault_none, (ksplc_base_literal_Literal_fault)kspl_ksplc_base_literal_Literal_fault_unknown, (ksplc_base_literal_Literal_fault)kspl_ksplc_base_literal_Literal_fault_short_hex, (ksplc_base_literal_Literal_fault)kspl_ksplc_base_literal_Literal_fault_surrogate, (ksplc_base_literal_Literal_fault)kspl_ksplc_base_literal_Literal_fault_wide_in_char, (ksplc_base_literal_Literal_fault)kspl_ksplc_base_literal_Literal_fault_wide_char_body, (ksplc_base_literal_Literal_fault)kspl_ksplc_base_literal_Literal_fault_line_break}};
+const Const_ksplc_parse_normalize_stmt_Loop_phase_Array_3 kspl_priv_ksplc_parse_normalize_stmt__variants_of_Loop_phase = {.data = {(ksplc_parse_normalize_stmt_Loop_phase)kspl_ksplc_parse_normalize_stmt_Loop_phase_init, (ksplc_parse_normalize_stmt_Loop_phase)kspl_ksplc_parse_normalize_stmt_Loop_phase_cond, (ksplc_parse_normalize_stmt_Loop_phase)kspl_ksplc_parse_normalize_stmt_Loop_phase_step}};
+const Sz kspl_ksplc_parse_normalize_MAX_PARSE_TREE_DEPTH = (Sz)2000;
+const Const_ksplc_parse_normalize_decl_Var_decl_phase_Array_3 kspl_priv_ksplc_parse_normalize_decl__variants_of_Var_decl_phase = {.data = {(ksplc_parse_normalize_decl_Var_decl_phase)kspl_ksplc_parse_normalize_decl_Var_decl_phase_id, (ksplc_parse_normalize_decl_Var_decl_phase)kspl_ksplc_parse_normalize_decl_Var_decl_phase_type_expr, (ksplc_parse_normalize_decl_Var_decl_phase)kspl_ksplc_parse_normalize_decl_Var_decl_phase_init_expr}};
 const I32 kspl_priv_ksplc_fmt_kinds_F_FLAG_BLOCK_KIND = 1;
 const I32 kspl_priv_ksplc_fmt_kinds_F_FLAG_BRACE_CONTAINER = 2;
 const I32 kspl_priv_ksplc_fmt_kinds_F_FLAG_LIST_KIND = 4;
@@ -32334,9 +32474,6 @@ ksplc_fmt_kinds_Fmt_rules kspl_ksplc_fmt_kinds_rules;
 const Slice_U8_Const_Array_3 kspl_priv_ksplc_parse_line_cont_CONT_WORDS = {.data = {KSPL_STR_INIT("as"), KSPL_STR_INIT("in"), KSPL_STR_INIT("catch")}};
 const Slice_U8_Const_Array_1 kspl_priv_ksplc_parse_line_cont_LEAD_CONT_WORDS = {.data = {KSPL_STR_INIT("catch")}};
 const Sz kspl_priv_ksplc_fmt_printer_MAX_FMT_DEPTH = (Sz)2000;
-const Const_ksplc_parse_normalize_decl_Var_decl_phase_Array_3 kspl_priv_ksplc_parse_normalize_decl__variants_of_Var_decl_phase = {.data = {(ksplc_parse_normalize_decl_Var_decl_phase)kspl_ksplc_parse_normalize_decl_Var_decl_phase_id, (ksplc_parse_normalize_decl_Var_decl_phase)kspl_ksplc_parse_normalize_decl_Var_decl_phase_type_expr, (ksplc_parse_normalize_decl_Var_decl_phase)kspl_ksplc_parse_normalize_decl_Var_decl_phase_init_expr}};
-const Const_ksplc_parse_normalize_stmt_Loop_phase_Array_3 kspl_priv_ksplc_parse_normalize_stmt__variants_of_Loop_phase = {.data = {(ksplc_parse_normalize_stmt_Loop_phase)kspl_ksplc_parse_normalize_stmt_Loop_phase_init, (ksplc_parse_normalize_stmt_Loop_phase)kspl_ksplc_parse_normalize_stmt_Loop_phase_cond, (ksplc_parse_normalize_stmt_Loop_phase)kspl_ksplc_parse_normalize_stmt_Loop_phase_step}};
-const Sz kspl_ksplc_parse_normalize_MAX_PARSE_TREE_DEPTH = (Sz)2000;
 const Slice_U8 kspl_priv_ksplc_parse_ast_cache_MAGIC = KSPL_STR_INIT("KSAST");
 const U32 kspl_priv_ksplc_parse_ast_cache_FORMAT_VERSION = 4U;
 const Sz kspl_priv_ksplc_parse_ast_cache_MAX_NODES = ((Sz)8388608LL);
@@ -39552,13 +39689,13 @@ static const uint8_t kspl_embed_data_kspl_ksplc_main_kspl_grammar[] =
     "\n"
     "item_broken = ~\";\\n\" Stmt_end\?\n"
     "\n"
-    "decl_import = 'import' String ( 'as' Identifier )\? ( decl_import_plus\? decl_import_selector_li"
-    "st )\? Stmt_end\n"
-    "// Caution: **Not a bare `\"+\"`**: a separator literal drops in normalization; a rule stays a n"
+    "decl_import = 'import' String ( 'as' Identifier )\? decl_import_selector_list\? Stmt_end\n"
+    "// Caution: **Not a bare `\".\"`**: a separator literal drops in normalization; a rule stays a n"
     "ode.\n"
-    "decl_import_plus = \"+\"\n"
-    "decl_import_selector_list = \"{\" decl_import_selector ( \",\" decl_import_selector )* \",\"\? \""
-    "}\"\n"
+    "// Normalization moves it out of the list onto the `import` (`lift_import_plus`).\n"
+    "decl_import_plus = \".\"\n"
+    "decl_import_selector_list = \"{\" ( decl_import_plus \",\" )\? decl_import_selector ( \",\" decl"
+    "_import_selector )* \",\"\? \"}\"\n"
     "decl_import_selector = Identifier\n"
     "\n"
     "decl_embed = 'embed' String 'as' Identifier Stmt_end\n"
@@ -39883,7 +40020,8 @@ const kspl_vtable_Writer kspl_vtable_impl_ksplc_gen_llvm_ctx_Genllvm_ctx_Writer 
 const kspl_vtable_Callable2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32 kspl_vtable_impl_std_fs__anon_env_1_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32_Callable2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32 = {.call = kspl_thunk_std_fs__anon_env_1_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32_Callable2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32_call};
 const kspl_vtable_Callable2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32 kspl_vtable_impl_std_fs__anon_env_2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32_Callable2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32 = {.call = kspl_thunk_std_fs__anon_env_2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32_Callable2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32_call};
 const kspl_vtable_Callable2_std_json_Key_at_Const_Ptr_std_json_Key_at_Const_Ptr_I32 kspl_vtable_impl_std_json__anon_env_1_std_json_Key_at_Const_Ptr_std_json_Key_at_Const_Ptr_I32_Callable2_std_json_Key_at_Const_Ptr_std_json_Key_at_Const_Ptr_I32 = {.call = kspl_thunk_std_json__anon_env_1_std_json_Key_at_Const_Ptr_std_json_Key_at_Const_Ptr_I32_Callable2_std_json_Key_at_Const_Ptr_std_json_Key_at_Const_Ptr_I32_call};
-const kspl_vtable_Callable2_Sz_Const_Ptr_Sz_Const_Ptr_I32 kspl_vtable_impl_ksplc_fmt_import__anon_env_1_Sz_Const_Ptr_Sz_Const_Ptr_I32_Const_std_list_List_ksplc_fmt_import_Item_Ptr_Callable2_Sz_Const_Ptr_Sz_Const_Ptr_I32 = {.call = kspl_thunk_ksplc_fmt_import__anon_env_1_Sz_Const_Ptr_Sz_Const_Ptr_I32_Const_std_list_List_ksplc_fmt_import_Item_Ptr_Callable2_Sz_Const_Ptr_Sz_Const_Ptr_I32_call};
+const kspl_vtable_Callable2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32 kspl_vtable_impl_ksplc_fmt_import__anon_env_1_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32_Callable2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32 = {.call = kspl_thunk_ksplc_fmt_import__anon_env_1_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32_Callable2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32_call};
+const kspl_vtable_Callable2_ksplc_fmt_import_Line_Const_Ptr_ksplc_fmt_import_Line_Const_Ptr_I32 kspl_vtable_impl_ksplc_fmt_import__anon_env_2_ksplc_fmt_import_Line_Const_Ptr_ksplc_fmt_import_Line_Const_Ptr_I32_Callable2_ksplc_fmt_import_Line_Const_Ptr_ksplc_fmt_import_Line_Const_Ptr_I32 = {.call = kspl_thunk_ksplc_fmt_import__anon_env_2_ksplc_fmt_import_Line_Const_Ptr_ksplc_fmt_import_Line_Const_Ptr_I32_Callable2_ksplc_fmt_import_Line_Const_Ptr_ksplc_fmt_import_Line_Const_Ptr_I32_call};
 const kspl_vtable_Callable2_ksplc_parse_load_Kspeg_prof_entry_Ptr_Const_Ptr_ksplc_parse_load_Kspeg_prof_entry_Ptr_Const_Ptr_I32 kspl_vtable_impl_ksplc_parse_load__anon_env_1_ksplc_parse_load_Kspeg_prof_entry_Ptr_Const_Ptr_ksplc_parse_load_Kspeg_prof_entry_Ptr_Const_Ptr_I32_Callable2_ksplc_parse_load_Kspeg_prof_entry_Ptr_Const_Ptr_ksplc_parse_load_Kspeg_prof_entry_Ptr_Const_Ptr_I32 = {.call = kspl_thunk_ksplc_parse_load__anon_env_1_ksplc_parse_load_Kspeg_prof_entry_Ptr_Const_Ptr_ksplc_parse_load_Kspeg_prof_entry_Ptr_Const_Ptr_I32_Callable2_ksplc_parse_load_Kspeg_prof_entry_Ptr_Const_Ptr_ksplc_parse_load_Kspeg_prof_entry_Ptr_Const_Ptr_I32_call};
 const kspl_vtable_Callable2_ksplc_sema_session_prof_Body_prof_entry_Ptr_Const_Ptr_ksplc_sema_session_prof_Body_prof_entry_Ptr_Const_Ptr_I32 kspl_vtable_impl_ksplc_sema_session_prof__anon_env_1_ksplc_sema_session_prof_Body_prof_entry_Ptr_Const_Ptr_ksplc_sema_session_prof_Body_prof_entry_Ptr_Const_Ptr_I32_Callable2_ksplc_sema_session_prof_Body_prof_entry_Ptr_Const_Ptr_ksplc_sema_session_prof_Body_prof_entry_Ptr_Const_Ptr_I32 = {.call = kspl_thunk_ksplc_sema_session_prof__anon_env_1_ksplc_sema_session_prof_Body_prof_entry_Ptr_Const_Ptr_ksplc_sema_session_prof_Body_prof_entry_Ptr_Const_Ptr_I32_Callable2_ksplc_sema_session_prof_Body_prof_entry_Ptr_Const_Ptr_ksplc_sema_session_prof_Body_prof_entry_Ptr_Const_Ptr_I32_call};
 const kspl_vtable_Callable1_Slice_U8_Const_Slice_U8_Const kspl_vtable_impl_ksplc_lsp_nav__anon_env_1_Slice_U8_Const_Slice_U8_Const_ksplc_sema_session_ctx_Sema_ctx_Ptr_ksplc_base_ast_Ast_node_Ptr_Slice_U8_Const_ksplc_base_ast_Ast_node_Ptr_Callable1_Slice_U8_Const_Slice_U8_Const = {.call = kspl_thunk_ksplc_lsp_nav__anon_env_1_Slice_U8_Const_Slice_U8_Const_ksplc_sema_session_ctx_Sema_ctx_Ptr_ksplc_base_ast_Ast_node_Ptr_Slice_U8_Const_ksplc_base_ast_Ast_node_Ptr_Callable1_Slice_U8_Const_Slice_U8_Const_call};
@@ -47154,7 +47292,7 @@ static KSPL_UNUSED Option_Sz kspl_priv_std_filepath_last_path_sep(Slice_U8 path)
   {
     Sz i = path.len;
     for (; i > (Sz)0; i = (Sz)((size_t)(i) - (size_t)((Sz)1))) {
-      if (kspl_std_filepath_is_path_sep((*(kspl_Slice_U8_Const_at_ref(&path, (Sz)((size_t)(i) - (size_t)((Sz)1)), kspl_lit_410bbf9b, (Sz)28))))) {
+      if (kspl_std_filepath_is_path_sep((*(kspl_Slice_U8_Const_at_ref(&path, (Sz)((size_t)(i) - (size_t)((Sz)1)), kspl_lit_410bbf9b, (Sz)27))))) {
         return (Option_Sz){.tag = kspl_Option_Sz_some, .payload.some = {(Sz)((size_t)(i) - (size_t)((Sz)1))}};
       }
     }
@@ -47168,7 +47306,7 @@ static KSPL_UNUSED Bool kspl_std_filepath_is_absolute(Slice_U8 path) {
 
 static KSPL_UNUSED Bool kspl_std_filepath_is_absolute_on(Slice_U8 path, Bool windows) {
   Sz n = kspl_std_filepath_root_len_on(path, windows);
-  return n > (Sz)0 && (kspl_std_filepath_is_path_sep((*(kspl_Slice_U8_Const_at_ref(&path, (Sz)0, kspl_lit_410bbf9b, (Sz)44)))) || kspl_std_filepath_is_path_sep((*(kspl_Slice_U8_Const_at_ref(&path, (Sz)((size_t)(n) - (size_t)((Sz)1)), kspl_lit_410bbf9b, (Sz)44)))));
+  return n > (Sz)0 && (kspl_std_filepath_is_path_sep((*(kspl_Slice_U8_Const_at_ref(&path, (Sz)0, kspl_lit_410bbf9b, (Sz)43)))) || kspl_std_filepath_is_path_sep((*(kspl_Slice_U8_Const_at_ref(&path, (Sz)((size_t)(n) - (size_t)((Sz)1)), kspl_lit_410bbf9b, (Sz)43)))));
 }
 
 static KSPL_UNUSED Bool kspl_std_filepath_is_path_sep(U8 byte) {
@@ -47180,11 +47318,11 @@ static KSPL_UNUSED Sz kspl_std_filepath_root_len(Slice_U8 path) {
 }
 
 static KSPL_UNUSED Sz kspl_std_filepath_root_len_on(Slice_U8 path, Bool windows) {
-  if (windows && path.len >= (Sz)3 && kspl_std_filepath_is_path_sep((*(kspl_Slice_U8_Const_at_ref(&path, (Sz)0, kspl_lit_410bbf9b, (Sz)63)))) && kspl_std_filepath_is_path_sep((*(kspl_Slice_U8_Const_at_ref(&path, (Sz)1, kspl_lit_410bbf9b, (Sz)63)))) && !kspl_std_filepath_is_path_sep((*(kspl_Slice_U8_Const_at_ref(&path, (Sz)2, kspl_lit_410bbf9b, (Sz)64))))) {
+  if (windows && path.len >= (Sz)3 && kspl_std_filepath_is_path_sep((*(kspl_Slice_U8_Const_at_ref(&path, (Sz)0, kspl_lit_410bbf9b, (Sz)62)))) && kspl_std_filepath_is_path_sep((*(kspl_Slice_U8_Const_at_ref(&path, (Sz)1, kspl_lit_410bbf9b, (Sz)62)))) && !kspl_std_filepath_is_path_sep((*(kspl_Slice_U8_Const_at_ref(&path, (Sz)2, kspl_lit_410bbf9b, (Sz)63))))) {
     return kspl_priv_std_filepath_windows_long_root_len(path);
   }
 
-  if (path.len > (Sz)0 && kspl_std_filepath_is_path_sep((*(kspl_Slice_U8_Const_at_ref(&path, (Sz)0, kspl_lit_410bbf9b, (Sz)66))))) {
+  if (path.len > (Sz)0 && kspl_std_filepath_is_path_sep((*(kspl_Slice_U8_Const_at_ref(&path, (Sz)0, kspl_lit_410bbf9b, (Sz)65))))) {
     return (Sz)1;
   }
 
@@ -47196,13 +47334,13 @@ static KSPL_UNUSED Sz kspl_std_filepath_root_len_on(Slice_U8 path, Bool windows)
 }
 
 static KSPL_UNUSED Sz kspl_priv_std_filepath_drive_root_len(Slice_U8 path) {
-  if (path.len < (Sz)2 || (U8)(*(kspl_Slice_U8_Const_at_ref(&path, (Sz)1, kspl_lit_410bbf9b, (Sz)73))) != 58) {
+  if (path.len < (Sz)2 || (U8)(*(kspl_Slice_U8_Const_at_ref(&path, (Sz)1, kspl_lit_410bbf9b, (Sz)72))) != 58) {
     return (Sz)0;
   }
 
   Sz __k_tmp1 = {0};
   (void)__k_tmp1;
-  if (path.len >= (Sz)3 && kspl_std_filepath_is_path_sep((*(kspl_Slice_U8_Const_at_ref(&path, (Sz)2, kspl_lit_410bbf9b, (Sz)75))))) {
+  if (path.len >= (Sz)3 && kspl_std_filepath_is_path_sep((*(kspl_Slice_U8_Const_at_ref(&path, (Sz)2, kspl_lit_410bbf9b, (Sz)74))))) {
     __k_tmp1 = (Sz)3;
   }
 
@@ -47214,9 +47352,9 @@ static KSPL_UNUSED Sz kspl_priv_std_filepath_drive_root_len(Slice_U8 path) {
 
 static const KSPL_UNUSED Slice_U8 kspl_lit_3138b626 = KSPL_STR_INIT("UNC");
 static KSPL_UNUSED Sz kspl_priv_std_filepath_windows_long_root_len(Slice_U8 path) {
-  if (path.len >= (Sz)4 && ((U8)(*(kspl_Slice_U8_Const_at_ref(&path, (Sz)2, kspl_lit_410bbf9b, (Sz)82))) == 63 || (U8)(*(kspl_Slice_U8_Const_at_ref(&path, (Sz)2, kspl_lit_410bbf9b, (Sz)82))) == 46) && kspl_std_filepath_is_path_sep((*(kspl_Slice_U8_Const_at_ref(&path, (Sz)3, kspl_lit_410bbf9b, (Sz)82))))) {
+  if (path.len >= (Sz)4 && ((U8)(*(kspl_Slice_U8_Const_at_ref(&path, (Sz)2, kspl_lit_410bbf9b, (Sz)81))) == 63 || (U8)(*(kspl_Slice_U8_Const_at_ref(&path, (Sz)2, kspl_lit_410bbf9b, (Sz)81))) == 46) && kspl_std_filepath_is_path_sep((*(kspl_Slice_U8_Const_at_ref(&path, (Sz)3, kspl_lit_410bbf9b, (Sz)81))))) {
     Slice_U8 rest = kspl_Slice_U8_Const_sub_from(path, (Sz)4);
-    if (rest.len >= (Sz)4 && kspl_Slice_U8_Const_equals_ignore_case(kspl_Slice_U8_Const_sub(rest, (Sz)0, (Sz)3), kspl_lit_3138b626) && kspl_std_filepath_is_path_sep((*(kspl_Slice_U8_Const_at_ref(&rest, (Sz)3, kspl_lit_410bbf9b, (Sz)84))))) {
+    if (rest.len >= (Sz)4 && kspl_Slice_U8_Const_equals_ignore_case(kspl_Slice_U8_Const_sub(rest, (Sz)0, (Sz)3), kspl_lit_3138b626) && kspl_std_filepath_is_path_sep((*(kspl_Slice_U8_Const_at_ref(&rest, (Sz)3, kspl_lit_410bbf9b, (Sz)83))))) {
       return (Sz)((size_t)((Sz)8) + (size_t)(kspl_priv_std_filepath_share_root_len(kspl_Slice_U8_Const_sub_from(path, (Sz)8))));
     }
 
@@ -47233,7 +47371,7 @@ static KSPL_UNUSED Sz kspl_priv_std_filepath_share_root_len(Slice_U8 rest) {
 
 static KSPL_UNUSED Sz kspl_priv_std_filepath_name_len(Slice_U8 rest) {
   Sz i = (Sz)0;
-  for (; i < rest.len && !kspl_std_filepath_is_path_sep((*(kspl_Slice_U8_Const_at_ref(&rest, i, kspl_lit_410bbf9b, (Sz)95))));) {
+  for (; i < rest.len && !kspl_std_filepath_is_path_sep((*(kspl_Slice_U8_Const_at_ref(&rest, i, kspl_lit_410bbf9b, (Sz)94))));) {
     i = (Sz)((size_t)(i) + (size_t)((Sz)1));
   }
   Sz __k_tmp3 = {0};
@@ -47382,7 +47520,7 @@ static KSPL_UNUSED Slice_U8 kspl_std_filepath_last_ext(Slice_U8 path) {
 
 static KSPL_UNUSED Sz kspl_std_filepath_segment_end(Slice_U8 path, Sz from) {
   Sz i = from;
-  for (; i < path.len && !kspl_std_filepath_is_path_sep((*(kspl_Slice_U8_Const_at_ref(&path, i, kspl_lit_410bbf9b, (Sz)295))));) {
+  for (; i < path.len && !kspl_std_filepath_is_path_sep((*(kspl_Slice_U8_Const_at_ref(&path, i, kspl_lit_410bbf9b, (Sz)294))));) {
     i = (Sz)((size_t)(i) + (size_t)((Sz)1));
   }
   return i;
@@ -47404,7 +47542,7 @@ static KSPL_UNUSED Slice_U8 kspl_std_filepath_join_on(Slice_U8 head, Slice_U8 se
   Sz top = kspl_std_filepath_root_len_on(head, windows);
   Slice_U8 left = kspl_priv_std_filepath_without_trailing_seps(head, windows);
   Slice_U8 right = kspl_priv_std_filepath_without_leading_seps(segment);
-  if (left.len == top && (kspl_std_filepath_is_path_sep((*(kspl_Slice_U8_Const_at_ref(&left, (Sz)((size_t)(top) - (size_t)((Sz)1)), kspl_lit_410bbf9b, (Sz)368)))) || !kspl_std_filepath_is_path_sep((*(kspl_Slice_U8_Const_at_ref(&left, (Sz)0, kspl_lit_410bbf9b, (Sz)368)))))) {
+  if (left.len == top && (kspl_std_filepath_is_path_sep((*(kspl_Slice_U8_Const_at_ref(&left, (Sz)((size_t)(top) - (size_t)((Sz)1)), kspl_lit_410bbf9b, (Sz)367)))) || !kspl_std_filepath_is_path_sep((*(kspl_Slice_U8_Const_at_ref(&left, (Sz)0, kspl_lit_410bbf9b, (Sz)367)))))) {
     return kspl_std_str_Arena_str_take(kspl_std_str_Arena_str_s(kspl_std_str_Arena_str_s(kspl_std_mem_Arena_text(arena), left), right));
   }
 
@@ -47413,7 +47551,7 @@ static KSPL_UNUSED Slice_U8 kspl_std_filepath_join_on(Slice_U8 head, Slice_U8 se
 
 static KSPL_UNUSED Slice_U8 kspl_priv_std_filepath_without_leading_seps(Slice_U8 path) {
   Slice_U8 right = path;
-  for (; right.len > (Sz)0 && kspl_std_filepath_is_path_sep((*(kspl_Slice_U8_Const_at_ref(&right, (Sz)0, kspl_lit_410bbf9b, (Sz)375))));) {
+  for (; right.len > (Sz)0 && kspl_std_filepath_is_path_sep((*(kspl_Slice_U8_Const_at_ref(&right, (Sz)0, kspl_lit_410bbf9b, (Sz)374))));) {
     right = kspl_Slice_U8_Const_sub_from(right, (Sz)1);
   }
   return right;
@@ -47422,7 +47560,7 @@ static KSPL_UNUSED Slice_U8 kspl_priv_std_filepath_without_leading_seps(Slice_U8
 static KSPL_UNUSED Slice_U8 kspl_priv_std_filepath_without_trailing_seps(Slice_U8 path, Bool windows) {
   Sz top = kspl_std_filepath_root_len_on(path, windows);
   Slice_U8 left = path;
-  for (; left.len > top && kspl_std_filepath_is_path_sep((*(kspl_Slice_U8_Const_at_ref(&left, (Sz)((size_t)(left.len) - (size_t)((Sz)1)), kspl_lit_410bbf9b, (Sz)385))));) {
+  for (; left.len > top && kspl_std_filepath_is_path_sep((*(kspl_Slice_U8_Const_at_ref(&left, (Sz)((size_t)(left.len) - (size_t)((Sz)1)), kspl_lit_410bbf9b, (Sz)384))));) {
     left = kspl_Slice_U8_Const_sub(left, (Sz)0, (Sz)((size_t)(left.len) - (size_t)((Sz)1)));
   }
   return left;
@@ -47471,7 +47609,7 @@ static KSPL_UNUSED Result_Slice_U8_Const_std_filepath_Absolute_error kspl_std_fi
 
     Sz __k_tmp2 = {0};
     (void)__k_tmp2;
-    if (kspl_std_filepath_is_path_sep((*(kspl_Slice_U8_Const_at_ref(&here, (Sz)((size_t)(top) - (size_t)((Sz)1)), kspl_lit_410bbf9b, (Sz)432))))) {
+    if (kspl_std_filepath_is_path_sep((*(kspl_Slice_U8_Const_at_ref(&here, (Sz)((size_t)(top) - (size_t)((Sz)1)), kspl_lit_410bbf9b, (Sz)431))))) {
       __k_tmp2 = (Sz)((size_t)(top) - (size_t)((Sz)1));
     }
 
@@ -47500,7 +47638,7 @@ static KSPL_UNUSED Result_Slice_U8_Const_std_filepath_Absolute_error kspl_std_fi
 }
 
 static KSPL_UNUSED Slice_U8 kspl_std_filepath_forward_seps_on(Slice_U8 path, Bool windows, std_mem_Arena *arena) {
-  if (!windows || (path.len >= (Sz)4 && kspl_std_filepath_is_path_sep((*(kspl_Slice_U8_Const_at_ref(&path, (Sz)0, kspl_lit_410bbf9b, (Sz)443)))) && kspl_std_filepath_is_path_sep((*(kspl_Slice_U8_Const_at_ref(&path, (Sz)1, kspl_lit_410bbf9b, (Sz)443)))) && ((U8)(*(kspl_Slice_U8_Const_at_ref(&path, (Sz)2, kspl_lit_410bbf9b, (Sz)444))) == 63 || (U8)(*(kspl_Slice_U8_Const_at_ref(&path, (Sz)2, kspl_lit_410bbf9b, (Sz)444))) == 46) && kspl_std_filepath_is_path_sep((*(kspl_Slice_U8_Const_at_ref(&path, (Sz)3, kspl_lit_410bbf9b, (Sz)444)))))) {
+  if (!windows || (path.len >= (Sz)4 && kspl_std_filepath_is_path_sep((*(kspl_Slice_U8_Const_at_ref(&path, (Sz)0, kspl_lit_410bbf9b, (Sz)442)))) && kspl_std_filepath_is_path_sep((*(kspl_Slice_U8_Const_at_ref(&path, (Sz)1, kspl_lit_410bbf9b, (Sz)442)))) && ((U8)(*(kspl_Slice_U8_Const_at_ref(&path, (Sz)2, kspl_lit_410bbf9b, (Sz)443))) == 63 || (U8)(*(kspl_Slice_U8_Const_at_ref(&path, (Sz)2, kspl_lit_410bbf9b, (Sz)443))) == 46) && kspl_std_filepath_is_path_sep((*(kspl_Slice_U8_Const_at_ref(&path, (Sz)3, kspl_lit_410bbf9b, (Sz)443)))))) {
     return kspl_std_mem_Arena_dup_str(arena, path);
   }
 
@@ -47598,7 +47736,7 @@ static KSPL_UNUSED void kspl_std_thread_Cond_var_free(std_thread_Cond_var *r) {
 static const KSPL_UNUSED Slice_U8 kspl_lit_0a88d8b9 = KSPL_STR_INIT("args: index out of bounds");
 static const KSPL_UNUSED Slice_U8 kspl_lit_01644613 = KSPL_STR_INIT("std/sys");
 static KSPL_UNUSED Slice_U8 kspl_std_sys_Args_get(const std_sys_Args *r, Sz index) {
-  kspl_std_lang_assert((U64)index < (U64)r->len, kspl_lit_0a88d8b9, kspl_lit_01644613, (Sz)29);
+  kspl_std_lang_assert((U64)index < (U64)r->len, kspl_lit_0a88d8b9, kspl_lit_01644613, (Sz)27);
   return kspl_U8_to_slice((*(argv + index)));
 }
 
@@ -47735,7 +47873,7 @@ static KSPL_UNUSED void kspl_priv_std_sys_refuse_with_threads(Slice_U8 what) {
   if (kspl_std_thread_threads_running() > (Sz)0) {
     std_str_Str why = kspl_std_str_Str_new();
     (void)(kspl_std_str_Str_s(kspl_std_str_Str_s(kspl_std_str_Str_s(kspl_std_str_Str_s(kspl_std_str_Str_s(&why, kspl_lit_7efda302), what), kspl_lit_c9b0ed1f), kspl_lit_a598b985), kspl_lit_b93ddf8f));
-    kspl_std_lang_panic(kspl_std_str_Str_slice(&why), kspl_lit_01644613, (Sz)175);
+    kspl_std_lang_panic(kspl_std_str_Str_slice(&why), kspl_lit_01644613, (Sz)173);
     {
       kspl_std_str_Str_free(&why);
     }
@@ -47998,7 +48136,7 @@ static const KSPL_UNUSED Slice_U8 kspl_lit_f627c86a = KSPL_STR_INIT("ksplc/base/
 static KSPL_UNUSED Slice_U8 kspl_ksplc_base_core_Global_pools_name_text(ksplc_base_core_Global_pools *r, Slice_U8 name) {
   std_list_List_Slice_U8 *__k_tmp1 = &r->symbol_names->list;
   (void)__k_tmp1;
-  return kspl_std_list_List_Slice_U8_get(&(*(__k_tmp1)), (Sz)kspl_ksplc_base_core_String_pool_intern(r->symbol_names, name), kspl_lit_f627c86a, (Sz)309);
+  return kspl_std_list_List_Slice_U8_get(&(*(__k_tmp1)), (Sz)kspl_ksplc_base_core_String_pool_intern(r->symbol_names, name), kspl_lit_f627c86a, (Sz)307);
 }
 
 static KSPL_UNUSED I32 kspl_ksplc_base_core_Global_pools_intern_file(ksplc_base_core_Global_pools *r, Slice_U8 file) {
@@ -48007,7 +48145,7 @@ static KSPL_UNUSED I32 kspl_ksplc_base_core_Global_pools_intern_file(ksplc_base_
 
 static KSPL_UNUSED Slice_U8 kspl_ksplc_base_core_Global_pools_get_file_str(ksplc_base_core_Global_pools *r, I32 file_id) {
   if (r->source_files != null && file_id >= 0 && file_id < (I32)r->source_files->list.len) {
-    return kspl_std_list_List_Slice_U8_get(&r->source_files->list, (Sz)file_id, kspl_lit_f627c86a, (Sz)318);
+    return kspl_std_list_List_Slice_U8_get(&r->source_files->list, (Sz)file_id, kspl_lit_f627c86a, (Sz)316);
   }
 
   return kspl_lit_21a7a1f5;
@@ -48015,7 +48153,7 @@ static KSPL_UNUSED Slice_U8 kspl_ksplc_base_core_Global_pools_get_file_str(ksplc
 
 static KSPL_UNUSED Slice_U8 kspl_ksplc_base_core_Global_pools_get_kind_str(ksplc_base_core_Global_pools *r, I32 kind_id, Slice_U8 fallback_str) {
   if (r->ast_kinds != null && kind_id >= 0 && kind_id < (I32)r->ast_kinds->list.len) {
-    return kspl_std_list_List_Slice_U8_get(&r->ast_kinds->list, (Sz)kind_id, kspl_lit_f627c86a, (Sz)323);
+    return kspl_std_list_List_Slice_U8_get(&r->ast_kinds->list, (Sz)kind_id, kspl_lit_f627c86a, (Sz)321);
   }
 
   return kspl_std_mem_Arena_dup_str(kspl_ksplc_base_core_arena, fallback_str);
@@ -48093,7 +48231,7 @@ static KSPL_UNUSED void kspl_ksplc_base_core_String_pool_free(ksplc_base_core_St
       Sz __k_tmp3 = kspl_Range_get(&__k_for_coll1, __k_for_idx1);
       (void)__k_tmp3;
       Sz i = __k_tmp3;
-      Slice_U8 s = kspl_std_list_List_Slice_U8_get(&r->list, i, kspl_lit_f627c86a, (Sz)410);
+      Slice_U8 s = kspl_std_list_List_Slice_U8_get(&r->list, i, kspl_lit_f627c86a, (Sz)408);
       kspl_std_mem_dealloc((void *)s.ptr);
     }
   }
@@ -48172,7 +48310,7 @@ static const KSPL_UNUSED Slice_U8 kspl_lit_5b387707 = KSPL_STR_INIT("io: a File_
 static const KSPL_UNUSED Slice_U8 kspl_lit_a1189756 = KSPL_STR_INIT("std/io");
 static KSPL_UNUSED void *kspl_std_io_File_stream_live(std_io_File_stream *r) {
   if (r->stream == null) {
-    kspl_std_lang_panic(kspl_lit_5b387707, kspl_lit_a1189756, (Sz)87);
+    kspl_std_lang_panic(kspl_lit_5b387707, kspl_lit_a1189756, (Sz)86);
   }
 
   return r->stream;
@@ -48302,7 +48440,7 @@ static KSPL_UNUSED Result_Void_Ptr_std_io_Io_error kspl_priv_std_io_fopen_checke
     return (Result_Void_Ptr_std_io_Io_error){.tag = kspl_Result_Void_Ptr_std_io_Io_error_err, .payload.err = {.error = __k_tmp1}};
   }
 
-  if (mode.len > (Sz)0 && (U8)(*(kspl_Slice_U8_Const_at_ref(&mode, (Sz)0, kspl_lit_a1189756, (Sz)186))) == 114 && kspl_priv_std_io_is_dir_path(path)) {
+  if (mode.len > (Sz)0 && (U8)(*(kspl_Slice_U8_Const_at_ref(&mode, (Sz)0, kspl_lit_a1189756, (Sz)185))) == 114 && kspl_priv_std_io_is_dir_path(path)) {
     std_io_Io_error __k_tmp2 = (std_io_Io_error){.tag = kspl_std_io_Io_error_read_failed, .payload.read_failed = {path}};
     (void)__k_tmp2;
     {
@@ -48355,7 +48493,7 @@ static KSPL_UNUSED Bool kspl_priv_std_io_is_dir_path(Slice_U8 path) {
 }
 
 static KSPL_UNUSED std_io_Io_error kspl_priv_std_io_open_error(Slice_U8 path, Slice_U8 mode) {
-  if (mode.len > (Sz)0 && (U8)(*(kspl_Slice_U8_Const_at_ref(&mode, (Sz)0, kspl_lit_a1189756, (Sz)204))) == 114) {
+  if (mode.len > (Sz)0 && (U8)(*(kspl_Slice_U8_Const_at_ref(&mode, (Sz)0, kspl_lit_a1189756, (Sz)203))) == 114) {
     return (std_io_Io_error){.tag = kspl_std_io_Io_error_file_not_found, .payload.file_not_found = {path}};
   }
 
@@ -49057,7 +49195,7 @@ static KSPL_UNUSED Result_std_list_List_Slice_U8_Const_std_fs_Fs_error kspl_std_
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < __k_for_coll1->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      const Slice_U8 p = (*(kspl_std_list_List_Slice_U8_Const_at_ref(__k_for_coll1, __k_for_idx1, kspl_lit_4c338d36, (Sz)562)));
+      const Slice_U8 p = (*(kspl_std_list_List_Slice_U8_Const_at_ref(__k_for_coll1, __k_for_idx1, kspl_lit_4c338d36, (Sz)557)));
       kspl_std_list_List_Slice_U8_Const_push(&out, kspl_std_mem_Arena_dup_str(arena, p));
     }
   }
@@ -49094,7 +49232,7 @@ static KSPL_UNUSED Result_Void_std_fs_Fs_error kspl_priv_std_fs_walk_into(Slice_
     (void)__k_for_idx1;
     for (; __k_for_idx1 < __k_for_coll1->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
       {
-        const Slice_U8 name = (*(kspl_std_list_List_Slice_U8_Const_at_ref(__k_for_coll1, __k_for_idx1, kspl_lit_4c338d36, (Sz)579)));
+        const Slice_U8 name = (*(kspl_std_list_List_Slice_U8_Const_at_ref(__k_for_coll1, __k_for_idx1, kspl_lit_4c338d36, (Sz)574)));
         Slice_U8 full = kspl_std_filepath_join(dir, name, arena);
         if (!kspl_std_fs_is_dir(full)) {
           kspl_std_list_List_Slice_U8_Const_push(out, full);
@@ -49444,6 +49582,118 @@ static KSPL_UNUSED Slice_U8 kspl_ksplc_base_locate_package_of(Slice_U8 file_path
     KSPL_UNREACHABLE();
   }
   return kspl_lit_21a7a1f5;
+}
+
+static const KSPL_UNUSED Slice_U8 kspl_lit_98cbde84 = KSPL_STR_INIT("an import path holds no '}' outside a group's braces");
+static const KSPL_UNUSED Slice_U8 kspl_lit_7f3a7116 = KSPL_STR_INIT("/");
+static const KSPL_UNUSED Slice_U8 kspl_lit_f7b74ec0 = KSPL_STR_INIT("}");
+static const KSPL_UNUSED Slice_U8 kspl_lit_fd0cebd0 = KSPL_STR_INIT("an import group is the last part of a path that names its folder: write \"dir/{a, b}\"");
+static const KSPL_UNUSED Slice_U8 kspl_lit_ca05f8ff = KSPL_STR_INIT("ksplc/base/locate");
+static const KSPL_UNUSED Slice_U8 kspl_lit_d990a2d6 = KSPL_STR_INIT("an import group names a file between each two ','");
+static const KSPL_UNUSED Slice_U8 kspl_lit_94678366 = KSPL_STR_INIT("a file in an import group is a name in its folder, without '/', spaces or braces: '");
+static const KSPL_UNUSED Slice_U8 kspl_lit_472da8b7 = KSPL_STR_INIT("an import group names two files or more: write \"");
+static const KSPL_UNUSED Slice_U8 kspl_lit_12c2f838 = KSPL_STR_INIT("\" without braces");
+static KSPL_UNUSED Slice_U8 kspl_ksplc_base_locate_import_group_fault(Slice_U8 written) {
+  Option_Sz __k_tmp1 = kspl_Slice_U8_Const_find_char(written, 123);
+  (void)__k_tmp1;
+  Sz __k_tmp2 = {0};
+  (void)__k_tmp2;
+  if (__k_tmp1.tag == kspl_Option_Sz_none) {
+    Slice_U8 __k_tmp4 = {0};
+    (void)__k_tmp4;
+    Option_Sz __k_tmp5 = kspl_Slice_U8_Const_find_char(written, 125);
+    (void)__k_tmp5;
+    if (kspl_Option_Sz_is_some(&__k_tmp5)) {
+      __k_tmp4 = kspl_lit_98cbde84;
+    }
+
+    else {
+      __k_tmp4 = kspl_lit_21a7a1f5;
+    }
+    return __k_tmp4;
+  }
+
+  else {
+    __k_tmp2 = __k_tmp1.payload.some.value;
+  }
+  Sz brace = __k_tmp2;
+  Slice_U8 prefix = kspl_Slice_U8_Const_sub(written, (Sz)0, brace);
+  if (!kspl_Slice_U8_Const_ends_with(prefix, kspl_lit_7f3a7116) || !kspl_Slice_U8_Const_ends_with(written, kspl_lit_f7b74ec0)) {
+    return kspl_lit_fd0cebd0;
+  }
+
+  Slice_U8 names = kspl_Slice_U8_Const_sub(written, (Sz)((size_t)(brace) + (size_t)((Sz)1)), (Sz)((size_t)((Sz)((size_t)(written.len) - (size_t)(brace))) - (size_t)((Sz)2)));
+  Sz count = (Sz)0;
+  std_list_List_Slice_U8_Const __k_for_coll2 = kspl_Slice_U8_Const_split(names, 44, kspl_ksplc_base_core_arena);
+  (void)__k_for_coll2;
+  {
+    Sz __k_for_idx1 = (Sz)0;
+    (void)__k_for_idx1;
+    for (; __k_for_idx1 < __k_for_coll2.len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
+      Slice_U8 raw = (*(kspl_std_list_List_Slice_U8_Const_at(&__k_for_coll2, __k_for_idx1, kspl_lit_ca05f8ff, (Sz)67)));
+      Slice_U8 name = kspl_Slice_U8_Const_trim_spaces(raw);
+      if (name.len == (Sz)0) {
+        return kspl_lit_d990a2d6;
+      }
+
+      const Slice_U8 *__k_for_coll1 = &name;
+      (void)__k_for_coll1;
+      {
+        Sz __k_for_idx2 = (Sz)0;
+        (void)__k_for_idx2;
+        for (; __k_for_idx2 < __k_for_coll1->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
+          const U8 c = (*(__k_for_coll1->ptr + __k_for_idx2));
+          if ((U8)c == 47 || (U8)c == 92 || (U8)c == 123 || (U8)c == 125 || (U8)c == 32 || (U8)c == 9) {
+            return kspl_std_str_Arena_str_take(kspl_std_str_Arena_str_s(kspl_std_str_Arena_str_s(kspl_std_str_Arena_str_s(kspl_std_mem_Arena_text(kspl_ksplc_base_core_arena), kspl_lit_94678366), name), kspl_lit_b7e3fb1e));
+          }
+        }
+      }
+      count = (Sz)((size_t)(count) + (size_t)((Sz)1));
+    }
+  }
+  if (count < (Sz)2) {
+    std_str_Arena_str *__k_tmp10 = kspl_std_str_Arena_str_s(kspl_std_str_Arena_str_s(kspl_std_mem_Arena_text(kspl_ksplc_base_core_arena), kspl_lit_472da8b7), prefix);
+    (void)__k_tmp10;
+    return kspl_std_str_Arena_str_take(kspl_std_str_Arena_str_s(kspl_std_str_Arena_str_s(__k_tmp10, kspl_Slice_U8_Const_trim_spaces(names)), kspl_lit_12c2f838));
+  }
+
+  return kspl_lit_21a7a1f5;
+}
+
+static KSPL_UNUSED std_list_List_Slice_U8_Const kspl_ksplc_base_locate_import_files(Slice_U8 written, std_mem_Arena *arena) {
+  std_list_List_Slice_U8_Const out = kspl_std_list_List_Slice_U8_Const_new(arena);
+  if (kspl_ksplc_base_locate_import_group_fault(written).len > (Sz)0) {
+    return out;
+  }
+
+  Option_Sz __k_tmp1 = kspl_Slice_U8_Const_find_char(written, 123);
+  (void)__k_tmp1;
+  Sz __k_tmp2 = {0};
+  (void)__k_tmp2;
+  if (__k_tmp1.tag == kspl_Option_Sz_none) {
+    kspl_std_list_List_Slice_U8_Const_push(&out, written);
+    return out;
+  }
+
+  else {
+    __k_tmp2 = __k_tmp1.payload.some.value;
+  }
+  Sz brace = __k_tmp2;
+  std_list_List_Slice_U8_Const __k_for_coll1 = kspl_Slice_U8_Const_split(kspl_Slice_U8_Const_sub(written, (Sz)((size_t)(brace) + (size_t)((Sz)1)), (Sz)((size_t)((Sz)((size_t)(written.len) - (size_t)(brace))) - (size_t)((Sz)2))), 44, arena);
+  (void)__k_for_coll1;
+  {
+    Sz __k_for_idx1 = (Sz)0;
+    (void)__k_for_idx1;
+    for (; __k_for_idx1 < __k_for_coll1.len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
+      Slice_U8 raw = (*(kspl_std_list_List_Slice_U8_Const_at(&__k_for_coll1, __k_for_idx1, kspl_lit_ca05f8ff, (Sz)92)));
+      std_str_Arena_str *__k_tmp7 = kspl_std_mem_Arena_text(arena);
+      (void)__k_tmp7;
+      std_str_Arena_str *__k_tmp6 = kspl_std_str_Arena_str_s(__k_tmp7, kspl_Slice_U8_Const_sub(written, (Sz)0, brace));
+      (void)__k_tmp6;
+      kspl_std_list_List_Slice_U8_Const_push(&out, kspl_std_str_Arena_str_take(kspl_std_str_Arena_str_s(__k_tmp6, kspl_Slice_U8_Const_trim_spaces(raw))));
+    }
+  }
+  return out;
 }
 
 static const KSPL_UNUSED Slice_U8 kspl_lit_b8b9e7b1 = KSPL_STR_INIT("the environment variable KSPLC_STD_DIR");
@@ -49865,8 +50115,6 @@ static KSPL_UNUSED Slice_U8 kspl_priv_ksplc_base_locate_one_name(Slice_U8 path) 
   return kspl_ksplc_base_locate_fold_dots(path, keep);
 }
 
-static const KSPL_UNUSED Slice_U8 kspl_lit_ca05f8ff = KSPL_STR_INIT("ksplc/base/locate");
-static const KSPL_UNUSED Slice_U8 kspl_lit_7f3a7116 = KSPL_STR_INIT("/");
 static KSPL_UNUSED Slice_U8 kspl_ksplc_base_locate_fold_dots(Slice_U8 path, Bool keep_first) {
   Sz __k_tmp1 = {0};
   (void)__k_tmp1;
@@ -49878,7 +50126,7 @@ static KSPL_UNUSED Slice_U8 kspl_ksplc_base_locate_fold_dots(Slice_U8 path, Bool
     __k_tmp1 = (Sz)0;
   }
   Sz head = __k_tmp1;
-  if (head < (Sz)2 && path.len >= (Sz)2 && kspl_std_filepath_is_path_sep((*(kspl_Slice_U8_Const_at_ref(&path, (Sz)0, kspl_lit_ca05f8ff, (Sz)317)))) && kspl_std_filepath_is_path_sep((*(kspl_Slice_U8_Const_at_ref(&path, (Sz)1, kspl_lit_ca05f8ff, (Sz)318))))) {
+  if (head < (Sz)2 && path.len >= (Sz)2 && kspl_std_filepath_is_path_sep((*(kspl_Slice_U8_Const_at_ref(&path, (Sz)0, kspl_lit_ca05f8ff, (Sz)359)))) && kspl_std_filepath_is_path_sep((*(kspl_Slice_U8_Const_at_ref(&path, (Sz)1, kspl_lit_ca05f8ff, (Sz)360))))) {
     head = (Sz)2;
   }
 
@@ -49893,7 +50141,7 @@ static KSPL_UNUSED Slice_U8 kspl_ksplc_base_locate_fold_dots(Slice_U8 path, Bool
         goto _mir_label_2;
       }
 
-      Bool folds = parts.len > (Sz)0 && !kspl_Slice_U8_Const_equals(kspl_std_list_List_Slice_U8_Const_get(&parts, (Sz)((size_t)(parts.len) - (size_t)((Sz)1)), kspl_lit_ca05f8ff, (Sz)328), kspl_lit_5ebe0472);
+      Bool folds = parts.len > (Sz)0 && !kspl_Slice_U8_Const_equals(kspl_std_list_List_Slice_U8_Const_get(&parts, (Sz)((size_t)(parts.len) - (size_t)((Sz)1)), kspl_lit_ca05f8ff, (Sz)370), kspl_lit_5ebe0472);
       if (kspl_Slice_U8_Const_equals(part, kspl_lit_5ebe0472) && folds && !(keep_first && parts.len == (Sz)1)) {
         (void)(kspl_std_list_List_Slice_U8_Const_pop(&parts));
         goto _mir_label_2;
@@ -49931,7 +50179,7 @@ static KSPL_UNUSED Slice_U8 kspl_ksplc_base_locate_fold_dots(Slice_U8 path, Bool
       }
       std_str_Str *__k_tmp8 = kspl_std_str_Str_s(&out, __k_tmp9);
       (void)__k_tmp8;
-      (void)(kspl_std_str_Str_s(__k_tmp8, kspl_std_list_List_Slice_U8_Const_get(&parts, i, kspl_lit_ca05f8ff, (Sz)338)));
+      (void)(kspl_std_str_Str_s(__k_tmp8, kspl_std_list_List_Slice_U8_Const_get(&parts, i, kspl_lit_ca05f8ff, (Sz)380)));
     }
   }
   Slice_U8 __k_tmp10 = {0};
@@ -50081,7 +50329,7 @@ static KSPL_UNUSED Slice_U8 kspl_ksplc_base_locate_rest_under_drive(Slice_U8 pat
     return kspl_lit_21a7a1f5;
   }
 
-  Bool drive = has_drive && dir.len >= (Sz)2 && (U8)(*(kspl_Slice_U8_Const_at_ref(&dir, (Sz)1, kspl_lit_ca05f8ff, (Sz)430))) == 58;
+  Bool drive = has_drive && dir.len >= (Sz)2 && (U8)(*(kspl_Slice_U8_Const_at_ref(&dir, (Sz)1, kspl_lit_ca05f8ff, (Sz)472))) == 58;
   Range __k_for_coll1 = kspl_Range_new(dir.len);
   (void)__k_for_coll1;
   {
@@ -50411,7 +50659,7 @@ static KSPL_UNUSED Option_ksplc_base_locate_Spelt_otherwise kspl_ksplc_base_loca
       Sz __k_tmp7 = kspl_Range_get(&__k_for_coll1, __k_for_idx1);
       (void)__k_tmp7;
       Sz i = __k_tmp7;
-      Sz s = kspl_std_list_List_Sz_get(&starts, i, kspl_lit_ca05f8ff, (Sz)648);
+      Sz s = kspl_std_list_List_Sz_get(&starts, i, kspl_lit_ca05f8ff, (Sz)690);
       Slice_U8 __k_tmp8 = {0};
       (void)__k_tmp8;
       if (s > (Sz)0) {
@@ -50447,7 +50695,7 @@ static KSPL_UNUSED Option_ksplc_base_locate_Spelt_otherwise kspl_ksplc_base_loca
         __k_tmp10 = __k_tmp9.payload.ok.value;
       }
       std_list_List_Slice_U8_Const listing = __k_tmp10;
-      Slice_U8 name = kspl_Slice_U8_sub(path, s, (Sz)((size_t)(kspl_std_list_List_Sz_get(&ends, i, kspl_lit_ca05f8ff, (Sz)652)) - (size_t)(s)));
+      Slice_U8 name = kspl_Slice_U8_sub(path, s, (Sz)((size_t)(kspl_std_list_List_Sz_get(&ends, i, kspl_lit_ca05f8ff, (Sz)694)) - (size_t)(s)));
       Slice_U8 other = kspl_ksplc_base_locate_spelling_in_listing(name, kspl_std_list_List_Slice_U8_Const_slice(&listing));
       if (other.len > (Sz)0) {
         Option_ksplc_base_locate_Spelt_otherwise __k_tmp13 = (Option_ksplc_base_locate_Spelt_otherwise){.tag = kspl_Option_ksplc_base_locate_Spelt_otherwise_some, .payload.some = {(ksplc_base_locate_Spelt_otherwise){.written = kspl_std_mem_Arena_dup_str(kspl_ksplc_base_core_arena, name), .on_disk = other}}};
@@ -51410,7 +51658,7 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_base_cache_remove_cache_dir(Slice_U8 dir
     (void)__k_for_idx1;
     for (; __k_for_idx1 < __k_for_coll1->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
       {
-        const Slice_U8 name = (*(kspl_std_list_List_Slice_U8_Const_at_ref(__k_for_coll1, __k_for_idx1, kspl_lit_4a86c5ed, (Sz)209)));
+        const Slice_U8 name = (*(kspl_std_list_List_Slice_U8_Const_at_ref(__k_for_coll1, __k_for_idx1, kspl_lit_4a86c5ed, (Sz)203)));
         Slice_U8 child = kspl_std_filepath_join(dir, name, arena);
         if (kspl_priv_ksplc_base_cache_is_own_dir(child)) {
           if (levels <= (Sz)1 || !kspl_priv_ksplc_base_cache_remove_cache_dir(child, (Sz)((size_t)(levels) - (size_t)((Sz)1)), arena)) {
@@ -51536,7 +51784,7 @@ static KSPL_UNUSED void kspl_ksplc_base_cache_prune_dirs(Slice_U8 base_dir, Sz n
     (void)__k_for_idx1;
     for (; __k_for_idx1 < __k_for_coll1->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
       {
-        const Slice_U8 name = (*(kspl_std_list_List_Slice_U8_Const_at_ref(__k_for_coll1, __k_for_idx1, kspl_lit_4a86c5ed, (Sz)256)));
+        const Slice_U8 name = (*(kspl_std_list_List_Slice_U8_Const_at_ref(__k_for_coll1, __k_for_idx1, kspl_lit_4a86c5ed, (Sz)250)));
         if (!kspl_priv_ksplc_base_cache_is_hex_name(name, name_len)) {
           goto _mir_label_4;
         }
@@ -51596,26 +51844,26 @@ static KSPL_UNUSED void kspl_ksplc_base_cache_prune_dirs(Slice_U8 base_dir, Sz n
         Sz __k_tmp14 = kspl_Range_get(&__k_for_coll2, __k_for_idx2);
         (void)__k_tmp14;
         Sz i = __k_tmp14;
-        I64 __k_tmp15 = kspl_std_list_List_I64_get(&times, i, kspl_lit_4a86c5ed, (Sz)276);
+        I64 __k_tmp15 = kspl_std_list_List_I64_get(&times, i, kspl_lit_4a86c5ed, (Sz)270);
         (void)__k_tmp15;
-        if (__k_tmp15 < kspl_std_list_List_I64_get(&times, oldest, kspl_lit_4a86c5ed, (Sz)276)) {
+        if (__k_tmp15 < kspl_std_list_List_I64_get(&times, oldest, kspl_lit_4a86c5ed, (Sz)270)) {
           oldest = i;
         }
       }
     }
-    if (spare_secs > 0LL && kspl_std_list_List_I64_get(&times, oldest, kspl_lit_4a86c5ed, (Sz)280) >= cutoff) {
+    if (spare_secs > 0LL && kspl_std_list_List_I64_get(&times, oldest, kspl_lit_4a86c5ed, (Sz)274) >= cutoff) {
       return;
     }
 
-    (void)(kspl_priv_ksplc_base_cache_remove_cache_dir(kspl_std_list_List_Slice_U8_Const_get(&kept, oldest, kspl_lit_4a86c5ed, (Sz)282), (Sz)2, arena));
+    (void)(kspl_priv_ksplc_base_cache_remove_cache_dir(kspl_std_list_List_Slice_U8_Const_get(&kept, oldest, kspl_lit_4a86c5ed, (Sz)276), (Sz)2, arena));
     Sz __k_tmp16 = oldest;
     (void)__k_tmp16;
-    kspl_std_list_List_Slice_U8_Const_set(&kept, __k_tmp16, kspl_std_list_List_Slice_U8_Const_get(&kept, (Sz)((size_t)(kept.len) - (size_t)((Sz)1)), kspl_lit_4a86c5ed, (Sz)283), kspl_lit_4a86c5ed, (Sz)283);
+    kspl_std_list_List_Slice_U8_Const_set(&kept, __k_tmp16, kspl_std_list_List_Slice_U8_Const_get(&kept, (Sz)((size_t)(kept.len) - (size_t)((Sz)1)), kspl_lit_4a86c5ed, (Sz)277), kspl_lit_4a86c5ed, (Sz)277);
     Sz __k_tmp17 = oldest;
     (void)__k_tmp17;
-    kspl_std_list_List_I64_set(&times, __k_tmp17, kspl_std_list_List_I64_get(&times, (Sz)((size_t)(kept.len) - (size_t)((Sz)1)), kspl_lit_4a86c5ed, (Sz)284), kspl_lit_4a86c5ed, (Sz)284);
-    kspl_std_list_List_Slice_U8_Const_truncate(&kept, (Sz)((size_t)(kept.len) - (size_t)((Sz)1)), kspl_lit_4a86c5ed, (Sz)285);
-    kspl_std_list_List_I64_truncate(&times, (Sz)((size_t)(times.len) - (size_t)((Sz)1)), kspl_lit_4a86c5ed, (Sz)286);
+    kspl_std_list_List_I64_set(&times, __k_tmp17, kspl_std_list_List_I64_get(&times, (Sz)((size_t)(kept.len) - (size_t)((Sz)1)), kspl_lit_4a86c5ed, (Sz)278), kspl_lit_4a86c5ed, (Sz)278);
+    kspl_std_list_List_Slice_U8_Const_truncate(&kept, (Sz)((size_t)(kept.len) - (size_t)((Sz)1)), kspl_lit_4a86c5ed, (Sz)279);
+    kspl_std_list_List_I64_truncate(&times, (Sz)((size_t)(times.len) - (size_t)((Sz)1)), kspl_lit_4a86c5ed, (Sz)280);
   }
   return;
 }
@@ -52354,8 +52602,8 @@ static KSPL_UNUSED Sz kspl_priv_std_json_first_repeat(const std_list_List_std_js
       Sz __k_tmp3 = kspl_Range_get(&__k_for_coll1, __k_for_idx1);
       (void)__k_tmp3;
       Sz i = __k_tmp3;
-      std_json_Key_at k = kspl_std_list_List_std_json_Key_at_get(&sorted, i, kspl_lit_c860c47b, (Sz)381);
-      if (kspl_Slice_U8_Const_equals(k.key, kspl_std_list_List_std_json_Key_at_get(&sorted, (Sz)((size_t)(i) - (size_t)((Sz)1)), kspl_lit_c860c47b, (Sz)382).key) && (first < (Sz)0 || k.at < first)) {
+      std_json_Key_at k = kspl_std_list_List_std_json_Key_at_get(&sorted, i, kspl_lit_c860c47b, (Sz)380);
+      if (kspl_Slice_U8_Const_equals(k.key, kspl_std_list_List_std_json_Key_at_get(&sorted, (Sz)((size_t)(i) - (size_t)((Sz)1)), kspl_lit_c860c47b, (Sz)381).key) && (first < (Sz)0 || k.at < first)) {
         first = k.at;
       }
     }
@@ -52972,7 +53220,7 @@ static KSPL_UNUSED KSPL_NORETURN void kspl_ksplc_base_diag_ice_panic(Slice_U8 ms
   Writer __k_tmp1 = kspl_put_Writer_Slice_U8_Const(((__k_tmp2).vtable->s((__k_tmp2).obj, kspl_lit_f9c1a75d)), msg);
   (void)__k_tmp1;
   (void)(((__k_tmp1).vtable->s((__k_tmp1).obj, kspl_lit_a6b22ea3)));
-  kspl_std_lang_panic(kspl_lit_75756ad4, kspl_lit_4d3a340d, (Sz)89);
+  kspl_std_lang_panic(kspl_lit_75756ad4, kspl_lit_4d3a340d, (Sz)85);
 }
 
 static const KSPL_UNUSED Slice_U8 kspl_lit_39ab3499 = KSPL_STR_INIT("/file_not_found: file not found or unreadable: ");
@@ -53028,7 +53276,7 @@ static KSPL_UNUSED Slice_U8 kspl_ksplc_base_diag_io_line(std_io_Io_error error, 
 
 static KSPL_UNUSED Option_Slice_U8_Const kspl_priv_ksplc_base_diag_missing_folder(Slice_U8 path) {
   Sz cut = path.len;
-  for (; cut > (Sz)0 && !kspl_std_filepath_is_path_sep((*(kspl_Slice_U8_Const_at_ref(&path, (Sz)((size_t)(cut) - (size_t)((Sz)1)), kspl_lit_4d3a340d, (Sz)116))));) {
+  for (; cut > (Sz)0 && !kspl_std_filepath_is_path_sep((*(kspl_Slice_U8_Const_at_ref(&path, (Sz)((size_t)(cut) - (size_t)((Sz)1)), kspl_lit_4d3a340d, (Sz)112))));) {
     cut = (Sz)((size_t)(cut) - (size_t)((Sz)1));
   }
   if (cut <= (Sz)1) {
@@ -53061,7 +53309,7 @@ static const KSPL_UNUSED Slice_U8 kspl_lit_cb275223 = KSPL_STR_INIT("line");
 static const KSPL_UNUSED Slice_U8 kspl_lit_2505c45a = KSPL_STR_INIT("column");
 static const KSPL_UNUSED Slice_U8 kspl_lit_bf68127f = KSPL_STR_INIT("end_column");
 static KSPL_UNUSED void kspl_priv_ksplc_base_diag_print_json(Slice_U8 file, Sz line, Sz column, Sz end_column, Slice_U8 msg, ksplc_base_diag_Diagnostic_severity severity, Bool is_syntax) {
-  std_mem_Arena *arena = kspl_std_mem_Arena_new((Sz)4096, (Sz)0, kspl_lit_4d3a340d, (Sz)135);
+  std_mem_Arena *arena = kspl_std_mem_Arena_new((Sz)4096, (Sz)0, kspl_lit_4d3a340d, (Sz)131);
   std_json_Json_builder b = kspl_std_json_Json_builder_new(arena);
   Slice_U8 code = kspl_ksplc_base_diag_code_of(msg);
   Slice_U8 __k_tmp1 = {0};
@@ -53157,7 +53405,7 @@ static const KSPL_UNUSED Slice_U8 kspl_lit_75711233 = KSPL_STR_INIT("warnings");
 static const KSPL_UNUSED Slice_U8 kspl_lit_0639061e = KSPL_STR_INIT("informations");
 static const KSPL_UNUSED Slice_U8 kspl_lit_801b1f0d = KSPL_STR_INIT("hints");
 static KSPL_UNUSED void kspl_ksplc_base_diag_print_json_closing(Bool succeeded) {
-  std_mem_Arena *arena = kspl_std_mem_Arena_new((Sz)4096, (Sz)0, kspl_lit_4d3a340d, (Sz)172);
+  std_mem_Arena *arena = kspl_std_mem_Arena_new((Sz)4096, (Sz)0, kspl_lit_4d3a340d, (Sz)168);
   std_json_Json_builder b = kspl_std_json_Json_builder_new(arena);
   std_json_Object_builder __k_tmp5 = kspl_std_json_Json_builder_obj(&b);
   (void)__k_tmp5;
@@ -53570,9 +53818,9 @@ static KSPL_UNUSED Option_ksplc_base_diag_Diagnostic_severity kspl_ksplc_base_di
             Bool __k_tmp4 = _i < _n.len;
             (void)__k_tmp4;
             if (__k_tmp4) {
-              const U8 __k_tmp3 = (*(kspl_Slice_U8_Const_at_ref(&_n, _i, kspl_lit_4d3a340d, (Sz)21)));
+              const U8 __k_tmp3 = (*(kspl_Slice_U8_Const_at_ref(&_n, _i, kspl_lit_4d3a340d, (Sz)17)));
               (void)__k_tmp3;
-              __k_tmp4 = __k_tmp3 == (*(kspl_Slice_U8_Const_at_ref(&name, _i, kspl_lit_4d3a340d, (Sz)21)));
+              __k_tmp4 = __k_tmp3 == (*(kspl_Slice_U8_Const_at_ref(&name, _i, kspl_lit_4d3a340d, (Sz)17)));
             }
 
             if (!__k_tmp4) {
@@ -54237,7 +54485,7 @@ static KSPL_UNUSED Slice_U8 kspl_priv_ksplc_base_config_file_note_once(std_list_
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      const Slice_U8 f = (*(kspl_std_list_List_Slice_U8_Const_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_80a77714, (Sz)121)));
+      const Slice_U8 f = (*(kspl_std_list_List_Slice_U8_Const_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_80a77714, (Sz)117)));
       if (kspl_Slice_U8_Const_equals(f, named)) {
         return f;
       }
@@ -54302,7 +54550,7 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_base_config_file_load_one(Slice_U8 path,
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < __k_for_coll1->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      const ksplc_base_toml_Entry e = (*(kspl_std_list_List_ksplc_base_toml_Entry_at_ref(__k_for_coll1, __k_for_idx1, kspl_lit_80a77714, (Sz)156)));
+      const ksplc_base_toml_Entry e = (*(kspl_std_list_List_ksplc_base_toml_Entry_at_ref(__k_for_coll1, __k_for_idx1, kspl_lit_80a77714, (Sz)152)));
       if (e.table.len == (Sz)0) {
         kspl_priv_ksplc_base_config_file_fail(path, e.line, kspl_lit_f5b954ff);
       }
@@ -54323,7 +54571,7 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_base_config_file_load_one(Slice_U8 path,
       Sz __k_for_idx2 = (Sz)0;
       (void)__k_for_idx2;
       for (; __k_for_idx2 < (*__k_for_coll2)->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
-        const ksplc_base_config_file_Setting s = (*(kspl_std_list_List_ksplc_base_config_file_Setting_at_ref((*(__k_for_coll2)), __k_for_idx2, kspl_lit_80a77714, (Sz)172)));
+        const ksplc_base_config_file_Setting s = (*(kspl_std_list_List_ksplc_base_config_file_Setting_at_ref((*(__k_for_coll2)), __k_for_idx2, kspl_lit_80a77714, (Sz)168)));
         if (kspl_Slice_U8_Const_equals(s.section, kspl_ksplc_base_config_file_FOLDERS_SECTION)) {
           kspl_priv_ksplc_base_config_file_fail(path, s.line, kspl_lit_fb8f40a2);
         }
@@ -54384,7 +54632,7 @@ static KSPL_UNUSED std_list_List_ksplc_base_config_file_Setting *kspl_priv_ksplc
       Sz __k_for_idx1 = (Sz)0;
       (void)__k_for_idx1;
       for (; __k_for_idx1 < __k_for_coll1->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-        const Slice_U8 d = (*(kspl_std_list_List_Slice_U8_Const_at_ref(__k_for_coll1, __k_for_idx1, kspl_lit_80a77714, (Sz)196)));
+        const Slice_U8 d = (*(kspl_std_list_List_Slice_U8_Const_at_ref(__k_for_coll1, __k_for_idx1, kspl_lit_80a77714, (Sz)192)));
         ksplc_base_config_file_Cfg_file *f = kspl_priv_ksplc_base_config_file_own_file(d);
         if (f->found) {
           in_force = f->settings;
@@ -54424,7 +54672,7 @@ static KSPL_UNUSED Slice_U8 kspl_ksplc_base_config_file_package_top(Slice_U8 dir
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < __k_for_coll1->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      const Slice_U8 d = (*(kspl_std_list_List_Slice_U8_Const_at_ref(__k_for_coll1, __k_for_idx1, kspl_lit_80a77714, (Sz)212)));
+      const Slice_U8 d = (*(kspl_std_list_List_Slice_U8_Const_at_ref(__k_for_coll1, __k_for_idx1, kspl_lit_80a77714, (Sz)208)));
       if (kspl_priv_ksplc_base_config_file_holds_package(kspl_priv_ksplc_base_config_file_own_file(d)->settings)) {
         Slice_U8 __k_tmp3 = kspl_std_mem_Arena_dup_str(kspl_ksplc_base_core_perm_arena, d);
         (void)__k_tmp3;
@@ -54530,7 +54778,7 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_base_config_file_holds_package(const std
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      const ksplc_base_config_file_Setting s = (*(kspl_std_list_List_ksplc_base_config_file_Setting_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_80a77714, (Sz)258)));
+      const ksplc_base_config_file_Setting s = (*(kspl_std_list_List_ksplc_base_config_file_Setting_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_80a77714, (Sz)254)));
       if (kspl_Slice_U8_Const_equals(s.section, kspl_ksplc_base_config_file_PACKAGE_SECTION)) {
         return true;
       }
@@ -54557,7 +54805,7 @@ static KSPL_UNUSED std_list_List_ksplc_base_config_file_Setting *kspl_ksplc_base
 
 static const KSPL_UNUSED Slice_U8 kspl_lit_c04aa985 = KSPL_STR_INIT("ksplc/base/package");
 static KSPL_UNUSED Bool kspl_priv_ksplc_base_package_is_segment(Slice_U8 name) {
-  if (name.len == (Sz)0 || (U8)(*(kspl_Slice_U8_Const_at_ref(&name, (Sz)0, kspl_lit_c04aa985, (Sz)52))) == 46) {
+  if (name.len == (Sz)0 || (U8)(*(kspl_Slice_U8_Const_at_ref(&name, (Sz)0, kspl_lit_c04aa985, (Sz)50))) == 46) {
     return false;
   }
 
@@ -54586,7 +54834,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_base_package_append_uses(ksplc_base_conf
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < __k_for_coll1->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      Slice_U8 name = (*(kspl_std_list_List_Slice_U8_Const_at(__k_for_coll1, __k_for_idx1, kspl_lit_c04aa985, (Sz)61)));
+      Slice_U8 name = (*(kspl_std_list_List_Slice_U8_Const_at(__k_for_coll1, __k_for_idx1, kspl_lit_c04aa985, (Sz)59)));
       if (!kspl_priv_ksplc_base_package_is_segment(name) || kspl_Slice_U8_Const_equals(name, kspl_lit_475894e7)) {
         kspl_ksplc_base_config_file_reject(setting, kspl_lit_6508ae67);
       }
@@ -54615,7 +54863,7 @@ static KSPL_UNUSED ksplc_base_package_Package_decl kspl_priv_ksplc_base_package_
     (void)__k_for_idx1;
     for (; __k_for_idx1 < __k_for_coll1->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
       {
-        ksplc_base_config_file_Setting s = (*(kspl_std_list_List_ksplc_base_config_file_Setting_at(__k_for_coll1, __k_for_idx1, kspl_lit_c04aa985, (Sz)74)));
+        ksplc_base_config_file_Setting s = (*(kspl_std_list_List_ksplc_base_config_file_Setting_at(__k_for_coll1, __k_for_idx1, kspl_lit_c04aa985, (Sz)72)));
         if (kspl_Slice_U8_Const_equals(s.section, kspl_ksplc_base_config_file_FOLDERS_SECTION)) {
           kspl_priv_ksplc_base_package_add_folder_rule(s, &decl);
         }
@@ -54660,7 +54908,7 @@ static KSPL_UNUSED ksplc_base_package_Package_decl kspl_priv_ksplc_base_package_
     Sz __k_for_idx2 = (Sz)0;
     (void)__k_for_idx2;
     for (; __k_for_idx2 < (*__k_for_coll2)->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
-      const Slice_U8 u = (*(kspl_std_list_List_Slice_U8_Const_at_ref((*(__k_for_coll2)), __k_for_idx2, kspl_lit_c04aa985, (Sz)93)));
+      const Slice_U8 u = (*(kspl_std_list_List_Slice_U8_Const_at_ref((*(__k_for_coll2)), __k_for_idx2, kspl_lit_c04aa985, (Sz)91)));
       if (kspl_Slice_U8_Const_equals(u, decl.name)) {
         kspl_ksplc_base_config_file_reject(header, kspl_lit_0c8bf397);
       }
@@ -54723,7 +54971,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_base_package_add_folder_rule(ksplc_base_
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < __k_for_coll1->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      Slice_U8 key = (*(kspl_std_list_List_Slice_U8_Const_at(__k_for_coll1, __k_for_idx1, kspl_lit_c04aa985, (Sz)127)));
+      Slice_U8 key = (*(kspl_std_list_List_Slice_U8_Const_at(__k_for_coll1, __k_for_idx1, kspl_lit_c04aa985, (Sz)125)));
       if (!kspl_priv_ksplc_base_package_is_folder_key(key)) {
         kspl_ksplc_base_config_file_reject(line, kspl_lit_d3407364);
       }
@@ -54771,21 +55019,21 @@ static KSPL_UNUSED void kspl_priv_ksplc_base_package_check_folder_rows(ksplc_bas
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll2)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      const ksplc_base_config_file_Setting line = (*(kspl_std_list_List_ksplc_base_config_file_Setting_at_ref((*(__k_for_coll2)), __k_for_idx1, kspl_lit_c04aa985, (Sz)155)));
+      const ksplc_base_config_file_Setting line = (*(kspl_std_list_List_ksplc_base_config_file_Setting_at_ref((*(__k_for_coll2)), __k_for_idx1, kspl_lit_c04aa985, (Sz)153)));
       Sz at = kspl_ksplc_base_package_index_of((*(decl)), line.key);
       if (at == decl->folders->len) {
         Slice_U8 why = kspl_std_str_Arena_str_take(kspl_std_str_Arena_str_s(kspl_put_std_str_Arena_str_Ptr_Slice_U8_Const(kspl_std_str_Arena_str_s(kspl_std_mem_Arena_text(kspl_ksplc_base_core_arena), kspl_lit_b7e3fb1e), line.key), kspl_lit_febad653));
         kspl_ksplc_base_config_file_reject(line, why);
       }
 
-      ksplc_base_package_Folder_rule *rule = kspl_std_list_List_ksplc_base_package_Folder_rule_at(decl->folders, at, kspl_lit_c04aa985, (Sz)161);
+      ksplc_base_package_Folder_rule *rule = kspl_std_list_List_ksplc_base_package_Folder_rule_at(decl->folders, at, kspl_lit_c04aa985, (Sz)159);
       std_list_List_Slice_U8_Const *__k_for_coll1 = kspl_ksplc_base_config_file_texts_of(line, kspl_lit_712e65f9);
       (void)__k_for_coll1;
       {
         Sz __k_for_idx2 = (Sz)0;
         (void)__k_for_idx2;
         for (; __k_for_idx2 < __k_for_coll1->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
-          Slice_U8 name = (*(kspl_std_list_List_Slice_U8_Const_at(__k_for_coll1, __k_for_idx2, kspl_lit_c04aa985, (Sz)162)));
+          Slice_U8 name = (*(kspl_std_list_List_Slice_U8_Const_at(__k_for_coll1, __k_for_idx2, kspl_lit_c04aa985, (Sz)160)));
           if (kspl_Slice_U8_Const_equals(name, line.key)) {
             Slice_U8 why = kspl_std_str_Arena_str_take(kspl_std_str_Arena_str_s(kspl_put_std_str_Arena_str_Ptr_Slice_U8_Const(kspl_std_str_Arena_str_s(kspl_std_mem_Arena_text(kspl_ksplc_base_core_arena), kspl_lit_6bd339ae), name), kspl_lit_a3271208));
             kspl_ksplc_base_config_file_reject(line, why);
@@ -54814,7 +55062,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_base_package_check_folder_rows(ksplc_bas
       Sz __k_tmp8 = kspl_Range_get(&__k_for_coll5, __k_for_idx3);
       (void)__k_tmp8;
       Sz i = __k_tmp8;
-      ksplc_base_package_Folder_rule *rule = kspl_std_list_List_ksplc_base_package_Folder_rule_at(decl->folders, i, kspl_lit_c04aa985, (Sz)176);
+      ksplc_base_package_Folder_rule *rule = kspl_std_list_List_ksplc_base_package_Folder_rule_at(decl->folders, i, kspl_lit_c04aa985, (Sz)174);
       if (!rule->written) {
         Range __k_for_coll3 = kspl_Range_new(i);
         (void)__k_for_coll3;
@@ -54827,7 +55075,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_base_package_check_folder_rows(ksplc_bas
             Sz j = __k_tmp11;
             std_list_List_Slice_U8_Const *__k_tmp12 = rule->importers;
             (void)__k_tmp12;
-            kspl_priv_ksplc_base_package_add_once(__k_tmp12, kspl_std_list_List_ksplc_base_package_Folder_rule_get(decl->folders, j, kspl_lit_c04aa985, (Sz)179).key);
+            kspl_priv_ksplc_base_package_add_once(__k_tmp12, kspl_std_list_List_ksplc_base_package_Folder_rule_get(decl->folders, j, kspl_lit_c04aa985, (Sz)177).key);
           }
         }
       }
@@ -54838,7 +55086,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_base_package_check_folder_rows(ksplc_bas
         Sz __k_for_idx5 = (Sz)0;
         (void)__k_for_idx5;
         for (; __k_for_idx5 < (*__k_for_coll4)->len; __k_for_idx5 = (Sz)((size_t)(__k_for_idx5) + (size_t)((Sz)1))) {
-          const Slice_U8 name = (*(kspl_std_list_List_Slice_U8_Const_at_ref((*(__k_for_coll4)), __k_for_idx5, kspl_lit_c04aa985, (Sz)180)));
+          const Slice_U8 name = (*(kspl_std_list_List_Slice_U8_Const_at_ref((*(__k_for_coll4)), __k_for_idx5, kspl_lit_c04aa985, (Sz)178)));
           kspl_priv_ksplc_base_package_add_once(rule->importers, name);
         }
       }
@@ -54862,7 +55110,7 @@ static KSPL_UNUSED Bool kspl_ksplc_base_package_holds(const std_list_List_Slice_
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      const Slice_U8 n = (*(kspl_std_list_List_Slice_U8_Const_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_c04aa985, (Sz)188)));
+      const Slice_U8 n = (*(kspl_std_list_List_Slice_U8_Const_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_c04aa985, (Sz)186)));
       if (kspl_Slice_U8_Const_equals(n, name)) {
         return true;
       }
@@ -54881,7 +55129,7 @@ static KSPL_UNUSED Sz kspl_ksplc_base_package_index_of(ksplc_base_package_Packag
       Sz __k_tmp3 = kspl_Range_get(&__k_for_coll1, __k_for_idx1);
       (void)__k_tmp3;
       Sz i = __k_tmp3;
-      if (kspl_Slice_U8_Const_equals(kspl_std_list_List_ksplc_base_package_Folder_rule_get(decl.folders, i, kspl_lit_c04aa985, (Sz)195).key, key)) {
+      if (kspl_Slice_U8_Const_equals(kspl_std_list_List_ksplc_base_package_Folder_rule_get(decl.folders, i, kspl_lit_c04aa985, (Sz)193).key, key)) {
         return i;
       }
     }
@@ -54896,7 +55144,7 @@ static KSPL_UNUSED Option_ksplc_base_package_Folder_rule kspl_priv_ksplc_base_pa
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      const ksplc_base_package_Folder_rule rule = (*(kspl_std_list_List_ksplc_base_package_Folder_rule_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_c04aa985, (Sz)200)));
+      const ksplc_base_package_Folder_rule rule = (*(kspl_std_list_List_ksplc_base_package_Folder_rule_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_c04aa985, (Sz)198)));
       if (kspl_Slice_U8_Const_equals(rule.key, key)) {
         return (Option_ksplc_base_package_Folder_rule){.tag = kspl_Option_ksplc_base_package_Folder_rule_some, .payload.some = {rule}};
       }
@@ -54931,7 +55179,7 @@ static KSPL_UNUSED Option_ksplc_base_package_Folder_rule kspl_ksplc_base_package
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      const ksplc_base_package_Folder_rule rule = (*(kspl_std_list_List_ksplc_base_package_Folder_rule_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_c04aa985, (Sz)216)));
+      const ksplc_base_package_Folder_rule rule = (*(kspl_std_list_List_ksplc_base_package_Folder_rule_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_c04aa985, (Sz)214)));
       Bool __k_tmp3 = {0};
       (void)__k_tmp3;
       if (kspl_Slice_U8_Const_equals(rule.key, kspl_lit_66214057)) {
@@ -54939,7 +55187,7 @@ static KSPL_UNUSED Option_ksplc_base_package_Folder_rule kspl_ksplc_base_package
       }
 
       else {
-        __k_tmp3 = kspl_Slice_U8_Const_equals(folder, rule.key) || (kspl_Slice_U8_Const_starts_with(folder, rule.key, (Sz)0) && folder.len > rule.key.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&folder, rule.key.len, kspl_lit_c04aa985, (Sz)221))) == 47);
+        __k_tmp3 = kspl_Slice_U8_Const_equals(folder, rule.key) || (kspl_Slice_U8_Const_starts_with(folder, rule.key, (Sz)0) && folder.len > rule.key.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&folder, rule.key.len, kspl_lit_c04aa985, (Sz)219))) == 47);
       }
       Bool fits = __k_tmp3;
       if (fits && rule.key.len > best_len) {
@@ -55023,7 +55271,7 @@ static KSPL_UNUSED Slice_U8 kspl_priv_ksplc_base_package_refused_folder(ksplc_ba
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      const Slice_U8 name = (*(kspl_std_list_List_Slice_U8_Const_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_c04aa985, (Sz)253)));
+      const Slice_U8 name = (*(kspl_std_list_List_Slice_U8_Const_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_c04aa985, (Sz)251)));
       (void)(kspl_std_str_Arena_str_s(kspl_put_std_str_Arena_str_Ptr_Slice_U8_Const(kspl_std_str_Arena_str_s(out, kspl_lit_a57ef740), name), kspl_lit_d803d777));
     }
   }
@@ -55096,7 +55344,7 @@ static KSPL_UNUSED ksplc_base_config_file_Setting kspl_priv_ksplc_base_package_n
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < __k_for_coll1->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_config_file_Setting s = (*(kspl_std_list_List_ksplc_base_config_file_Setting_at(__k_for_coll1, __k_for_idx1, kspl_lit_c04aa985, (Sz)292)));
+      ksplc_base_config_file_Setting s = (*(kspl_std_list_List_ksplc_base_config_file_Setting_at(__k_for_coll1, __k_for_idx1, kspl_lit_c04aa985, (Sz)290)));
       if (kspl_Slice_U8_Const_equals(s.key, kspl_lit_761597f5)) {
         return s;
       }
@@ -55199,8 +55447,8 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_base_package_climbs(Slice_U8 logical) {
 static const KSPL_UNUSED Slice_U8 kspl_lit_b0a44c00 = KSPL_STR_INIT("' is an absolute path: a file is named from a package ('pkg/file'), from ");
 static const KSPL_UNUSED Slice_U8 kspl_lit_650c0da9 = KSPL_STR_INIT("'std/', or relative to this file ('file', './file', '../file')");
 static KSPL_UNUSED Slice_U8 kspl_ksplc_base_package_refused_written(Slice_U8 written) {
-  Bool absolute = written.len > (Sz)0 && ((U8)(*(kspl_Slice_U8_Const_at_ref(&written, (Sz)0, kspl_lit_c04aa985, (Sz)390))) == 47 || (U8)(*(kspl_Slice_U8_Const_at_ref(&written, (Sz)0, kspl_lit_c04aa985, (Sz)390))) == 92);
-  Bool drive = written.len > (Sz)1 && (U8)(*(kspl_Slice_U8_Const_at_ref(&written, (Sz)1, kspl_lit_c04aa985, (Sz)391))) == 58;
+  Bool absolute = written.len > (Sz)0 && ((U8)(*(kspl_Slice_U8_Const_at_ref(&written, (Sz)0, kspl_lit_c04aa985, (Sz)388))) == 47 || (U8)(*(kspl_Slice_U8_Const_at_ref(&written, (Sz)0, kspl_lit_c04aa985, (Sz)388))) == 92);
+  Bool drive = written.len > (Sz)1 && (U8)(*(kspl_Slice_U8_Const_at_ref(&written, (Sz)1, kspl_lit_c04aa985, (Sz)389))) == 58;
   if (!absolute && !drive) {
     return kspl_lit_21a7a1f5;
   }
@@ -55266,7 +55514,7 @@ static KSPL_UNUSED Slice_U8 kspl_ksplc_base_package_refused_use(Slice_U8 importe
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      const Slice_U8 u = (*(kspl_std_list_List_Slice_U8_Const_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_c04aa985, (Sz)434)));
+      const Slice_U8 u = (*(kspl_std_list_List_Slice_U8_Const_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_c04aa985, (Sz)432)));
       if (kspl_Slice_U8_Const_equals(u, to)) {
         return kspl_lit_21a7a1f5;
       }
@@ -55388,7 +55636,7 @@ static KSPL_UNUSED Slice_U8 kspl_ksplc_base_package_refused_compile(Slice_U8 fil
     return kspl_lit_7d81c6a2;
   }
 
-  if ((U8)(*(kspl_Slice_U8_Const_at_ref(&written, (Sz)0, kspl_lit_c04aa985, (Sz)523))) == 47 || (written.len > (Sz)1 && (U8)(*(kspl_Slice_U8_Const_at_ref(&written, (Sz)1, kspl_lit_c04aa985, (Sz)523))) == 58)) {
+  if ((U8)(*(kspl_Slice_U8_Const_at_ref(&written, (Sz)0, kspl_lit_c04aa985, (Sz)521))) == 47 || (written.len > (Sz)1 && (U8)(*(kspl_Slice_U8_Const_at_ref(&written, (Sz)1, kspl_lit_c04aa985, (Sz)521))) == 58)) {
     return kspl_std_str_Arena_str_take(kspl_std_str_Arena_str_s(kspl_std_str_Arena_str_s(kspl_put_std_str_Arena_str_Ptr_Slice_U8_Const(kspl_std_str_Arena_str_s(kspl_std_mem_Arena_text(kspl_ksplc_base_core_arena), kspl_lit_b7e3fb1e), written), kspl_lit_d5a72d6b), kspl_lit_f6472b29));
   }
 
@@ -55516,13 +55764,13 @@ static KSPL_UNUSED Sz kspl_priv_ksplc_base_ast_numbered_after(Slice_U8 name, Sli
   {
     Sz i = prefix.len;
     for (; i < name.len; i = (Sz)((size_t)(i) + (size_t)((Sz)1))) {
-      if ((U8)(*(kspl_Slice_U8_Const_at_ref(&name, i, kspl_lit_9053a0fb, (Sz)133))) < 48 || (U8)(*(kspl_Slice_U8_Const_at_ref(&name, i, kspl_lit_9053a0fb, (Sz)133))) > 57) {
+      if ((U8)(*(kspl_Slice_U8_Const_at_ref(&name, i, kspl_lit_9053a0fb, (Sz)130))) < 48 || (U8)(*(kspl_Slice_U8_Const_at_ref(&name, i, kspl_lit_9053a0fb, (Sz)130))) > 57) {
         return (Sz)0;
       }
 
       Sz __k_tmp3 = (Sz)((size_t)(pos) * (size_t)((Sz)10));
       (void)__k_tmp3;
-      pos = (Sz)((size_t)(__k_tmp3) + (size_t)((Sz)((U8)((unsigned)((U8)(*(kspl_Slice_U8_Const_at_ref(&name, i, kspl_lit_9053a0fb, (Sz)135)))) - (unsigned)(48)))));
+      pos = (Sz)((size_t)(__k_tmp3) + (size_t)((Sz)((U8)((unsigned)((U8)(*(kspl_Slice_U8_Const_at_ref(&name, i, kspl_lit_9053a0fb, (Sz)132)))) - (unsigned)(48)))));
     }
   }
   return pos;
@@ -55592,7 +55840,7 @@ static KSPL_UNUSED std_list_List_ksplc_base_ast_Ast_node_Ptr *kspl_ksplc_base_as
 }
 
 static KSPL_UNUSED Bool kspl_ksplc_base_ast_variance_names_mut(I32 mask, Sz pos) {
-  return pos < (Sz)32 && (mask >> kspl_shift_check((I32)pos, 32, 0, "ksplc/base/ast", 244) & 1) == 1;
+  return pos < (Sz)32 && (mask >> kspl_shift_check((I32)pos, 32, 0, "ksplc/base/ast", 241) & 1) == 1;
 }
 
 static KSPL_UNUSED Slice_U8 kspl_ksplc_base_ast_Ast_node_get_kind_str(ksplc_base_ast_Ast_node *r) {
@@ -55610,7 +55858,7 @@ static KSPL_UNUSED ksplc_base_ast_Ast_node *kspl_ksplc_base_ast_Ast_node_new(ksp
 }
 
 static KSPL_UNUSED ksplc_base_ast_kinds_Ast_kind kspl_ksplc_base_ast_Ast_node_peek_kind_id(Slice_U8 kind) {
-  return (ksplc_base_ast_kinds_Ast_kind)kspl_tag_range_check((int64_t)(kspl_ksplc_base_core_Global_pools_intern_kind(&kspl_ksplc_base_core_pools, kind)), 0, 0LL, 124LL, "ksplc.base.ast_kinds.Ast_kind", "ksplc/base/ast", 397);
+  return (ksplc_base_ast_kinds_Ast_kind)kspl_tag_range_check((int64_t)(kspl_ksplc_base_core_Global_pools_intern_kind(&kspl_ksplc_base_core_pools, kind)), 0, 0LL, 124LL, "ksplc.base.ast_kinds.Ast_kind", "ksplc/base/ast", 394);
 }
 
 static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_set_kind(ksplc_base_ast_Ast_node *r, ksplc_base_ast_kinds_Ast_kind new_kind) {
@@ -55923,7 +56171,7 @@ static KSPL_UNUSED ksplc_base_ast_Ast_node *kspl_ksplc_base_ast_Ast_node_clone_w
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_9053a0fb, (Sz)605)));
+      ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_9053a0fb, (Sz)602)));
       (void)(kspl_ksplc_base_ast_Ast_node_add_child(cloned, kspl_ksplc_base_ast_Ast_node_clone_with(c, (Sz)((size_t)(depth) + (size_t)((Sz)1)))));
     }
   }
@@ -55942,7 +56190,7 @@ static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_retarget_loc(ksplc_base_ast
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_9053a0fb, (Sz)618)));
+      ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_9053a0fb, (Sz)615)));
       kspl_ksplc_base_ast_Ast_node_retarget_loc(c, loc);
     }
   }
@@ -55984,7 +56232,7 @@ static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_insert_child(ksplc_base_ast
     r->children = __k_tmp1;
   }
 
-  kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_insert(r->children, index, child, kspl_lit_9053a0fb, (Sz)639);
+  kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_insert(r->children, index, child, kspl_lit_9053a0fb, (Sz)636);
   return;
 }
 
@@ -55999,7 +56247,7 @@ static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_set_child(ksplc_base_ast_As
     kspl_ksplc_base_ast_Ast_node_ice_panic(r, kspl_lit_5c0155c6);
   }
 
-  kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_set(r->children, index, child, kspl_lit_9053a0fb, (Sz)647);
+  kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_set(r->children, index, child, kspl_lit_9053a0fb, (Sz)644);
   return;
 }
 
@@ -56009,7 +56257,7 @@ static KSPL_UNUSED ksplc_base_ast_Ast_node *kspl_ksplc_base_ast_Ast_node_get_chi
     kspl_ksplc_base_ast_Ast_node_ice_panic(r, kspl_lit_dd6ee5e4);
   }
 
-  return kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_get(r->children, index, kspl_lit_9053a0fb, (Sz)652);
+  return kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_get(r->children, index, kspl_lit_9053a0fb, (Sz)649);
 }
 
 static KSPL_UNUSED ksplc_base_ast_Ast_node *kspl_ksplc_base_ast_Ast_node_safe_get_child(ksplc_base_ast_Ast_node *r, Sz index) {
@@ -56066,7 +56314,7 @@ static KSPL_UNUSED ksplc_base_ast_Ast_node *kspl_ksplc_base_ast_Ast_node_find_ch
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_9053a0fb, (Sz)675)));
+      ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_9053a0fb, (Sz)672)));
       if (c->kind_id == target_id) {
         return c;
       }
@@ -56140,7 +56388,7 @@ static KSPL_UNUSED Option_ksplc_base_ast_Ast_node_Ptr kspl_ksplc_base_ast_Ast_no
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_9053a0fb, (Sz)717)));
+      ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_9053a0fb, (Sz)714)));
       Option_ksplc_base_ast_Ast_node_Ptr __k_tmp4 = kspl_ksplc_base_ast_Ast_node_find_deep_child_impl(c, target_id, (Sz)((size_t)(depth) + (size_t)((Sz)1)));
       (void)__k_tmp4;
       switch (__k_tmp4.tag) {
@@ -56179,7 +56427,7 @@ static KSPL_UNUSED Option_ksplc_base_ast_Ast_node_Ptr kspl_ksplc_base_ast_Ast_no
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_9053a0fb, (Sz)731)));
+      ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_9053a0fb, (Sz)728)));
       if (c->kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_keyword && c->kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_literal && c->kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_attribute && c->kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_visibility && c->kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_attribute_list) {
         return (Option_ksplc_base_ast_Ast_node_Ptr){.tag = kspl_Option_ksplc_base_ast_Ast_node_Ptr_some, .payload.some = {c}};
       }
@@ -56189,6 +56437,10 @@ static KSPL_UNUSED Option_ksplc_base_ast_Ast_node_Ptr kspl_ksplc_base_ast_Ast_no
 }
 
 static KSPL_UNUSED Sz kspl_ksplc_base_ast_Ast_node_get_span_length(ksplc_base_ast_Ast_node *r) {
+  if (r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_string && r->ival > 0) {
+    return (Sz)r->ival;
+  }
+
   if (r->children->len == (Sz)0) {
     return r->text.len;
   }
@@ -56269,7 +56521,7 @@ static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_print_tree_to(ksplc_base_as
     Sz __k_for_idx2 = (Sz)0;
     (void)__k_for_idx2;
     for (; __k_for_idx2 < (*__k_for_coll2)->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx2, kspl_lit_9053a0fb, (Sz)757)));
+      ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx2, kspl_lit_9053a0fb, (Sz)758)));
       kspl_ksplc_base_ast_Ast_node_print_tree_to(c, (Sz)((size_t)(depth) + (size_t)((Sz)1)), out);
     }
   }
@@ -56324,7 +56576,7 @@ static KSPL_UNUSED Bool kspl_ksplc_base_ast_Ast_node_type_steps_fit(const ksplc_
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_9053a0fb, (Sz)787)));
+      ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_9053a0fb, (Sz)788)));
       if (c->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_type_postfix) {
         steps = (Sz)((size_t)(steps) + (size_t)((Sz)1));
       }
@@ -57440,12 +57692,12 @@ static KSPL_UNUSED Slice_U8 kspl_ksplc_tools_explain_canonical_code(Slice_U8 raw
 static const KSPL_UNUSED Slice_U8 kspl_lit_82d5c80a = KSPL_STR_INIT("ksplc/tools/explain");
 static KSPL_UNUSED Sz kspl_priv_ksplc_tools_explain_heading_level(Slice_U8 line) {
   Sz n = (Sz)0;
-  for (; n < line.len && n < (Sz)6 && (U8)(*(kspl_Slice_U8_Const_at_ref(&line, n, kspl_lit_82d5c80a, (Sz)29))) == 35;) {
+  for (; n < line.len && n < (Sz)6 && (U8)(*(kspl_Slice_U8_Const_at_ref(&line, n, kspl_lit_82d5c80a, (Sz)27))) == 35;) {
     n = (Sz)((size_t)(n) + (size_t)((Sz)1));
   }
   Sz __k_tmp3 = {0};
   (void)__k_tmp3;
-  if (n > (Sz)0 && n < line.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&line, n, kspl_lit_82d5c80a, (Sz)31))) == 32) {
+  if (n > (Sz)0 && n < line.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&line, n, kspl_lit_82d5c80a, (Sz)29))) == 32) {
     __k_tmp3 = n;
   }
 
@@ -57477,7 +57729,7 @@ static KSPL_UNUSED Slice_U8 kspl_priv_ksplc_tools_explain_section_of(Slice_U8 co
       (void)__k_for_idx1;
       for (; __k_for_idx1 < __k_for_coll1.len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
         {
-          Slice_U8 line = (*(kspl_std_list_List_Slice_U8_Const_at(&__k_for_coll1, __k_for_idx1, kspl_lit_82d5c80a, (Sz)44)));
+          Slice_U8 line = (*(kspl_std_list_List_Slice_U8_Const_at(&__k_for_coll1, __k_for_idx1, kspl_lit_82d5c80a, (Sz)42)));
           if (kspl_priv_ksplc_tools_explain_is_fence(line)) {
             in_fence = !in_fence;
           }
@@ -57496,7 +57748,7 @@ static KSPL_UNUSED Slice_U8 kspl_priv_ksplc_tools_explain_section_of(Slice_U8 co
             goto _mir_label_2;
           }
 
-          if (!taking && level == (Sz)3 && (kspl_Slice_U8_Const_starts_with(line, head, (Sz)0) && (line.len == head.len || (U8)(*(kspl_Slice_U8_Const_at_ref(&line, head.len, kspl_lit_82d5c80a, (Sz)51))) == 32))) {
+          if (!taking && level == (Sz)3 && (kspl_Slice_U8_Const_starts_with(line, head, (Sz)0) && (line.len == head.len || (U8)(*(kspl_Slice_U8_Const_at_ref(&line, head.len, kspl_lit_82d5c80a, (Sz)49))) == 32))) {
             taking = true;
           }
 
@@ -57555,7 +57807,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_tools_explain_print_list(std_mem_Arena *
     (void)__k_for_idx1;
     for (; __k_for_idx1 < __k_for_coll1.len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
       {
-        Slice_U8 line = (*(kspl_std_list_List_Slice_U8_Const_at(&__k_for_coll1, __k_for_idx1, kspl_lit_82d5c80a, (Sz)76)));
+        Slice_U8 line = (*(kspl_std_list_List_Slice_U8_Const_at(&__k_for_coll1, __k_for_idx1, kspl_lit_82d5c80a, (Sz)74)));
         if (kspl_priv_ksplc_tools_explain_is_fence(line)) {
           in_fence = !in_fence;
         }
@@ -57612,7 +57864,7 @@ static KSPL_UNUSED Sz kspl_priv_ksplc_tools_explain_closing_paren(Slice_U8 text,
     Sz i = start;
     for (; i < text.len; i = (Sz)((size_t)(i) + (size_t)((Sz)1))) {
       {
-        if ((U8)(*(kspl_Slice_U8_Const_at_ref(&text, i, kspl_lit_82d5c80a, (Sz)95))) == 96) {
+        if ((U8)(*(kspl_Slice_U8_Const_at_ref(&text, i, kspl_lit_82d5c80a, (Sz)93))) == 96) {
           code = !code;
         }
 
@@ -57620,12 +57872,12 @@ static KSPL_UNUSED Sz kspl_priv_ksplc_tools_explain_closing_paren(Slice_U8 text,
           goto _mir_label_1;
         }
 
-        if ((U8)(*(kspl_Slice_U8_Const_at_ref(&text, i, kspl_lit_82d5c80a, (Sz)99))) == 40) {
+        if ((U8)(*(kspl_Slice_U8_Const_at_ref(&text, i, kspl_lit_82d5c80a, (Sz)97))) == 40) {
           depth = (Sz)((size_t)(depth) + (size_t)((Sz)1));
         }
 
         else
-            if ((U8)(*(kspl_Slice_U8_Const_at_ref(&text, i, kspl_lit_82d5c80a, (Sz)101))) == 41) {
+            if ((U8)(*(kspl_Slice_U8_Const_at_ref(&text, i, kspl_lit_82d5c80a, (Sz)99))) == 41) {
           depth = (Sz)((size_t)(depth) - (size_t)((Sz)1));
           if (depth == (Sz)0) {
             return i;
@@ -57705,7 +57957,7 @@ static KSPL_UNUSED Slice_U8 kspl_priv_ksplc_tools_explain_from_root(Slice_U8 rel
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < __k_for_coll1.len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      Slice_U8 part = (*(kspl_std_list_List_Slice_U8_Const_at(&__k_for_coll1, __k_for_idx1, kspl_lit_82d5c80a, (Sz)128)));
+      Slice_U8 part = (*(kspl_std_list_List_Slice_U8_Const_at(&__k_for_coll1, __k_for_idx1, kspl_lit_82d5c80a, (Sz)126)));
       kspl_std_list_List_Slice_U8_Const_push(&parts, part);
     }
   }
@@ -57715,7 +57967,7 @@ static KSPL_UNUSED Slice_U8 kspl_priv_ksplc_tools_explain_from_root(Slice_U8 rel
     Sz __k_for_idx2 = (Sz)0;
     (void)__k_for_idx2;
     for (; __k_for_idx2 < __k_for_coll2.len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
-      Slice_U8 part = (*(kspl_std_list_List_Slice_U8_Const_at(&__k_for_coll2, __k_for_idx2, kspl_lit_82d5c80a, (Sz)130)));
+      Slice_U8 part = (*(kspl_std_list_List_Slice_U8_Const_at(&__k_for_coll2, __k_for_idx2, kspl_lit_82d5c80a, (Sz)128)));
       if (kspl_Slice_U8_Const_equals(part, kspl_lit_5ebe0472)) {
         if (parts.len > (Sz)0) {
           Option_Slice_U8_Const _up = kspl_std_list_List_Slice_U8_Const_pop(&parts);
@@ -57744,7 +57996,7 @@ static KSPL_UNUSED Slice_U8 kspl_priv_ksplc_tools_explain_from_root(Slice_U8 rel
         (void)(kspl_std_str_Arena_str_c(out, 47));
       }
 
-      (void)(kspl_std_str_Arena_str_s(out, kspl_std_list_List_Slice_U8_Const_get(&parts, i, kspl_lit_82d5c80a, (Sz)140)));
+      (void)(kspl_std_str_Arena_str_s(out, kspl_std_list_List_Slice_U8_Const_get(&parts, i, kspl_lit_82d5c80a, (Sz)138)));
     }
   }
   return kspl_std_str_Arena_str_take(out);
@@ -57758,14 +58010,14 @@ static KSPL_UNUSED Slice_U8 kspl_priv_ksplc_tools_explain_readable_line(Slice_U8
   Bool code = false;
   for (; i < line.len;) {
     {
-      const U8 ch = (*(kspl_Slice_U8_Const_at_ref(&line, i, kspl_lit_82d5c80a, (Sz)149)));
+      const U8 ch = (*(kspl_Slice_U8_Const_at_ref(&line, i, kspl_lit_82d5c80a, (Sz)147)));
       if ((U8)ch == 96) {
         code = !code;
       }
 
       Sz __k_tmp3 = {0};
       (void)__k_tmp3;
-      if ((U8)ch == 32 && (Sz)((size_t)(i) + (size_t)((Sz)1)) < line.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&line, (Sz)((size_t)(i) + (size_t)((Sz)1)), kspl_lit_82d5c80a, (Sz)152))) == 40) {
+      if ((U8)ch == 32 && (Sz)((size_t)(i) + (size_t)((Sz)1)) < line.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&line, (Sz)((size_t)(i) + (size_t)((Sz)1)), kspl_lit_82d5c80a, (Sz)150))) == 40) {
         __k_tmp3 = (Sz)((size_t)(i) + (size_t)((Sz)1));
       }
 
@@ -57773,7 +58025,7 @@ static KSPL_UNUSED Slice_U8 kspl_priv_ksplc_tools_explain_readable_line(Slice_U8
         __k_tmp3 = i;
       }
       Sz start = __k_tmp3;
-      if (!code && (U8)(*(kspl_Slice_U8_Const_at_ref(&line, start, kspl_lit_82d5c80a, (Sz)153))) == 40) {
+      if (!code && (U8)(*(kspl_Slice_U8_Const_at_ref(&line, start, kspl_lit_82d5c80a, (Sz)151))) == 40) {
         Sz end = kspl_priv_ksplc_tools_explain_closing_paren(line, start);
         if (end < line.len) {
           Slice_U8 inside = kspl_Slice_U8_Const_sub(line, (Sz)((size_t)(start) + (size_t)((Sz)1)), (Sz)((size_t)((Sz)((size_t)(end) - (size_t)(start))) - (size_t)((Sz)1)));
@@ -57819,7 +58071,7 @@ static KSPL_UNUSED Slice_U8 kspl_priv_ksplc_tools_explain_readable_line(Slice_U8
         }
       }
 
-      if (!code && (U8)ch == 42 && (Sz)((size_t)(i) + (size_t)((Sz)1)) < line.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&line, (Sz)((size_t)(i) + (size_t)((Sz)1)), kspl_lit_82d5c80a, (Sz)171))) == 42) {
+      if (!code && (U8)ch == 42 && (Sz)((size_t)(i) + (size_t)((Sz)1)) < line.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&line, (Sz)((size_t)(i) + (size_t)((Sz)1)), kspl_lit_82d5c80a, (Sz)169))) == 42) {
         i = (Sz)((size_t)(i) + (size_t)((Sz)2));
         goto _mir_label_1;
       }
@@ -57850,7 +58102,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_tools_explain_print_wrapped(Slice_U8 tex
           Sz __k_tmp6 = kspl_Range_get(&__k_for_coll1, __k_for_idx1);
           (void)__k_tmp6;
           Sz i = __k_tmp6;
-          if ((U8)(*(kspl_Slice_U8_Const_at_ref(&rest, i, kspl_lit_82d5c80a, (Sz)186))) == 32) {
+          if ((U8)(*(kspl_Slice_U8_Const_at_ref(&rest, i, kspl_lit_82d5c80a, (Sz)184))) == 32) {
             cut = i;
           }
         }
@@ -57897,7 +58149,7 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_tools_explain_print_explanation(Slice_U8
     (void)__k_for_idx1;
     for (; __k_for_idx1 < __k_for_coll1.len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
       {
-        Slice_U8 line = (*(kspl_std_list_List_Slice_U8_Const_at(&__k_for_coll1, __k_for_idx1, kspl_lit_82d5c80a, (Sz)201)));
+        Slice_U8 line = (*(kspl_std_list_List_Slice_U8_Const_at(&__k_for_coll1, __k_for_idx1, kspl_lit_82d5c80a, (Sz)199)));
         if (kspl_priv_ksplc_tools_explain_is_fence(line)) {
           in_fence = !in_fence;
           Writer __k_tmp3 = kspl_std_io_out();
@@ -60104,12 +60356,12 @@ static KSPL_UNUSED Bool kspl_ksplc_base_ast_spell_mentions_ident(Slice_U8 text, 
           goto _mir_label_1;
         }
 
-        if (at > (Sz)0 && kspl_U8_is_alnum((*(kspl_Slice_U8_Const_at_ref(&text, (Sz)((size_t)(at) - (size_t)((Sz)1)), kspl_lit_32ddb122, (Sz)36))))) {
+        if (at > (Sz)0 && kspl_U8_is_alnum((*(kspl_Slice_U8_Const_at_ref(&text, (Sz)((size_t)(at) - (size_t)((Sz)1)), kspl_lit_32ddb122, (Sz)34))))) {
           goto _mir_label_1;
         }
 
         Sz after = (Sz)((size_t)(at) + (size_t)(name.len));
-        if (after < text.len && kspl_U8_is_alnum((*(kspl_Slice_U8_Const_at_ref(&text, after, kspl_lit_32ddb122, (Sz)39))))) {
+        if (after < text.len && kspl_U8_is_alnum((*(kspl_Slice_U8_Const_at_ref(&text, after, kspl_lit_32ddb122, (Sz)37))))) {
           goto _mir_label_1;
         }
 
@@ -60158,7 +60410,7 @@ static KSPL_UNUSED Bool kspl_ksplc_base_ast_spell_write_sig(ksplc_base_ast_Ast_n
         (void)(kspl_std_str_Str_s(out, kspl_lit_c3b9fd92));
       }
 
-      if (!kspl_ksplc_base_ast_spell_write_sig_part(kspl_std_list_List_ksplc_base_ast_spell_Sig_part_get(&parts, i, kspl_lit_32ddb122, (Sz)81), spell, out)) {
+      if (!kspl_ksplc_base_ast_spell_write_sig_part(kspl_std_list_List_ksplc_base_ast_spell_Sig_part_get(&parts, i, kspl_lit_32ddb122, (Sz)79), spell, out)) {
         Bool __k_tmp4 = false;
         (void)__k_tmp4;
         {
@@ -60199,7 +60451,7 @@ static KSPL_UNUSED void kspl_ksplc_base_ast_spell_write_sig_gen_params(ksplc_bas
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll2)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
       {
-        ksplc_base_ast_Ast_node *const p = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx1, kspl_lit_32ddb122, (Sz)97)));
+        ksplc_base_ast_Ast_node *const p = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx1, kspl_lit_32ddb122, (Sz)95)));
         if (p->kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_type_gen_param && p->kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_identifier) {
           goto _mir_label_1;
         }
@@ -60220,7 +60472,7 @@ static KSPL_UNUSED void kspl_ksplc_base_ast_spell_write_sig_gen_params(ksplc_bas
           Sz __k_for_idx2 = (Sz)0;
           (void)__k_for_idx2;
           for (; __k_for_idx2 < (*__k_for_coll1)->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
-            ksplc_base_ast_Ast_node *const part = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx2, kspl_lit_32ddb122, (Sz)106)));
+            ksplc_base_ast_Ast_node *const part = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx2, kspl_lit_32ddb122, (Sz)104)));
             kspl_priv_ksplc_base_ast_spell_write_gen_param_part(part, out);
           }
         }
@@ -60262,7 +60514,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_base_ast_spell_write_gen_param_part(kspl
       Sz __k_for_idx1 = (Sz)0;
       (void)__k_for_idx1;
       for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-        ksplc_base_ast_Ast_node *const t = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_32ddb122, (Sz)120)));
+        ksplc_base_ast_Ast_node *const t = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_32ddb122, (Sz)118)));
         if (!first) {
           (void)(kspl_std_str_Str_s(out, kspl_lit_6d15d727));
         }
@@ -60315,7 +60567,7 @@ static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_sig_parts(ksplc_base_ast_As
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const p = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_32ddb122, (Sz)160)));
+      ksplc_base_ast_Ast_node *const p = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_32ddb122, (Sz)158)));
       if (p->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_fn_param) {
         Slice_U8 name = kspl_ksplc_base_ast_Ast_node_get_decl_id_text(p);
         ksplc_base_ast_Ast_node *d = kspl_ksplc_base_ast_Ast_node_get_param_default(p);
@@ -60443,7 +60695,7 @@ static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_get_full_path_str_to(ksplc_
       Sz __k_for_idx1 = (Sz)0;
       (void)__k_for_idx1;
       for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-        ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_32ddb122, (Sz)210)));
+        ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_32ddb122, (Sz)208)));
         if (child->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_type_args) {
           (void)(((res).vtable->s((res).obj, child->text)));
         }
@@ -60499,7 +60751,7 @@ static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_extract_type_name_to(ksplc_
       Sz __k_for_idx1 = (Sz)0;
       (void)__k_for_idx1;
       for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-        ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_32ddb122, (Sz)242)));
+        ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_32ddb122, (Sz)240)));
         kspl_ksplc_base_ast_Ast_node_extract_type_name_to(c, res, (Sz)((size_t)(depth) + (size_t)((Sz)1)));
       }
     }
@@ -60519,7 +60771,7 @@ static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_extract_type_name_to(ksplc_
       (void)__k_for_idx2;
       for (; __k_for_idx2 < (*__k_for_coll2)->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
         {
-          ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx2, kspl_lit_32ddb122, (Sz)248)));
+          ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx2, kspl_lit_32ddb122, (Sz)246)));
           if (c == null) {
             goto _mir_label_4;
           }
@@ -60586,7 +60838,7 @@ static KSPL_UNUSED Bool kspl_ksplc_base_ast_Ast_node_mentions_self_type(const ks
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_32ddb122, (Sz)283)));
+      ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_32ddb122, (Sz)281)));
       if (kspl_ksplc_base_ast_Ast_node_mentions_self_type(c)) {
         return true;
       }
@@ -60627,7 +60879,7 @@ static KSPL_UNUSED Slice_U8 kspl_ksplc_base_ast_Ast_node_self_type_spelling(kspl
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_32ddb122, (Sz)305)));
+      ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_32ddb122, (Sz)303)));
       if (c->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_type_postfix) {
         Slice_U8 __k_tmp3 = {0};
         (void)__k_tmp3;
@@ -60936,7 +61188,7 @@ static KSPL_UNUSED ksplc_base_literal_Literal_walk kspl_priv_ksplc_base_literal_
   }
 
   std_list_List_Sz outer = kspl_std_list_List_Sz_new(null);
-  U8 quote = (*(kspl_Slice_U8_Const_at_ref(&src, at, kspl_lit_eeb1704e, (Sz)151)));
+  U8 quote = (*(kspl_Slice_U8_Const_at_ref(&src, at, kspl_lit_eeb1704e, (Sz)149)));
   Sz depth = (Sz)0;
   Sz inner_at = (Sz)((size_t)(0) - (size_t)((Sz)1));
   Sz j = (Sz)((size_t)(at) + (size_t)((Sz)1));
@@ -60948,20 +61200,20 @@ static KSPL_UNUSED ksplc_base_literal_Literal_walk kspl_priv_ksplc_base_literal_
           goto _mir_label_2;
         }
 
-        const U8 c = (*(kspl_Slice_U8_Const_at_ref(&src, j, kspl_lit_eeb1704e, (Sz)159)));
+        const U8 c = (*(kspl_Slice_U8_Const_at_ref(&src, j, kspl_lit_eeb1704e, (Sz)157)));
         if ((U8)c == 92) {
-          if (quote == 34 && (Sz)((size_t)(j) + (size_t)((Sz)1)) < src.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, (Sz)((size_t)(j) + (size_t)((Sz)1)), kspl_lit_eeb1704e, (Sz)163))) == 123) {
+          if (quote == 34 && (Sz)((size_t)(j) + (size_t)((Sz)1)) < src.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, (Sz)((size_t)(j) + (size_t)((Sz)1)), kspl_lit_eeb1704e, (Sz)161))) == 123) {
             if (outer.len == (Sz)0 && depth < kspl_priv_ksplc_base_literal_MAX_OPEN_INTERPOLATIONS) {
               Sz __k_tmp3 = j;
               (void)__k_tmp3;
-              opens.data[kspl_bounds_check(depth, 16, "ksplc/base/literal", 165)] = __k_tmp3;
+              opens.data[kspl_bounds_check(depth, 16, "ksplc/base/literal", 163)] = __k_tmp3;
             }
 
             depth = (Sz)((size_t)(depth) + (size_t)((Sz)1));
           }
 
           else
-              if (depth > (Sz)0 && (Sz)((size_t)(j) + (size_t)((Sz)1)) < src.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, (Sz)((size_t)(j) + (size_t)((Sz)1)), kspl_lit_eeb1704e, (Sz)167))) == 125) {
+              if (depth > (Sz)0 && (Sz)((size_t)(j) + (size_t)((Sz)1)) < src.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, (Sz)((size_t)(j) + (size_t)((Sz)1)), kspl_lit_eeb1704e, (Sz)165))) == 125) {
             depth = (Sz)((size_t)(depth) - (size_t)((Sz)1));
           }
 
@@ -61042,7 +61294,7 @@ static KSPL_UNUSED ksplc_base_literal_Literal_walk kspl_priv_ksplc_base_literal_
   _mir_label_2:;
   }
   if (outer.len > (Sz)0) {
-    depth = kspl_std_list_List_Sz_get(&outer, (Sz)0, kspl_lit_eeb1704e, (Sz)199);
+    depth = kspl_std_list_List_Sz_get(&outer, (Sz)0, kspl_lit_eeb1704e, (Sz)197);
     Sz __k_tmp7 = {0};
     (void)__k_tmp7;
     if (src.len > stop) {
@@ -61058,7 +61310,7 @@ static KSPL_UNUSED ksplc_base_literal_Literal_walk kspl_priv_ksplc_base_literal_
   Sz __k_tmp8 = {0};
   (void)__k_tmp8;
   if (depth > (Sz)0 && depth <= kspl_priv_ksplc_base_literal_MAX_OPEN_INTERPOLATIONS) {
-    __k_tmp8 = opens.data[kspl_bounds_check((Sz)((size_t)(depth) - (size_t)((Sz)1)), 16, "ksplc/base/literal", 201)];
+    __k_tmp8 = opens.data[kspl_bounds_check((Sz)((size_t)(depth) - (size_t)((Sz)1)), 16, "ksplc/base/literal", 199)];
   }
 
   else {
@@ -61185,6 +61437,2438 @@ static KSPL_UNUSED U8 kspl_ksplc_base_literal_char_literal_byte(Slice_U8 text) {
   return kspl_ksplc_base_literal_literal_escape_byte((*(text.ptr + 2)));
 }
 
+static const KSPL_UNUSED Slice_U8 kspl_lit_e517f043 = KSPL_STR_INIT("else");
+static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_normalize_if_stmt(ksplc_base_ast_Ast_node *r) {
+  r->text = kspl_lit_13cb5a3a;
+  ksplc_parse_normalize_stmt_Jump_label_info info = kspl_ksplc_base_ast_Ast_node_extract_jump_label(r, kspl_lit_13cb5a3a);
+  std_list_List_ksplc_base_ast_Ast_node_Ptr *flat = kspl_ksplc_base_ast_new_ast_node_list();
+  kspl_ksplc_base_ast_Ast_node_push_or_empty(r, flat, info.label);
+  ksplc_base_ast_Ast_node *cond_node = null;
+  ksplc_base_ast_Ast_node *then_node = null;
+  ksplc_base_ast_Ast_node *else_node = null;
+  {
+    Sz j = info.start_idx;
+    for (; j < r->children->len; j = (Sz)((size_t)(j) + (size_t)((Sz)1))) {
+      {
+        ksplc_base_ast_Ast_node *c = kspl_ksplc_base_ast_Ast_node_get_child(r, j);
+        if (kspl_ksplc_base_ast_Ast_node_is_keyword(c, kspl_lit_e517f043)) {
+          goto _mir_label_1;
+        }
+
+        if (cond_node == null) {
+          cond_node = c;
+        }
+
+        else
+            if (then_node == null) {
+          then_node = c;
+        }
+
+        else
+            if (else_node == null) {
+          else_node = c;
+        }
+      }
+    _mir_label_1:;
+    }
+  }
+  kspl_ksplc_base_ast_Ast_node_push_or_empty(r, flat, cond_node);
+  kspl_ksplc_base_ast_Ast_node_push_or_empty(r, flat, then_node);
+  kspl_ksplc_base_ast_Ast_node_push_or_empty(r, flat, else_node);
+  r->children = flat;
+  return;
+}
+
+static const KSPL_UNUSED Slice_U8 kspl_lit_078ff6c5 = KSPL_STR_INIT("ksplc/parse/normalize_stmt");
+static const KSPL_UNUSED Slice_U8 kspl_lit_5194a643 = KSPL_STR_INIT(";");
+static const KSPL_UNUSED Slice_U8 kspl_lit_3da90a44 = KSPL_STR_INIT("expr");
+static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_normalize_defer_stmt(ksplc_base_ast_Ast_node *r) {
+  ksplc_base_ast_Ast_node *kw = null;
+  ksplc_base_ast_Ast_node *attrs = null;
+  std_list_List_ksplc_base_ast_Ast_node_Ptr *parts = kspl_ksplc_base_ast_new_ast_node_list();
+  std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll1 = &r->children;
+  (void)__k_for_coll1;
+  {
+    Sz __k_for_idx1 = (Sz)0;
+    (void)__k_for_idx1;
+    for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
+      ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_078ff6c5, (Sz)54)));
+      if (c->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_keyword && kw == null) {
+        kw = c;
+      }
+
+      else
+          if (c->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_attribute_list) {
+        attrs = c;
+      }
+
+      else
+          if (!kspl_ksplc_base_ast_Ast_node_is_literal(c, kspl_lit_5194a643)) {
+        kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(parts, c);
+      }
+    }
+  }
+  if (parts->len == (Sz)0 || (parts->len == (Sz)1 && kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_get(parts, (Sz)0, kspl_lit_078ff6c5, (Sz)61)->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_block)) {
+    return;
+  }
+
+  if (parts->len == (Sz)1 && kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_get(parts, (Sz)0, kspl_lit_078ff6c5, (Sz)64)->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_var) {
+    std_list_List_ksplc_base_ast_Ast_node_Ptr *flat = kspl_ksplc_base_ast_new_ast_node_list();
+    kspl_ksplc_base_ast_Ast_node_push_or_empty(r, flat, kw);
+    kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(flat, kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_get(parts, (Sz)0, kspl_lit_078ff6c5, (Sz)67));
+    if (attrs != null) {
+      kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(flat, attrs);
+    }
+
+    r->children = flat;
+    return;
+  }
+
+  ksplc_base_ast_Ast_node *stmt = kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_get(parts, (Sz)0, kspl_lit_078ff6c5, (Sz)72);
+  if (parts->len > (Sz)1 || stmt->kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_expr) {
+    stmt = kspl_ksplc_base_ast_Ast_node_new((ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_expr, kspl_lit_3da90a44, kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_get(parts, (Sz)0, kspl_lit_078ff6c5, (Sz)74)->loc);
+    std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll2 = &parts;
+    (void)__k_for_coll2;
+    {
+      Sz __k_for_idx2 = (Sz)0;
+      (void)__k_for_idx2;
+      for (; __k_for_idx2 < (*__k_for_coll2)->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
+        ksplc_base_ast_Ast_node *const p = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx2, kspl_lit_078ff6c5, (Sz)75)));
+        (void)(kspl_ksplc_base_ast_Ast_node_add_child(stmt, p));
+      }
+    }
+  }
+
+  ksplc_base_ast_Ast_node *block = kspl_ksplc_base_ast_Ast_node_build_block(stmt->loc);
+  (void)(kspl_ksplc_base_ast_Ast_node_add_child(block, stmt));
+  std_list_List_ksplc_base_ast_Ast_node_Ptr *flat = kspl_ksplc_base_ast_new_ast_node_list();
+  kspl_ksplc_base_ast_Ast_node_push_or_empty(r, flat, kw);
+  kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(flat, block);
+  if (attrs != null) {
+    kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(flat, attrs);
+  }
+
+  r->children = flat;
+  return;
+}
+
+static const KSPL_UNUSED Slice_U8 kspl_lit_f1ce0b19 = KSPL_STR_INIT("if_bind");
+static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_normalize_if_bind(ksplc_base_ast_Ast_node *r) {
+  r->text = kspl_lit_f1ce0b19;
+  std_list_List_ksplc_base_ast_Ast_node_Ptr *flat = kspl_ksplc_base_ast_new_ast_node_list();
+  {
+    Sz j = (Sz)0;
+    for (; j < r->children->len; j = (Sz)((size_t)(j) + (size_t)((Sz)1))) {
+      {
+        ksplc_base_ast_Ast_node *c = kspl_ksplc_base_ast_Ast_node_get_child(r, j);
+        if (kspl_ksplc_base_ast_Ast_node_is_literal(c, kspl_lit_488f9702) || kspl_ksplc_base_ast_Ast_node_is_literal(c, kspl_lit_07ce01c5)) {
+          goto _mir_label_1;
+        }
+
+        kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(flat, c);
+      }
+    _mir_label_1:;
+    }
+  }
+  r->children = flat;
+  return;
+}
+
+static const KSPL_UNUSED Slice_U8 kspl_lit_81c6bafb = KSPL_STR_INIT("switch");
+static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_normalize_switch_stmt(ksplc_base_ast_Ast_node *r) {
+  r->text = kspl_lit_81c6bafb;
+  ksplc_parse_normalize_stmt_Jump_label_info info = kspl_ksplc_base_ast_Ast_node_extract_jump_label(r, kspl_lit_81c6bafb);
+  std_list_List_ksplc_base_ast_Ast_node_Ptr *flat = kspl_ksplc_base_ast_new_ast_node_list();
+  kspl_ksplc_base_ast_Ast_node_push_or_empty(r, flat, info.label);
+  {
+    Sz j = info.start_idx;
+    for (; j < r->children->len; j = (Sz)((size_t)(j) + (size_t)((Sz)1))) {
+      ksplc_base_ast_Ast_node *c = kspl_ksplc_base_ast_Ast_node_get_child(r, j);
+      if (c->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_case_pattern) {
+        kspl_ksplc_base_ast_Ast_node_normalize_case_pattern(c);
+      }
+
+      kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(flat, c);
+    }
+  }
+  r->children = flat;
+  return;
+}
+
+static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_normalize_case_pattern(ksplc_base_ast_Ast_node *r) {
+  std_list_List_ksplc_base_ast_Ast_node_Ptr *flat = kspl_ksplc_base_ast_new_ast_node_list();
+  std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll2 = &r->children;
+  (void)__k_for_coll2;
+  {
+    Sz __k_for_idx1 = (Sz)0;
+    (void)__k_for_idx1;
+    for (; __k_for_idx1 < (*__k_for_coll2)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
+      {
+        ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx1, kspl_lit_078ff6c5, (Sz)113)));
+        if (c->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_literal && (kspl_Slice_U8_Const_equals(c->text, kspl_lit_307be7d1) || kspl_Slice_U8_Const_equals(c->text, kspl_lit_2960d690) || kspl_Slice_U8_Const_equals(c->text, kspl_lit_541722d5))) {
+          goto _mir_label_1;
+        }
+
+        if (c->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_identifier_list) {
+          std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll1 = &c->children;
+          (void)__k_for_coll1;
+          {
+            Sz __k_for_idx2 = (Sz)0;
+            (void)__k_for_idx2;
+            for (; __k_for_idx2 < (*__k_for_coll1)->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
+              ksplc_base_ast_Ast_node *const ic = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx2, kspl_lit_078ff6c5, (Sz)118)));
+              if (ic->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_identifier) {
+                kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(flat, ic);
+              }
+            }
+          }
+          goto _mir_label_1;
+        }
+
+        kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(flat, c);
+      }
+    _mir_label_1:;
+    }
+  }
+  r->children = flat;
+  return;
+}
+
+static const KSPL_UNUSED Slice_U8 kspl_lit_2c74ca0c = KSPL_STR_INIT("for");
+static const KSPL_UNUSED Slice_U8 kspl_lit_db12d032 = KSPL_STR_INIT("in");
+static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_normalize_loop(ksplc_base_ast_Ast_node *r) {
+  r->text = kspl_lit_2c74ca0c;
+  ksplc_parse_normalize_stmt_Jump_label_info info = kspl_ksplc_base_ast_Ast_node_extract_jump_label(r, kspl_lit_2c74ca0c);
+  Bool is_c_style = false;
+  {
+    {
+      Sz j = info.start_idx;
+      for (; j < r->children->len; j = (Sz)((size_t)(j) + (size_t)((Sz)1))) {
+        if (kspl_ksplc_base_ast_Ast_node_is_literal(kspl_ksplc_base_ast_Ast_node_get_child(r, j), kspl_lit_5194a643)) {
+          is_c_style = true;
+          goto _mir_label_2;
+        }
+      }
+    }
+  _mir_label_2:;
+  }
+  std_list_List_ksplc_base_ast_Ast_node_Ptr *flat = kspl_ksplc_base_ast_new_ast_node_list();
+  kspl_ksplc_base_ast_Ast_node_push_or_empty(r, flat, info.label);
+  if (is_c_style) {
+    kspl_ksplc_base_ast_Ast_node_flatten_c_style_loop(r, flat, info.start_idx);
+  }
+
+  else
+      if (r->children->len == (Sz)((size_t)(info.start_idx) + (size_t)((Sz)4)) && kspl_ksplc_base_ast_Ast_node_get_child(r, info.start_idx)->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_identifier && kspl_ksplc_base_ast_Ast_node_is_keyword(kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)((size_t)(info.start_idx) + (size_t)((Sz)1))), kspl_lit_db12d032)) {
+    kspl_ksplc_base_ast_Ast_node_push_or_empty(r, flat, kspl_ksplc_base_ast_Ast_node_get_child(r, info.start_idx));
+    kspl_ksplc_base_ast_Ast_node_push_or_empty(r, flat, kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)((size_t)(info.start_idx) + (size_t)((Sz)2))));
+    kspl_ksplc_base_ast_Ast_node_push_or_empty(r, flat, null);
+    kspl_ksplc_base_ast_Ast_node_push_or_empty(r, flat, kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)((size_t)(info.start_idx) + (size_t)((Sz)3))));
+  }
+
+  else {
+    ksplc_base_ast_Ast_node *cond_node = null;
+    ksplc_base_ast_Ast_node *block_node = null;
+    if (r->children->len > (Sz)((size_t)(info.start_idx) + (size_t)((Sz)1))) {
+      cond_node = kspl_ksplc_base_ast_Ast_node_get_child(r, info.start_idx);
+      block_node = kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)((size_t)(info.start_idx) + (size_t)((Sz)1)));
+    }
+
+    else
+        if (r->children->len > info.start_idx) {
+      block_node = kspl_ksplc_base_ast_Ast_node_get_child(r, info.start_idx);
+    }
+
+    kspl_ksplc_base_ast_Ast_node_push_or_empty(r, flat, null);
+    kspl_ksplc_base_ast_Ast_node_push_or_empty(r, flat, cond_node);
+    kspl_ksplc_base_ast_Ast_node_push_or_empty(r, flat, null);
+    kspl_ksplc_base_ast_Ast_node_push_or_empty(r, flat, block_node);
+  }
+  r->children = flat;
+  return;
+}
+
+static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_flatten_c_style_loop(ksplc_base_ast_Ast_node *r, std_list_List_ksplc_base_ast_Ast_node_Ptr *flat, Sz start_idx) {
+  ksplc_base_ast_Ast_node *init_node = null;
+  ksplc_base_ast_Ast_node *cond_node = null;
+  ksplc_base_ast_Ast_node *step_node = null;
+  ksplc_base_ast_Ast_node *block_node = null;
+  ksplc_parse_normalize_stmt_Loop_phase phase = (ksplc_parse_normalize_stmt_Loop_phase)kspl_ksplc_parse_normalize_stmt_Loop_phase_init;
+  {
+    {
+      Sz j = start_idx;
+      for (; j < r->children->len; j = (Sz)((size_t)(j) + (size_t)((Sz)1))) {
+        {
+          ksplc_base_ast_Ast_node *c = kspl_ksplc_base_ast_Ast_node_get_child(r, j);
+          if (kspl_ksplc_base_ast_Ast_node_is_literal(c, kspl_lit_5194a643)) {
+            switch (phase) {
+            case kspl_ksplc_parse_normalize_stmt_Loop_phase_init: {
+              phase = (ksplc_parse_normalize_stmt_Loop_phase)kspl_ksplc_parse_normalize_stmt_Loop_phase_cond;
+              break;
+            }
+            case kspl_ksplc_parse_normalize_stmt_Loop_phase_cond: {
+              phase = (ksplc_parse_normalize_stmt_Loop_phase)kspl_ksplc_parse_normalize_stmt_Loop_phase_step;
+              break;
+            }
+            default: {
+            } break;
+            }
+            goto _mir_label_1;
+          }
+
+          if (c->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_block) {
+            block_node = c;
+            goto _mir_label_2;
+          }
+
+          switch (phase) {
+          case kspl_ksplc_parse_normalize_stmt_Loop_phase_init: {
+            init_node = c;
+            break;
+          }
+          case kspl_ksplc_parse_normalize_stmt_Loop_phase_cond: {
+            cond_node = c;
+            break;
+          }
+          case kspl_ksplc_parse_normalize_stmt_Loop_phase_step: {
+            step_node = c;
+            break;
+          }
+          default:
+            KSPL_UNREACHABLE();
+          }
+        }
+      _mir_label_1:;
+      }
+    }
+  _mir_label_2:;
+  }
+  kspl_ksplc_base_ast_Ast_node_push_or_empty(r, flat, init_node);
+  kspl_ksplc_base_ast_Ast_node_push_or_empty(r, flat, cond_node);
+  kspl_ksplc_base_ast_Ast_node_push_or_empty(r, flat, step_node);
+  kspl_ksplc_base_ast_Ast_node_push_or_empty(r, flat, block_node);
+  return;
+}
+
+static KSPL_UNUSED ksplc_parse_normalize_stmt_Jump_label_info kspl_ksplc_base_ast_Ast_node_extract_jump_label(ksplc_base_ast_Ast_node *r, Slice_U8 kw) {
+  ksplc_parse_normalize_stmt_Jump_label_info info = (ksplc_parse_normalize_stmt_Jump_label_info){.label = null, .start_idx = (Sz)0};
+  if (r->children->len > (Sz)0) {
+    ksplc_base_ast_Ast_node *first = kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)0);
+    if (first->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_label) {
+      info.label = kspl_ksplc_base_ast_Ast_node_find_child(first, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_identifier);
+      info.start_idx = (Sz)1;
+    }
+
+    else
+        if (r->children->len > (Sz)1 && kspl_ksplc_base_ast_Ast_node_is_literal(kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)1), kspl_lit_488f9702)) {
+      info.label = kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)0);
+      info.start_idx = (Sz)2;
+    }
+
+    else
+        if (kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)0)->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_identifier && r->children->len > (Sz)1 && kspl_ksplc_base_ast_Ast_node_is_keyword(kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)1), kw)) {
+      info.label = kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)0);
+      info.start_idx = (Sz)2;
+    }
+  }
+
+  if (info.start_idx < r->children->len && kspl_ksplc_base_ast_Ast_node_is_keyword(kspl_ksplc_base_ast_Ast_node_get_child(r, info.start_idx), kw)) {
+    info.start_idx = (Sz)((size_t)(info.start_idx) + (size_t)((Sz)1));
+  }
+
+  return info;
+}
+
+static KSPL_UNUSED ksplc_base_ast_Ast_node *kspl_ksplc_base_ast_Ast_node_treeify_expr(ksplc_base_ast_Ast_node *r) {
+  ksplc_base_ast_kinds_Ast_kind id = r->kind_id;
+  if (id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_or || id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_and || id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_cmp || id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_bor || id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_bxor || id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_band || id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_shift || id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_add || id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_mul) {
+    if (r->children->len >= (Sz)3) {
+      ksplc_base_ast_Ast_node *left = kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)0);
+      {
+        I32 j = 1;
+        for (; (Sz)((I32)((U32)(j) + (U32)(1))) < r->children->len; j = (I32)((U32)(j) + (U32)(2))) {
+          ksplc_base_ast_Ast_node *__k_tmp5 = kspl_ksplc_base_ast_Ast_node_new((ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_expr, kspl_lit_3da90a44, left->loc);
+          (void)__k_tmp5;
+          ksplc_base_ast_Ast_node *__k_tmp4 = kspl_ksplc_base_ast_Ast_node_add_child(__k_tmp5, left);
+          (void)__k_tmp4;
+          ksplc_base_ast_Ast_node *__k_tmp3 = kspl_ksplc_base_ast_Ast_node_add_child(__k_tmp4, kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)j));
+          (void)__k_tmp3;
+          left = kspl_ksplc_base_ast_Ast_node_add_child(__k_tmp3, kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)((I32)((U32)(j) + (U32)(1)))));
+        }
+      }
+      return left;
+    }
+  }
+
+  if (id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_unary && r->children->len > (Sz)0) {
+    ksplc_base_ast_Ast_node *op = kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)0);
+    r->text = op->text;
+    std_list_List_ksplc_base_ast_Ast_node_Ptr *flat = kspl_ksplc_base_ast_new_ast_node_list();
+    kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(flat, op);
+    {
+      I32 i = 1;
+      for (; (Sz)i < r->children->len; i = (I32)((U32)(i) + (U32)(1))) {
+        ksplc_base_ast_Ast_node *c = kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)i);
+        if (!kspl_ksplc_base_ast_Ast_node_is_literal(c, kspl_lit_307be7d1) && !kspl_ksplc_base_ast_Ast_node_is_literal(c, kspl_lit_2960d690) && !kspl_ksplc_base_ast_Ast_node_is_literal(c, kspl_lit_541722d5)) {
+          kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(flat, c);
+        }
+      }
+    }
+    r->children = flat;
+  }
+
+  if (id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_postfix && r->children->len > (Sz)0) {
+    return kspl_ksplc_base_ast_Ast_node_treeify_postfix_chain(r);
+  }
+
+  return r;
+}
+
+static const KSPL_UNUSED Slice_U8 kspl_lit_2337982b = KSPL_STR_INIT("postfix");
+static KSPL_UNUSED ksplc_base_ast_Ast_node *kspl_ksplc_base_ast_Ast_node_treeify_postfix_chain(ksplc_base_ast_Ast_node *r) {
+  Sz ch_len = r->children->len;
+  ksplc_base_ast_Ast_node *left = kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)0);
+  Sz k = (Sz)1;
+  {
+    for (; k < ch_len;) {
+      {
+        ksplc_base_ast_Ast_node *c = kspl_ksplc_base_ast_Ast_node_get_child(r, k);
+        ksplc_base_ast_Ast_node *__k_tmp3 = kspl_ksplc_base_ast_Ast_node_new((ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_postfix, kspl_lit_2337982b, r->loc);
+        (void)__k_tmp3;
+        ksplc_base_ast_Ast_node *op_node = kspl_ksplc_base_ast_Ast_node_add_child(__k_tmp3, left);
+        if (c->kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_literal && c->kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_keyword) {
+          k = (Sz)((size_t)(k) + (size_t)((Sz)1));
+          left = op_node;
+          goto _mir_label_1;
+        }
+
+        (void)(kspl_ksplc_base_ast_Ast_node_add_child(op_node, c));
+        if (kspl_Slice_U8_Const_equals(c->text, kspl_lit_66214057)) {
+          if ((Sz)((size_t)(k) + (size_t)((Sz)1)) >= ch_len) {
+            goto _mir_label_2;
+          }
+
+          (void)(kspl_ksplc_base_ast_Ast_node_add_child(op_node, kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)((size_t)(k) + (size_t)((Sz)1)))));
+          k = (Sz)((size_t)(k) + (size_t)((Sz)2));
+          if (k < ch_len && kspl_ksplc_base_ast_Ast_node_get_child(r, k)->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_type_args) {
+            (void)(kspl_ksplc_base_ast_Ast_node_add_child(op_node, kspl_ksplc_base_ast_Ast_node_get_child(r, k)));
+            k = (Sz)((size_t)(k) + (size_t)((Sz)1));
+          }
+
+        }
+
+        else
+            if (kspl_Slice_U8_Const_equals(c->text, kspl_lit_3469cde4)) {
+          if ((Sz)((size_t)(k) + (size_t)((Sz)2)) >= ch_len) {
+            goto _mir_label_2;
+          }
+
+          ksplc_base_ast_Ast_node *__k_tmp4 = kspl_ksplc_base_ast_Ast_node_add_child(op_node, kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)((size_t)(k) + (size_t)((Sz)1))));
+          (void)__k_tmp4;
+          (void)(kspl_ksplc_base_ast_Ast_node_add_child(__k_tmp4, kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)((size_t)(k) + (size_t)((Sz)2)))));
+          k = (Sz)((size_t)(k) + (size_t)((Sz)3));
+        }
+
+        else
+            if (kspl_Slice_U8_Const_equals(c->text, kspl_lit_307be7d1)) {
+          Sz consumed = kspl_ksplc_base_ast_Ast_node_attach_call_args(r, op_node, k, ch_len, c->loc);
+          if (consumed == (Sz)0) {
+            goto _mir_label_2;
+          }
+
+          k = (Sz)((size_t)(k) + (size_t)(consumed));
+        }
+
+        else
+            if (kspl_Slice_U8_Const_equals(c->text, kspl_lit_9d5f067e) || kspl_Slice_U8_Const_equals(c->text, kspl_lit_e1b95c98) || kspl_Slice_U8_Const_equals(c->text, kspl_lit_9ccea8dd)) {
+          op_node->text = c->text;
+          k = (Sz)((size_t)(k) + (size_t)((Sz)1));
+        }
+
+        else {
+          k = (Sz)((size_t)(k) + (size_t)((Sz)1));
+        }
+        left = op_node;
+      }
+    _mir_label_1:;
+    }
+  _mir_label_2:;
+  }
+  return left;
+}
+
+static KSPL_UNUSED Sz kspl_ksplc_base_ast_Ast_node_attach_call_args(ksplc_base_ast_Ast_node *r, ksplc_base_ast_Ast_node *op_node, Sz at, Sz ch_len, ksplc_base_ast_Loc loc) {
+  if ((Sz)((size_t)(at) + (size_t)((Sz)1)) >= ch_len) {
+    return (Sz)0;
+  }
+
+  ksplc_base_ast_Ast_node *next_c = kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)((size_t)(at) + (size_t)((Sz)1)));
+  if (next_c->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_literal && kspl_Slice_U8_Const_equals(next_c->text, kspl_lit_2960d690)) {
+    ksplc_base_ast_Ast_node *args_node = kspl_ksplc_base_ast_Ast_node_build_args(loc);
+    (void)(kspl_ksplc_base_ast_Ast_node_add_child(kspl_ksplc_base_ast_Ast_node_add_child(op_node, args_node), next_c));
+    return (Sz)2;
+  }
+
+  if ((Sz)((size_t)(at) + (size_t)((Sz)2)) >= ch_len) {
+    return (Sz)0;
+  }
+
+  ksplc_base_ast_Ast_node *__k_tmp1 = kspl_ksplc_base_ast_Ast_node_add_child(op_node, next_c);
+  (void)__k_tmp1;
+  (void)(kspl_ksplc_base_ast_Ast_node_add_child(__k_tmp1, kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)((size_t)(at) + (size_t)((Sz)2)))));
+  return (Sz)3;
+}
+
+static KSPL_UNUSED Bool kspl_ksplc_parse_normalize_is_expr_wrapper_kind(ksplc_base_ast_kinds_Ast_kind kind_id) {
+  switch (kind_id) {
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_ternary:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_catch_chain:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_or:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_and:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_cmp:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_bor:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_bxor:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_band:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_shift:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_add:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_mul:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_cast:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_unary:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_postfix:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_expr:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_primary:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_assign_op:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_type_arg:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_string_part:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_literal: {
+    return true;
+  }
+  default: {
+    return false;
+  }
+  }
+  KSPL_UNREACHABLE();
+}
+
+static const KSPL_UNUSED Slice_U8 kspl_lit_23cee7a5 = KSPL_STR_INIT("cfg");
+static const KSPL_UNUSED Slice_U8 kspl_lit_98b0df55 = KSPL_STR_INIT("ksplc/parse/normalize");
+static KSPL_UNUSED Bool kspl_ksplc_base_ast_Ast_node_should_drop_by_cfg(ksplc_base_ast_Ast_node *r) {
+  if (r == null) {
+    return false;
+  }
+
+  Option_ksplc_base_ast_Ast_node_Ptr __k_tmp1 = kspl_ksplc_base_ast_Ast_node_get_attribute(r, kspl_lit_23cee7a5);
+  (void)__k_tmp1;
+  ksplc_base_ast_Ast_node *__k_tmp2 = {0};
+  (void)__k_tmp2;
+  if (__k_tmp1.tag == kspl_Option_ksplc_base_ast_Ast_node_Ptr_none) {
+    return false;
+  }
+
+  else {
+    __k_tmp2 = __k_tmp1.payload.some.value;
+  }
+  ksplc_base_ast_Ast_node *attr = __k_tmp2;
+  Bool is_neg = false;
+  Slice_U8 target_str = kspl_ksplc_base_ast_Ast_node_cfg_flag_name(attr, &is_neg);
+  if (target_str.len == (Sz)0) {
+    return false;
+  }
+
+  Bool found = false;
+  if (kspl_ksplc_base_core_config.defines != null) {
+    std_list_List_Slice_U8_Const *const *__k_for_coll1 = &kspl_ksplc_base_core_config.defines;
+    (void)__k_for_coll1;
+    {
+      {
+        Sz __k_for_idx1 = (Sz)0;
+        (void)__k_for_idx1;
+        for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
+          const Slice_U8 defined_flag = (*(kspl_std_list_List_Slice_U8_Const_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_98b0df55, (Sz)57)));
+          if (kspl_Slice_U8_Const_equals(defined_flag, target_str)) {
+            found = true;
+            goto _mir_label_5;
+          }
+        }
+      }
+    _mir_label_5:;
+    }
+  }
+
+  Bool __k_tmp6 = {0};
+  (void)__k_tmp6;
+  if (is_neg) {
+    __k_tmp6 = found;
+  }
+
+  else {
+    __k_tmp6 = !found;
+  }
+  Bool drop = __k_tmp6;
+  if (drop) {
+    Sz span = kspl_ksplc_base_ast_Ast_node_get_span_length(r);
+    Slice_U8 __k_tmp7 = kspl_ksplc_base_ast_Loc_file(r->loc);
+    (void)__k_tmp7;
+    kspl_ksplc_base_cfg_inactive_record_cfg_inactive(__k_tmp7, (Sz)r->loc.offset, span, target_str, is_neg);
+  }
+
+  return drop;
+}
+
+static const KSPL_UNUSED Slice_U8 kspl_lit_b7bb1dff = KSPL_STR_INIT("\nfatal: AST nesting too deep to normalize. A recursive construct may be unbounded.\n");
+static KSPL_UNUSED Option_ksplc_base_ast_Ast_node_Ptr kspl_ksplc_base_ast_Ast_node_normalize_ast(ksplc_base_ast_Ast_node *r, Slice_U8 src, Sz depth) {
+  if (r == null) {
+    return (Option_ksplc_base_ast_Ast_node_Ptr){.tag = kspl_Option_ksplc_base_ast_Ast_node_Ptr_none};
+  }
+
+  if (depth >= kspl_ksplc_parse_normalize_MAX_PARSE_TREE_DEPTH) {
+    Writer __k_tmp1 = kspl_std_io_err();
+    (void)__k_tmp1;
+    (void)(((__k_tmp1).vtable->s((__k_tmp1).obj, kspl_lit_b7bb1dff)));
+    kspl_std_sys_exit(1);
+  }
+
+  kspl_ksplc_base_ast_Ast_node_apply_modifiers_to_targets(r);
+  if (kspl_ksplc_base_ast_Ast_node_should_drop_by_cfg(r)) {
+    kspl_ksplc_base_ast_Ast_node_morph(r, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_empty, kspl_lit_21a7a1f5);
+    return (Option_ksplc_base_ast_Ast_node_Ptr){.tag = kspl_Option_ksplc_base_ast_Ast_node_Ptr_some, .payload.some = {r}};
+  }
+
+  Sz write_idx = (Sz)0;
+  {
+    I32 i = 0;
+    for (; (Sz)i < r->children->len; i = (I32)((U32)(i) + (U32)(1))) {
+      Option_ksplc_base_ast_Ast_node_Ptr __k_tmp4 = kspl_ksplc_base_ast_Ast_node_normalize_ast(kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)i), src, (Sz)((size_t)(depth) + (size_t)((Sz)1)));
+      (void)__k_tmp4;
+      switch (__k_tmp4.tag) {
+      case kspl_Option_ksplc_base_ast_Ast_node_Ptr_some: {
+        ksplc_base_ast_Ast_node *norm_child = __k_tmp4.payload.some.value;
+        kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_set(r->children, write_idx, norm_child, kspl_lit_98b0df55, (Sz)89);
+        write_idx = (Sz)((size_t)(write_idx) + (size_t)((Sz)1));
+        break;
+      }
+      case kspl_Option_ksplc_base_ast_Ast_node_Ptr_none: {
+        break;
+      }
+      default:
+        KSPL_UNREACHABLE();
+      }
+    }
+  }
+  kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_truncate(r->children, write_idx, kspl_lit_98b0df55, (Sz)91);
+  Option_ksplc_base_ast_Ast_node_Ptr __k_tmp5 = kspl_ksplc_base_ast_Ast_node_elide_node(r);
+  (void)__k_tmp5;
+  ksplc_base_ast_Ast_node *__k_tmp6 = {0};
+  (void)__k_tmp6;
+  if (__k_tmp5.tag == kspl_Option_ksplc_base_ast_Ast_node_Ptr_none) {
+    return (Option_ksplc_base_ast_Ast_node_Ptr){.tag = kspl_Option_ksplc_base_ast_Ast_node_Ptr_none};
+  }
+
+  else {
+    __k_tmp6 = __k_tmp5.payload.some.value;
+  }
+  ksplc_base_ast_Ast_node *elided = __k_tmp6;
+  if (elided != r) {
+    return (Option_ksplc_base_ast_Ast_node_Ptr){.tag = kspl_Option_ksplc_base_ast_Ast_node_Ptr_some, .payload.some = {elided}};
+  }
+
+  return (Option_ksplc_base_ast_Ast_node_Ptr){.tag = kspl_Option_ksplc_base_ast_Ast_node_Ptr_some, .payload.some = {kspl_ksplc_base_ast_Ast_node_normalize_by_kind(kspl_ksplc_base_ast_Ast_node_treeify_expr(elided))}};
+}
+
+static const KSPL_UNUSED Slice_U8 kspl_lit_0275f6b8 = KSPL_STR_INIT("pub");
+static const KSPL_UNUSED Slice_U8 kspl_lit_8d8faf29 = KSPL_STR_INIT("priv");
+static KSPL_UNUSED Bool kspl_ksplc_base_ast_Ast_node_is_modifier(ksplc_base_ast_Ast_node *r) {
+  if (r == null) {
+    return false;
+  }
+
+  if (r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_attribute_list) {
+    return true;
+  }
+
+  if (r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_visibility || r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_linkage) {
+    return true;
+  }
+
+  Bool __k_tmp1 = {0};
+  (void)__k_tmp1;
+  if (r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_keyword || r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_literal) {
+    __k_tmp1 = kspl_Slice_U8_Const_equals(r->text, kspl_lit_0275f6b8) || kspl_Slice_U8_Const_equals(r->text, kspl_lit_8d8faf29);
+  }
+
+  else {
+    __k_tmp1 = false;
+  }
+  return __k_tmp1;
+}
+
+static KSPL_UNUSED Bool kspl_ksplc_base_ast_Ast_node_is_decl_or_stmt(ksplc_base_ast_Ast_node *r) {
+  if (r == null) {
+    return false;
+  }
+
+  ksplc_base_ast_kinds_Ast_kind __k_tmp1 = r->kind_id;
+  (void)__k_tmp1;
+  switch (__k_tmp1) {
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_top_level_item:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_top:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_return:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_throw:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_fallback:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_expr:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_extern:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_extern_struct:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_var:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_const:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_break:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_labeled_block:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_continue:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_embed:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_typedef: {
+    return true;
+  }
+  default: {
+    return false;
+  }
+  }
+  KSPL_UNREACHABLE();
+}
+
+static KSPL_UNUSED Bool kspl_ksplc_base_ast_Ast_node_is_pass_through(ksplc_base_ast_Ast_node *r) {
+  if (r == null) {
+    return false;
+  }
+
+  ksplc_base_ast_kinds_Ast_kind __k_tmp1 = r->kind_id;
+  (void)__k_tmp1;
+  switch (__k_tmp1) {
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_empty:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_top_level_item:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_top: {
+    return true;
+  }
+  default: {
+    return kspl_ksplc_parse_normalize_is_expr_wrapper_kind(r->kind_id);
+  }
+  }
+  KSPL_UNREACHABLE();
+}
+
+static KSPL_UNUSED Bool kspl_ksplc_base_ast_Ast_node_is_modifier_target(ksplc_base_ast_Ast_node *r) {
+  if (r == null) {
+    return false;
+  }
+
+  ksplc_base_ast_kinds_Ast_kind __k_tmp1 = r->kind_id;
+  (void)__k_tmp1;
+  switch (__k_tmp1) {
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_extern:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_extern_struct:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_var:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_const:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_embed:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_typedef:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_struct:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_enum:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_trait:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_fn:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_fn_proto:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_impl:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_import:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_directive: {
+    return true;
+  }
+  default: {
+    return false;
+  }
+  }
+  KSPL_UNREACHABLE();
+}
+
+static const KSPL_UNUSED Slice_U8 kspl_lit_b9186073 = KSPL_STR_INIT("attribute_list");
+static KSPL_UNUSED Option_ksplc_base_ast_Ast_node_Ptr kspl_ksplc_base_ast_Ast_node_elide_attributed_stmt(ksplc_base_ast_Ast_node *r) {
+  if (r->kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt) {
+    return (Option_ksplc_base_ast_Ast_node_Ptr){.tag = kspl_Option_ksplc_base_ast_Ast_node_Ptr_none};
+  }
+
+  if (kspl_ksplc_base_ast_Ast_node_find_child(r, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_attribute_list) == null) {
+    return (Option_ksplc_base_ast_Ast_node_Ptr){.tag = kspl_Option_ksplc_base_ast_Ast_node_Ptr_none};
+  }
+
+  ksplc_base_ast_Ast_node *inner = null;
+  std_list_List_ksplc_base_ast_Ast_node_Ptr *kept = kspl_ksplc_base_ast_new_ast_node_list();
+  Bool saw_attrs = false;
+  std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll2 = &r->children;
+  (void)__k_for_coll2;
+  {
+    Sz __k_for_idx1 = (Sz)0;
+    (void)__k_for_idx1;
+    for (; __k_for_idx1 < (*__k_for_coll2)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
+      ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx1, kspl_lit_98b0df55, (Sz)169)));
+      if (c->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_attribute_list) {
+        saw_attrs = true;
+        std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll1 = &c->children;
+        (void)__k_for_coll1;
+        {
+          Sz __k_for_idx2 = (Sz)0;
+          (void)__k_for_idx2;
+          for (; __k_for_idx2 < (*__k_for_coll1)->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
+            ksplc_base_ast_Ast_node *const attr = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx2, kspl_lit_98b0df55, (Sz)172)));
+            Bool is_neg = false;
+            if (!kspl_ksplc_base_ast_Ast_node_is_attribute_named(attr, kspl_lit_23cee7a5) || kspl_ksplc_base_ast_Ast_node_cfg_flag_name(attr, &is_neg).len == (Sz)0) {
+              kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(kept, attr);
+            }
+          }
+        }
+      }
+
+      else
+          if (inner == null) {
+        inner = c;
+      }
+
+      else {
+        return (Option_ksplc_base_ast_Ast_node_Ptr){.tag = kspl_Option_ksplc_base_ast_Ast_node_Ptr_none};
+      }
+    }
+  }
+  if (inner == null || !saw_attrs) {
+    return (Option_ksplc_base_ast_Ast_node_Ptr){.tag = kspl_Option_ksplc_base_ast_Ast_node_Ptr_none};
+  }
+
+  if (kept->len > (Sz)0) {
+    ksplc_base_ast_Ast_node *leftover = kspl_ksplc_base_ast_Ast_node_new((ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_attribute_list, kspl_lit_b9186073, r->loc);
+    std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll3 = &kept;
+    (void)__k_for_coll3;
+    {
+      Sz __k_for_idx3 = (Sz)0;
+      (void)__k_for_idx3;
+      for (; __k_for_idx3 < (*__k_for_coll3)->len; __k_for_idx3 = (Sz)((size_t)(__k_for_idx3) + (size_t)((Sz)1))) {
+        ksplc_base_ast_Ast_node *const attr = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll3)), __k_for_idx3, kspl_lit_98b0df55, (Sz)187)));
+        (void)(kspl_ksplc_base_ast_Ast_node_add_child(leftover, attr));
+      }
+    }
+    (void)(kspl_ksplc_base_ast_Ast_node_add_child(inner, leftover));
+  }
+
+  return (Option_ksplc_base_ast_Ast_node_Ptr){.tag = kspl_Option_ksplc_base_ast_Ast_node_Ptr_some, .payload.some = {inner}};
+}
+
+static KSPL_UNUSED Bool kspl_ksplc_base_ast_Ast_node_is_flatten_target(ksplc_base_ast_Ast_node *r) {
+  if (r == null) {
+    return false;
+  }
+
+  ksplc_base_ast_kinds_Ast_kind __k_tmp1 = r->kind_id;
+  (void)__k_tmp1;
+  switch (__k_tmp1) {
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_extern_struct:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_struct:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_enum:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_trait:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_implicit_dot:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_implicit_enum:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_break:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_continue:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_embed:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_typedef:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_fn:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_fn_proto:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_impl:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_import:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_import_selector_list:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_import_selector:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_directive:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_switch:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_args:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_identifier_list:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_type_gen_params:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_type_args:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_compound:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_field_init:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_param_list:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_fn_param:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_type_constraint:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_block:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_struct_field:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_enum_variant:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_enum_field:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_string:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_string_expr:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_attribute_list:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_attribute:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_capture_list:
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_group: {
+    return true;
+  }
+  default: {
+    return false;
+  }
+  }
+  KSPL_UNREACHABLE();
+}
+
+static const KSPL_UNUSED Slice_U8 kspl_lit_2a6ded96 = KSPL_STR_INIT("as");
+static const KSPL_UNUSED Slice_U8 kspl_lit_2b3b8fdb = KSPL_STR_INIT("expr_implicit_dot");
+static const KSPL_UNUSED Slice_U8 kspl_lit_15f0818e = KSPL_STR_INIT("implicit_enum");
+static const KSPL_UNUSED Slice_U8 kspl_lit_e6f2f1f6 = KSPL_STR_INIT("expr_field_init");
+static const KSPL_UNUSED Slice_U8 kspl_lit_7a2f8d91 = KSPL_STR_INIT("fn_param");
+static const KSPL_UNUSED Slice_U8 kspl_lit_440d3249 = KSPL_STR_INIT("\\{");
+static const KSPL_UNUSED Slice_U8 kspl_lit_125795cf = KSPL_STR_INIT("\\}");
+static const KSPL_UNUSED Slice_U8 kspl_lit_161a2d04 = KSPL_STR_INIT("::{");
+static KSPL_UNUSED Bool kspl_ksplc_base_ast_Ast_node_is_trivia_node(ksplc_base_ast_Ast_node *r, Slice_U8 parent_kind) {
+  if (r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_keyword && kspl_Slice_U8_Const_equals(r->text, kspl_lit_2a6ded96)) {
+    return true;
+  }
+
+  if (r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_literal) {
+    Slice_U8 t = r->text;
+    if (t.len == (Sz)1) {
+      const U8 c = (*(t.ptr + 0));
+      if ((U8)c == 46 && (kspl_Slice_U8_Const_equals(parent_kind, kspl_lit_2b3b8fdb) || kspl_Slice_U8_Const_equals(parent_kind, kspl_lit_15f0818e))) {
+        return true;
+      }
+
+      Bool keep_eq = kspl_Slice_U8_Const_equals(parent_kind, kspl_lit_e6f2f1f6) || kspl_Slice_U8_Const_equals(parent_kind, kspl_lit_7a2f8d91);
+      Bool __k_tmp1 = {0};
+      (void)__k_tmp1;
+      if ((U8)c == 61 && keep_eq) {
+        __k_tmp1 = false;
+      }
+
+      else {
+        __k_tmp1 = (U8)c == 59 || (U8)c == 58 || (U8)c == 44 || (U8)c == 123 || (U8)c == 125 || (U8)c == 61 || (U8)c == 40 || (U8)c == 41 || (U8)c == 60 || (U8)c == 62 || (U8)c == 91 || (U8)c == 93 || (U8)c == 38 || (U8)c == 43 || (U8)c == 34 || (U8)c == 35;
+      }
+      return __k_tmp1;
+    }
+
+    if (t.len == (Sz)2) {
+      return kspl_Slice_U8_Const_equals(t, kspl_lit_440d3249) || kspl_Slice_U8_Const_equals(t, kspl_lit_125795cf) || kspl_Slice_U8_Const_equals(t, kspl_lit_c9914cba) || kspl_Slice_U8_Const_equals(t, kspl_lit_7b44ecfd);
+    }
+
+    if (t.len == (Sz)3) {
+      return kspl_Slice_U8_Const_equals(t, kspl_lit_161a2d04);
+    }
+  }
+
+  return false;
+}
+
+static KSPL_UNUSED Bool kspl_ksplc_base_ast_Ast_node_wants_inline(ksplc_base_ast_Ast_node *r, ksplc_base_ast_Ast_node *node) {
+  return (node->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_fn_proto && r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_fn) || node->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_empty;
+}
+
+static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_flatten_inline_nodes(ksplc_base_ast_Ast_node *r) {
+  Bool has_inline = false;
+  std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll1 = &r->children;
+  (void)__k_for_coll1;
+  {
+    {
+      Sz __k_for_idx1 = (Sz)0;
+      (void)__k_for_idx1;
+      for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
+        ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_98b0df55, (Sz)246)));
+        if (kspl_ksplc_base_ast_Ast_node_wants_inline(r, c)) {
+          has_inline = true;
+          goto _mir_label_2;
+        }
+      }
+    }
+  _mir_label_2:;
+  }
+  if (!has_inline) {
+    return;
+  }
+
+  std_list_List_ksplc_base_ast_Ast_node_Ptr *flat = kspl_ksplc_base_ast_new_ast_node_list();
+  std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll2 = &r->children;
+  (void)__k_for_coll2;
+  {
+    Sz __k_for_idx2 = (Sz)0;
+    (void)__k_for_idx2;
+    for (; __k_for_idx2 < (*__k_for_coll2)->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
+      ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx2, kspl_lit_98b0df55, (Sz)253)));
+      if (kspl_ksplc_base_ast_Ast_node_wants_inline(r, c)) {
+        kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push_all(flat, kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_slice(c->children));
+      }
+
+      else {
+        kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(flat, c);
+      }
+    }
+  }
+  r->children = flat;
+  return;
+}
+
+static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_elide_type_paths(ksplc_base_ast_Ast_node *r) {
+  if (r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_path || r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_type_path) {
+    std_list_List_ksplc_base_ast_Ast_node_Ptr *flat = kspl_ksplc_base_ast_new_ast_node_list();
+    std_str_Str s = kspl_std_str_Str_new();
+    Bool is_first_id = true;
+    std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll1 = &r->children;
+    (void)__k_for_coll1;
+    {
+      Sz __k_for_idx1 = (Sz)0;
+      (void)__k_for_idx1;
+      for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
+        {
+          ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_98b0df55, (Sz)265)));
+          if (child->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_literal) {
+            goto _mir_label_1;
+          }
+
+          if (child->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_type_args) {
+            (void)(kspl_std_str_Str_s(&s, child->text));
+            kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(flat, child);
+          }
+
+          else {
+            if (!is_first_id) {
+              (void)(kspl_std_str_Str_c(&s, 46));
+            }
+
+            (void)(kspl_std_str_Str_s(&s, child->text));
+            kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(flat, child);
+            is_first_id = false;
+          }
+        }
+      _mir_label_1:;
+      }
+    }
+    r->children = flat;
+    Slice_U8 slice = kspl_std_str_Str_slice(&s);
+    Slice_U8 __k_tmp3 = kspl_std_mem_Arena_dup_str(kspl_ksplc_base_core_arena, slice);
+    (void)__k_tmp3;
+    r->text = __k_tmp3;
+    if (r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_type_path) {
+      kspl_ksplc_base_ast_Ast_node_set_kind(r, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_path);
+    }
+
+    {
+      kspl_std_str_Str_free(&s);
+    }
+  }
+
+  return;
+}
+
+static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_normalize_type_args_text(ksplc_base_ast_Ast_node *r) {
+  std_str_Str s = kspl_std_str_Str_new();
+  (void)(kspl_std_str_Str_s(&s, kspl_lit_c9914cba));
+  Bool is_first = true;
+  std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll2 = &r->children;
+  (void)__k_for_coll2;
+  {
+    Sz __k_for_idx1 = (Sz)0;
+    (void)__k_for_idx1;
+    for (; __k_for_idx1 < (*__k_for_coll2)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
+      {
+        ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx1, kspl_lit_98b0df55, (Sz)287)));
+        if (c->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_literal || c->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_keyword) {
+          goto _mir_label_1;
+        }
+
+        if (!is_first) {
+          (void)(kspl_std_str_Str_s(&s, kspl_lit_c3b9fd92));
+        }
+
+        if (c->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_type_arg) {
+          Slice_U8 inner_text = c->text;
+          std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll1 = &c->children;
+          (void)__k_for_coll1;
+          {
+            Sz __k_for_idx2 = (Sz)0;
+            (void)__k_for_idx2;
+            for (; __k_for_idx2 < (*__k_for_coll1)->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
+              ksplc_base_ast_Ast_node *const ic = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx2, kspl_lit_98b0df55, (Sz)299)));
+              if (ic->kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_literal && ic->kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_keyword) {
+                inner_text = ic->text;
+              }
+            }
+          }
+          std_str_Str *__k_tmp5 = kspl_std_str_Str_s(&s, kspl_lit_9ccea8dd);
+          (void)__k_tmp5;
+          (void)(kspl_std_str_Str_s(__k_tmp5, inner_text));
+        }
+
+        else {
+          (void)(kspl_std_str_Str_s(&s, c->text));
+        }
+        is_first = false;
+      }
+    _mir_label_1:;
+    }
+  }
+  (void)(kspl_std_str_Str_s(&s, kspl_lit_7b44ecfd));
+  Slice_U8 slice = kspl_std_str_Str_slice(&s);
+  Slice_U8 __k_tmp6 = kspl_std_mem_Arena_dup_str(kspl_ksplc_base_core_arena, slice);
+  (void)__k_tmp6;
+  r->text = __k_tmp6;
+  {
+    kspl_std_str_Str_free(&s);
+  }
+  return;
+  {
+    kspl_std_str_Str_free(&s);
+  }
+}
+
+static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_prepend_children(ksplc_base_ast_Ast_node *r, const std_list_List_ksplc_base_ast_Ast_node_Ptr *items) {
+  {
+    Sz m = items->len;
+    for (; m > (Sz)0; m = (Sz)((size_t)(m) - (size_t)((Sz)1))) {
+      kspl_ksplc_base_ast_Ast_node_insert_child(r, (Sz)0, kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_get(items, (Sz)((size_t)(m) - (size_t)((Sz)1)), kspl_lit_98b0df55, (Sz)313));
+    }
+  }
+  return;
+}
+
+static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_apply_modifiers_to_targets(ksplc_base_ast_Ast_node *r) {
+  Bool has_mod = false;
+  std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll1 = &r->children;
+  (void)__k_for_coll1;
+  {
+    {
+      Sz __k_for_idx1 = (Sz)0;
+      (void)__k_for_idx1;
+      for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
+        ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_98b0df55, (Sz)319)));
+        if (kspl_ksplc_base_ast_Ast_node_is_modifier(c)) {
+          has_mod = true;
+          goto _mir_label_2;
+        }
+      }
+    }
+  _mir_label_2:;
+  }
+  if (!has_mod) {
+    return;
+  }
+
+  std_list_List_ksplc_base_ast_Ast_node_Ptr *pushed_children = kspl_ksplc_base_ast_new_ast_node_list();
+  std_list_List_ksplc_base_ast_Ast_node_Ptr *pending_mods = kspl_ksplc_base_ast_new_ast_node_list();
+  std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll2 = &r->children;
+  (void)__k_for_coll2;
+  {
+    Sz __k_for_idx2 = (Sz)0;
+    (void)__k_for_idx2;
+    for (; __k_for_idx2 < (*__k_for_coll2)->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
+      {
+        ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx2, kspl_lit_98b0df55, (Sz)328)));
+        if (kspl_ksplc_base_ast_Ast_node_is_modifier(c)) {
+          if (c->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_literal) {
+            kspl_ksplc_base_ast_Ast_node_set_kind(c, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_keyword);
+          }
+
+          kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(pending_mods, c);
+          goto _mir_label_3;
+        }
+
+        if (pending_mods->len > (Sz)0) {
+          ksplc_base_ast_Ast_node *__k_tmp5 = {0};
+          (void)__k_tmp5;
+          if (c->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_top && c->children->len > (Sz)0) {
+            __k_tmp5 = kspl_ksplc_base_ast_Ast_node_get_child(c, (Sz)0);
+          }
+
+          else {
+            __k_tmp5 = c;
+          }
+          ksplc_base_ast_Ast_node *const target_node = __k_tmp5;
+          if (kspl_ksplc_base_ast_Ast_node_is_modifier_target(target_node)) {
+            kspl_ksplc_base_ast_Ast_node_prepend_children(target_node, pending_mods);
+          }
+
+          else {
+            kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push_all(pushed_children, kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_slice(pending_mods));
+          }
+          kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_clear(pending_mods);
+        }
+
+        kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(pushed_children, c);
+      }
+    _mir_label_3:;
+    }
+  }
+  kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push_all(pushed_children, kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_slice(pending_mods));
+  r->children = pushed_children;
+  return;
+}
+
+static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_clean_and_classify_stmt(ksplc_base_ast_Ast_node *r) {
+  if (kspl_ksplc_base_ast_Ast_node_has_literal_child(r, kspl_lit_5194a643)) {
+    std_list_List_ksplc_base_ast_Ast_node_Ptr *clean = kspl_ksplc_base_ast_new_ast_node_list();
+    std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll1 = &r->children;
+    (void)__k_for_coll1;
+    {
+      Sz __k_for_idx1 = (Sz)0;
+      (void)__k_for_idx1;
+      for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
+        ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_98b0df55, (Sz)354)));
+        if (!kspl_ksplc_base_ast_Ast_node_is_literal(c, kspl_lit_5194a643)) {
+          kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(clean, c);
+        }
+      }
+    }
+    r->children = clean;
+  }
+
+  if (r->children->len > (Sz)0) {
+    Sz first_idx = (Sz)0;
+    for (; first_idx < r->children->len && kspl_ksplc_base_ast_Ast_node_is_modifier(kspl_ksplc_base_ast_Ast_node_get_child(r, first_idx));) {
+      first_idx = (Sz)((size_t)(first_idx) + (size_t)((Sz)1));
+    }
+    if (first_idx < r->children->len) {
+      ksplc_base_ast_Ast_node *first = kspl_ksplc_base_ast_Ast_node_get_child(r, first_idx);
+      if (first->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_literal || first->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_keyword) {
+        ksplc_parse_normalize_Decl_kind_info __k_tmp5 = kspl_priv_ksplc_parse_normalize_map_keyword_to_decl_kind(first->text);
+        (void)__k_tmp5;
+        switch (__k_tmp5.tag) {
+        case kspl_ksplc_parse_normalize_Decl_kind_info_valid: {
+          ksplc_base_ast_kinds_Ast_kind k = __k_tmp5.payload.valid.kind;
+          Slice_U8 t = __k_tmp5.payload.valid.text;
+          kspl_ksplc_base_ast_Ast_node_set_kind(r, k);
+          r->text = t;
+          break;
+        }
+        default: {
+        } break;
+        }
+      }
+    }
+  }
+
+  return;
+}
+
+static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_normalize_type_atom(ksplc_base_ast_Ast_node *r) {
+  if (r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_type_atom && r->children->len > (Sz)0) {
+    ksplc_base_ast_Ast_node *child = kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)0);
+    if (child->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_path || child->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_type_path || child->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_primitive_type || child->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_type_atom) {
+      r->text = child->text;
+    }
+  }
+
+  return;
+}
+
+static KSPL_UNUSED Option_ksplc_base_ast_Ast_node_Ptr kspl_ksplc_base_ast_Ast_node_elide_node(ksplc_base_ast_Ast_node *r) {
+  if (r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_visibility && r->children->len > (Sz)0) {
+    ksplc_base_ast_Ast_node *vis = kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)0);
+    kspl_ksplc_base_ast_Ast_node_set_kind(vis, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_keyword);
+    return (Option_ksplc_base_ast_Ast_node_Ptr){.tag = kspl_Option_ksplc_base_ast_Ast_node_Ptr_some, .payload.some = {vis}};
+  }
+
+  if (r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_type_args || r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_type_gen_params) {
+    kspl_ksplc_base_ast_Ast_node_normalize_type_args_text(r);
+  }
+
+  if (kspl_ksplc_base_ast_Ast_node_is_decl_or_stmt(r)) {
+    kspl_ksplc_base_ast_Ast_node_clean_and_classify_stmt(r);
+  }
+
+  Option_ksplc_base_ast_Ast_node_Ptr __k_tmp1 = kspl_ksplc_base_ast_Ast_node_elide_attributed_stmt(r);
+  (void)__k_tmp1;
+  switch (__k_tmp1.tag) {
+  case kspl_Option_ksplc_base_ast_Ast_node_Ptr_some: {
+    ksplc_base_ast_Ast_node *stmt_node = __k_tmp1.payload.some.value;
+    return (Option_ksplc_base_ast_Ast_node_Ptr){.tag = kspl_Option_ksplc_base_ast_Ast_node_Ptr_some, .payload.some = {stmt_node}};
+  }
+  case kspl_Option_ksplc_base_ast_Ast_node_Ptr_none: {
+    break;
+  }
+  default:
+    KSPL_UNREACHABLE();
+  }
+  if (r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_primary && r->children->len == (Sz)3 && kspl_ksplc_base_ast_Ast_node_is_literal(kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)0), kspl_lit_307be7d1)) {
+    ksplc_base_ast_Ast_node *inner = kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)1);
+    I32 __k_tmp3 = {0};
+    (void)__k_tmp3;
+    if (inner->ival < 0) {
+      __k_tmp3 = (I32)((U32)(inner->ival) - (U32)(1));
+    }
+
+    else {
+      __k_tmp3 = (I32)((U32)(0) - (U32)(1));
+    }
+    I32 __k_tmp2 = __k_tmp3;
+    (void)__k_tmp2;
+    inner->ival = __k_tmp2;
+    return (Option_ksplc_base_ast_Ast_node_Ptr){.tag = kspl_Option_ksplc_base_ast_Ast_node_Ptr_some, .payload.some = {inner}};
+  }
+
+  if (r->children->len == (Sz)1 && kspl_ksplc_base_ast_Ast_node_is_pass_through(r)) {
+    return (Option_ksplc_base_ast_Ast_node_Ptr){.tag = kspl_Option_ksplc_base_ast_Ast_node_Ptr_some, .payload.some = {kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)0)}};
+  }
+
+  if (r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_cast && r->children->len == (Sz)3) {
+    ksplc_base_ast_Ast_node *type_node = kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)0);
+    ksplc_base_ast_Ast_node *colon_node = kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)1);
+    ksplc_base_ast_Ast_node *value_node = kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)2);
+    ksplc_base_ast_Ast_node *postfix = kspl_ksplc_base_ast_Ast_node_new((ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_postfix, kspl_lit_6b3fd88b, r->loc);
+    (void)(kspl_ksplc_base_ast_Ast_node_add_child(kspl_ksplc_base_ast_Ast_node_add_child(kspl_ksplc_base_ast_Ast_node_add_child(postfix, value_node), colon_node), type_node));
+    return (Option_ksplc_base_ast_Ast_node_Ptr){.tag = kspl_Option_ksplc_base_ast_Ast_node_Ptr_some, .payload.some = {postfix}};
+  }
+
+  kspl_ksplc_base_ast_Ast_node_elide_type_paths(r);
+  kspl_ksplc_base_ast_Ast_node_normalize_type_atom(r);
+  kspl_ksplc_base_ast_Ast_node_flatten_inline_nodes(r);
+  if ((r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_var || r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_const) && r->children->len == (Sz)0) {
+    kspl_ksplc_base_ast_Ast_node_morph(r, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_empty, kspl_lit_21a7a1f5);
+  }
+
+  return (Option_ksplc_base_ast_Ast_node_Ptr){.tag = kspl_Option_ksplc_base_ast_Ast_node_Ptr_some, .payload.some = {r}};
+}
+
+static const KSPL_UNUSED Slice_U8 kspl_lit_089684fc = KSPL_STR_INIT("[]");
+static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_normalize_type_postfix(ksplc_base_ast_Ast_node *r) {
+  Bool has_inner = false;
+  ksplc_base_ast_Ast_node *inner_node = null;
+  Bool is_err = false;
+  Bool is_opt = false;
+  Bool is_at = false;
+  Bool is_slice_or_array = false;
+  Bool is_mut_mark = false;
+  kspl_ksplc_base_ast_Ast_node_flatten_inline_nodes(r);
+  std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll1 = &r->children;
+  (void)__k_for_coll1;
+  {
+    Sz __k_for_idx1 = (Sz)0;
+    (void)__k_for_idx1;
+    for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
+      ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_98b0df55, (Sz)436)));
+      if (c->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_literal) {
+        is_err = is_err || kspl_Slice_U8_Const_equals(c->text, kspl_lit_e1b95c98);
+        is_opt = is_opt || kspl_Slice_U8_Const_equals(c->text, kspl_lit_35f86347);
+        is_at = is_at || kspl_Slice_U8_Const_equals(c->text, kspl_lit_9d5f067e);
+        is_slice_or_array = is_slice_or_array || kspl_Slice_U8_Const_equals(c->text, kspl_lit_3469cde4);
+        is_mut_mark = is_mut_mark || kspl_Slice_U8_Const_equals(c->text, kspl_lit_9ccea8dd);
+      }
+
+      else
+          if (c->kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_empty && c->kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_underscore && !kspl_Slice_U8_Const_equals(c->text, kspl_lit_62336a62)) {
+        has_inner = true;
+        inner_node = c;
+      }
+    }
+  }
+  std_list_List_ksplc_base_ast_Ast_node_Ptr *clean = kspl_ksplc_base_ast_new_ast_node_list();
+  if (is_err) {
+    if (has_inner) {
+      Slice_U8 __k_tmp3 = kspl_priv_ksplc_parse_normalize_wrap_child_text(kspl_lit_e1b95c98, inner_node->text, kspl_lit_21a7a1f5);
+      (void)__k_tmp3;
+      r->text = __k_tmp3;
+      kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(clean, inner_node);
+    }
+
+    else {
+      r->text = kspl_lit_e1b95c98;
+    }
+  }
+
+  else
+      if (is_opt) {
+    r->text = kspl_lit_35f86347;
+  }
+
+  else
+      if (is_at) {
+    r->text = kspl_lit_9d5f067e;
+  }
+
+  else
+      if (is_slice_or_array) {
+    if (!has_inner) {
+      r->text = kspl_lit_089684fc;
+    }
+
+    else {
+      Slice_U8 __k_tmp4 = kspl_priv_ksplc_parse_normalize_wrap_child_text(kspl_lit_3469cde4, inner_node->text, kspl_lit_62336a62);
+      (void)__k_tmp4;
+      r->text = __k_tmp4;
+      kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(clean, inner_node);
+    }
+  }
+
+  if (is_mut_mark) {
+    Slice_U8 __k_tmp5 = kspl_priv_ksplc_parse_normalize_wrap_child_text(kspl_lit_9ccea8dd, r->text, kspl_lit_21a7a1f5);
+    (void)__k_tmp5;
+    r->text = __k_tmp5;
+  }
+
+  r->children = clean;
+  return;
+}
+
+static const KSPL_UNUSED Slice_U8 kspl_lit_02dd4848 = KSPL_STR_INIT("return");
+static const KSPL_UNUSED Slice_U8 kspl_lit_a7bf95ef = KSPL_STR_INIT("throw");
+static const KSPL_UNUSED Slice_U8 kspl_lit_1e42135b = KSPL_STR_INIT("fallback");
+static const KSPL_UNUSED Slice_U8 kspl_lit_e066d052 = KSPL_STR_INIT("sizeof");
+static const KSPL_UNUSED Slice_U8 kspl_lit_8787bf8d = KSPL_STR_INIT("offsetof");
+static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_rename_keywords_and_statements(ksplc_base_ast_Ast_node *r) {
+  {
+    I32 j = 0;
+    for (; (Sz)j < r->children->len; j = (I32)((U32)(j) + (U32)(1))) {
+      ksplc_base_ast_Ast_node *c = kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)j);
+      if (c->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_keyword) {
+        if (j == 0) {
+          r->loc = c->loc;
+          r->text = c->text;
+          if (kspl_Slice_U8_Const_equals(c->text, kspl_lit_02dd4848)) {
+            kspl_ksplc_base_ast_Ast_node_set_kind(r, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_return);
+          }
+
+          else
+              if (kspl_Slice_U8_Const_equals(c->text, kspl_lit_a7bf95ef)) {
+            kspl_ksplc_base_ast_Ast_node_set_kind(r, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_throw);
+          }
+
+          else
+              if (kspl_Slice_U8_Const_equals(c->text, kspl_lit_1e42135b)) {
+            kspl_ksplc_base_ast_Ast_node_set_kind(r, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_fallback);
+          }
+        }
+      }
+    }
+  }
+  if (r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_unary) {
+    if (kspl_Slice_U8_Const_equals(r->text, kspl_lit_e066d052)) {
+      kspl_ksplc_base_ast_Ast_node_set_kind(r, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_sizeof);
+    }
+
+    else
+        if (kspl_Slice_U8_Const_equals(r->text, kspl_lit_8787bf8d)) {
+      kspl_ksplc_base_ast_Ast_node_set_kind(r, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_offsetof);
+    }
+  }
+
+  return;
+}
+
+static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_normalize_implicit_enum(ksplc_base_ast_Ast_node *r) {
+  if (r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_primary && r->children->len >= (Sz)2 && kspl_ksplc_base_ast_Ast_node_is_literal(kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)0), kspl_lit_66214057)) {
+    kspl_ksplc_base_ast_Ast_node_set_kind(r, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_implicit_enum);
+    r->text = kspl_lit_15f0818e;
+  }
+
+  return;
+}
+
+static const KSPL_UNUSED Slice_U8 kspl_lit_4c65315e = KSPL_STR_INIT("struct_literal");
+static KSPL_UNUSED ksplc_base_ast_Ast_node *kspl_ksplc_base_ast_Ast_node_normalize_by_kind(ksplc_base_ast_Ast_node *r) {
+  ksplc_base_ast_kinds_Ast_kind __k_tmp1 = r->kind_id;
+  (void)__k_tmp1;
+  switch (__k_tmp1) {
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_args: {
+    r->text = kspl_lit_a7e6c854;
+    break;
+  }
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_case_pattern: {
+    kspl_ksplc_base_ast_Ast_node_normalize_case_pattern(r);
+    break;
+  }
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_impl: {
+    kspl_ksplc_base_ast_Ast_node_normalize_impl_decl(r);
+    break;
+  }
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_import: {
+    kspl_ksplc_base_ast_Ast_node_lift_import_plus(r);
+    break;
+  }
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_ternary: {
+    if (r->children->len == (Sz)5) {
+      std_list_List_ksplc_base_ast_Ast_node_Ptr *flat = kspl_ksplc_base_ast_new_ast_node_list();
+      kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(flat, kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)2));
+      kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(flat, kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)0));
+      kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(flat, kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)4));
+      r->children = flat;
+    }
+
+    break;
+  }
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_for: {
+    kspl_ksplc_base_ast_Ast_node_normalize_loop(r);
+    break;
+  }
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_if_bind: {
+    kspl_ksplc_base_ast_Ast_node_normalize_if_bind(r);
+    break;
+  }
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_if: {
+    kspl_ksplc_base_ast_Ast_node_normalize_if_stmt(r);
+    break;
+  }
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_defer: {
+    kspl_ksplc_base_ast_Ast_node_flatten_var_decl_lists(r);
+    kspl_ksplc_base_ast_Ast_node_normalize_defer_stmt(r);
+    break;
+  }
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_enum_variant: {
+    kspl_ksplc_base_ast_Ast_node_normalize_enum_variant(r);
+    break;
+  }
+  default: {
+  } break;
+  }
+  kspl_ksplc_base_ast_Ast_node_rename_keywords_and_statements(r);
+  kspl_ksplc_base_ast_Ast_node_normalize_implicit_enum(r);
+  if (kspl_ksplc_base_ast_Ast_node_is_flatten_target(r)) {
+    Slice_U8 current_kind_str = kspl_ksplc_base_ast_Ast_node_get_kind_str(r);
+    Bool has_trivia = false;
+    std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll1 = &r->children;
+    (void)__k_for_coll1;
+    {
+      {
+        Sz __k_for_idx1 = (Sz)0;
+        (void)__k_for_idx1;
+        for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
+          ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_98b0df55, (Sz)537)));
+          if (kspl_ksplc_base_ast_Ast_node_is_trivia_node(c, current_kind_str)) {
+            has_trivia = true;
+            goto _mir_label_3;
+          }
+        }
+      }
+    _mir_label_3:;
+    }
+    if (has_trivia) {
+      std_list_List_ksplc_base_ast_Ast_node_Ptr *flat_children = kspl_ksplc_base_ast_new_ast_node_list();
+      std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll2 = &r->children;
+      (void)__k_for_coll2;
+      {
+        Sz __k_for_idx2 = (Sz)0;
+        (void)__k_for_idx2;
+        for (; __k_for_idx2 < (*__k_for_coll2)->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
+          ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx2, kspl_lit_98b0df55, (Sz)543)));
+          if (!kspl_ksplc_base_ast_Ast_node_is_trivia_node(c, current_kind_str)) {
+            kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(flat_children, c);
+          }
+        }
+      }
+      r->children = flat_children;
+    }
+
+    if (r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_compound) {
+      kspl_ksplc_base_ast_Ast_node_set_kind(r, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_struct_literal);
+      r->text = kspl_lit_4c65315e;
+    }
+
+    else
+        if (r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_fn_param && r->children->len == (Sz)1) {
+      ksplc_base_ast_Ast_node *id_node = kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)0);
+      if (id_node->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_identifier) {
+        (void)(kspl_ksplc_base_ast_Ast_node_add_child(r, kspl_ksplc_base_ast_Ast_node_new((ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_type_expr, kspl_ksplc_base_core_UNKNOWN_TYPE_NAME, r->loc)));
+      }
+    }
+  }
+
+  if (r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_string) {
+    Bool has_interp = false;
+    std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll3 = &r->children;
+    (void)__k_for_coll3;
+    {
+      {
+        Sz __k_for_idx3 = (Sz)0;
+        (void)__k_for_idx3;
+        for (; __k_for_idx3 < (*__k_for_coll3)->len; __k_for_idx3 = (Sz)((size_t)(__k_for_idx3) + (size_t)((Sz)1))) {
+          ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll3)), __k_for_idx3, kspl_lit_98b0df55, (Sz)558)));
+          if (c->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_string_expr) {
+            has_interp = true;
+            goto _mir_label_7;
+          }
+        }
+      }
+    _mir_label_7:;
+    }
+    if (has_interp) {
+      kspl_ksplc_base_ast_Ast_node_set_kind(r, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_string_interp);
+    }
+
+    else {
+      std_list_List_ksplc_base_ast_Ast_node_Ptr *__k_tmp8 = kspl_ksplc_base_ast_new_ast_node_list();
+      (void)__k_tmp8;
+      r->children = __k_tmp8;
+    }
+  }
+
+  if (r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_type_postfix) {
+    kspl_ksplc_base_ast_Ast_node_normalize_type_postfix(r);
+  }
+
+  if (r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_type_expr) {
+    std_str_Str s = kspl_std_str_Str_new();
+    std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll4 = &r->children;
+    (void)__k_for_coll4;
+    {
+      Sz __k_for_idx4 = (Sz)0;
+      (void)__k_for_idx4;
+      for (; __k_for_idx4 < (*__k_for_coll4)->len; __k_for_idx4 = (Sz)((size_t)(__k_for_idx4) + (size_t)((Sz)1))) {
+        ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll4)), __k_for_idx4, kspl_lit_98b0df55, (Sz)573)));
+        (void)(kspl_std_str_Str_s(&s, c->text));
+      }
+    }
+    std_mem_Arena *__k_tmp12 = kspl_ksplc_base_core_arena;
+    (void)__k_tmp12;
+    Slice_U8 __k_tmp11 = kspl_std_mem_Arena_dup_str(__k_tmp12, kspl_std_str_Str_slice(&s));
+    (void)__k_tmp11;
+    r->text = __k_tmp11;
+    {
+      kspl_std_str_Str_free(&s);
+    }
+  }
+
+  kspl_ksplc_base_ast_Ast_node_flatten_var_decl_lists(r);
+  if (r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_switch) {
+    kspl_ksplc_base_ast_Ast_node_normalize_switch_stmt(r);
+  }
+
+  if (r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_program || r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_group) {
+    kspl_ksplc_base_ast_Ast_node_settle_top_level(r);
+  }
+
+  return r;
+}
+
+static KSPL_UNUSED Slice_U8 kspl_priv_ksplc_parse_normalize_wrap_child_text(Slice_U8 prefix, Slice_U8 inner_text, Slice_U8 suffix) {
+  std_str_Str s = kspl_std_str_Str_new();
+  (void)(kspl_std_str_Str_s(kspl_std_str_Str_s(kspl_std_str_Str_s(&s, prefix), inner_text), suffix));
+  Slice_U8 slice = kspl_std_str_Str_slice(&s);
+  Slice_U8 __k_tmp1 = kspl_std_mem_Arena_dup_str(kspl_ksplc_base_core_arena, slice);
+  (void)__k_tmp1;
+  {
+    kspl_std_str_Str_free(&s);
+  }
+  return __k_tmp1;
+  {
+    kspl_std_str_Str_free(&s);
+  }
+  KSPL_UNREACHABLE();
+}
+
+static const KSPL_UNUSED Slice_U8 kspl_lit_c4f85d5a = KSPL_STR_INIT("decl_fn_proto");
+static const KSPL_UNUSED Slice_U8 kspl_lit_9bb4587a = KSPL_STR_INIT("embed");
+static const KSPL_UNUSED Slice_U8 kspl_lit_7947e43b = KSPL_STR_INIT("break");
+static const KSPL_UNUSED Slice_U8 kspl_lit_90de06f2 = KSPL_STR_INIT("continue");
+static const KSPL_UNUSED Slice_U8 kspl_lit_f362e29e = KSPL_STR_INIT("defer");
+static KSPL_UNUSED ksplc_parse_normalize_Decl_kind_info kspl_priv_ksplc_parse_normalize_map_keyword_to_decl_kind(Slice_U8 text) {
+  ksplc_parse_normalize_Decl_kind_info __k_tmp1 = {0};
+  (void)__k_tmp1;
+  if (kspl_Slice_U8_Const_equals(text, kspl_lit_76f3b099) || kspl_Slice_U8_Const_equals(text, kspl_lit_18040838)) {
+    __k_tmp1 = (ksplc_parse_normalize_Decl_kind_info){.tag = kspl_ksplc_parse_normalize_Decl_kind_info_valid, .payload.valid = {(ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_var, text}};
+  }
+
+  else {
+    ksplc_parse_normalize_Decl_kind_info __k_tmp2 = {0};
+    (void)__k_tmp2;
+    if (kspl_Slice_U8_Const_equals(text, kspl_lit_2f929a2c)) {
+      __k_tmp2 = (ksplc_parse_normalize_Decl_kind_info){.tag = kspl_ksplc_parse_normalize_Decl_kind_info_valid, .payload.valid = {(ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_const, text}};
+    }
+
+    else {
+      ksplc_parse_normalize_Decl_kind_info __k_tmp3 = {0};
+      (void)__k_tmp3;
+      if (kspl_Slice_U8_Const_equals(text, kspl_lit_d04e970f)) {
+        __k_tmp3 = (ksplc_parse_normalize_Decl_kind_info){.tag = kspl_ksplc_parse_normalize_Decl_kind_info_valid, .payload.valid = {(ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_fn_proto, kspl_lit_c4f85d5a}};
+      }
+
+      else {
+        ksplc_parse_normalize_Decl_kind_info __k_tmp4 = {0};
+        (void)__k_tmp4;
+        if (kspl_Slice_U8_Const_equals(text, kspl_lit_9bb4587a)) {
+          __k_tmp4 = (ksplc_parse_normalize_Decl_kind_info){.tag = kspl_ksplc_parse_normalize_Decl_kind_info_valid, .payload.valid = {(ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_embed, text}};
+        }
+
+        else {
+          ksplc_parse_normalize_Decl_kind_info __k_tmp5 = {0};
+          (void)__k_tmp5;
+          if (kspl_Slice_U8_Const_equals(text, kspl_lit_7947e43b)) {
+            __k_tmp5 = (ksplc_parse_normalize_Decl_kind_info){.tag = kspl_ksplc_parse_normalize_Decl_kind_info_valid, .payload.valid = {(ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_break, text}};
+          }
+
+          else {
+            ksplc_parse_normalize_Decl_kind_info __k_tmp6 = {0};
+            (void)__k_tmp6;
+            if (kspl_Slice_U8_Const_equals(text, kspl_lit_90de06f2)) {
+              __k_tmp6 = (ksplc_parse_normalize_Decl_kind_info){.tag = kspl_ksplc_parse_normalize_Decl_kind_info_valid, .payload.valid = {(ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_continue, text}};
+            }
+
+            else {
+              ksplc_parse_normalize_Decl_kind_info __k_tmp7 = {0};
+              (void)__k_tmp7;
+              if (kspl_Slice_U8_Const_equals(text, kspl_lit_f362e29e)) {
+                __k_tmp7 = (ksplc_parse_normalize_Decl_kind_info){.tag = kspl_ksplc_parse_normalize_Decl_kind_info_valid, .payload.valid = {(ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_defer, text}};
+              }
+
+              else {
+                ksplc_parse_normalize_Decl_kind_info __k_tmp8 = {0};
+                (void)__k_tmp8;
+                if (kspl_Slice_U8_Const_equals(text, kspl_lit_02dd4848)) {
+                  __k_tmp8 = (ksplc_parse_normalize_Decl_kind_info){.tag = kspl_ksplc_parse_normalize_Decl_kind_info_valid, .payload.valid = {(ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_return, text}};
+                }
+
+                else {
+                  ksplc_parse_normalize_Decl_kind_info __k_tmp9 = {0};
+                  (void)__k_tmp9;
+                  if (kspl_Slice_U8_Const_equals(text, kspl_lit_a7bf95ef)) {
+                    __k_tmp9 = (ksplc_parse_normalize_Decl_kind_info){.tag = kspl_ksplc_parse_normalize_Decl_kind_info_valid, .payload.valid = {(ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_throw, text}};
+                  }
+
+                  else {
+                    ksplc_parse_normalize_Decl_kind_info __k_tmp10 = {0};
+                    (void)__k_tmp10;
+                    if (kspl_Slice_U8_Const_equals(text, kspl_lit_1e42135b)) {
+                      __k_tmp10 = (ksplc_parse_normalize_Decl_kind_info){.tag = kspl_ksplc_parse_normalize_Decl_kind_info_valid, .payload.valid = {(ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_fallback, text}};
+                    }
+
+                    else {
+                      __k_tmp10 = (ksplc_parse_normalize_Decl_kind_info){.tag = kspl_ksplc_parse_normalize_Decl_kind_info_invalid};
+                    }
+                    __k_tmp9 = __k_tmp10;
+                  }
+                  __k_tmp8 = __k_tmp9;
+                }
+                __k_tmp7 = __k_tmp8;
+              }
+              __k_tmp6 = __k_tmp7;
+            }
+            __k_tmp5 = __k_tmp6;
+          }
+          __k_tmp4 = __k_tmp5;
+        }
+        __k_tmp3 = __k_tmp4;
+      }
+      __k_tmp2 = __k_tmp3;
+    }
+    __k_tmp1 = __k_tmp2;
+  }
+  return __k_tmp1;
+}
+
+static const KSPL_UNUSED Slice_U8 kspl_lit_b56f38fe = KSPL_STR_INIT("ksplc/parse/normalize_decl");
+static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_settle_top_level(ksplc_base_ast_Ast_node *r) {
+  Bool found = false;
+  std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll1 = &r->children;
+  (void)__k_for_coll1;
+  {
+    {
+      Sz __k_for_idx1 = (Sz)0;
+      (void)__k_for_idx1;
+      for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
+        ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_b56f38fe, (Sz)31)));
+        if (c->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_group || kspl_ksplc_base_ast_Ast_node_brings_in_c(c) || kspl_ksplc_base_ast_Ast_node_import_group_entries(c)->len > (Sz)0) {
+          found = true;
+          goto _mir_label_2;
+        }
+      }
+    }
+  _mir_label_2:;
+  }
+  if (!found) {
+    return;
+  }
+
+  std_list_List_ksplc_base_ast_Ast_node_Ptr *out = kspl_ksplc_base_ast_new_ast_node_list();
+  std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll2 = &r->children;
+  (void)__k_for_coll2;
+  {
+    Sz __k_for_idx2 = (Sz)0;
+    (void)__k_for_idx2;
+    for (; __k_for_idx2 < (*__k_for_coll2)->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
+      ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx2, kspl_lit_b56f38fe, (Sz)39)));
+      std_list_List_ksplc_base_ast_Ast_node_Ptr *entries = kspl_ksplc_base_ast_Ast_node_import_group_entries(c);
+      if (c->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_group) {
+        kspl_ksplc_base_ast_Ast_node_splice_group(c, out);
+      }
+
+      else
+          if (kspl_ksplc_base_ast_Ast_node_brings_in_c(c)) {
+        kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(out, kspl_ksplc_base_ast_Ast_node_into_extern_decl(c));
+      }
+
+      else
+          if (entries->len > (Sz)0) {
+        kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push_all(out, kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_slice(entries));
+      }
+
+      else {
+        kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(out, c);
+      }
+    }
+  }
+  r->children = out;
+  return;
+}
+
+static KSPL_UNUSED std_list_List_ksplc_base_ast_Ast_node_Ptr *kspl_ksplc_base_ast_Ast_node_import_group_entries(ksplc_base_ast_Ast_node *r) {
+  std_list_List_ksplc_base_ast_Ast_node_Ptr *out = kspl_ksplc_base_ast_new_ast_node_list();
+  ksplc_base_ast_Ast_node *decl = kspl_ksplc_base_ast_Ast_node_unwrap_top_level(r);
+  if (decl == null || decl->kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_import || kspl_ksplc_base_ast_Ast_node_import_group_fault(r).len > (Sz)0) {
+    return out;
+  }
+
+  ksplc_base_ast_Ast_node *path_node = kspl_ksplc_base_ast_Ast_node_get_import_path(decl);
+  Option_Slice_U8_Const __k_tmp1 = kspl_ksplc_base_ast_Ast_node_get_import_path_text(decl);
+  (void)__k_tmp1;
+  Slice_U8 __k_tmp2 = {0};
+  (void)__k_tmp2;
+  if (__k_tmp1.tag == kspl_Option_Slice_U8_Const_none) {
+    return out;
+  }
+
+  else {
+    __k_tmp2 = __k_tmp1.payload.some.value;
+  }
+  Slice_U8 written = __k_tmp2;
+  Option_Sz __k_tmp4 = kspl_Slice_U8_Const_find_char(written, 123);
+  (void)__k_tmp4;
+  Sz __k_tmp5 = {0};
+  (void)__k_tmp5;
+  if (__k_tmp4.tag == kspl_Option_Sz_none) {
+    return out;
+  }
+
+  else {
+    __k_tmp5 = __k_tmp4.payload.some.value;
+  }
+  Sz brace = __k_tmp5;
+  Slice_U8 prefix = kspl_Slice_U8_Const_sub(written, (Sz)0, brace);
+  Sz from = (Sz)((size_t)(brace) + (size_t)((Sz)1));
+  for (; from < written.len;) {
+    Sz end = (Sz)((size_t)(written.len) - (size_t)((Sz)1));
+    Option_Sz __k_tmp9 = kspl_Slice_U8_Const_find_char(kspl_Slice_U8_Const_sub_from(written, from), 44);
+    (void)__k_tmp9;
+    switch (__k_tmp9.tag) {
+    case kspl_Option_Sz_some: {
+      Sz comma = __k_tmp9.payload.some.value;
+      end = (Sz)((size_t)(from) + (size_t)(comma));
+      break;
+    }
+    case kspl_Option_Sz_none: {
+      break;
+    }
+    default:
+      KSPL_UNREACHABLE();
+    }
+    Slice_U8 raw = kspl_Slice_U8_Const_sub(written, from, (Sz)((size_t)(end) - (size_t)(from)));
+    Slice_U8 name = kspl_Slice_U8_Const_trim_spaces(raw);
+    Sz __k_tmp10 = (Sz)((size_t)((Sz)((I32)((U32)(path_node->loc.offset) + (U32)(1)))) + (size_t)(from));
+    (void)__k_tmp10;
+    Sz at = (Sz)((size_t)(__k_tmp10) + (size_t)((Sz)((size_t)(raw.len) - (size_t)(kspl_Slice_U8_Const_trim_start(raw).len))));
+    ksplc_base_ast_Loc loc = kspl_ksplc_base_ast_Loc_at_offset(path_node->loc, at);
+    Slice_U8 text = kspl_std_str_Arena_str_take(kspl_std_str_Arena_str_c(kspl_std_str_Arena_str_s(kspl_std_str_Arena_str_s(kspl_std_str_Arena_str_c(kspl_std_mem_Arena_text(kspl_ksplc_base_core_arena), 34), prefix), name), 34));
+    ksplc_base_ast_Ast_node *one = kspl_ksplc_base_ast_Ast_node_new((ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_string, text, loc);
+    one->ival = (I32)name.len;
+    ksplc_base_ast_Ast_node *one_decl = kspl_ksplc_base_ast_Ast_node_new((ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_import, decl->text, loc);
+    std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll1 = &decl->children;
+    (void)__k_for_coll1;
+    {
+      Sz __k_for_idx1 = (Sz)0;
+      (void)__k_for_idx1;
+      for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
+        ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_b56f38fe, (Sz)83)));
+        if (c->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_keyword) {
+          (void)(kspl_ksplc_base_ast_Ast_node_add_child(one_decl, kspl_ksplc_base_ast_Ast_node_clone(c)));
+        }
+      }
+    }
+    kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(out, kspl_ksplc_base_ast_Ast_node_add_child(one_decl, one));
+    from = (Sz)((size_t)(end) + (size_t)((Sz)1));
+  }
+  return out;
+}
+
+static const KSPL_UNUSED Slice_U8 kspl_lit_85ac5879 = KSPL_STR_INIT("an import group takes no 'as' and no '{ }': write that file on an import line of its own");
+static const KSPL_UNUSED Slice_U8 kspl_lit_b25c97b9 = KSPL_STR_INIT("an import group takes no attribute: write each file on an import line of its own");
+static KSPL_UNUSED Slice_U8 kspl_ksplc_base_ast_Ast_node_import_group_fault(ksplc_base_ast_Ast_node *r) {
+  ksplc_base_ast_Ast_node *decl = kspl_ksplc_base_ast_Ast_node_unwrap_top_level(r);
+  if (decl == null || decl->kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_import) {
+    return kspl_lit_21a7a1f5;
+  }
+
+  Option_Slice_U8_Const __k_tmp1 = kspl_ksplc_base_ast_Ast_node_get_import_path_text(decl);
+  (void)__k_tmp1;
+  Slice_U8 __k_tmp2 = {0};
+  (void)__k_tmp2;
+  if (__k_tmp1.tag == kspl_Option_Slice_U8_Const_none) {
+    return kspl_lit_21a7a1f5;
+  }
+
+  else {
+    __k_tmp2 = __k_tmp1.payload.some.value;
+  }
+  Slice_U8 written = __k_tmp2;
+  Slice_U8 path_fault = kspl_ksplc_base_locate_import_group_fault(written);
+  Bool __k_tmp5 = path_fault.len > (Sz)0;
+  (void)__k_tmp5;
+  if (!__k_tmp5) {
+    Option_Sz __k_tmp4 = kspl_Slice_U8_Const_find_char(written, 123);
+    (void)__k_tmp4;
+    __k_tmp5 = kspl_Option_Sz_is_none(&__k_tmp4);
+  }
+
+  if (__k_tmp5) {
+    return path_fault;
+  }
+
+  if (kspl_ksplc_base_ast_Ast_node_find_child(decl, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_identifier) != null || kspl_ksplc_base_ast_Ast_node_find_child(decl, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_import_selector_list) != null) {
+    return kspl_lit_85ac5879;
+  }
+
+  if (kspl_ksplc_base_ast_Ast_node_find_child(r, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_attribute_list) != null || kspl_ksplc_base_ast_Ast_node_find_child(decl, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_attribute_list) != null) {
+    return kspl_lit_b25c97b9;
+  }
+
+  return kspl_lit_21a7a1f5;
+}
+
+static KSPL_UNUSED std_list_List_Slice_U8_Const kspl_ksplc_base_ast_Ast_node_import_group_files(ksplc_base_ast_Ast_node *r, std_mem_Arena *arena) {
+  ksplc_base_ast_Ast_node *decl = kspl_ksplc_base_ast_Ast_node_unwrap_top_level(r);
+  if (decl == null || decl->kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_import || kspl_ksplc_base_ast_Ast_node_import_group_fault(r).len > (Sz)0) {
+    return kspl_std_list_List_Slice_U8_Const_new(arena);
+  }
+
+  Option_Slice_U8_Const __k_tmp1 = kspl_ksplc_base_ast_Ast_node_get_import_path_text(decl);
+  (void)__k_tmp1;
+  Slice_U8 __k_tmp2 = {0};
+  (void)__k_tmp2;
+  if (__k_tmp1.tag == kspl_Option_Slice_U8_Const_none) {
+    return kspl_std_list_List_Slice_U8_Const_new(arena);
+  }
+
+  else {
+    __k_tmp2 = __k_tmp1.payload.some.value;
+  }
+  Slice_U8 written = __k_tmp2;
+  return kspl_ksplc_base_locate_import_files(written, arena);
+}
+
+static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_lift_import_plus(ksplc_base_ast_Ast_node *r) {
+  ksplc_base_ast_Ast_node *list = kspl_ksplc_base_ast_Ast_node_find_child(r, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_import_selector_list);
+  if (list == null) {
+    return;
+  }
+
+  ksplc_base_ast_Ast_node *plus = kspl_ksplc_base_ast_Ast_node_find_child(list, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_import_plus);
+  if (plus == null) {
+    return;
+  }
+
+  std_list_List_ksplc_base_ast_Ast_node_Ptr *names = kspl_ksplc_base_ast_new_ast_node_list();
+  std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll1 = &list->children;
+  (void)__k_for_coll1;
+  {
+    Sz __k_for_idx1 = (Sz)0;
+    (void)__k_for_idx1;
+    for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
+      ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_b56f38fe, (Sz)133)));
+      if (c != plus) {
+        kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(names, c);
+      }
+    }
+  }
+  list->children = names;
+  std_list_List_ksplc_base_ast_Ast_node_Ptr *kept = kspl_ksplc_base_ast_new_ast_node_list();
+  std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll2 = &r->children;
+  (void)__k_for_coll2;
+  {
+    Sz __k_for_idx2 = (Sz)0;
+    (void)__k_for_idx2;
+    for (; __k_for_idx2 < (*__k_for_coll2)->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
+      ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx2, kspl_lit_b56f38fe, (Sz)138)));
+      if (c == list) {
+        kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(kept, plus);
+      }
+
+      kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(kept, c);
+    }
+  }
+  r->children = kept;
+  return;
+}
+
+static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_splice_group(ksplc_base_ast_Ast_node *r, std_list_List_ksplc_base_ast_Ast_node_Ptr *out) {
+  Bool stray = false;
+  std_list_List_ksplc_base_ast_Ast_node_Ptr *items = kspl_ksplc_base_ast_new_ast_node_list();
+  std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll2 = &r->children;
+  (void)__k_for_coll2;
+  {
+    Sz __k_for_idx1 = (Sz)0;
+    (void)__k_for_idx1;
+    for (; __k_for_idx1 < (*__k_for_coll2)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
+      ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx1, kspl_lit_b56f38fe, (Sz)151)));
+      if (c->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_attribute_list) {
+        std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll1 = &c->children;
+        (void)__k_for_coll1;
+        {
+          Sz __k_for_idx2 = (Sz)0;
+          (void)__k_for_idx2;
+          for (; __k_for_idx2 < (*__k_for_coll1)->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
+            ksplc_base_ast_Ast_node *const a = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx2, kspl_lit_b56f38fe, (Sz)153)));
+            if (a->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_attribute && !kspl_ksplc_base_ast_Ast_node_is_attribute_named(a, kspl_lit_23cee7a5)) {
+              stray = true;
+            }
+          }
+        }
+      }
+
+      else {
+        kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(items, c);
+      }
+    }
+  }
+  if (stray) {
+    ksplc_base_ast_Ast_node *attrs = kspl_ksplc_base_ast_Ast_node_find_child(r, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_attribute_list);
+    std_list_List_ksplc_base_ast_Ast_node_Ptr *__k_tmp5 = kspl_ksplc_base_ast_new_ast_node_list();
+    (void)__k_tmp5;
+    r->children = __k_tmp5;
+    (void)(kspl_ksplc_base_ast_Ast_node_add_child(r, attrs));
+    kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(out, r);
+  }
+
+  kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push_all(out, kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_slice(items));
+  return;
+}
+
+static KSPL_UNUSED Bool kspl_ksplc_base_ast_Ast_node_brings_in_c(ksplc_base_ast_Ast_node *r) {
+  Option_ksplc_base_ast_Ast_node_Ptr __k_tmp1 = kspl_ksplc_base_ast_Ast_node_linkage_of(r);
+  (void)__k_tmp1;
+  ksplc_base_ast_Ast_node *__k_tmp2 = {0};
+  (void)__k_tmp2;
+  if (__k_tmp1.tag == kspl_Option_ksplc_base_ast_Ast_node_Ptr_none) {
+    return false;
+  }
+
+  else {
+    __k_tmp2 = __k_tmp1.payload.some.value;
+  }
+  ksplc_base_ast_Ast_node *l = __k_tmp2;
+  if (kspl_ksplc_base_ast_Ast_node_find_child(l, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_string) != null) {
+    return false;
+  }
+
+  ksplc_base_ast_kinds_Ast_kind __k_tmp4 = r->kind_id;
+  (void)__k_tmp4;
+  switch (__k_tmp4) {
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_fn: {
+    return kspl_ksplc_base_ast_Ast_node_find_child(r, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_block) == null;
+  }
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_var: {
+    return r->children->len >= (Sz)5 && kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)4)->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_empty;
+  }
+  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_struct: {
+    return kspl_ksplc_base_ast_Ast_node_find_child(r, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_struct_field) == null && kspl_ksplc_base_ast_Ast_node_find_child(r, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_type_gen_params) == null;
+  }
+  default: {
+    return false;
+  }
+  }
+  KSPL_UNREACHABLE();
+}
+
+static const KSPL_UNUSED Slice_U8 kspl_lit_4ff5acd2 = KSPL_STR_INIT("extern");
+static KSPL_UNUSED ksplc_base_ast_Ast_node *kspl_ksplc_base_ast_Ast_node_into_extern_decl(ksplc_base_ast_Ast_node *r) {
+  kspl_ksplc_base_ast_Ast_node_drop_linkage(r);
+  if (r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_fn) {
+    kspl_ksplc_base_ast_Ast_node_set_kind(r, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_fn_proto);
+    r->text = kspl_lit_c4f85d5a;
+  }
+
+  else
+      if (r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_struct) {
+    kspl_ksplc_base_ast_Ast_node_set_kind(r, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_extern_struct);
+  }
+
+  ksplc_base_ast_Ast_node *wrapper = kspl_ksplc_base_ast_Ast_node_new((ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_extern, kspl_lit_4ff5acd2, r->loc);
+  (void)(kspl_ksplc_base_ast_Ast_node_add_child(wrapper, r));
+  return wrapper;
+}
+
+static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_drop_linkage(ksplc_base_ast_Ast_node *r) {
+  ksplc_base_ast_Ast_node *holder = r;
+  if (kspl_ksplc_base_ast_Ast_node_find_child(r, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_linkage) == null) {
+    holder = kspl_ksplc_base_ast_Ast_node_find_child(r, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_attribute_list);
+  }
+
+  if (holder == null) {
+    return;
+  }
+
+  std_list_List_ksplc_base_ast_Ast_node_Ptr *kept = kspl_ksplc_base_ast_new_ast_node_list();
+  std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll1 = &holder->children;
+  (void)__k_for_coll1;
+  {
+    Sz __k_for_idx1 = (Sz)0;
+    (void)__k_for_idx1;
+    for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
+      ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_b56f38fe, (Sz)210)));
+      if (c->kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_linkage) {
+        kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(kept, c);
+      }
+    }
+  }
+  holder->children = kept;
+  if (holder != r && kept->len == (Sz)0) {
+    kspl_ksplc_base_ast_Ast_node_morph(holder, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_empty, kspl_lit_21a7a1f5);
+  }
+
+  return;
+}
+
+static const KSPL_UNUSED Slice_U8 kspl_lit_4bdf7f37 = KSPL_STR_INIT("impl");
+static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_normalize_impl_decl(ksplc_base_ast_Ast_node *r) {
+  kspl_ksplc_base_ast_Ast_node_set_kind(r, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_impl);
+  r->text = kspl_lit_4bdf7f37;
+  std_list_List_ksplc_base_ast_Ast_node_Ptr *flat = kspl_ksplc_base_ast_new_ast_node_list();
+  std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll1 = &r->children;
+  (void)__k_for_coll1;
+  {
+    Sz __k_for_idx1 = (Sz)0;
+    (void)__k_for_idx1;
+    for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
+      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_b56f38fe, (Sz)221)));
+      if (child->kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_literal) {
+        kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(flat, child);
+      }
+    }
+  }
+  r->children = flat;
+  return;
+}
+
+static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_flatten_var_decl_lists(ksplc_base_ast_Ast_node *r) {
+  if (r == null) {
+    return;
+  }
+
+  std_list_List_ksplc_base_ast_Ast_node_Ptr *final_children = kspl_ksplc_base_ast_new_ast_node_list();
+  Bool has_list = false;
+  std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll1 = &r->children;
+  (void)__k_for_coll1;
+  {
+    Sz __k_for_idx1 = (Sz)0;
+    (void)__k_for_idx1;
+    for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
+      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_b56f38fe, (Sz)232)));
+      if (child->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_var || child->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_const) {
+        has_list = true;
+        kspl_ksplc_base_ast_Ast_node_process_var_decl_group(child, final_children);
+      }
+
+      else {
+        kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(final_children, child);
+      }
+    }
+  }
+  if (has_list) {
+    r->children = final_children;
+  }
+
+  return;
+}
+
+static const KSPL_UNUSED Slice_U8 kspl_lit_c223144e = KSPL_STR_INIT("mods");
+static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_process_var_decl_group(ksplc_base_ast_Ast_node *r, std_list_List_ksplc_base_ast_Ast_node_Ptr *final_children) {
+  std_list_List_ksplc_base_ast_Ast_node_Ptr *items = kspl_ksplc_base_ast_new_ast_node_list();
+  std_list_List_ksplc_base_ast_Ast_node_Ptr *mods = kspl_ksplc_base_ast_new_ast_node_list();
+  ksplc_base_ast_Ast_node *kw_node = null;
+  std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll1 = &r->children;
+  (void)__k_for_coll1;
+  {
+    Sz __k_for_idx1 = (Sz)0;
+    (void)__k_for_idx1;
+    for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
+      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_b56f38fe, (Sz)247)));
+      if (kspl_ksplc_base_ast_Ast_node_is_modifier(child)) {
+        kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(mods, child);
+      }
+
+      else
+          if (child->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_keyword && kw_node == null) {
+        kw_node = child;
+      }
+
+      else
+          if (child->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_var_item) {
+        kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(items, child);
+      }
+    }
+  }
+  if (items->len == (Sz)0) {
+    if (kspl_ksplc_base_ast_Ast_node_is_already_normalized_var_decl(r)) {
+      kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(final_children, r);
+      return;
+    }
+
+    kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(items, r);
+  }
+
+  if (kw_node == null) {
+    kw_node = kspl_ksplc_base_ast_Ast_node_new((ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_keyword, kspl_lit_76f3b099, r->loc);
+  }
+
+  std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll5 = &items;
+  (void)__k_for_coll5;
+  {
+    Sz __k_for_idx2 = (Sz)0;
+    (void)__k_for_idx2;
+    for (; __k_for_idx2 < (*__k_for_coll5)->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
+      ksplc_base_ast_Ast_node *const single_item = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll5)), __k_for_idx2, kspl_lit_b56f38fe, (Sz)266)));
+      std_list_List_ksplc_base_ast_Ast_node_Ptr *item_parts = kspl_ksplc_base_ast_Ast_node_normalize_var_item(single_item);
+      ksplc_base_ast_Ast_node *item_kw = kw_node;
+      if (kspl_Slice_U8_Const_equals(kw_node->text, kspl_lit_76f3b099) && !kspl_ksplc_base_ast_Ast_node_has_mut_binding_marker(single_item)) {
+        item_kw = kspl_ksplc_base_ast_Ast_node_new((ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_keyword, kspl_lit_18040838, kw_node->loc);
+      }
+
+      ksplc_base_ast_Ast_node *new_decl = kspl_ksplc_base_ast_Ast_node_new(r->kind_id, item_kw->text, single_item->loc);
+      ksplc_base_ast_Ast_node *mods_node = kspl_ksplc_base_ast_Ast_node_new((ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_attribute_list, kspl_lit_c223144e, r->loc);
+      std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll3 = &mods;
+      (void)__k_for_coll3;
+      {
+        Sz __k_for_idx3 = (Sz)0;
+        (void)__k_for_idx3;
+        for (; __k_for_idx3 < (*__k_for_coll3)->len; __k_for_idx3 = (Sz)((size_t)(__k_for_idx3) + (size_t)((Sz)1))) {
+          ksplc_base_ast_Ast_node *const mod = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll3)), __k_for_idx3, kspl_lit_b56f38fe, (Sz)280)));
+          if (mod->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_attribute_list) {
+            std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll2 = &mod->children;
+            (void)__k_for_coll2;
+            {
+              Sz __k_for_idx4 = (Sz)0;
+              (void)__k_for_idx4;
+              for (; __k_for_idx4 < (*__k_for_coll2)->len; __k_for_idx4 = (Sz)((size_t)(__k_for_idx4) + (size_t)((Sz)1))) {
+                ksplc_base_ast_Ast_node *const attr = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx4, kspl_lit_b56f38fe, (Sz)282)));
+                (void)(kspl_ksplc_base_ast_Ast_node_add_child(mods_node, kspl_ksplc_base_ast_Ast_node_clone(attr)));
+              }
+            }
+          }
+
+          else {
+            (void)(kspl_ksplc_base_ast_Ast_node_add_child(mods_node, kspl_ksplc_base_ast_Ast_node_clone(mod)));
+          }
+        }
+      }
+      if (item_parts->len > (Sz)3) {
+        ksplc_base_ast_Ast_node *item_attrs = kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_get(item_parts, (Sz)3, kspl_lit_b56f38fe, (Sz)287);
+        std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll4 = &item_attrs->children;
+        (void)__k_for_coll4;
+        {
+          Sz __k_for_idx5 = (Sz)0;
+          (void)__k_for_idx5;
+          for (; __k_for_idx5 < (*__k_for_coll4)->len; __k_for_idx5 = (Sz)((size_t)(__k_for_idx5) + (size_t)((Sz)1))) {
+            ksplc_base_ast_Ast_node *const attr = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll4)), __k_for_idx5, kspl_lit_b56f38fe, (Sz)288)));
+            (void)(kspl_ksplc_base_ast_Ast_node_add_child(mods_node, kspl_ksplc_base_ast_Ast_node_clone(attr)));
+          }
+        }
+      }
+
+      if (mods_node->children->len == (Sz)0) {
+        kspl_ksplc_base_ast_Ast_node_morph(mods_node, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_empty, kspl_lit_21a7a1f5);
+      }
+
+      (void)(kspl_ksplc_base_ast_Ast_node_add_child(new_decl, mods_node));
+      (void)(kspl_ksplc_base_ast_Ast_node_add_child(new_decl, kspl_ksplc_base_ast_Ast_node_clone(item_kw)));
+      (void)(kspl_ksplc_base_ast_Ast_node_add_child(new_decl, kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_get(item_parts, (Sz)0, kspl_lit_b56f38fe, (Sz)295)));
+      (void)(kspl_ksplc_base_ast_Ast_node_add_child(new_decl, kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_get(item_parts, (Sz)1, kspl_lit_b56f38fe, (Sz)296)));
+      (void)(kspl_ksplc_base_ast_Ast_node_add_child(new_decl, kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_get(item_parts, (Sz)2, kspl_lit_b56f38fe, (Sz)297)));
+      kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(final_children, new_decl);
+    }
+  }
+  return;
+}
+
+static KSPL_UNUSED Bool kspl_ksplc_base_ast_Ast_node_is_already_normalized_var_decl(ksplc_base_ast_Ast_node *r) {
+  if (!kspl_ksplc_base_ast_Ast_node_has_keyword(r, kspl_lit_76f3b099) && !kspl_ksplc_base_ast_Ast_node_has_keyword(r, kspl_lit_18040838) && !kspl_ksplc_base_ast_Ast_node_has_keyword(r, kspl_lit_2f929a2c)) {
+    return false;
+  }
+
+  return r->children->len >= (Sz)4 && !kspl_ksplc_base_ast_Ast_node_has_literal_child(r, kspl_lit_488f9702) && !kspl_ksplc_base_ast_Ast_node_has_literal_child(r, kspl_lit_07ce01c5) && kspl_ksplc_base_ast_Ast_node_find_child(r, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_assign_op) == null;
+}
+
+static const KSPL_UNUSED Slice_U8 kspl_lit_41c3d319 = KSPL_STR_INIT("enum_payload");
+static const KSPL_UNUSED Slice_U8 kspl_lit_7f5de609 = KSPL_STR_INIT("unknown");
+static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_normalize_enum_variant(ksplc_base_ast_Ast_node *r) {
+  ksplc_base_ast_Ast_node *v_id_node = null;
+  ksplc_base_ast_Ast_node *payload_group = kspl_ksplc_base_ast_Ast_node_new((ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_enum_payload, kspl_lit_41c3d319, r->loc);
+  ksplc_base_ast_Ast_node *expr_node = null;
+  std_list_List_ksplc_base_ast_Ast_node_Ptr *mods = kspl_ksplc_base_ast_new_ast_node_list();
+  ksplc_base_ast_Ast_node *attr_node = null;
+  std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll1 = &r->children;
+  (void)__k_for_coll1;
+  {
+    Sz __k_for_idx1 = (Sz)0;
+    (void)__k_for_idx1;
+    for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
+      ksplc_base_ast_Ast_node *const vc = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_b56f38fe, (Sz)317)));
+      if (vc->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_attribute_list) {
+        attr_node = vc;
+      }
+
+      else
+          if (kspl_ksplc_base_ast_Ast_node_is_modifier(vc)) {
+        kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(mods, vc);
+      }
+
+      else
+          if (vc->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_identifier && v_id_node == null) {
+        v_id_node = vc;
+      }
+
+      else
+          if (vc->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_enum_field) {
+        ksplc_base_ast_Ast_node *f_name_node = kspl_ksplc_base_ast_Ast_node_get_enum_field_name_node(vc);
+        Slice_U8 __k_tmp4 = {0};
+        (void)__k_tmp4;
+        if (f_name_node != null) {
+          __k_tmp4 = f_name_node->text;
+        }
+
+        else {
+          __k_tmp4 = kspl_lit_7f5de609;
+        }
+        Slice_U8 __k_tmp3 = __k_tmp4;
+        (void)__k_tmp3;
+        vc->text = __k_tmp3;
+        (void)(kspl_ksplc_base_ast_Ast_node_add_child(payload_group, vc));
+      }
+
+      else
+          if (v_id_node != null && vc->kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_literal) {
+        expr_node = vc;
+      }
+    }
+  }
+  Slice_U8 __k_tmp6 = {0};
+  (void)__k_tmp6;
+  if (v_id_node != null) {
+    __k_tmp6 = v_id_node->text;
+  }
+
+  else {
+    __k_tmp6 = kspl_lit_7f5de609;
+  }
+  Slice_U8 __k_tmp5 = __k_tmp6;
+  (void)__k_tmp5;
+  r->text = __k_tmp5;
+  std_list_List_ksplc_base_ast_Ast_node_Ptr *new_vc = kspl_ksplc_base_ast_new_ast_node_list();
+  kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push_all(new_vc, kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_slice(mods));
+  if (v_id_node != null) {
+    kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(new_vc, v_id_node);
+  }
+
+  if (payload_group->children->len > (Sz)0) {
+    kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(new_vc, payload_group);
+  }
+
+  if (expr_node != null) {
+    kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(new_vc, expr_node);
+  }
+
+  if (attr_node != null) {
+    kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(new_vc, attr_node);
+  }
+
+  r->children = new_vc;
+  return;
+}
+
+static KSPL_UNUSED std_list_List_ksplc_base_ast_Ast_node_Ptr *kspl_ksplc_base_ast_Ast_node_normalize_var_item(ksplc_base_ast_Ast_node *r) {
+  std_list_List_ksplc_base_ast_Ast_node_Ptr *flat = kspl_ksplc_base_ast_new_ast_node_list();
+  ksplc_base_ast_Ast_node *id_node = null;
+  ksplc_base_ast_Ast_node *type_node = null;
+  ksplc_base_ast_Ast_node *expr_node = null;
+  ksplc_base_ast_Ast_node *attr_list_node = null;
+  ksplc_parse_normalize_decl_Var_decl_phase phase = (ksplc_parse_normalize_decl_Var_decl_phase)kspl_ksplc_parse_normalize_decl_Var_decl_phase_id;
+  Bool has_colon_or_eq = false;
+  std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll1 = &r->children;
+  (void)__k_for_coll1;
+  {
+    {
+      Sz __k_for_idx1 = (Sz)0;
+      (void)__k_for_idx1;
+      for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
+        ksplc_base_ast_Ast_node *const cc = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_b56f38fe, (Sz)354)));
+        if (kspl_ksplc_base_ast_Ast_node_is_literal(cc, kspl_lit_488f9702) || kspl_ksplc_base_ast_Ast_node_is_literal(cc, kspl_lit_07ce01c5) || cc->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_assign_op) {
+          has_colon_or_eq = true;
+          goto _mir_label_2;
+        }
+      }
+    }
+  _mir_label_2:;
+  }
+  if (!has_colon_or_eq && r->children->len >= (Sz)3) {
+    kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push_all(flat, kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_slice(r->children));
+    return flat;
+  }
+
+  std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll2 = &r->children;
+  (void)__k_for_coll2;
+  {
+    Sz __k_for_idx2 = (Sz)0;
+    (void)__k_for_idx2;
+    for (; __k_for_idx2 < (*__k_for_coll2)->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
+      {
+        ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx2, kspl_lit_b56f38fe, (Sz)365)));
+        if (c->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_attribute_list) {
+          attr_list_node = c;
+          goto _mir_label_3;
+        }
+
+        if (kspl_ksplc_base_ast_Ast_node_is_literal(c, kspl_lit_488f9702)) {
+          phase = (ksplc_parse_normalize_decl_Var_decl_phase)kspl_ksplc_parse_normalize_decl_Var_decl_phase_type_expr;
+          goto _mir_label_3;
+        }
+
+        if (kspl_ksplc_base_ast_Ast_node_is_literal(c, kspl_lit_07ce01c5) || (c->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_assign_op && kspl_Slice_U8_Const_equals(c->text, kspl_lit_07ce01c5))) {
+          phase = (ksplc_parse_normalize_decl_Var_decl_phase)kspl_ksplc_parse_normalize_decl_Var_decl_phase_init_expr;
+          goto _mir_label_3;
+        }
+
+        if (kspl_ksplc_base_ast_Ast_node_is_literal(c, kspl_lit_541722d5) || kspl_ksplc_base_ast_Ast_node_is_literal(c, kspl_lit_5194a643)) {
+          goto _mir_label_3;
+        }
+
+        if (kspl_ksplc_base_ast_Ast_node_is_modifier(c) || kspl_ksplc_base_ast_Ast_node_is_keyword(c, kspl_lit_76f3b099) || kspl_ksplc_base_ast_Ast_node_is_keyword(c, kspl_lit_18040838) || kspl_ksplc_base_ast_Ast_node_is_keyword(c, kspl_lit_2f929a2c)) {
+          goto _mir_label_3;
+        }
+
+        switch (phase) {
+        case kspl_ksplc_parse_normalize_decl_Var_decl_phase_id: {
+          if (id_node == null && c->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_identifier) {
+            id_node = c;
+          }
+
+          break;
+        }
+        case kspl_ksplc_parse_normalize_decl_Var_decl_phase_type_expr: {
+          if (type_node == null) {
+            type_node = c;
+          }
+
+          break;
+        }
+        case kspl_ksplc_parse_normalize_decl_Var_decl_phase_init_expr: {
+          if (expr_node == null) {
+            expr_node = c;
+          }
+
+          break;
+        }
+        default:
+          KSPL_UNREACHABLE();
+        }
+      }
+    _mir_label_3:;
+    }
+  }
+  kspl_ksplc_base_ast_Ast_node_push_or_default(r, flat, id_node, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_identifier, kspl_lit_7f5de609);
+  kspl_ksplc_base_ast_Ast_node_push_or_empty(r, flat, type_node);
+  kspl_ksplc_base_ast_Ast_node_push_or_empty(r, flat, expr_node);
+  kspl_ksplc_base_ast_Ast_node_push_or_empty(r, flat, attr_list_node);
+  return flat;
+}
+
 static KSPL_UNUSED Sz kspl_priv_ksplc_fmt_import_stmt_end_from(Slice_U8 src, Sz from) {
   Sz i = from;
   for (; i < src.len;) {
@@ -61290,7 +63974,7 @@ static KSPL_UNUSED std_list_List_ksplc_fmt_import_Item kspl_priv_ksplc_fmt_impor
       Sz __k_for_idx1 = (Sz)0;
       (void)__k_for_idx1;
       for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-        ksplc_base_ast_Ast_node *const top = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_74b0c002, (Sz)99)));
+        ksplc_base_ast_Ast_node *const top = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_74b0c002, (Sz)107)));
         ksplc_base_ast_Ast_node *inner = kspl_ksplc_base_ast_Ast_node_unwrap_top_level(top);
         if (inner == null || inner->kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_import) {
           goto _mir_label_2;
@@ -61306,7 +63990,8 @@ static KSPL_UNUSED std_list_List_ksplc_fmt_import_Item kspl_priv_ksplc_fmt_impor
           goto _mir_label_2;
         }
 
-        Sz end = kspl_priv_ksplc_fmt_import_with_trailing_comment(src, kspl_priv_ksplc_fmt_import_stmt_end_from(src, (Sz)body_start));
+        Sz stmt_end = kspl_priv_ksplc_fmt_import_stmt_end_from(src, (Sz)body_start);
+        Sz end = kspl_priv_ksplc_fmt_import_with_trailing_comment(src, stmt_end);
         I32 decl_start = kspl_std_math_min_I32(top->loc.offset, body_start);
         Sz __k_tmp3 = {0};
         (void)__k_tmp3;
@@ -61319,20 +64004,42 @@ static KSPL_UNUSED std_list_List_ksplc_fmt_import_Item kspl_priv_ksplc_fmt_impor
         }
         Sz floor = __k_tmp3;
         Sz start = kspl_priv_ksplc_fmt_import_lead_start(src, (Sz)body_start, floor);
-        Slice_U8 __k_tmp4 = kspl_Option_Slice_U8_Const_unwrap_or(path_opt, kspl_lit_21a7a1f5);
+        Sz own = kspl_priv_ksplc_fmt_import_first_attribute(src, start, (Sz)body_start);
+        std_list_List_Slice_U8_Const files = kspl_ksplc_base_ast_Ast_node_import_group_files(top, arena);
+        ksplc_base_ast_Ast_node *list = kspl_ksplc_base_ast_Ast_node_get_decl_import_selector_list(inner);
+        Bool __k_tmp4 = {0};
         (void)__k_tmp4;
-        Sz __k_tmp5 = kspl_priv_ksplc_fmt_import_first_attribute(src, start, (Sz)body_start);
-        (void)__k_tmp5;
-        Bool __k_tmp6 = {0};
-        (void)__k_tmp6;
         if (items.len > (Sz)0) {
-          __k_tmp6 = kspl_priv_ksplc_fmt_import_has_blank_line(src, prev_end, start);
+          __k_tmp4 = kspl_priv_ksplc_fmt_import_has_blank_line(src, prev_end, start);
         }
 
         else {
-          __k_tmp6 = false;
+          __k_tmp4 = false;
         }
-        kspl_std_list_List_ksplc_fmt_import_Item_push(&items, (ksplc_fmt_import_Item){.key = __k_tmp4, .lead = start, .own = __k_tmp5, .body = (Sz)body_start, .end = end, .new_group = __k_tmp6});
+        Bool new_group = __k_tmp4;
+        Bool heads = items.len == (Sz)0 || new_group;
+        Bool bare = list == null && kspl_ksplc_base_ast_Ast_node_get_import_alias(inner).len == (Sz)0 && own == (Sz)body_start && (heads || start == (Sz)body_start) && end == stmt_end;
+        Slice_U8 path = kspl_Option_Slice_U8_Const_unwrap_or(path_opt, kspl_lit_21a7a1f5);
+        Slice_U8 __k_tmp6 = {0};
+        (void)__k_tmp6;
+        if (files.len > (Sz)0) {
+          __k_tmp6 = kspl_std_list_List_Slice_U8_Const_get(&files, (Sz)0, kspl_lit_74b0c002, (Sz)136);
+        }
+
+        else {
+          __k_tmp6 = path;
+        }
+        Slice_U8 __k_tmp5 = __k_tmp6;
+        (void)__k_tmp5;
+        Bool __k_tmp8 = bare && files.len > (Sz)0;
+        (void)__k_tmp8;
+        if (__k_tmp8) {
+          Option_Sz __k_tmp7 = kspl_Slice_U8_Const_find_char(path, 47);
+          (void)__k_tmp7;
+          __k_tmp8 = kspl_Option_Sz_is_some(&__k_tmp7);
+        }
+
+        kspl_std_list_List_ksplc_fmt_import_Item_push(&items, (ksplc_fmt_import_Item){.key = __k_tmp5, .lead = start, .own = own, .body = (Sz)body_start, .stmt_end = stmt_end, .end = end, .new_group = new_group, .files = files, .plain = __k_tmp8});
         prev_end = end;
       }
     }
@@ -61341,138 +64048,210 @@ static KSPL_UNUSED std_list_List_ksplc_fmt_import_Item kspl_priv_ksplc_fmt_impor
   return items;
 }
 
-static KSPL_UNUSED std_list_List_Sz kspl_priv_ksplc_fmt_import_sorted_indices(const std_list_List_ksplc_fmt_import_Item *items, Sz lo, Sz hi, std_mem_Arena *arena) {
-  std_list_List_Sz group = kspl_std_list_List_Sz_new(arena);
+static const KSPL_UNUSED Slice_U8 kspl_lit_f555ecc9 = KSPL_STR_INIT("import \"");
+static const KSPL_UNUSED Slice_U8 kspl_lit_ea1b3816 = KSPL_STR_INIT("\";");
+static const KSPL_UNUSED Slice_U8 kspl_lit_0ceae0fc = KSPL_STR_INIT("}\";");
+static KSPL_UNUSED void kspl_priv_ksplc_fmt_import_group_lines(const std_list_List_Slice_U8_Const *files, Sz column_limit, std_list_List_ksplc_fmt_import_Line *out, std_mem_Arena *arena) {
+  Sz at = (Sz)0;
+  for (; at < files->len;) {
+    Slice_U8 __k_tmp3 = kspl_std_list_List_Slice_U8_Const_get(files, at, kspl_lit_74b0c002, (Sz)152);
+    (void)__k_tmp3;
+    Slice_U8 dir = kspl_Slice_U8_Const_sub(__k_tmp3, (Sz)0, (Sz)((size_t)(kspl_Option_Sz_unwrap_or(kspl_Slice_U8_Const_rfind_char(kspl_std_list_List_Slice_U8_Const_get(files, at, kspl_lit_74b0c002, (Sz)152), 47), (Sz)0)) + (size_t)((Sz)1)));
+    std_str_Arena_str *line = kspl_std_mem_Arena_text(arena);
+    Sz width = (Sz)((size_t)((Sz)((size_t)(kspl_lit_f555ecc9.len) + (size_t)(dir.len))) + (size_t)((Sz)3));
+    Sz n = (Sz)0;
+    {
+      for (; (Sz)((size_t)(at) + (size_t)(n)) < files->len;) {
+        Slice_U8 name = kspl_Slice_U8_Const_sub_from(kspl_std_list_List_Slice_U8_Const_get(files, (Sz)((size_t)(at) + (size_t)(n)), kspl_lit_74b0c002, (Sz)158), dir.len);
+        I32 __k_tmp6 = {0};
+        (void)__k_tmp6;
+        if (n > (Sz)0) {
+          __k_tmp6 = 2;
+        }
+
+        else {
+          __k_tmp6 = 0;
+        }
+        Sz more = (Sz)((size_t)(name.len) + (size_t)((Sz)__k_tmp6));
+        if (n > (Sz)0 && (Sz)((size_t)(width) + (size_t)(more)) > column_limit) {
+          goto _mir_label_5;
+        }
+
+        if (n > (Sz)0) {
+          (void)(kspl_std_str_Arena_str_s(line, kspl_lit_c3b9fd92));
+        }
+
+        (void)(kspl_std_str_Arena_str_s(line, name));
+        width = (Sz)((size_t)(width) + (size_t)(more));
+        n = (Sz)((size_t)(n) + (size_t)((Sz)1));
+      }
+    _mir_label_5:;
+    }
+    Slice_U8 names = kspl_std_str_Arena_str_take(line);
+    Slice_U8 __k_tmp7 = {0};
+    (void)__k_tmp7;
+    if (n == (Sz)1) {
+      std_str_Arena_str *__k_tmp8 = kspl_std_str_Arena_str_s(kspl_std_mem_Arena_text(arena), kspl_lit_f555ecc9);
+      (void)__k_tmp8;
+      __k_tmp7 = kspl_std_str_Arena_str_take(kspl_std_str_Arena_str_s(kspl_std_str_Arena_str_s(__k_tmp8, kspl_std_list_List_Slice_U8_Const_get(files, at, kspl_lit_74b0c002, (Sz)169)), kspl_lit_ea1b3816));
+    }
+
+    else {
+      __k_tmp7 = kspl_std_str_Arena_str_take(kspl_std_str_Arena_str_s(kspl_std_str_Arena_str_s(kspl_std_str_Arena_str_c(kspl_std_str_Arena_str_s(kspl_std_str_Arena_str_s(kspl_std_mem_Arena_text(arena), kspl_lit_f555ecc9), dir), 123), names), kspl_lit_0ceae0fc));
+    }
+    Slice_U8 text = __k_tmp7;
+    kspl_std_list_List_ksplc_fmt_import_Line_push(out, (ksplc_fmt_import_Line){.key = kspl_std_list_List_Slice_U8_Const_get(files, at, kspl_lit_74b0c002, (Sz)171), .text = text});
+    at = (Sz)((size_t)(at) + (size_t)(n));
+  }
+  return;
+}
+
+static KSPL_UNUSED std_list_List_ksplc_fmt_import_Line kspl_priv_ksplc_fmt_import_run_lines(Slice_U8 src, const std_list_List_ksplc_fmt_import_Item *items, Sz lo, Sz hi, Sz column_limit, std_mem_Arena *arena) {
+  std_list_List_ksplc_fmt_import_Line lines = kspl_std_list_List_ksplc_fmt_import_Line_new(arena);
+  std_list_List_Slice_U8_Const plain = kspl_std_list_List_Slice_U8_Const_new(arena);
   Range __k_for_coll1 = kspl_Range_from(lo, hi);
   (void)__k_for_coll1;
   {
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < __k_for_coll1.len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      Sz __k_tmp3 = kspl_Range_get(&__k_for_coll1, __k_for_idx1);
-      (void)__k_tmp3;
-      Sz idx = __k_tmp3;
-      kspl_std_list_List_Sz_push(&group, idx);
+      {
+        Sz __k_tmp3 = kspl_Range_get(&__k_for_coll1, __k_for_idx1);
+        (void)__k_tmp3;
+        Sz idx = __k_tmp3;
+        ksplc_fmt_import_Item it = kspl_std_list_List_ksplc_fmt_import_Item_get(items, idx, kspl_lit_74b0c002, (Sz)181);
+        if (it.plain) {
+          kspl_std_list_List_Slice_U8_Const_push_all(&plain, kspl_std_list_List_Slice_U8_Const_slice(&it.files));
+          goto _mir_label_1;
+        }
+
+        Sz __k_tmp4 = {0};
+        (void)__k_tmp4;
+        if (idx == lo) {
+          __k_tmp4 = it.own;
+        }
+
+        else {
+          __k_tmp4 = it.lead;
+        }
+        Sz from = __k_tmp4;
+        Slice_U8 __k_tmp5 = it.key;
+        (void)__k_tmp5;
+        std_str_Arena_str *__k_tmp8 = kspl_std_mem_Arena_text(arena);
+        (void)__k_tmp8;
+        std_str_Arena_str *__k_tmp7 = kspl_std_str_Arena_str_s(__k_tmp8, kspl_Slice_U8_Const_sub(src, from, (Sz)((size_t)(it.body) - (size_t)(from))));
+        (void)__k_tmp7;
+        std_str_Arena_str *__k_tmp6 = kspl_std_str_Arena_str_s(__k_tmp7, kspl_Slice_U8_Const_sub(src, it.body, (Sz)((size_t)(it.stmt_end) - (size_t)(it.body))));
+        (void)__k_tmp6;
+        kspl_std_list_List_ksplc_fmt_import_Line_push(&lines, (ksplc_fmt_import_Line){.key = __k_tmp5, .text = kspl_std_str_Arena_str_take(kspl_std_str_Arena_str_s(__k_tmp6, kspl_Slice_U8_Const_sub(src, it.stmt_end, (Sz)((size_t)(it.end) - (size_t)(it.stmt_end)))))});
+      }
+    _mir_label_1:;
     }
   }
-  ksplc_fmt_import__anon_env_1_Sz_Const_Ptr_Sz_Const_Ptr_I32_Const_std_list_List_ksplc_fmt_import_Item_Ptr __k_anon_env_v_1 = kspl_ksplc_fmt_import__anon_env_new_1_Sz_Const_Ptr_Sz_Const_Ptr_I32_Const_std_list_List_ksplc_fmt_import_Item_Ptr(&items);
+  ksplc_fmt_import__anon_env_1_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32 __k_anon_env_v_1 = kspl_ksplc_fmt_import__anon_env_new_1_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32();
   (void)__k_anon_env_v_1;
-  return kspl_std_list_List_Sz_order_by(&group, (Callable2_Sz_Const_Ptr_Sz_Const_Ptr_I32){.obj = (void *)&__k_anon_env_v_1, .vtable = &kspl_vtable_impl_ksplc_fmt_import__anon_env_1_Sz_Const_Ptr_Sz_Const_Ptr_I32_Const_std_list_List_ksplc_fmt_import_Item_Ptr_Callable2_Sz_Const_Ptr_Sz_Const_Ptr_I32}, arena);
+  std_list_List_Slice_U8_Const sorted = kspl_std_list_List_Slice_U8_Const_order_by(&plain, (Callable2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32){.obj = (void *)&__k_anon_env_v_1, .vtable = &kspl_vtable_impl_ksplc_fmt_import__anon_env_1_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32_Callable2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32}, arena);
+  Sz at = (Sz)0;
+  for (; at < sorted.len;) {
+    Slice_U8 __k_tmp11 = kspl_std_list_List_Slice_U8_Const_get(&sorted, at, kspl_lit_74b0c002, (Sz)194);
+    (void)__k_tmp11;
+    Slice_U8 dir = kspl_Slice_U8_Const_sub(__k_tmp11, (Sz)0, (Sz)((size_t)(kspl_Option_Sz_unwrap_or(kspl_Slice_U8_Const_rfind_char(kspl_std_list_List_Slice_U8_Const_get(&sorted, at, kspl_lit_74b0c002, (Sz)195), 47), (Sz)0)) + (size_t)((Sz)1)));
+    std_list_List_Slice_U8_Const same = kspl_std_list_List_Slice_U8_Const_new(arena);
+    {
+      for (;;) {
+        Bool __k_tmp13 = at < sorted.len && kspl_Slice_U8_Const_starts_with(kspl_std_list_List_Slice_U8_Const_get(&sorted, at, kspl_lit_74b0c002, (Sz)197), dir, (Sz)0);
+        (void)__k_tmp13;
+        if (__k_tmp13) {
+          Option_Sz __k_tmp12 = kspl_Slice_U8_Const_find_char(kspl_Slice_U8_Const_sub_from(kspl_std_list_List_Slice_U8_Const_get(&sorted, at, kspl_lit_74b0c002, (Sz)198), dir.len), 47);
+          (void)__k_tmp12;
+          __k_tmp13 = kspl_Option_Sz_is_none(&__k_tmp12);
+        }
+
+        if (!__k_tmp13) {
+          goto _mir_label_15;
+        }
+
+        kspl_std_list_List_Slice_U8_Const_push(&same, kspl_std_list_List_Slice_U8_Const_get(&sorted, at, kspl_lit_74b0c002, (Sz)199));
+        at = (Sz)((size_t)(at) + (size_t)((Sz)1));
+      }
+    _mir_label_15:;
+    }
+    kspl_priv_ksplc_fmt_import_group_lines(&same, column_limit, &lines, arena);
+  }
+  ksplc_fmt_import__anon_env_2_ksplc_fmt_import_Line_Const_Ptr_ksplc_fmt_import_Line_Const_Ptr_I32 __k_anon_env_v_2 = kspl_ksplc_fmt_import__anon_env_new_2_ksplc_fmt_import_Line_Const_Ptr_ksplc_fmt_import_Line_Const_Ptr_I32();
+  (void)__k_anon_env_v_2;
+  return kspl_std_list_List_ksplc_fmt_import_Line_order_by(&lines, (Callable2_ksplc_fmt_import_Line_Const_Ptr_ksplc_fmt_import_Line_Const_Ptr_I32){.obj = (void *)&__k_anon_env_v_2, .vtable = &kspl_vtable_impl_ksplc_fmt_import__anon_env_2_ksplc_fmt_import_Line_Const_Ptr_ksplc_fmt_import_Line_Const_Ptr_I32_Callable2_ksplc_fmt_import_Line_Const_Ptr_ksplc_fmt_import_Line_Const_Ptr_I32}, arena);
 }
 
-static KSPL_UNUSED Slice_U8 kspl_ksplc_fmt_import_reorder(Slice_U8 src, ksplc_base_ast_Ast_node *root, std_mem_Arena *arena) {
+static KSPL_UNUSED Slice_U8 kspl_ksplc_fmt_import_reorder(Slice_U8 src, ksplc_base_ast_Ast_node *root, Sz column_limit, std_mem_Arena *arena) {
   if (root == null) {
     return src;
   }
 
   std_list_List_ksplc_fmt_import_Item items = kspl_priv_ksplc_fmt_import_collect_items(src, root, arena);
-  if (items.len < (Sz)2) {
+  if (items.len == (Sz)0) {
     return src;
   }
 
-  std_list_List_Sz order = kspl_std_list_List_Sz_new(arena);
+  Sz region_from = kspl_std_list_List_ksplc_fmt_import_Item_get(&items, (Sz)0, kspl_lit_74b0c002, (Sz)216).lead;
+  Sz region_to = kspl_std_list_List_ksplc_fmt_import_Item_get(&items, (Sz)((size_t)(items.len) - (size_t)((Sz)1)), kspl_lit_74b0c002, (Sz)217).end;
+  std_str_Arena_str *out = kspl_std_mem_Arena_text(arena);
+  (void)(kspl_std_str_Arena_str_s(out, kspl_Slice_U8_Const_sub(src, (Sz)0, region_from)));
   Sz lo = (Sz)0;
-  Range __k_for_coll2 = kspl_Range_new(items.len);
+  Range __k_for_coll2 = kspl_Range_from((Sz)1, (Sz)((size_t)(items.len) + (size_t)((Sz)1)));
   (void)__k_for_coll2;
   {
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < __k_for_coll2.len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      Sz __k_tmp3 = kspl_Range_get(&__k_for_coll2, __k_for_idx1);
-      (void)__k_tmp3;
-      Sz i = __k_tmp3;
-      if (i > (Sz)0 && kspl_std_list_List_ksplc_fmt_import_Item_get(&items, i, kspl_lit_74b0c002, (Sz)146).new_group) {
-        std_list_List_Sz __k_for_coll1 = kspl_priv_ksplc_fmt_import_sorted_indices(&items, lo, i, arena);
+      {
+        Sz __k_tmp3 = kspl_Range_get(&__k_for_coll2, __k_for_idx1);
+        (void)__k_tmp3;
+        Sz i = __k_tmp3;
+        if (i < items.len && !kspl_std_list_List_ksplc_fmt_import_Item_get(&items, i, kspl_lit_74b0c002, (Sz)222).new_group) {
+          goto _mir_label_1;
+        }
+
+        if (lo > (Sz)0) {
+          (void)(kspl_std_str_Arena_str_s(out, kspl_lit_33ca3a29));
+        }
+
+        ksplc_fmt_import_Item first = kspl_std_list_List_ksplc_fmt_import_Item_get(&items, lo, kspl_lit_74b0c002, (Sz)227);
+        (void)(kspl_std_str_Arena_str_s(out, kspl_Slice_U8_Const_sub(src, first.lead, (Sz)((size_t)(first.own) - (size_t)(first.lead)))));
+        std_list_List_ksplc_fmt_import_Line lines = kspl_priv_ksplc_fmt_import_run_lines(src, &items, lo, i, column_limit, arena);
+        Range __k_for_coll1 = kspl_Range_new(lines.len);
         (void)__k_for_coll1;
         {
           Sz __k_for_idx2 = (Sz)0;
           (void)__k_for_idx2;
           for (; __k_for_idx2 < __k_for_coll1.len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
-            Sz v = (*(kspl_std_list_List_Sz_at(&__k_for_coll1, __k_for_idx2, kspl_lit_74b0c002, (Sz)147)));
-            kspl_std_list_List_Sz_push(&order, v);
+            Sz __k_tmp6 = kspl_Range_get(&__k_for_coll1, __k_for_idx2);
+            (void)__k_tmp6;
+            Sz k = __k_tmp6;
+            if (k > (Sz)0) {
+              (void)(kspl_std_str_Arena_str_c(out, 10));
+            }
+
+            (void)(kspl_std_str_Arena_str_s(out, kspl_std_list_List_ksplc_fmt_import_Line_get(&lines, k, kspl_lit_74b0c002, (Sz)233).text));
           }
         }
         lo = i;
       }
+    _mir_label_1:;
     }
   }
-  std_list_List_Sz __k_for_coll3 = kspl_priv_ksplc_fmt_import_sorted_indices(&items, lo, items.len, arena);
-  (void)__k_for_coll3;
-  {
-    Sz __k_for_idx3 = (Sz)0;
-    (void)__k_for_idx3;
-    for (; __k_for_idx3 < __k_for_coll3.len; __k_for_idx3 = (Sz)((size_t)(__k_for_idx3) + (size_t)((Sz)1))) {
-      Sz v = (*(kspl_std_list_List_Sz_at(&__k_for_coll3, __k_for_idx3, kspl_lit_74b0c002, (Sz)150)));
-      kspl_std_list_List_Sz_push(&order, v);
-    }
-  }
-  Bool changed = false;
-  Range __k_for_coll4 = kspl_Range_new(order.len);
-  (void)__k_for_coll4;
-  {
-    Sz __k_for_idx4 = (Sz)0;
-    (void)__k_for_idx4;
-    for (; __k_for_idx4 < __k_for_coll4.len; __k_for_idx4 = (Sz)((size_t)(__k_for_idx4) + (size_t)((Sz)1))) {
-      Sz __k_tmp10 = kspl_Range_get(&__k_for_coll4, __k_for_idx4);
-      (void)__k_tmp10;
-      Sz i = __k_tmp10;
-      if (kspl_std_list_List_Sz_get(&order, i, kspl_lit_74b0c002, (Sz)154) != i) {
-        changed = true;
-      }
-    }
-  }
-  if (!changed) {
-    return src;
+  (void)(kspl_std_str_Arena_str_s(out, kspl_Slice_U8_Const_sub_from(src, region_to)));
+  Slice_U8 got = kspl_std_str_Arena_str_take(out);
+  Slice_U8 __k_tmp7 = {0};
+  (void)__k_tmp7;
+  if (kspl_Slice_U8_Const_equals(got, src)) {
+    __k_tmp7 = src;
   }
 
-  Sz region_from = kspl_std_list_List_ksplc_fmt_import_Item_get(&items, (Sz)0, kspl_lit_74b0c002, (Sz)159).lead;
-  Sz region_to = kspl_std_list_List_ksplc_fmt_import_Item_get(&items, (Sz)((size_t)(items.len) - (size_t)((Sz)1)), kspl_lit_74b0c002, (Sz)160).end;
-  std_str_Arena_str *out = kspl_std_mem_Arena_text(arena);
-  (void)(kspl_std_str_Arena_str_s(out, (Slice_U8){.ptr = (U8 *)(src.ptr), .len = region_from}));
-  Range __k_for_coll5 = kspl_Range_new(order.len);
-  (void)__k_for_coll5;
-  {
-    Sz __k_for_idx5 = (Sz)0;
-    (void)__k_for_idx5;
-    for (; __k_for_idx5 < __k_for_coll5.len; __k_for_idx5 = (Sz)((size_t)(__k_for_idx5) + (size_t)((Sz)1))) {
-      Sz __k_tmp13 = kspl_Range_get(&__k_for_coll5, __k_for_idx5);
-      (void)__k_tmp13;
-      Sz i = __k_tmp13;
-      ksplc_fmt_import_Item slot = kspl_std_list_List_ksplc_fmt_import_Item_get(&items, i, kspl_lit_74b0c002, (Sz)164);
-      Sz idx = kspl_std_list_List_Sz_get(&order, i, kspl_lit_74b0c002, (Sz)165);
-      ksplc_fmt_import_Item it = kspl_std_list_List_ksplc_fmt_import_Item_get(&items, idx, kspl_lit_74b0c002, (Sz)166);
-      if (i > (Sz)0) {
-        Slice_U8 __k_tmp14 = {0};
-        (void)__k_tmp14;
-        if (slot.new_group) {
-          __k_tmp14 = kspl_lit_33ca3a29;
-        }
-
-        else {
-          __k_tmp14 = kspl_lit_f9b2f749;
-        }
-        (void)(kspl_std_str_Arena_str_s(out, __k_tmp14));
-      }
-
-      if (i == (Sz)0 || slot.new_group) {
-        (void)(kspl_std_str_Arena_str_s(out, (Slice_U8){.ptr = (U8 *)(src.ptr + slot.lead), .len = (Sz)((size_t)(slot.own) - (size_t)(slot.lead))}));
-      }
-
-      Sz __k_tmp15 = {0};
-      (void)__k_tmp15;
-      if (idx == (Sz)0 || it.new_group) {
-        __k_tmp15 = it.own;
-      }
-
-      else {
-        __k_tmp15 = it.lead;
-      }
-      Sz from = __k_tmp15;
-      (void)(kspl_std_str_Arena_str_s(out, (Slice_U8){.ptr = (U8 *)(src.ptr + from), .len = (Sz)((size_t)(it.end) - (size_t)(from))}));
-    }
+  else {
+    __k_tmp7 = got;
   }
-  (void)(kspl_std_str_Arena_str_s(out, (Slice_U8){.ptr = (U8 *)(src.ptr + region_to), .len = (Sz)((size_t)(src.len) - (size_t)(region_to))}));
-  return kspl_std_str_Arena_str_take(out);
+  return __k_tmp7;
 }
 
 static KSPL_UNUSED Sz kspl_ksplc_fmt_comment_disp_width(Slice_U8 text) {
@@ -61839,10 +64618,6 @@ static KSPL_UNUSED Sz kspl_ksplc_fmt_source_skip_space_from(Slice_U8 src, Sz sta
   return off;
 }
 
-static const KSPL_UNUSED Slice_U8 kspl_lit_0275f6b8 = KSPL_STR_INIT("pub");
-static const KSPL_UNUSED Slice_U8 kspl_lit_8d8faf29 = KSPL_STR_INIT("priv");
-static const KSPL_UNUSED Slice_U8 kspl_lit_f7b74ec0 = KSPL_STR_INIT("}");
-static const KSPL_UNUSED Slice_U8 kspl_lit_5194a643 = KSPL_STR_INIT(";");
 static KSPL_UNUSED Bool kspl_ksplc_fmt_space_calc_spacing_requirement(Slice_U8 last_txt, Slice_U8 text, ksplc_fmt_space_Fmt_flags flags, Bool no_space_mode) {
   if (last_txt.len == (Sz)0 || text.len == (Sz)0) {
     return false;
@@ -62158,8 +64933,6 @@ static KSPL_UNUSED Sz kspl_ksplc_base_ast_Ast_node_get_assign_op_len(const ksplc
 }
 
 static const KSPL_UNUSED Slice_U8 kspl_lit_1545096c = KSPL_STR_INIT("ksplc/fmt/measure");
-static const KSPL_UNUSED Slice_U8 kspl_lit_2c74ca0c = KSPL_STR_INIT("for");
-static const KSPL_UNUSED Slice_U8 kspl_lit_81c6bafb = KSPL_STR_INIT("switch");
 static const KSPL_UNUSED Slice_U8 kspl_lit_55576d9b = KSPL_STR_INIT("catch");
 static KSPL_UNUSED Bool kspl_ksplc_base_ast_Ast_node_is_block_like(ksplc_base_ast_Ast_node *r) {
   if (r == null) {
@@ -63085,9 +65858,6 @@ static KSPL_UNUSED Bool kspl_ksplc_parse_line_cont_ends_in_catch(Slice_U8 code) 
   return false;
 }
 
-static const KSPL_UNUSED Slice_U8 kspl_lit_02dd4848 = KSPL_STR_INIT("return");
-static const KSPL_UNUSED Slice_U8 kspl_lit_a7bf95ef = KSPL_STR_INIT("throw");
-static const KSPL_UNUSED Slice_U8 kspl_lit_1e42135b = KSPL_STR_INIT("fallback");
 static KSPL_UNUSED Bool kspl_ksplc_parse_line_cont_takes_value_on_its_line(Slice_U8 word) {
   return kspl_Slice_U8_Const_equals(word, kspl_lit_02dd4848) || kspl_Slice_U8_Const_equals(word, kspl_lit_a7bf95ef) || kspl_Slice_U8_Const_equals(word, kspl_lit_1e42135b);
 }
@@ -63571,7 +66341,6 @@ static KSPL_UNUSED void kspl_ksplc_fmt_printer_Formatter_format(ksplc_fmt_printe
   return;
 }
 
-static const KSPL_UNUSED Slice_U8 kspl_lit_e517f043 = KSPL_STR_INIT("else");
 static KSPL_UNUSED void kspl_ksplc_fmt_printer_Formatter_break_before_choice(ksplc_fmt_printer_Formatter *r, ksplc_base_ast_Ast_node *node, Sz i) {
   if (r->flags.is_line_start) {
     return;
@@ -64157,2232 +66926,6 @@ static KSPL_UNUSED void kspl_ksplc_fmt_printer_Formatter_free(ksplc_fmt_printer_
   return;
 }
 
-static const KSPL_UNUSED Slice_U8 kspl_lit_b56f38fe = KSPL_STR_INIT("ksplc/parse/normalize_decl");
-static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_settle_top_level(ksplc_base_ast_Ast_node *r) {
-  Bool found = false;
-  std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll1 = &r->children;
-  (void)__k_for_coll1;
-  {
-    {
-      Sz __k_for_idx1 = (Sz)0;
-      (void)__k_for_idx1;
-      for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-        ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_b56f38fe, (Sz)25)));
-        if (c->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_group || kspl_ksplc_base_ast_Ast_node_brings_in_c(c)) {
-          found = true;
-          goto _mir_label_2;
-        }
-      }
-    }
-  _mir_label_2:;
-  }
-  if (!found) {
-    return;
-  }
-
-  std_list_List_ksplc_base_ast_Ast_node_Ptr *out = kspl_ksplc_base_ast_new_ast_node_list();
-  std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll2 = &r->children;
-  (void)__k_for_coll2;
-  {
-    Sz __k_for_idx2 = (Sz)0;
-    (void)__k_for_idx2;
-    for (; __k_for_idx2 < (*__k_for_coll2)->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx2, kspl_lit_b56f38fe, (Sz)32)));
-      if (c->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_group) {
-        kspl_ksplc_base_ast_Ast_node_splice_group(c, out);
-      }
-
-      else
-          if (kspl_ksplc_base_ast_Ast_node_brings_in_c(c)) {
-        kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(out, kspl_ksplc_base_ast_Ast_node_into_extern_decl(c));
-      }
-
-      else {
-        kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(out, c);
-      }
-    }
-  }
-  r->children = out;
-  return;
-}
-
-static const KSPL_UNUSED Slice_U8 kspl_lit_23cee7a5 = KSPL_STR_INIT("cfg");
-static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_splice_group(ksplc_base_ast_Ast_node *r, std_list_List_ksplc_base_ast_Ast_node_Ptr *out) {
-  Bool stray = false;
-  std_list_List_ksplc_base_ast_Ast_node_Ptr *items = kspl_ksplc_base_ast_new_ast_node_list();
-  std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll2 = &r->children;
-  (void)__k_for_coll2;
-  {
-    Sz __k_for_idx1 = (Sz)0;
-    (void)__k_for_idx1;
-    for (; __k_for_idx1 < (*__k_for_coll2)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx1, kspl_lit_b56f38fe, (Sz)48)));
-      if (c->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_attribute_list) {
-        std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll1 = &c->children;
-        (void)__k_for_coll1;
-        {
-          Sz __k_for_idx2 = (Sz)0;
-          (void)__k_for_idx2;
-          for (; __k_for_idx2 < (*__k_for_coll1)->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
-            ksplc_base_ast_Ast_node *const a = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx2, kspl_lit_b56f38fe, (Sz)50)));
-            if (a->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_attribute && !kspl_ksplc_base_ast_Ast_node_is_attribute_named(a, kspl_lit_23cee7a5)) {
-              stray = true;
-            }
-          }
-        }
-      }
-
-      else {
-        kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(items, c);
-      }
-    }
-  }
-  if (stray) {
-    ksplc_base_ast_Ast_node *attrs = kspl_ksplc_base_ast_Ast_node_find_child(r, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_attribute_list);
-    std_list_List_ksplc_base_ast_Ast_node_Ptr *__k_tmp5 = kspl_ksplc_base_ast_new_ast_node_list();
-    (void)__k_tmp5;
-    r->children = __k_tmp5;
-    (void)(kspl_ksplc_base_ast_Ast_node_add_child(r, attrs));
-    kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(out, r);
-  }
-
-  kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push_all(out, kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_slice(items));
-  return;
-}
-
-static KSPL_UNUSED Bool kspl_ksplc_base_ast_Ast_node_brings_in_c(ksplc_base_ast_Ast_node *r) {
-  Option_ksplc_base_ast_Ast_node_Ptr __k_tmp1 = kspl_ksplc_base_ast_Ast_node_linkage_of(r);
-  (void)__k_tmp1;
-  ksplc_base_ast_Ast_node *__k_tmp2 = {0};
-  (void)__k_tmp2;
-  if (__k_tmp1.tag == kspl_Option_ksplc_base_ast_Ast_node_Ptr_none) {
-    return false;
-  }
-
-  else {
-    __k_tmp2 = __k_tmp1.payload.some.value;
-  }
-  ksplc_base_ast_Ast_node *l = __k_tmp2;
-  if (kspl_ksplc_base_ast_Ast_node_find_child(l, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_string) != null) {
-    return false;
-  }
-
-  ksplc_base_ast_kinds_Ast_kind __k_tmp4 = r->kind_id;
-  (void)__k_tmp4;
-  switch (__k_tmp4) {
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_fn: {
-    return kspl_ksplc_base_ast_Ast_node_find_child(r, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_block) == null;
-  }
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_var: {
-    return r->children->len >= (Sz)5 && kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)4)->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_empty;
-  }
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_struct: {
-    return kspl_ksplc_base_ast_Ast_node_find_child(r, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_struct_field) == null && kspl_ksplc_base_ast_Ast_node_find_child(r, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_type_gen_params) == null;
-  }
-  default: {
-    return false;
-  }
-  }
-  KSPL_UNREACHABLE();
-}
-
-static const KSPL_UNUSED Slice_U8 kspl_lit_c4f85d5a = KSPL_STR_INIT("decl_fn_proto");
-static const KSPL_UNUSED Slice_U8 kspl_lit_4ff5acd2 = KSPL_STR_INIT("extern");
-static KSPL_UNUSED ksplc_base_ast_Ast_node *kspl_ksplc_base_ast_Ast_node_into_extern_decl(ksplc_base_ast_Ast_node *r) {
-  kspl_ksplc_base_ast_Ast_node_drop_linkage(r);
-  if (r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_fn) {
-    kspl_ksplc_base_ast_Ast_node_set_kind(r, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_fn_proto);
-    r->text = kspl_lit_c4f85d5a;
-  }
-
-  else
-      if (r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_struct) {
-    kspl_ksplc_base_ast_Ast_node_set_kind(r, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_extern_struct);
-  }
-
-  ksplc_base_ast_Ast_node *wrapper = kspl_ksplc_base_ast_Ast_node_new((ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_extern, kspl_lit_4ff5acd2, r->loc);
-  (void)(kspl_ksplc_base_ast_Ast_node_add_child(wrapper, r));
-  return wrapper;
-}
-
-static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_drop_linkage(ksplc_base_ast_Ast_node *r) {
-  ksplc_base_ast_Ast_node *holder = r;
-  if (kspl_ksplc_base_ast_Ast_node_find_child(r, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_linkage) == null) {
-    holder = kspl_ksplc_base_ast_Ast_node_find_child(r, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_attribute_list);
-  }
-
-  if (holder == null) {
-    return;
-  }
-
-  std_list_List_ksplc_base_ast_Ast_node_Ptr *kept = kspl_ksplc_base_ast_new_ast_node_list();
-  std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll1 = &holder->children;
-  (void)__k_for_coll1;
-  {
-    Sz __k_for_idx1 = (Sz)0;
-    (void)__k_for_idx1;
-    for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_b56f38fe, (Sz)107)));
-      if (c->kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_linkage) {
-        kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(kept, c);
-      }
-    }
-  }
-  holder->children = kept;
-  if (holder != r && kept->len == (Sz)0) {
-    kspl_ksplc_base_ast_Ast_node_morph(holder, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_empty, kspl_lit_21a7a1f5);
-  }
-
-  return;
-}
-
-static const KSPL_UNUSED Slice_U8 kspl_lit_4bdf7f37 = KSPL_STR_INIT("impl");
-static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_normalize_impl_decl(ksplc_base_ast_Ast_node *r) {
-  kspl_ksplc_base_ast_Ast_node_set_kind(r, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_impl);
-  r->text = kspl_lit_4bdf7f37;
-  std_list_List_ksplc_base_ast_Ast_node_Ptr *flat = kspl_ksplc_base_ast_new_ast_node_list();
-  std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll1 = &r->children;
-  (void)__k_for_coll1;
-  {
-    Sz __k_for_idx1 = (Sz)0;
-    (void)__k_for_idx1;
-    for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_b56f38fe, (Sz)118)));
-      if (child->kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_literal) {
-        kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(flat, child);
-      }
-    }
-  }
-  r->children = flat;
-  return;
-}
-
-static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_flatten_var_decl_lists(ksplc_base_ast_Ast_node *r) {
-  if (r == null) {
-    return;
-  }
-
-  std_list_List_ksplc_base_ast_Ast_node_Ptr *final_children = kspl_ksplc_base_ast_new_ast_node_list();
-  Bool has_list = false;
-  std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll1 = &r->children;
-  (void)__k_for_coll1;
-  {
-    Sz __k_for_idx1 = (Sz)0;
-    (void)__k_for_idx1;
-    for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_b56f38fe, (Sz)129)));
-      if (child->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_var || child->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_const) {
-        has_list = true;
-        kspl_ksplc_base_ast_Ast_node_process_var_decl_group(child, final_children);
-      }
-
-      else {
-        kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(final_children, child);
-      }
-    }
-  }
-  if (has_list) {
-    r->children = final_children;
-  }
-
-  return;
-}
-
-static const KSPL_UNUSED Slice_U8 kspl_lit_c223144e = KSPL_STR_INIT("mods");
-static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_process_var_decl_group(ksplc_base_ast_Ast_node *r, std_list_List_ksplc_base_ast_Ast_node_Ptr *final_children) {
-  std_list_List_ksplc_base_ast_Ast_node_Ptr *items = kspl_ksplc_base_ast_new_ast_node_list();
-  std_list_List_ksplc_base_ast_Ast_node_Ptr *mods = kspl_ksplc_base_ast_new_ast_node_list();
-  ksplc_base_ast_Ast_node *kw_node = null;
-  std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll1 = &r->children;
-  (void)__k_for_coll1;
-  {
-    Sz __k_for_idx1 = (Sz)0;
-    (void)__k_for_idx1;
-    for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_b56f38fe, (Sz)144)));
-      if (kspl_ksplc_base_ast_Ast_node_is_modifier(child)) {
-        kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(mods, child);
-      }
-
-      else
-          if (child->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_keyword && kw_node == null) {
-        kw_node = child;
-      }
-
-      else
-          if (child->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_var_item) {
-        kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(items, child);
-      }
-    }
-  }
-  if (items->len == (Sz)0) {
-    if (kspl_ksplc_base_ast_Ast_node_is_already_normalized_var_decl(r)) {
-      kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(final_children, r);
-      return;
-    }
-
-    kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(items, r);
-  }
-
-  if (kw_node == null) {
-    kw_node = kspl_ksplc_base_ast_Ast_node_new((ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_keyword, kspl_lit_76f3b099, r->loc);
-  }
-
-  std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll5 = &items;
-  (void)__k_for_coll5;
-  {
-    Sz __k_for_idx2 = (Sz)0;
-    (void)__k_for_idx2;
-    for (; __k_for_idx2 < (*__k_for_coll5)->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const single_item = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll5)), __k_for_idx2, kspl_lit_b56f38fe, (Sz)163)));
-      std_list_List_ksplc_base_ast_Ast_node_Ptr *item_parts = kspl_ksplc_base_ast_Ast_node_normalize_var_item(single_item);
-      ksplc_base_ast_Ast_node *item_kw = kw_node;
-      if (kspl_Slice_U8_Const_equals(kw_node->text, kspl_lit_76f3b099) && !kspl_ksplc_base_ast_Ast_node_has_mut_binding_marker(single_item)) {
-        item_kw = kspl_ksplc_base_ast_Ast_node_new((ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_keyword, kspl_lit_18040838, kw_node->loc);
-      }
-
-      ksplc_base_ast_Ast_node *new_decl = kspl_ksplc_base_ast_Ast_node_new(r->kind_id, item_kw->text, single_item->loc);
-      ksplc_base_ast_Ast_node *mods_node = kspl_ksplc_base_ast_Ast_node_new((ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_attribute_list, kspl_lit_c223144e, r->loc);
-      std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll3 = &mods;
-      (void)__k_for_coll3;
-      {
-        Sz __k_for_idx3 = (Sz)0;
-        (void)__k_for_idx3;
-        for (; __k_for_idx3 < (*__k_for_coll3)->len; __k_for_idx3 = (Sz)((size_t)(__k_for_idx3) + (size_t)((Sz)1))) {
-          ksplc_base_ast_Ast_node *const mod = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll3)), __k_for_idx3, kspl_lit_b56f38fe, (Sz)177)));
-          if (mod->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_attribute_list) {
-            std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll2 = &mod->children;
-            (void)__k_for_coll2;
-            {
-              Sz __k_for_idx4 = (Sz)0;
-              (void)__k_for_idx4;
-              for (; __k_for_idx4 < (*__k_for_coll2)->len; __k_for_idx4 = (Sz)((size_t)(__k_for_idx4) + (size_t)((Sz)1))) {
-                ksplc_base_ast_Ast_node *const attr = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx4, kspl_lit_b56f38fe, (Sz)179)));
-                (void)(kspl_ksplc_base_ast_Ast_node_add_child(mods_node, kspl_ksplc_base_ast_Ast_node_clone(attr)));
-              }
-            }
-          }
-
-          else {
-            (void)(kspl_ksplc_base_ast_Ast_node_add_child(mods_node, kspl_ksplc_base_ast_Ast_node_clone(mod)));
-          }
-        }
-      }
-      if (item_parts->len > (Sz)3) {
-        ksplc_base_ast_Ast_node *item_attrs = kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_get(item_parts, (Sz)3, kspl_lit_b56f38fe, (Sz)184);
-        std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll4 = &item_attrs->children;
-        (void)__k_for_coll4;
-        {
-          Sz __k_for_idx5 = (Sz)0;
-          (void)__k_for_idx5;
-          for (; __k_for_idx5 < (*__k_for_coll4)->len; __k_for_idx5 = (Sz)((size_t)(__k_for_idx5) + (size_t)((Sz)1))) {
-            ksplc_base_ast_Ast_node *const attr = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll4)), __k_for_idx5, kspl_lit_b56f38fe, (Sz)185)));
-            (void)(kspl_ksplc_base_ast_Ast_node_add_child(mods_node, kspl_ksplc_base_ast_Ast_node_clone(attr)));
-          }
-        }
-      }
-
-      if (mods_node->children->len == (Sz)0) {
-        kspl_ksplc_base_ast_Ast_node_morph(mods_node, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_empty, kspl_lit_21a7a1f5);
-      }
-
-      (void)(kspl_ksplc_base_ast_Ast_node_add_child(new_decl, mods_node));
-      (void)(kspl_ksplc_base_ast_Ast_node_add_child(new_decl, kspl_ksplc_base_ast_Ast_node_clone(item_kw)));
-      (void)(kspl_ksplc_base_ast_Ast_node_add_child(new_decl, kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_get(item_parts, (Sz)0, kspl_lit_b56f38fe, (Sz)192)));
-      (void)(kspl_ksplc_base_ast_Ast_node_add_child(new_decl, kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_get(item_parts, (Sz)1, kspl_lit_b56f38fe, (Sz)193)));
-      (void)(kspl_ksplc_base_ast_Ast_node_add_child(new_decl, kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_get(item_parts, (Sz)2, kspl_lit_b56f38fe, (Sz)194)));
-      kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(final_children, new_decl);
-    }
-  }
-  return;
-}
-
-static KSPL_UNUSED Bool kspl_ksplc_base_ast_Ast_node_is_already_normalized_var_decl(ksplc_base_ast_Ast_node *r) {
-  if (!kspl_ksplc_base_ast_Ast_node_has_keyword(r, kspl_lit_76f3b099) && !kspl_ksplc_base_ast_Ast_node_has_keyword(r, kspl_lit_18040838) && !kspl_ksplc_base_ast_Ast_node_has_keyword(r, kspl_lit_2f929a2c)) {
-    return false;
-  }
-
-  return r->children->len >= (Sz)4 && !kspl_ksplc_base_ast_Ast_node_has_literal_child(r, kspl_lit_488f9702) && !kspl_ksplc_base_ast_Ast_node_has_literal_child(r, kspl_lit_07ce01c5) && kspl_ksplc_base_ast_Ast_node_find_child(r, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_assign_op) == null;
-}
-
-static const KSPL_UNUSED Slice_U8 kspl_lit_41c3d319 = KSPL_STR_INIT("enum_payload");
-static const KSPL_UNUSED Slice_U8 kspl_lit_7f5de609 = KSPL_STR_INIT("unknown");
-static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_normalize_enum_variant(ksplc_base_ast_Ast_node *r) {
-  ksplc_base_ast_Ast_node *v_id_node = null;
-  ksplc_base_ast_Ast_node *payload_group = kspl_ksplc_base_ast_Ast_node_new((ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_enum_payload, kspl_lit_41c3d319, r->loc);
-  ksplc_base_ast_Ast_node *expr_node = null;
-  std_list_List_ksplc_base_ast_Ast_node_Ptr *mods = kspl_ksplc_base_ast_new_ast_node_list();
-  ksplc_base_ast_Ast_node *attr_node = null;
-  std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll1 = &r->children;
-  (void)__k_for_coll1;
-  {
-    Sz __k_for_idx1 = (Sz)0;
-    (void)__k_for_idx1;
-    for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const vc = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_b56f38fe, (Sz)214)));
-      if (vc->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_attribute_list) {
-        attr_node = vc;
-      }
-
-      else
-          if (kspl_ksplc_base_ast_Ast_node_is_modifier(vc)) {
-        kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(mods, vc);
-      }
-
-      else
-          if (vc->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_identifier && v_id_node == null) {
-        v_id_node = vc;
-      }
-
-      else
-          if (vc->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_enum_field) {
-        ksplc_base_ast_Ast_node *f_name_node = kspl_ksplc_base_ast_Ast_node_get_enum_field_name_node(vc);
-        Slice_U8 __k_tmp4 = {0};
-        (void)__k_tmp4;
-        if (f_name_node != null) {
-          __k_tmp4 = f_name_node->text;
-        }
-
-        else {
-          __k_tmp4 = kspl_lit_7f5de609;
-        }
-        Slice_U8 __k_tmp3 = __k_tmp4;
-        (void)__k_tmp3;
-        vc->text = __k_tmp3;
-        (void)(kspl_ksplc_base_ast_Ast_node_add_child(payload_group, vc));
-      }
-
-      else
-          if (v_id_node != null && vc->kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_literal) {
-        expr_node = vc;
-      }
-    }
-  }
-  Slice_U8 __k_tmp6 = {0};
-  (void)__k_tmp6;
-  if (v_id_node != null) {
-    __k_tmp6 = v_id_node->text;
-  }
-
-  else {
-    __k_tmp6 = kspl_lit_7f5de609;
-  }
-  Slice_U8 __k_tmp5 = __k_tmp6;
-  (void)__k_tmp5;
-  r->text = __k_tmp5;
-  std_list_List_ksplc_base_ast_Ast_node_Ptr *new_vc = kspl_ksplc_base_ast_new_ast_node_list();
-  kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push_all(new_vc, kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_slice(mods));
-  if (v_id_node != null) {
-    kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(new_vc, v_id_node);
-  }
-
-  if (payload_group->children->len > (Sz)0) {
-    kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(new_vc, payload_group);
-  }
-
-  if (expr_node != null) {
-    kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(new_vc, expr_node);
-  }
-
-  if (attr_node != null) {
-    kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(new_vc, attr_node);
-  }
-
-  r->children = new_vc;
-  return;
-}
-
-static KSPL_UNUSED std_list_List_ksplc_base_ast_Ast_node_Ptr *kspl_ksplc_base_ast_Ast_node_normalize_var_item(ksplc_base_ast_Ast_node *r) {
-  std_list_List_ksplc_base_ast_Ast_node_Ptr *flat = kspl_ksplc_base_ast_new_ast_node_list();
-  ksplc_base_ast_Ast_node *id_node = null;
-  ksplc_base_ast_Ast_node *type_node = null;
-  ksplc_base_ast_Ast_node *expr_node = null;
-  ksplc_base_ast_Ast_node *attr_list_node = null;
-  ksplc_parse_normalize_decl_Var_decl_phase phase = (ksplc_parse_normalize_decl_Var_decl_phase)kspl_ksplc_parse_normalize_decl_Var_decl_phase_id;
-  Bool has_colon_or_eq = false;
-  std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll1 = &r->children;
-  (void)__k_for_coll1;
-  {
-    {
-      Sz __k_for_idx1 = (Sz)0;
-      (void)__k_for_idx1;
-      for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-        ksplc_base_ast_Ast_node *const cc = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_b56f38fe, (Sz)251)));
-        if (kspl_ksplc_base_ast_Ast_node_is_literal(cc, kspl_lit_488f9702) || kspl_ksplc_base_ast_Ast_node_is_literal(cc, kspl_lit_07ce01c5) || cc->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_assign_op) {
-          has_colon_or_eq = true;
-          goto _mir_label_2;
-        }
-      }
-    }
-  _mir_label_2:;
-  }
-  if (!has_colon_or_eq && r->children->len >= (Sz)3) {
-    kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push_all(flat, kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_slice(r->children));
-    return flat;
-  }
-
-  std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll2 = &r->children;
-  (void)__k_for_coll2;
-  {
-    Sz __k_for_idx2 = (Sz)0;
-    (void)__k_for_idx2;
-    for (; __k_for_idx2 < (*__k_for_coll2)->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
-      {
-        ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx2, kspl_lit_b56f38fe, (Sz)262)));
-        if (c->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_attribute_list) {
-          attr_list_node = c;
-          goto _mir_label_3;
-        }
-
-        if (kspl_ksplc_base_ast_Ast_node_is_literal(c, kspl_lit_488f9702)) {
-          phase = (ksplc_parse_normalize_decl_Var_decl_phase)kspl_ksplc_parse_normalize_decl_Var_decl_phase_type_expr;
-          goto _mir_label_3;
-        }
-
-        if (kspl_ksplc_base_ast_Ast_node_is_literal(c, kspl_lit_07ce01c5) || (c->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_assign_op && kspl_Slice_U8_Const_equals(c->text, kspl_lit_07ce01c5))) {
-          phase = (ksplc_parse_normalize_decl_Var_decl_phase)kspl_ksplc_parse_normalize_decl_Var_decl_phase_init_expr;
-          goto _mir_label_3;
-        }
-
-        if (kspl_ksplc_base_ast_Ast_node_is_literal(c, kspl_lit_541722d5) || kspl_ksplc_base_ast_Ast_node_is_literal(c, kspl_lit_5194a643)) {
-          goto _mir_label_3;
-        }
-
-        if (kspl_ksplc_base_ast_Ast_node_is_modifier(c) || kspl_ksplc_base_ast_Ast_node_is_keyword(c, kspl_lit_76f3b099) || kspl_ksplc_base_ast_Ast_node_is_keyword(c, kspl_lit_18040838) || kspl_ksplc_base_ast_Ast_node_is_keyword(c, kspl_lit_2f929a2c)) {
-          goto _mir_label_3;
-        }
-
-        switch (phase) {
-        case kspl_ksplc_parse_normalize_decl_Var_decl_phase_id: {
-          if (id_node == null && c->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_identifier) {
-            id_node = c;
-          }
-
-          break;
-        }
-        case kspl_ksplc_parse_normalize_decl_Var_decl_phase_type_expr: {
-          if (type_node == null) {
-            type_node = c;
-          }
-
-          break;
-        }
-        case kspl_ksplc_parse_normalize_decl_Var_decl_phase_init_expr: {
-          if (expr_node == null) {
-            expr_node = c;
-          }
-
-          break;
-        }
-        default:
-          KSPL_UNREACHABLE();
-        }
-      }
-    _mir_label_3:;
-    }
-  }
-  kspl_ksplc_base_ast_Ast_node_push_or_default(r, flat, id_node, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_identifier, kspl_lit_7f5de609);
-  kspl_ksplc_base_ast_Ast_node_push_or_empty(r, flat, type_node);
-  kspl_ksplc_base_ast_Ast_node_push_or_empty(r, flat, expr_node);
-  kspl_ksplc_base_ast_Ast_node_push_or_empty(r, flat, attr_list_node);
-  return flat;
-}
-
-static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_normalize_if_stmt(ksplc_base_ast_Ast_node *r) {
-  r->text = kspl_lit_13cb5a3a;
-  ksplc_parse_normalize_stmt_Jump_label_info info = kspl_ksplc_base_ast_Ast_node_extract_jump_label(r, kspl_lit_13cb5a3a);
-  std_list_List_ksplc_base_ast_Ast_node_Ptr *flat = kspl_ksplc_base_ast_new_ast_node_list();
-  kspl_ksplc_base_ast_Ast_node_push_or_empty(r, flat, info.label);
-  ksplc_base_ast_Ast_node *cond_node = null;
-  ksplc_base_ast_Ast_node *then_node = null;
-  ksplc_base_ast_Ast_node *else_node = null;
-  {
-    Sz j = info.start_idx;
-    for (; j < r->children->len; j = (Sz)((size_t)(j) + (size_t)((Sz)1))) {
-      {
-        ksplc_base_ast_Ast_node *c = kspl_ksplc_base_ast_Ast_node_get_child(r, j);
-        if (kspl_ksplc_base_ast_Ast_node_is_keyword(c, kspl_lit_e517f043)) {
-          goto _mir_label_1;
-        }
-
-        if (cond_node == null) {
-          cond_node = c;
-        }
-
-        else
-            if (then_node == null) {
-          then_node = c;
-        }
-
-        else
-            if (else_node == null) {
-          else_node = c;
-        }
-      }
-    _mir_label_1:;
-    }
-  }
-  kspl_ksplc_base_ast_Ast_node_push_or_empty(r, flat, cond_node);
-  kspl_ksplc_base_ast_Ast_node_push_or_empty(r, flat, then_node);
-  kspl_ksplc_base_ast_Ast_node_push_or_empty(r, flat, else_node);
-  r->children = flat;
-  return;
-}
-
-static const KSPL_UNUSED Slice_U8 kspl_lit_078ff6c5 = KSPL_STR_INIT("ksplc/parse/normalize_stmt");
-static const KSPL_UNUSED Slice_U8 kspl_lit_3da90a44 = KSPL_STR_INIT("expr");
-static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_normalize_defer_stmt(ksplc_base_ast_Ast_node *r) {
-  ksplc_base_ast_Ast_node *kw = null;
-  ksplc_base_ast_Ast_node *attrs = null;
-  std_list_List_ksplc_base_ast_Ast_node_Ptr *parts = kspl_ksplc_base_ast_new_ast_node_list();
-  std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll1 = &r->children;
-  (void)__k_for_coll1;
-  {
-    Sz __k_for_idx1 = (Sz)0;
-    (void)__k_for_idx1;
-    for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_078ff6c5, (Sz)54)));
-      if (c->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_keyword && kw == null) {
-        kw = c;
-      }
-
-      else
-          if (c->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_attribute_list) {
-        attrs = c;
-      }
-
-      else
-          if (!kspl_ksplc_base_ast_Ast_node_is_literal(c, kspl_lit_5194a643)) {
-        kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(parts, c);
-      }
-    }
-  }
-  if (parts->len == (Sz)0 || (parts->len == (Sz)1 && kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_get(parts, (Sz)0, kspl_lit_078ff6c5, (Sz)61)->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_block)) {
-    return;
-  }
-
-  if (parts->len == (Sz)1 && kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_get(parts, (Sz)0, kspl_lit_078ff6c5, (Sz)64)->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_var) {
-    std_list_List_ksplc_base_ast_Ast_node_Ptr *flat = kspl_ksplc_base_ast_new_ast_node_list();
-    kspl_ksplc_base_ast_Ast_node_push_or_empty(r, flat, kw);
-    kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(flat, kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_get(parts, (Sz)0, kspl_lit_078ff6c5, (Sz)67));
-    if (attrs != null) {
-      kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(flat, attrs);
-    }
-
-    r->children = flat;
-    return;
-  }
-
-  ksplc_base_ast_Ast_node *stmt = kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_get(parts, (Sz)0, kspl_lit_078ff6c5, (Sz)72);
-  if (parts->len > (Sz)1 || stmt->kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_expr) {
-    stmt = kspl_ksplc_base_ast_Ast_node_new((ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_expr, kspl_lit_3da90a44, kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_get(parts, (Sz)0, kspl_lit_078ff6c5, (Sz)74)->loc);
-    std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll2 = &parts;
-    (void)__k_for_coll2;
-    {
-      Sz __k_for_idx2 = (Sz)0;
-      (void)__k_for_idx2;
-      for (; __k_for_idx2 < (*__k_for_coll2)->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
-        ksplc_base_ast_Ast_node *const p = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx2, kspl_lit_078ff6c5, (Sz)75)));
-        (void)(kspl_ksplc_base_ast_Ast_node_add_child(stmt, p));
-      }
-    }
-  }
-
-  ksplc_base_ast_Ast_node *block = kspl_ksplc_base_ast_Ast_node_build_block(stmt->loc);
-  (void)(kspl_ksplc_base_ast_Ast_node_add_child(block, stmt));
-  std_list_List_ksplc_base_ast_Ast_node_Ptr *flat = kspl_ksplc_base_ast_new_ast_node_list();
-  kspl_ksplc_base_ast_Ast_node_push_or_empty(r, flat, kw);
-  kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(flat, block);
-  if (attrs != null) {
-    kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(flat, attrs);
-  }
-
-  r->children = flat;
-  return;
-}
-
-static const KSPL_UNUSED Slice_U8 kspl_lit_f1ce0b19 = KSPL_STR_INIT("if_bind");
-static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_normalize_if_bind(ksplc_base_ast_Ast_node *r) {
-  r->text = kspl_lit_f1ce0b19;
-  std_list_List_ksplc_base_ast_Ast_node_Ptr *flat = kspl_ksplc_base_ast_new_ast_node_list();
-  {
-    Sz j = (Sz)0;
-    for (; j < r->children->len; j = (Sz)((size_t)(j) + (size_t)((Sz)1))) {
-      {
-        ksplc_base_ast_Ast_node *c = kspl_ksplc_base_ast_Ast_node_get_child(r, j);
-        if (kspl_ksplc_base_ast_Ast_node_is_literal(c, kspl_lit_488f9702) || kspl_ksplc_base_ast_Ast_node_is_literal(c, kspl_lit_07ce01c5)) {
-          goto _mir_label_1;
-        }
-
-        kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(flat, c);
-      }
-    _mir_label_1:;
-    }
-  }
-  r->children = flat;
-  return;
-}
-
-static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_normalize_switch_stmt(ksplc_base_ast_Ast_node *r) {
-  r->text = kspl_lit_81c6bafb;
-  ksplc_parse_normalize_stmt_Jump_label_info info = kspl_ksplc_base_ast_Ast_node_extract_jump_label(r, kspl_lit_81c6bafb);
-  std_list_List_ksplc_base_ast_Ast_node_Ptr *flat = kspl_ksplc_base_ast_new_ast_node_list();
-  kspl_ksplc_base_ast_Ast_node_push_or_empty(r, flat, info.label);
-  {
-    Sz j = info.start_idx;
-    for (; j < r->children->len; j = (Sz)((size_t)(j) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *c = kspl_ksplc_base_ast_Ast_node_get_child(r, j);
-      if (c->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_case_pattern) {
-        kspl_ksplc_base_ast_Ast_node_normalize_case_pattern(c);
-      }
-
-      kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(flat, c);
-    }
-  }
-  r->children = flat;
-  return;
-}
-
-static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_normalize_case_pattern(ksplc_base_ast_Ast_node *r) {
-  std_list_List_ksplc_base_ast_Ast_node_Ptr *flat = kspl_ksplc_base_ast_new_ast_node_list();
-  std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll2 = &r->children;
-  (void)__k_for_coll2;
-  {
-    Sz __k_for_idx1 = (Sz)0;
-    (void)__k_for_idx1;
-    for (; __k_for_idx1 < (*__k_for_coll2)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      {
-        ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx1, kspl_lit_078ff6c5, (Sz)113)));
-        if (c->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_literal && (kspl_Slice_U8_Const_equals(c->text, kspl_lit_307be7d1) || kspl_Slice_U8_Const_equals(c->text, kspl_lit_2960d690) || kspl_Slice_U8_Const_equals(c->text, kspl_lit_541722d5))) {
-          goto _mir_label_1;
-        }
-
-        if (c->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_identifier_list) {
-          std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll1 = &c->children;
-          (void)__k_for_coll1;
-          {
-            Sz __k_for_idx2 = (Sz)0;
-            (void)__k_for_idx2;
-            for (; __k_for_idx2 < (*__k_for_coll1)->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
-              ksplc_base_ast_Ast_node *const ic = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx2, kspl_lit_078ff6c5, (Sz)118)));
-              if (ic->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_identifier) {
-                kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(flat, ic);
-              }
-            }
-          }
-          goto _mir_label_1;
-        }
-
-        kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(flat, c);
-      }
-    _mir_label_1:;
-    }
-  }
-  r->children = flat;
-  return;
-}
-
-static const KSPL_UNUSED Slice_U8 kspl_lit_db12d032 = KSPL_STR_INIT("in");
-static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_normalize_loop(ksplc_base_ast_Ast_node *r) {
-  r->text = kspl_lit_2c74ca0c;
-  ksplc_parse_normalize_stmt_Jump_label_info info = kspl_ksplc_base_ast_Ast_node_extract_jump_label(r, kspl_lit_2c74ca0c);
-  Bool is_c_style = false;
-  {
-    {
-      Sz j = info.start_idx;
-      for (; j < r->children->len; j = (Sz)((size_t)(j) + (size_t)((Sz)1))) {
-        if (kspl_ksplc_base_ast_Ast_node_is_literal(kspl_ksplc_base_ast_Ast_node_get_child(r, j), kspl_lit_5194a643)) {
-          is_c_style = true;
-          goto _mir_label_2;
-        }
-      }
-    }
-  _mir_label_2:;
-  }
-  std_list_List_ksplc_base_ast_Ast_node_Ptr *flat = kspl_ksplc_base_ast_new_ast_node_list();
-  kspl_ksplc_base_ast_Ast_node_push_or_empty(r, flat, info.label);
-  if (is_c_style) {
-    kspl_ksplc_base_ast_Ast_node_flatten_c_style_loop(r, flat, info.start_idx);
-  }
-
-  else
-      if (r->children->len == (Sz)((size_t)(info.start_idx) + (size_t)((Sz)4)) && kspl_ksplc_base_ast_Ast_node_get_child(r, info.start_idx)->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_identifier && kspl_ksplc_base_ast_Ast_node_is_keyword(kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)((size_t)(info.start_idx) + (size_t)((Sz)1))), kspl_lit_db12d032)) {
-    kspl_ksplc_base_ast_Ast_node_push_or_empty(r, flat, kspl_ksplc_base_ast_Ast_node_get_child(r, info.start_idx));
-    kspl_ksplc_base_ast_Ast_node_push_or_empty(r, flat, kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)((size_t)(info.start_idx) + (size_t)((Sz)2))));
-    kspl_ksplc_base_ast_Ast_node_push_or_empty(r, flat, null);
-    kspl_ksplc_base_ast_Ast_node_push_or_empty(r, flat, kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)((size_t)(info.start_idx) + (size_t)((Sz)3))));
-  }
-
-  else {
-    ksplc_base_ast_Ast_node *cond_node = null;
-    ksplc_base_ast_Ast_node *block_node = null;
-    if (r->children->len > (Sz)((size_t)(info.start_idx) + (size_t)((Sz)1))) {
-      cond_node = kspl_ksplc_base_ast_Ast_node_get_child(r, info.start_idx);
-      block_node = kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)((size_t)(info.start_idx) + (size_t)((Sz)1)));
-    }
-
-    else
-        if (r->children->len > info.start_idx) {
-      block_node = kspl_ksplc_base_ast_Ast_node_get_child(r, info.start_idx);
-    }
-
-    kspl_ksplc_base_ast_Ast_node_push_or_empty(r, flat, null);
-    kspl_ksplc_base_ast_Ast_node_push_or_empty(r, flat, cond_node);
-    kspl_ksplc_base_ast_Ast_node_push_or_empty(r, flat, null);
-    kspl_ksplc_base_ast_Ast_node_push_or_empty(r, flat, block_node);
-  }
-  r->children = flat;
-  return;
-}
-
-static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_flatten_c_style_loop(ksplc_base_ast_Ast_node *r, std_list_List_ksplc_base_ast_Ast_node_Ptr *flat, Sz start_idx) {
-  ksplc_base_ast_Ast_node *init_node = null;
-  ksplc_base_ast_Ast_node *cond_node = null;
-  ksplc_base_ast_Ast_node *step_node = null;
-  ksplc_base_ast_Ast_node *block_node = null;
-  ksplc_parse_normalize_stmt_Loop_phase phase = (ksplc_parse_normalize_stmt_Loop_phase)kspl_ksplc_parse_normalize_stmt_Loop_phase_init;
-  {
-    {
-      Sz j = start_idx;
-      for (; j < r->children->len; j = (Sz)((size_t)(j) + (size_t)((Sz)1))) {
-        {
-          ksplc_base_ast_Ast_node *c = kspl_ksplc_base_ast_Ast_node_get_child(r, j);
-          if (kspl_ksplc_base_ast_Ast_node_is_literal(c, kspl_lit_5194a643)) {
-            switch (phase) {
-            case kspl_ksplc_parse_normalize_stmt_Loop_phase_init: {
-              phase = (ksplc_parse_normalize_stmt_Loop_phase)kspl_ksplc_parse_normalize_stmt_Loop_phase_cond;
-              break;
-            }
-            case kspl_ksplc_parse_normalize_stmt_Loop_phase_cond: {
-              phase = (ksplc_parse_normalize_stmt_Loop_phase)kspl_ksplc_parse_normalize_stmt_Loop_phase_step;
-              break;
-            }
-            default: {
-            } break;
-            }
-            goto _mir_label_1;
-          }
-
-          if (c->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_block) {
-            block_node = c;
-            goto _mir_label_2;
-          }
-
-          switch (phase) {
-          case kspl_ksplc_parse_normalize_stmt_Loop_phase_init: {
-            init_node = c;
-            break;
-          }
-          case kspl_ksplc_parse_normalize_stmt_Loop_phase_cond: {
-            cond_node = c;
-            break;
-          }
-          case kspl_ksplc_parse_normalize_stmt_Loop_phase_step: {
-            step_node = c;
-            break;
-          }
-          default:
-            KSPL_UNREACHABLE();
-          }
-        }
-      _mir_label_1:;
-      }
-    }
-  _mir_label_2:;
-  }
-  kspl_ksplc_base_ast_Ast_node_push_or_empty(r, flat, init_node);
-  kspl_ksplc_base_ast_Ast_node_push_or_empty(r, flat, cond_node);
-  kspl_ksplc_base_ast_Ast_node_push_or_empty(r, flat, step_node);
-  kspl_ksplc_base_ast_Ast_node_push_or_empty(r, flat, block_node);
-  return;
-}
-
-static KSPL_UNUSED ksplc_parse_normalize_stmt_Jump_label_info kspl_ksplc_base_ast_Ast_node_extract_jump_label(ksplc_base_ast_Ast_node *r, Slice_U8 kw) {
-  ksplc_parse_normalize_stmt_Jump_label_info info = (ksplc_parse_normalize_stmt_Jump_label_info){.label = null, .start_idx = (Sz)0};
-  if (r->children->len > (Sz)0) {
-    ksplc_base_ast_Ast_node *first = kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)0);
-    if (first->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_label) {
-      info.label = kspl_ksplc_base_ast_Ast_node_find_child(first, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_identifier);
-      info.start_idx = (Sz)1;
-    }
-
-    else
-        if (r->children->len > (Sz)1 && kspl_ksplc_base_ast_Ast_node_is_literal(kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)1), kspl_lit_488f9702)) {
-      info.label = kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)0);
-      info.start_idx = (Sz)2;
-    }
-
-    else
-        if (kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)0)->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_identifier && r->children->len > (Sz)1 && kspl_ksplc_base_ast_Ast_node_is_keyword(kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)1), kw)) {
-      info.label = kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)0);
-      info.start_idx = (Sz)2;
-    }
-  }
-
-  if (info.start_idx < r->children->len && kspl_ksplc_base_ast_Ast_node_is_keyword(kspl_ksplc_base_ast_Ast_node_get_child(r, info.start_idx), kw)) {
-    info.start_idx = (Sz)((size_t)(info.start_idx) + (size_t)((Sz)1));
-  }
-
-  return info;
-}
-
-static KSPL_UNUSED ksplc_base_ast_Ast_node *kspl_ksplc_base_ast_Ast_node_treeify_expr(ksplc_base_ast_Ast_node *r) {
-  ksplc_base_ast_kinds_Ast_kind id = r->kind_id;
-  if (id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_or || id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_and || id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_cmp || id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_bor || id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_bxor || id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_band || id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_shift || id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_add || id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_mul) {
-    if (r->children->len >= (Sz)3) {
-      ksplc_base_ast_Ast_node *left = kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)0);
-      {
-        I32 j = 1;
-        for (; (Sz)((I32)((U32)(j) + (U32)(1))) < r->children->len; j = (I32)((U32)(j) + (U32)(2))) {
-          ksplc_base_ast_Ast_node *__k_tmp5 = kspl_ksplc_base_ast_Ast_node_new((ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_expr, kspl_lit_3da90a44, left->loc);
-          (void)__k_tmp5;
-          ksplc_base_ast_Ast_node *__k_tmp4 = kspl_ksplc_base_ast_Ast_node_add_child(__k_tmp5, left);
-          (void)__k_tmp4;
-          ksplc_base_ast_Ast_node *__k_tmp3 = kspl_ksplc_base_ast_Ast_node_add_child(__k_tmp4, kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)j));
-          (void)__k_tmp3;
-          left = kspl_ksplc_base_ast_Ast_node_add_child(__k_tmp3, kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)((I32)((U32)(j) + (U32)(1)))));
-        }
-      }
-      return left;
-    }
-  }
-
-  if (id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_unary && r->children->len > (Sz)0) {
-    ksplc_base_ast_Ast_node *op = kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)0);
-    r->text = op->text;
-    std_list_List_ksplc_base_ast_Ast_node_Ptr *flat = kspl_ksplc_base_ast_new_ast_node_list();
-    kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(flat, op);
-    {
-      I32 i = 1;
-      for (; (Sz)i < r->children->len; i = (I32)((U32)(i) + (U32)(1))) {
-        ksplc_base_ast_Ast_node *c = kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)i);
-        if (!kspl_ksplc_base_ast_Ast_node_is_literal(c, kspl_lit_307be7d1) && !kspl_ksplc_base_ast_Ast_node_is_literal(c, kspl_lit_2960d690) && !kspl_ksplc_base_ast_Ast_node_is_literal(c, kspl_lit_541722d5)) {
-          kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(flat, c);
-        }
-      }
-    }
-    r->children = flat;
-  }
-
-  if (id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_postfix && r->children->len > (Sz)0) {
-    return kspl_ksplc_base_ast_Ast_node_treeify_postfix_chain(r);
-  }
-
-  return r;
-}
-
-static const KSPL_UNUSED Slice_U8 kspl_lit_2337982b = KSPL_STR_INIT("postfix");
-static KSPL_UNUSED ksplc_base_ast_Ast_node *kspl_ksplc_base_ast_Ast_node_treeify_postfix_chain(ksplc_base_ast_Ast_node *r) {
-  Sz ch_len = r->children->len;
-  ksplc_base_ast_Ast_node *left = kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)0);
-  Sz k = (Sz)1;
-  {
-    for (; k < ch_len;) {
-      {
-        ksplc_base_ast_Ast_node *c = kspl_ksplc_base_ast_Ast_node_get_child(r, k);
-        ksplc_base_ast_Ast_node *__k_tmp3 = kspl_ksplc_base_ast_Ast_node_new((ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_postfix, kspl_lit_2337982b, r->loc);
-        (void)__k_tmp3;
-        ksplc_base_ast_Ast_node *op_node = kspl_ksplc_base_ast_Ast_node_add_child(__k_tmp3, left);
-        if (c->kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_literal && c->kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_keyword) {
-          k = (Sz)((size_t)(k) + (size_t)((Sz)1));
-          left = op_node;
-          goto _mir_label_1;
-        }
-
-        (void)(kspl_ksplc_base_ast_Ast_node_add_child(op_node, c));
-        if (kspl_Slice_U8_Const_equals(c->text, kspl_lit_66214057)) {
-          if ((Sz)((size_t)(k) + (size_t)((Sz)1)) >= ch_len) {
-            goto _mir_label_2;
-          }
-
-          (void)(kspl_ksplc_base_ast_Ast_node_add_child(op_node, kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)((size_t)(k) + (size_t)((Sz)1)))));
-          k = (Sz)((size_t)(k) + (size_t)((Sz)2));
-          if (k < ch_len && kspl_ksplc_base_ast_Ast_node_get_child(r, k)->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_type_args) {
-            (void)(kspl_ksplc_base_ast_Ast_node_add_child(op_node, kspl_ksplc_base_ast_Ast_node_get_child(r, k)));
-            k = (Sz)((size_t)(k) + (size_t)((Sz)1));
-          }
-
-        }
-
-        else
-            if (kspl_Slice_U8_Const_equals(c->text, kspl_lit_3469cde4)) {
-          if ((Sz)((size_t)(k) + (size_t)((Sz)2)) >= ch_len) {
-            goto _mir_label_2;
-          }
-
-          ksplc_base_ast_Ast_node *__k_tmp4 = kspl_ksplc_base_ast_Ast_node_add_child(op_node, kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)((size_t)(k) + (size_t)((Sz)1))));
-          (void)__k_tmp4;
-          (void)(kspl_ksplc_base_ast_Ast_node_add_child(__k_tmp4, kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)((size_t)(k) + (size_t)((Sz)2)))));
-          k = (Sz)((size_t)(k) + (size_t)((Sz)3));
-        }
-
-        else
-            if (kspl_Slice_U8_Const_equals(c->text, kspl_lit_307be7d1)) {
-          Sz consumed = kspl_ksplc_base_ast_Ast_node_attach_call_args(r, op_node, k, ch_len, c->loc);
-          if (consumed == (Sz)0) {
-            goto _mir_label_2;
-          }
-
-          k = (Sz)((size_t)(k) + (size_t)(consumed));
-        }
-
-        else
-            if (kspl_Slice_U8_Const_equals(c->text, kspl_lit_9d5f067e) || kspl_Slice_U8_Const_equals(c->text, kspl_lit_e1b95c98) || kspl_Slice_U8_Const_equals(c->text, kspl_lit_9ccea8dd)) {
-          op_node->text = c->text;
-          k = (Sz)((size_t)(k) + (size_t)((Sz)1));
-        }
-
-        else {
-          k = (Sz)((size_t)(k) + (size_t)((Sz)1));
-        }
-        left = op_node;
-      }
-    _mir_label_1:;
-    }
-  _mir_label_2:;
-  }
-  return left;
-}
-
-static KSPL_UNUSED Sz kspl_ksplc_base_ast_Ast_node_attach_call_args(ksplc_base_ast_Ast_node *r, ksplc_base_ast_Ast_node *op_node, Sz at, Sz ch_len, ksplc_base_ast_Loc loc) {
-  if ((Sz)((size_t)(at) + (size_t)((Sz)1)) >= ch_len) {
-    return (Sz)0;
-  }
-
-  ksplc_base_ast_Ast_node *next_c = kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)((size_t)(at) + (size_t)((Sz)1)));
-  if (next_c->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_literal && kspl_Slice_U8_Const_equals(next_c->text, kspl_lit_2960d690)) {
-    ksplc_base_ast_Ast_node *args_node = kspl_ksplc_base_ast_Ast_node_build_args(loc);
-    (void)(kspl_ksplc_base_ast_Ast_node_add_child(kspl_ksplc_base_ast_Ast_node_add_child(op_node, args_node), next_c));
-    return (Sz)2;
-  }
-
-  if ((Sz)((size_t)(at) + (size_t)((Sz)2)) >= ch_len) {
-    return (Sz)0;
-  }
-
-  ksplc_base_ast_Ast_node *__k_tmp1 = kspl_ksplc_base_ast_Ast_node_add_child(op_node, next_c);
-  (void)__k_tmp1;
-  (void)(kspl_ksplc_base_ast_Ast_node_add_child(__k_tmp1, kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)((size_t)(at) + (size_t)((Sz)2)))));
-  return (Sz)3;
-}
-
-static KSPL_UNUSED Bool kspl_ksplc_parse_normalize_is_expr_wrapper_kind(ksplc_base_ast_kinds_Ast_kind kind_id) {
-  switch (kind_id) {
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_ternary:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_catch_chain:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_or:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_and:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_cmp:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_bor:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_bxor:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_band:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_shift:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_add:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_mul:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_cast:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_unary:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_postfix:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_expr:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_primary:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_assign_op:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_type_arg:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_string_part:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_literal: {
-    return true;
-  }
-  default: {
-    return false;
-  }
-  }
-  KSPL_UNREACHABLE();
-}
-
-static const KSPL_UNUSED Slice_U8 kspl_lit_98b0df55 = KSPL_STR_INIT("ksplc/parse/normalize");
-static KSPL_UNUSED Bool kspl_ksplc_base_ast_Ast_node_should_drop_by_cfg(ksplc_base_ast_Ast_node *r) {
-  if (r == null) {
-    return false;
-  }
-
-  Option_ksplc_base_ast_Ast_node_Ptr __k_tmp1 = kspl_ksplc_base_ast_Ast_node_get_attribute(r, kspl_lit_23cee7a5);
-  (void)__k_tmp1;
-  ksplc_base_ast_Ast_node *__k_tmp2 = {0};
-  (void)__k_tmp2;
-  if (__k_tmp1.tag == kspl_Option_ksplc_base_ast_Ast_node_Ptr_none) {
-    return false;
-  }
-
-  else {
-    __k_tmp2 = __k_tmp1.payload.some.value;
-  }
-  ksplc_base_ast_Ast_node *attr = __k_tmp2;
-  Bool is_neg = false;
-  Slice_U8 target_str = kspl_ksplc_base_ast_Ast_node_cfg_flag_name(attr, &is_neg);
-  if (target_str.len == (Sz)0) {
-    return false;
-  }
-
-  Bool found = false;
-  if (kspl_ksplc_base_core_config.defines != null) {
-    std_list_List_Slice_U8_Const *const *__k_for_coll1 = &kspl_ksplc_base_core_config.defines;
-    (void)__k_for_coll1;
-    {
-      {
-        Sz __k_for_idx1 = (Sz)0;
-        (void)__k_for_idx1;
-        for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-          const Slice_U8 defined_flag = (*(kspl_std_list_List_Slice_U8_Const_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_98b0df55, (Sz)58)));
-          if (kspl_Slice_U8_Const_equals(defined_flag, target_str)) {
-            found = true;
-            goto _mir_label_5;
-          }
-        }
-      }
-    _mir_label_5:;
-    }
-  }
-
-  Bool __k_tmp6 = {0};
-  (void)__k_tmp6;
-  if (is_neg) {
-    __k_tmp6 = found;
-  }
-
-  else {
-    __k_tmp6 = !found;
-  }
-  Bool drop = __k_tmp6;
-  if (drop) {
-    Sz span = kspl_ksplc_base_ast_Ast_node_get_span_length(r);
-    Slice_U8 __k_tmp7 = kspl_ksplc_base_ast_Loc_file(r->loc);
-    (void)__k_tmp7;
-    kspl_ksplc_base_cfg_inactive_record_cfg_inactive(__k_tmp7, (Sz)r->loc.offset, span, target_str, is_neg);
-  }
-
-  return drop;
-}
-
-static const KSPL_UNUSED Slice_U8 kspl_lit_b7bb1dff = KSPL_STR_INIT("\nfatal: AST nesting too deep to normalize. A recursive construct may be unbounded.\n");
-static KSPL_UNUSED Option_ksplc_base_ast_Ast_node_Ptr kspl_ksplc_base_ast_Ast_node_normalize_ast(ksplc_base_ast_Ast_node *r, Slice_U8 src, Sz depth) {
-  if (r == null) {
-    return (Option_ksplc_base_ast_Ast_node_Ptr){.tag = kspl_Option_ksplc_base_ast_Ast_node_Ptr_none};
-  }
-
-  if (depth >= kspl_ksplc_parse_normalize_MAX_PARSE_TREE_DEPTH) {
-    Writer __k_tmp1 = kspl_std_io_err();
-    (void)__k_tmp1;
-    (void)(((__k_tmp1).vtable->s((__k_tmp1).obj, kspl_lit_b7bb1dff)));
-    kspl_std_sys_exit(1);
-  }
-
-  kspl_ksplc_base_ast_Ast_node_apply_modifiers_to_targets(r);
-  if (kspl_ksplc_base_ast_Ast_node_should_drop_by_cfg(r)) {
-    kspl_ksplc_base_ast_Ast_node_morph(r, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_empty, kspl_lit_21a7a1f5);
-    return (Option_ksplc_base_ast_Ast_node_Ptr){.tag = kspl_Option_ksplc_base_ast_Ast_node_Ptr_some, .payload.some = {r}};
-  }
-
-  Sz write_idx = (Sz)0;
-  {
-    I32 i = 0;
-    for (; (Sz)i < r->children->len; i = (I32)((U32)(i) + (U32)(1))) {
-      Option_ksplc_base_ast_Ast_node_Ptr __k_tmp4 = kspl_ksplc_base_ast_Ast_node_normalize_ast(kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)i), src, (Sz)((size_t)(depth) + (size_t)((Sz)1)));
-      (void)__k_tmp4;
-      switch (__k_tmp4.tag) {
-      case kspl_Option_ksplc_base_ast_Ast_node_Ptr_some: {
-        ksplc_base_ast_Ast_node *norm_child = __k_tmp4.payload.some.value;
-        kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_set(r->children, write_idx, norm_child, kspl_lit_98b0df55, (Sz)90);
-        write_idx = (Sz)((size_t)(write_idx) + (size_t)((Sz)1));
-        break;
-      }
-      case kspl_Option_ksplc_base_ast_Ast_node_Ptr_none: {
-        break;
-      }
-      default:
-        KSPL_UNREACHABLE();
-      }
-    }
-  }
-  kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_truncate(r->children, write_idx, kspl_lit_98b0df55, (Sz)92);
-  Option_ksplc_base_ast_Ast_node_Ptr __k_tmp5 = kspl_ksplc_base_ast_Ast_node_elide_node(r);
-  (void)__k_tmp5;
-  ksplc_base_ast_Ast_node *__k_tmp6 = {0};
-  (void)__k_tmp6;
-  if (__k_tmp5.tag == kspl_Option_ksplc_base_ast_Ast_node_Ptr_none) {
-    return (Option_ksplc_base_ast_Ast_node_Ptr){.tag = kspl_Option_ksplc_base_ast_Ast_node_Ptr_none};
-  }
-
-  else {
-    __k_tmp6 = __k_tmp5.payload.some.value;
-  }
-  ksplc_base_ast_Ast_node *elided = __k_tmp6;
-  if (elided != r) {
-    return (Option_ksplc_base_ast_Ast_node_Ptr){.tag = kspl_Option_ksplc_base_ast_Ast_node_Ptr_some, .payload.some = {elided}};
-  }
-
-  return (Option_ksplc_base_ast_Ast_node_Ptr){.tag = kspl_Option_ksplc_base_ast_Ast_node_Ptr_some, .payload.some = {kspl_ksplc_base_ast_Ast_node_normalize_by_kind(kspl_ksplc_base_ast_Ast_node_treeify_expr(elided))}};
-}
-
-static KSPL_UNUSED Bool kspl_ksplc_base_ast_Ast_node_is_modifier(ksplc_base_ast_Ast_node *r) {
-  if (r == null) {
-    return false;
-  }
-
-  if (r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_attribute_list) {
-    return true;
-  }
-
-  if (r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_visibility || r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_linkage) {
-    return true;
-  }
-
-  Bool __k_tmp1 = {0};
-  (void)__k_tmp1;
-  if (r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_keyword || r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_literal) {
-    __k_tmp1 = kspl_Slice_U8_Const_equals(r->text, kspl_lit_0275f6b8) || kspl_Slice_U8_Const_equals(r->text, kspl_lit_8d8faf29);
-  }
-
-  else {
-    __k_tmp1 = false;
-  }
-  return __k_tmp1;
-}
-
-static KSPL_UNUSED Bool kspl_ksplc_base_ast_Ast_node_is_decl_or_stmt(ksplc_base_ast_Ast_node *r) {
-  if (r == null) {
-    return false;
-  }
-
-  ksplc_base_ast_kinds_Ast_kind __k_tmp1 = r->kind_id;
-  (void)__k_tmp1;
-  switch (__k_tmp1) {
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_top_level_item:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_top:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_return:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_throw:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_fallback:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_expr:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_extern:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_extern_struct:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_var:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_const:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_break:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_labeled_block:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_continue:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_embed:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_typedef: {
-    return true;
-  }
-  default: {
-    return false;
-  }
-  }
-  KSPL_UNREACHABLE();
-}
-
-static KSPL_UNUSED Bool kspl_ksplc_base_ast_Ast_node_is_pass_through(ksplc_base_ast_Ast_node *r) {
-  if (r == null) {
-    return false;
-  }
-
-  ksplc_base_ast_kinds_Ast_kind __k_tmp1 = r->kind_id;
-  (void)__k_tmp1;
-  switch (__k_tmp1) {
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_empty:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_top_level_item:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_top: {
-    return true;
-  }
-  default: {
-    return kspl_ksplc_parse_normalize_is_expr_wrapper_kind(r->kind_id);
-  }
-  }
-  KSPL_UNREACHABLE();
-}
-
-static KSPL_UNUSED Bool kspl_ksplc_base_ast_Ast_node_is_modifier_target(ksplc_base_ast_Ast_node *r) {
-  if (r == null) {
-    return false;
-  }
-
-  ksplc_base_ast_kinds_Ast_kind __k_tmp1 = r->kind_id;
-  (void)__k_tmp1;
-  switch (__k_tmp1) {
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_extern:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_extern_struct:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_var:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_const:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_embed:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_typedef:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_struct:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_enum:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_trait:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_fn:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_fn_proto:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_impl:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_import:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_directive: {
-    return true;
-  }
-  default: {
-    return false;
-  }
-  }
-  KSPL_UNREACHABLE();
-}
-
-static const KSPL_UNUSED Slice_U8 kspl_lit_b9186073 = KSPL_STR_INIT("attribute_list");
-static KSPL_UNUSED Option_ksplc_base_ast_Ast_node_Ptr kspl_ksplc_base_ast_Ast_node_elide_attributed_stmt(ksplc_base_ast_Ast_node *r) {
-  if (r->kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt) {
-    return (Option_ksplc_base_ast_Ast_node_Ptr){.tag = kspl_Option_ksplc_base_ast_Ast_node_Ptr_none};
-  }
-
-  if (kspl_ksplc_base_ast_Ast_node_find_child(r, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_attribute_list) == null) {
-    return (Option_ksplc_base_ast_Ast_node_Ptr){.tag = kspl_Option_ksplc_base_ast_Ast_node_Ptr_none};
-  }
-
-  ksplc_base_ast_Ast_node *inner = null;
-  std_list_List_ksplc_base_ast_Ast_node_Ptr *kept = kspl_ksplc_base_ast_new_ast_node_list();
-  Bool saw_attrs = false;
-  std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll2 = &r->children;
-  (void)__k_for_coll2;
-  {
-    Sz __k_for_idx1 = (Sz)0;
-    (void)__k_for_idx1;
-    for (; __k_for_idx1 < (*__k_for_coll2)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx1, kspl_lit_98b0df55, (Sz)170)));
-      if (c->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_attribute_list) {
-        saw_attrs = true;
-        std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll1 = &c->children;
-        (void)__k_for_coll1;
-        {
-          Sz __k_for_idx2 = (Sz)0;
-          (void)__k_for_idx2;
-          for (; __k_for_idx2 < (*__k_for_coll1)->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
-            ksplc_base_ast_Ast_node *const attr = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx2, kspl_lit_98b0df55, (Sz)173)));
-            Bool is_neg = false;
-            if (!kspl_ksplc_base_ast_Ast_node_is_attribute_named(attr, kspl_lit_23cee7a5) || kspl_ksplc_base_ast_Ast_node_cfg_flag_name(attr, &is_neg).len == (Sz)0) {
-              kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(kept, attr);
-            }
-          }
-        }
-      }
-
-      else
-          if (inner == null) {
-        inner = c;
-      }
-
-      else {
-        return (Option_ksplc_base_ast_Ast_node_Ptr){.tag = kspl_Option_ksplc_base_ast_Ast_node_Ptr_none};
-      }
-    }
-  }
-  if (inner == null || !saw_attrs) {
-    return (Option_ksplc_base_ast_Ast_node_Ptr){.tag = kspl_Option_ksplc_base_ast_Ast_node_Ptr_none};
-  }
-
-  if (kept->len > (Sz)0) {
-    ksplc_base_ast_Ast_node *leftover = kspl_ksplc_base_ast_Ast_node_new((ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_attribute_list, kspl_lit_b9186073, r->loc);
-    std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll3 = &kept;
-    (void)__k_for_coll3;
-    {
-      Sz __k_for_idx3 = (Sz)0;
-      (void)__k_for_idx3;
-      for (; __k_for_idx3 < (*__k_for_coll3)->len; __k_for_idx3 = (Sz)((size_t)(__k_for_idx3) + (size_t)((Sz)1))) {
-        ksplc_base_ast_Ast_node *const attr = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll3)), __k_for_idx3, kspl_lit_98b0df55, (Sz)188)));
-        (void)(kspl_ksplc_base_ast_Ast_node_add_child(leftover, attr));
-      }
-    }
-    (void)(kspl_ksplc_base_ast_Ast_node_add_child(inner, leftover));
-  }
-
-  return (Option_ksplc_base_ast_Ast_node_Ptr){.tag = kspl_Option_ksplc_base_ast_Ast_node_Ptr_some, .payload.some = {inner}};
-}
-
-static KSPL_UNUSED Bool kspl_ksplc_base_ast_Ast_node_is_flatten_target(ksplc_base_ast_Ast_node *r) {
-  if (r == null) {
-    return false;
-  }
-
-  ksplc_base_ast_kinds_Ast_kind __k_tmp1 = r->kind_id;
-  (void)__k_tmp1;
-  switch (__k_tmp1) {
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_extern_struct:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_struct:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_enum:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_trait:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_implicit_dot:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_implicit_enum:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_break:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_continue:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_embed:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_typedef:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_fn:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_fn_proto:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_impl:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_import:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_import_selector_list:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_import_selector:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_directive:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_switch:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_args:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_identifier_list:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_type_gen_params:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_type_args:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_compound:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_field_init:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_param_list:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_fn_param:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_type_constraint:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_block:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_struct_field:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_enum_variant:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_enum_field:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_string:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_string_expr:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_attribute_list:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_attribute:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_capture_list:
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_group: {
-    return true;
-  }
-  default: {
-    return false;
-  }
-  }
-  KSPL_UNREACHABLE();
-}
-
-static const KSPL_UNUSED Slice_U8 kspl_lit_2a6ded96 = KSPL_STR_INIT("as");
-static const KSPL_UNUSED Slice_U8 kspl_lit_2b3b8fdb = KSPL_STR_INIT("expr_implicit_dot");
-static const KSPL_UNUSED Slice_U8 kspl_lit_15f0818e = KSPL_STR_INIT("implicit_enum");
-static const KSPL_UNUSED Slice_U8 kspl_lit_e6f2f1f6 = KSPL_STR_INIT("expr_field_init");
-static const KSPL_UNUSED Slice_U8 kspl_lit_7a2f8d91 = KSPL_STR_INIT("fn_param");
-static const KSPL_UNUSED Slice_U8 kspl_lit_440d3249 = KSPL_STR_INIT("\\{");
-static const KSPL_UNUSED Slice_U8 kspl_lit_125795cf = KSPL_STR_INIT("\\}");
-static const KSPL_UNUSED Slice_U8 kspl_lit_161a2d04 = KSPL_STR_INIT("::{");
-static KSPL_UNUSED Bool kspl_ksplc_base_ast_Ast_node_is_trivia_node(ksplc_base_ast_Ast_node *r, Slice_U8 parent_kind) {
-  if (r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_keyword && kspl_Slice_U8_Const_equals(r->text, kspl_lit_2a6ded96)) {
-    return true;
-  }
-
-  if (r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_literal) {
-    Slice_U8 t = r->text;
-    if (t.len == (Sz)1) {
-      const U8 c = (*(t.ptr + 0));
-      if ((U8)c == 46 && (kspl_Slice_U8_Const_equals(parent_kind, kspl_lit_2b3b8fdb) || kspl_Slice_U8_Const_equals(parent_kind, kspl_lit_15f0818e))) {
-        return true;
-      }
-
-      Bool keep_eq = kspl_Slice_U8_Const_equals(parent_kind, kspl_lit_e6f2f1f6) || kspl_Slice_U8_Const_equals(parent_kind, kspl_lit_7a2f8d91);
-      Bool __k_tmp1 = {0};
-      (void)__k_tmp1;
-      if ((U8)c == 61 && keep_eq) {
-        __k_tmp1 = false;
-      }
-
-      else {
-        __k_tmp1 = (U8)c == 59 || (U8)c == 58 || (U8)c == 44 || (U8)c == 123 || (U8)c == 125 || (U8)c == 61 || (U8)c == 40 || (U8)c == 41 || (U8)c == 60 || (U8)c == 62 || (U8)c == 91 || (U8)c == 93 || (U8)c == 38 || (U8)c == 43 || (U8)c == 34 || (U8)c == 35;
-      }
-      return __k_tmp1;
-    }
-
-    if (t.len == (Sz)2) {
-      return kspl_Slice_U8_Const_equals(t, kspl_lit_440d3249) || kspl_Slice_U8_Const_equals(t, kspl_lit_125795cf) || kspl_Slice_U8_Const_equals(t, kspl_lit_c9914cba) || kspl_Slice_U8_Const_equals(t, kspl_lit_7b44ecfd);
-    }
-
-    if (t.len == (Sz)3) {
-      return kspl_Slice_U8_Const_equals(t, kspl_lit_161a2d04);
-    }
-  }
-
-  return false;
-}
-
-static KSPL_UNUSED Bool kspl_ksplc_base_ast_Ast_node_wants_inline(ksplc_base_ast_Ast_node *r, ksplc_base_ast_Ast_node *node) {
-  return (node->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_fn_proto && r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_fn) || node->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_empty;
-}
-
-static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_flatten_inline_nodes(ksplc_base_ast_Ast_node *r) {
-  Bool has_inline = false;
-  std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll1 = &r->children;
-  (void)__k_for_coll1;
-  {
-    {
-      Sz __k_for_idx1 = (Sz)0;
-      (void)__k_for_idx1;
-      for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-        ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_98b0df55, (Sz)247)));
-        if (kspl_ksplc_base_ast_Ast_node_wants_inline(r, c)) {
-          has_inline = true;
-          goto _mir_label_2;
-        }
-      }
-    }
-  _mir_label_2:;
-  }
-  if (!has_inline) {
-    return;
-  }
-
-  std_list_List_ksplc_base_ast_Ast_node_Ptr *flat = kspl_ksplc_base_ast_new_ast_node_list();
-  std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll2 = &r->children;
-  (void)__k_for_coll2;
-  {
-    Sz __k_for_idx2 = (Sz)0;
-    (void)__k_for_idx2;
-    for (; __k_for_idx2 < (*__k_for_coll2)->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx2, kspl_lit_98b0df55, (Sz)254)));
-      if (kspl_ksplc_base_ast_Ast_node_wants_inline(r, c)) {
-        kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push_all(flat, kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_slice(c->children));
-      }
-
-      else {
-        kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(flat, c);
-      }
-    }
-  }
-  r->children = flat;
-  return;
-}
-
-static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_elide_type_paths(ksplc_base_ast_Ast_node *r) {
-  if (r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_path || r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_type_path) {
-    std_list_List_ksplc_base_ast_Ast_node_Ptr *flat = kspl_ksplc_base_ast_new_ast_node_list();
-    std_str_Str s = kspl_std_str_Str_new();
-    Bool is_first_id = true;
-    std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll1 = &r->children;
-    (void)__k_for_coll1;
-    {
-      Sz __k_for_idx1 = (Sz)0;
-      (void)__k_for_idx1;
-      for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-        {
-          ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_98b0df55, (Sz)266)));
-          if (child->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_literal) {
-            goto _mir_label_1;
-          }
-
-          if (child->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_type_args) {
-            (void)(kspl_std_str_Str_s(&s, child->text));
-            kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(flat, child);
-          }
-
-          else {
-            if (!is_first_id) {
-              (void)(kspl_std_str_Str_c(&s, 46));
-            }
-
-            (void)(kspl_std_str_Str_s(&s, child->text));
-            kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(flat, child);
-            is_first_id = false;
-          }
-        }
-      _mir_label_1:;
-      }
-    }
-    r->children = flat;
-    Slice_U8 slice = kspl_std_str_Str_slice(&s);
-    Slice_U8 __k_tmp3 = kspl_std_mem_Arena_dup_str(kspl_ksplc_base_core_arena, slice);
-    (void)__k_tmp3;
-    r->text = __k_tmp3;
-    if (r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_type_path) {
-      kspl_ksplc_base_ast_Ast_node_set_kind(r, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_path);
-    }
-
-    {
-      kspl_std_str_Str_free(&s);
-    }
-  }
-
-  return;
-}
-
-static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_normalize_type_args_text(ksplc_base_ast_Ast_node *r) {
-  std_str_Str s = kspl_std_str_Str_new();
-  (void)(kspl_std_str_Str_s(&s, kspl_lit_c9914cba));
-  Bool is_first = true;
-  std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll2 = &r->children;
-  (void)__k_for_coll2;
-  {
-    Sz __k_for_idx1 = (Sz)0;
-    (void)__k_for_idx1;
-    for (; __k_for_idx1 < (*__k_for_coll2)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      {
-        ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx1, kspl_lit_98b0df55, (Sz)288)));
-        if (c->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_literal || c->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_keyword) {
-          goto _mir_label_1;
-        }
-
-        if (!is_first) {
-          (void)(kspl_std_str_Str_s(&s, kspl_lit_c3b9fd92));
-        }
-
-        if (c->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_type_arg) {
-          Slice_U8 inner_text = c->text;
-          std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll1 = &c->children;
-          (void)__k_for_coll1;
-          {
-            Sz __k_for_idx2 = (Sz)0;
-            (void)__k_for_idx2;
-            for (; __k_for_idx2 < (*__k_for_coll1)->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
-              ksplc_base_ast_Ast_node *const ic = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx2, kspl_lit_98b0df55, (Sz)300)));
-              if (ic->kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_literal && ic->kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_keyword) {
-                inner_text = ic->text;
-              }
-            }
-          }
-          std_str_Str *__k_tmp5 = kspl_std_str_Str_s(&s, kspl_lit_9ccea8dd);
-          (void)__k_tmp5;
-          (void)(kspl_std_str_Str_s(__k_tmp5, inner_text));
-        }
-
-        else {
-          (void)(kspl_std_str_Str_s(&s, c->text));
-        }
-        is_first = false;
-      }
-    _mir_label_1:;
-    }
-  }
-  (void)(kspl_std_str_Str_s(&s, kspl_lit_7b44ecfd));
-  Slice_U8 slice = kspl_std_str_Str_slice(&s);
-  Slice_U8 __k_tmp6 = kspl_std_mem_Arena_dup_str(kspl_ksplc_base_core_arena, slice);
-  (void)__k_tmp6;
-  r->text = __k_tmp6;
-  {
-    kspl_std_str_Str_free(&s);
-  }
-  return;
-  {
-    kspl_std_str_Str_free(&s);
-  }
-}
-
-static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_prepend_children(ksplc_base_ast_Ast_node *r, const std_list_List_ksplc_base_ast_Ast_node_Ptr *items) {
-  {
-    Sz m = items->len;
-    for (; m > (Sz)0; m = (Sz)((size_t)(m) - (size_t)((Sz)1))) {
-      kspl_ksplc_base_ast_Ast_node_insert_child(r, (Sz)0, kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_get(items, (Sz)((size_t)(m) - (size_t)((Sz)1)), kspl_lit_98b0df55, (Sz)314));
-    }
-  }
-  return;
-}
-
-static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_apply_modifiers_to_targets(ksplc_base_ast_Ast_node *r) {
-  Bool has_mod = false;
-  std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll1 = &r->children;
-  (void)__k_for_coll1;
-  {
-    {
-      Sz __k_for_idx1 = (Sz)0;
-      (void)__k_for_idx1;
-      for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-        ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_98b0df55, (Sz)320)));
-        if (kspl_ksplc_base_ast_Ast_node_is_modifier(c)) {
-          has_mod = true;
-          goto _mir_label_2;
-        }
-      }
-    }
-  _mir_label_2:;
-  }
-  if (!has_mod) {
-    return;
-  }
-
-  std_list_List_ksplc_base_ast_Ast_node_Ptr *pushed_children = kspl_ksplc_base_ast_new_ast_node_list();
-  std_list_List_ksplc_base_ast_Ast_node_Ptr *pending_mods = kspl_ksplc_base_ast_new_ast_node_list();
-  std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll2 = &r->children;
-  (void)__k_for_coll2;
-  {
-    Sz __k_for_idx2 = (Sz)0;
-    (void)__k_for_idx2;
-    for (; __k_for_idx2 < (*__k_for_coll2)->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
-      {
-        ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx2, kspl_lit_98b0df55, (Sz)329)));
-        if (kspl_ksplc_base_ast_Ast_node_is_modifier(c)) {
-          if (c->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_literal) {
-            kspl_ksplc_base_ast_Ast_node_set_kind(c, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_keyword);
-          }
-
-          kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(pending_mods, c);
-          goto _mir_label_3;
-        }
-
-        if (pending_mods->len > (Sz)0) {
-          ksplc_base_ast_Ast_node *__k_tmp5 = {0};
-          (void)__k_tmp5;
-          if (c->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_top && c->children->len > (Sz)0) {
-            __k_tmp5 = kspl_ksplc_base_ast_Ast_node_get_child(c, (Sz)0);
-          }
-
-          else {
-            __k_tmp5 = c;
-          }
-          ksplc_base_ast_Ast_node *const target_node = __k_tmp5;
-          if (kspl_ksplc_base_ast_Ast_node_is_modifier_target(target_node)) {
-            kspl_ksplc_base_ast_Ast_node_prepend_children(target_node, pending_mods);
-          }
-
-          else {
-            kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push_all(pushed_children, kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_slice(pending_mods));
-          }
-          kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_clear(pending_mods);
-        }
-
-        kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(pushed_children, c);
-      }
-    _mir_label_3:;
-    }
-  }
-  kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push_all(pushed_children, kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_slice(pending_mods));
-  r->children = pushed_children;
-  return;
-}
-
-static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_clean_and_classify_stmt(ksplc_base_ast_Ast_node *r) {
-  if (kspl_ksplc_base_ast_Ast_node_has_literal_child(r, kspl_lit_5194a643)) {
-    std_list_List_ksplc_base_ast_Ast_node_Ptr *clean = kspl_ksplc_base_ast_new_ast_node_list();
-    std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll1 = &r->children;
-    (void)__k_for_coll1;
-    {
-      Sz __k_for_idx1 = (Sz)0;
-      (void)__k_for_idx1;
-      for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-        ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_98b0df55, (Sz)355)));
-        if (!kspl_ksplc_base_ast_Ast_node_is_literal(c, kspl_lit_5194a643)) {
-          kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(clean, c);
-        }
-      }
-    }
-    r->children = clean;
-  }
-
-  if (r->children->len > (Sz)0) {
-    Sz first_idx = (Sz)0;
-    for (; first_idx < r->children->len && kspl_ksplc_base_ast_Ast_node_is_modifier(kspl_ksplc_base_ast_Ast_node_get_child(r, first_idx));) {
-      first_idx = (Sz)((size_t)(first_idx) + (size_t)((Sz)1));
-    }
-    if (first_idx < r->children->len) {
-      ksplc_base_ast_Ast_node *first = kspl_ksplc_base_ast_Ast_node_get_child(r, first_idx);
-      if (first->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_literal || first->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_keyword) {
-        ksplc_parse_normalize_Decl_kind_info __k_tmp5 = kspl_priv_ksplc_parse_normalize_map_keyword_to_decl_kind(first->text);
-        (void)__k_tmp5;
-        switch (__k_tmp5.tag) {
-        case kspl_ksplc_parse_normalize_Decl_kind_info_valid: {
-          ksplc_base_ast_kinds_Ast_kind k = __k_tmp5.payload.valid.kind;
-          Slice_U8 t = __k_tmp5.payload.valid.text;
-          kspl_ksplc_base_ast_Ast_node_set_kind(r, k);
-          r->text = t;
-          break;
-        }
-        default: {
-        } break;
-        }
-      }
-    }
-  }
-
-  return;
-}
-
-static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_normalize_type_atom(ksplc_base_ast_Ast_node *r) {
-  if (r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_type_atom && r->children->len > (Sz)0) {
-    ksplc_base_ast_Ast_node *child = kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)0);
-    if (child->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_path || child->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_type_path || child->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_primitive_type || child->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_type_atom) {
-      r->text = child->text;
-    }
-  }
-
-  return;
-}
-
-static KSPL_UNUSED Option_ksplc_base_ast_Ast_node_Ptr kspl_ksplc_base_ast_Ast_node_elide_node(ksplc_base_ast_Ast_node *r) {
-  if (r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_visibility && r->children->len > (Sz)0) {
-    ksplc_base_ast_Ast_node *vis = kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)0);
-    kspl_ksplc_base_ast_Ast_node_set_kind(vis, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_keyword);
-    return (Option_ksplc_base_ast_Ast_node_Ptr){.tag = kspl_Option_ksplc_base_ast_Ast_node_Ptr_some, .payload.some = {vis}};
-  }
-
-  if (r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_type_args || r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_type_gen_params) {
-    kspl_ksplc_base_ast_Ast_node_normalize_type_args_text(r);
-  }
-
-  if (kspl_ksplc_base_ast_Ast_node_is_decl_or_stmt(r)) {
-    kspl_ksplc_base_ast_Ast_node_clean_and_classify_stmt(r);
-  }
-
-  Option_ksplc_base_ast_Ast_node_Ptr __k_tmp1 = kspl_ksplc_base_ast_Ast_node_elide_attributed_stmt(r);
-  (void)__k_tmp1;
-  switch (__k_tmp1.tag) {
-  case kspl_Option_ksplc_base_ast_Ast_node_Ptr_some: {
-    ksplc_base_ast_Ast_node *stmt_node = __k_tmp1.payload.some.value;
-    return (Option_ksplc_base_ast_Ast_node_Ptr){.tag = kspl_Option_ksplc_base_ast_Ast_node_Ptr_some, .payload.some = {stmt_node}};
-  }
-  case kspl_Option_ksplc_base_ast_Ast_node_Ptr_none: {
-    break;
-  }
-  default:
-    KSPL_UNREACHABLE();
-  }
-  if (r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_primary && r->children->len == (Sz)3 && kspl_ksplc_base_ast_Ast_node_is_literal(kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)0), kspl_lit_307be7d1)) {
-    ksplc_base_ast_Ast_node *inner = kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)1);
-    I32 __k_tmp3 = {0};
-    (void)__k_tmp3;
-    if (inner->ival < 0) {
-      __k_tmp3 = (I32)((U32)(inner->ival) - (U32)(1));
-    }
-
-    else {
-      __k_tmp3 = (I32)((U32)(0) - (U32)(1));
-    }
-    I32 __k_tmp2 = __k_tmp3;
-    (void)__k_tmp2;
-    inner->ival = __k_tmp2;
-    return (Option_ksplc_base_ast_Ast_node_Ptr){.tag = kspl_Option_ksplc_base_ast_Ast_node_Ptr_some, .payload.some = {inner}};
-  }
-
-  if (r->children->len == (Sz)1 && kspl_ksplc_base_ast_Ast_node_is_pass_through(r)) {
-    return (Option_ksplc_base_ast_Ast_node_Ptr){.tag = kspl_Option_ksplc_base_ast_Ast_node_Ptr_some, .payload.some = {kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)0)}};
-  }
-
-  if (r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_cast && r->children->len == (Sz)3) {
-    ksplc_base_ast_Ast_node *type_node = kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)0);
-    ksplc_base_ast_Ast_node *colon_node = kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)1);
-    ksplc_base_ast_Ast_node *value_node = kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)2);
-    ksplc_base_ast_Ast_node *postfix = kspl_ksplc_base_ast_Ast_node_new((ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_postfix, kspl_lit_6b3fd88b, r->loc);
-    (void)(kspl_ksplc_base_ast_Ast_node_add_child(kspl_ksplc_base_ast_Ast_node_add_child(kspl_ksplc_base_ast_Ast_node_add_child(postfix, value_node), colon_node), type_node));
-    return (Option_ksplc_base_ast_Ast_node_Ptr){.tag = kspl_Option_ksplc_base_ast_Ast_node_Ptr_some, .payload.some = {postfix}};
-  }
-
-  kspl_ksplc_base_ast_Ast_node_elide_type_paths(r);
-  kspl_ksplc_base_ast_Ast_node_normalize_type_atom(r);
-  kspl_ksplc_base_ast_Ast_node_flatten_inline_nodes(r);
-  if ((r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_var || r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_const) && r->children->len == (Sz)0) {
-    kspl_ksplc_base_ast_Ast_node_morph(r, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_empty, kspl_lit_21a7a1f5);
-  }
-
-  return (Option_ksplc_base_ast_Ast_node_Ptr){.tag = kspl_Option_ksplc_base_ast_Ast_node_Ptr_some, .payload.some = {r}};
-}
-
-static const KSPL_UNUSED Slice_U8 kspl_lit_089684fc = KSPL_STR_INIT("[]");
-static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_normalize_type_postfix(ksplc_base_ast_Ast_node *r) {
-  Bool has_inner = false;
-  ksplc_base_ast_Ast_node *inner_node = null;
-  Bool is_err = false;
-  Bool is_opt = false;
-  Bool is_at = false;
-  Bool is_slice_or_array = false;
-  Bool is_mut_mark = false;
-  kspl_ksplc_base_ast_Ast_node_flatten_inline_nodes(r);
-  std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll1 = &r->children;
-  (void)__k_for_coll1;
-  {
-    Sz __k_for_idx1 = (Sz)0;
-    (void)__k_for_idx1;
-    for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_98b0df55, (Sz)437)));
-      if (c->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_literal) {
-        is_err = is_err || kspl_Slice_U8_Const_equals(c->text, kspl_lit_e1b95c98);
-        is_opt = is_opt || kspl_Slice_U8_Const_equals(c->text, kspl_lit_35f86347);
-        is_at = is_at || kspl_Slice_U8_Const_equals(c->text, kspl_lit_9d5f067e);
-        is_slice_or_array = is_slice_or_array || kspl_Slice_U8_Const_equals(c->text, kspl_lit_3469cde4);
-        is_mut_mark = is_mut_mark || kspl_Slice_U8_Const_equals(c->text, kspl_lit_9ccea8dd);
-      }
-
-      else
-          if (c->kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_empty && c->kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_underscore && !kspl_Slice_U8_Const_equals(c->text, kspl_lit_62336a62)) {
-        has_inner = true;
-        inner_node = c;
-      }
-    }
-  }
-  std_list_List_ksplc_base_ast_Ast_node_Ptr *clean = kspl_ksplc_base_ast_new_ast_node_list();
-  if (is_err) {
-    if (has_inner) {
-      Slice_U8 __k_tmp3 = kspl_priv_ksplc_parse_normalize_wrap_child_text(kspl_lit_e1b95c98, inner_node->text, kspl_lit_21a7a1f5);
-      (void)__k_tmp3;
-      r->text = __k_tmp3;
-      kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(clean, inner_node);
-    }
-
-    else {
-      r->text = kspl_lit_e1b95c98;
-    }
-  }
-
-  else
-      if (is_opt) {
-    r->text = kspl_lit_35f86347;
-  }
-
-  else
-      if (is_at) {
-    r->text = kspl_lit_9d5f067e;
-  }
-
-  else
-      if (is_slice_or_array) {
-    if (!has_inner) {
-      r->text = kspl_lit_089684fc;
-    }
-
-    else {
-      Slice_U8 __k_tmp4 = kspl_priv_ksplc_parse_normalize_wrap_child_text(kspl_lit_3469cde4, inner_node->text, kspl_lit_62336a62);
-      (void)__k_tmp4;
-      r->text = __k_tmp4;
-      kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(clean, inner_node);
-    }
-  }
-
-  if (is_mut_mark) {
-    Slice_U8 __k_tmp5 = kspl_priv_ksplc_parse_normalize_wrap_child_text(kspl_lit_9ccea8dd, r->text, kspl_lit_21a7a1f5);
-    (void)__k_tmp5;
-    r->text = __k_tmp5;
-  }
-
-  r->children = clean;
-  return;
-}
-
-static const KSPL_UNUSED Slice_U8 kspl_lit_e066d052 = KSPL_STR_INIT("sizeof");
-static const KSPL_UNUSED Slice_U8 kspl_lit_8787bf8d = KSPL_STR_INIT("offsetof");
-static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_rename_keywords_and_statements(ksplc_base_ast_Ast_node *r) {
-  {
-    I32 j = 0;
-    for (; (Sz)j < r->children->len; j = (I32)((U32)(j) + (U32)(1))) {
-      ksplc_base_ast_Ast_node *c = kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)j);
-      if (c->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_keyword) {
-        if (j == 0) {
-          r->loc = c->loc;
-          r->text = c->text;
-          if (kspl_Slice_U8_Const_equals(c->text, kspl_lit_02dd4848)) {
-            kspl_ksplc_base_ast_Ast_node_set_kind(r, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_return);
-          }
-
-          else
-              if (kspl_Slice_U8_Const_equals(c->text, kspl_lit_a7bf95ef)) {
-            kspl_ksplc_base_ast_Ast_node_set_kind(r, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_throw);
-          }
-
-          else
-              if (kspl_Slice_U8_Const_equals(c->text, kspl_lit_1e42135b)) {
-            kspl_ksplc_base_ast_Ast_node_set_kind(r, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_fallback);
-          }
-        }
-      }
-    }
-  }
-  if (r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_unary) {
-    if (kspl_Slice_U8_Const_equals(r->text, kspl_lit_e066d052)) {
-      kspl_ksplc_base_ast_Ast_node_set_kind(r, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_sizeof);
-    }
-
-    else
-        if (kspl_Slice_U8_Const_equals(r->text, kspl_lit_8787bf8d)) {
-      kspl_ksplc_base_ast_Ast_node_set_kind(r, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_offsetof);
-    }
-  }
-
-  return;
-}
-
-static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_normalize_implicit_enum(ksplc_base_ast_Ast_node *r) {
-  if (r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_primary && r->children->len >= (Sz)2 && kspl_ksplc_base_ast_Ast_node_is_literal(kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)0), kspl_lit_66214057)) {
-    kspl_ksplc_base_ast_Ast_node_set_kind(r, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_implicit_enum);
-    r->text = kspl_lit_15f0818e;
-  }
-
-  return;
-}
-
-static const KSPL_UNUSED Slice_U8 kspl_lit_4c65315e = KSPL_STR_INIT("struct_literal");
-static KSPL_UNUSED ksplc_base_ast_Ast_node *kspl_ksplc_base_ast_Ast_node_normalize_by_kind(ksplc_base_ast_Ast_node *r) {
-  ksplc_base_ast_kinds_Ast_kind __k_tmp1 = r->kind_id;
-  (void)__k_tmp1;
-  switch (__k_tmp1) {
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_args: {
-    r->text = kspl_lit_a7e6c854;
-    break;
-  }
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_case_pattern: {
-    kspl_ksplc_base_ast_Ast_node_normalize_case_pattern(r);
-    break;
-  }
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_impl: {
-    kspl_ksplc_base_ast_Ast_node_normalize_impl_decl(r);
-    break;
-  }
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_ternary: {
-    if (r->children->len == (Sz)5) {
-      std_list_List_ksplc_base_ast_Ast_node_Ptr *flat = kspl_ksplc_base_ast_new_ast_node_list();
-      kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(flat, kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)2));
-      kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(flat, kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)0));
-      kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(flat, kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)4));
-      r->children = flat;
-    }
-
-    break;
-  }
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_for: {
-    kspl_ksplc_base_ast_Ast_node_normalize_loop(r);
-    break;
-  }
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_if_bind: {
-    kspl_ksplc_base_ast_Ast_node_normalize_if_bind(r);
-    break;
-  }
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_if: {
-    kspl_ksplc_base_ast_Ast_node_normalize_if_stmt(r);
-    break;
-  }
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_defer: {
-    kspl_ksplc_base_ast_Ast_node_flatten_var_decl_lists(r);
-    kspl_ksplc_base_ast_Ast_node_normalize_defer_stmt(r);
-    break;
-  }
-  case kspl_ksplc_base_ast_kinds_Ast_kind_k_enum_variant: {
-    kspl_ksplc_base_ast_Ast_node_normalize_enum_variant(r);
-    break;
-  }
-  default: {
-  } break;
-  }
-  kspl_ksplc_base_ast_Ast_node_rename_keywords_and_statements(r);
-  kspl_ksplc_base_ast_Ast_node_normalize_implicit_enum(r);
-  if (kspl_ksplc_base_ast_Ast_node_is_flatten_target(r)) {
-    Slice_U8 current_kind_str = kspl_ksplc_base_ast_Ast_node_get_kind_str(r);
-    Bool has_trivia = false;
-    std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll1 = &r->children;
-    (void)__k_for_coll1;
-    {
-      {
-        Sz __k_for_idx1 = (Sz)0;
-        (void)__k_for_idx1;
-        for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-          ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_98b0df55, (Sz)536)));
-          if (kspl_ksplc_base_ast_Ast_node_is_trivia_node(c, current_kind_str)) {
-            has_trivia = true;
-            goto _mir_label_3;
-          }
-        }
-      }
-    _mir_label_3:;
-    }
-    if (has_trivia) {
-      std_list_List_ksplc_base_ast_Ast_node_Ptr *flat_children = kspl_ksplc_base_ast_new_ast_node_list();
-      std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll2 = &r->children;
-      (void)__k_for_coll2;
-      {
-        Sz __k_for_idx2 = (Sz)0;
-        (void)__k_for_idx2;
-        for (; __k_for_idx2 < (*__k_for_coll2)->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
-          ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx2, kspl_lit_98b0df55, (Sz)542)));
-          if (!kspl_ksplc_base_ast_Ast_node_is_trivia_node(c, current_kind_str)) {
-            kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(flat_children, c);
-          }
-        }
-      }
-      r->children = flat_children;
-    }
-
-    if (r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_compound) {
-      kspl_ksplc_base_ast_Ast_node_set_kind(r, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_struct_literal);
-      r->text = kspl_lit_4c65315e;
-    }
-
-    else
-        if (r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_fn_param && r->children->len == (Sz)1) {
-      ksplc_base_ast_Ast_node *id_node = kspl_ksplc_base_ast_Ast_node_get_child(r, (Sz)0);
-      if (id_node->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_identifier) {
-        (void)(kspl_ksplc_base_ast_Ast_node_add_child(r, kspl_ksplc_base_ast_Ast_node_new((ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_type_expr, kspl_ksplc_base_core_UNKNOWN_TYPE_NAME, r->loc)));
-      }
-    }
-  }
-
-  if (r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_string) {
-    Bool has_interp = false;
-    std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll3 = &r->children;
-    (void)__k_for_coll3;
-    {
-      {
-        Sz __k_for_idx3 = (Sz)0;
-        (void)__k_for_idx3;
-        for (; __k_for_idx3 < (*__k_for_coll3)->len; __k_for_idx3 = (Sz)((size_t)(__k_for_idx3) + (size_t)((Sz)1))) {
-          ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll3)), __k_for_idx3, kspl_lit_98b0df55, (Sz)557)));
-          if (c->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_string_expr) {
-            has_interp = true;
-            goto _mir_label_7;
-          }
-        }
-      }
-    _mir_label_7:;
-    }
-    if (has_interp) {
-      kspl_ksplc_base_ast_Ast_node_set_kind(r, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_string_interp);
-    }
-
-    else {
-      std_list_List_ksplc_base_ast_Ast_node_Ptr *__k_tmp8 = kspl_ksplc_base_ast_new_ast_node_list();
-      (void)__k_tmp8;
-      r->children = __k_tmp8;
-    }
-  }
-
-  if (r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_type_postfix) {
-    kspl_ksplc_base_ast_Ast_node_normalize_type_postfix(r);
-  }
-
-  if (r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_type_expr) {
-    std_str_Str s = kspl_std_str_Str_new();
-    std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll4 = &r->children;
-    (void)__k_for_coll4;
-    {
-      Sz __k_for_idx4 = (Sz)0;
-      (void)__k_for_idx4;
-      for (; __k_for_idx4 < (*__k_for_coll4)->len; __k_for_idx4 = (Sz)((size_t)(__k_for_idx4) + (size_t)((Sz)1))) {
-        ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll4)), __k_for_idx4, kspl_lit_98b0df55, (Sz)572)));
-        (void)(kspl_std_str_Str_s(&s, c->text));
-      }
-    }
-    std_mem_Arena *__k_tmp12 = kspl_ksplc_base_core_arena;
-    (void)__k_tmp12;
-    Slice_U8 __k_tmp11 = kspl_std_mem_Arena_dup_str(__k_tmp12, kspl_std_str_Str_slice(&s));
-    (void)__k_tmp11;
-    r->text = __k_tmp11;
-    {
-      kspl_std_str_Str_free(&s);
-    }
-  }
-
-  kspl_ksplc_base_ast_Ast_node_flatten_var_decl_lists(r);
-  if (r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_switch) {
-    kspl_ksplc_base_ast_Ast_node_normalize_switch_stmt(r);
-  }
-
-  if (r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_program || r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_group) {
-    kspl_ksplc_base_ast_Ast_node_settle_top_level(r);
-  }
-
-  return r;
-}
-
-static KSPL_UNUSED Slice_U8 kspl_priv_ksplc_parse_normalize_wrap_child_text(Slice_U8 prefix, Slice_U8 inner_text, Slice_U8 suffix) {
-  std_str_Str s = kspl_std_str_Str_new();
-  (void)(kspl_std_str_Str_s(kspl_std_str_Str_s(kspl_std_str_Str_s(&s, prefix), inner_text), suffix));
-  Slice_U8 slice = kspl_std_str_Str_slice(&s);
-  Slice_U8 __k_tmp1 = kspl_std_mem_Arena_dup_str(kspl_ksplc_base_core_arena, slice);
-  (void)__k_tmp1;
-  {
-    kspl_std_str_Str_free(&s);
-  }
-  return __k_tmp1;
-  {
-    kspl_std_str_Str_free(&s);
-  }
-  KSPL_UNREACHABLE();
-}
-
-static const KSPL_UNUSED Slice_U8 kspl_lit_9bb4587a = KSPL_STR_INIT("embed");
-static const KSPL_UNUSED Slice_U8 kspl_lit_7947e43b = KSPL_STR_INIT("break");
-static const KSPL_UNUSED Slice_U8 kspl_lit_90de06f2 = KSPL_STR_INIT("continue");
-static const KSPL_UNUSED Slice_U8 kspl_lit_f362e29e = KSPL_STR_INIT("defer");
-static KSPL_UNUSED ksplc_parse_normalize_Decl_kind_info kspl_priv_ksplc_parse_normalize_map_keyword_to_decl_kind(Slice_U8 text) {
-  ksplc_parse_normalize_Decl_kind_info __k_tmp1 = {0};
-  (void)__k_tmp1;
-  if (kspl_Slice_U8_Const_equals(text, kspl_lit_76f3b099) || kspl_Slice_U8_Const_equals(text, kspl_lit_18040838)) {
-    __k_tmp1 = (ksplc_parse_normalize_Decl_kind_info){.tag = kspl_ksplc_parse_normalize_Decl_kind_info_valid, .payload.valid = {(ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_var, text}};
-  }
-
-  else {
-    ksplc_parse_normalize_Decl_kind_info __k_tmp2 = {0};
-    (void)__k_tmp2;
-    if (kspl_Slice_U8_Const_equals(text, kspl_lit_2f929a2c)) {
-      __k_tmp2 = (ksplc_parse_normalize_Decl_kind_info){.tag = kspl_ksplc_parse_normalize_Decl_kind_info_valid, .payload.valid = {(ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_const, text}};
-    }
-
-    else {
-      ksplc_parse_normalize_Decl_kind_info __k_tmp3 = {0};
-      (void)__k_tmp3;
-      if (kspl_Slice_U8_Const_equals(text, kspl_lit_d04e970f)) {
-        __k_tmp3 = (ksplc_parse_normalize_Decl_kind_info){.tag = kspl_ksplc_parse_normalize_Decl_kind_info_valid, .payload.valid = {(ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_fn_proto, kspl_lit_c4f85d5a}};
-      }
-
-      else {
-        ksplc_parse_normalize_Decl_kind_info __k_tmp4 = {0};
-        (void)__k_tmp4;
-        if (kspl_Slice_U8_Const_equals(text, kspl_lit_9bb4587a)) {
-          __k_tmp4 = (ksplc_parse_normalize_Decl_kind_info){.tag = kspl_ksplc_parse_normalize_Decl_kind_info_valid, .payload.valid = {(ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_embed, text}};
-        }
-
-        else {
-          ksplc_parse_normalize_Decl_kind_info __k_tmp5 = {0};
-          (void)__k_tmp5;
-          if (kspl_Slice_U8_Const_equals(text, kspl_lit_7947e43b)) {
-            __k_tmp5 = (ksplc_parse_normalize_Decl_kind_info){.tag = kspl_ksplc_parse_normalize_Decl_kind_info_valid, .payload.valid = {(ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_break, text}};
-          }
-
-          else {
-            ksplc_parse_normalize_Decl_kind_info __k_tmp6 = {0};
-            (void)__k_tmp6;
-            if (kspl_Slice_U8_Const_equals(text, kspl_lit_90de06f2)) {
-              __k_tmp6 = (ksplc_parse_normalize_Decl_kind_info){.tag = kspl_ksplc_parse_normalize_Decl_kind_info_valid, .payload.valid = {(ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_continue, text}};
-            }
-
-            else {
-              ksplc_parse_normalize_Decl_kind_info __k_tmp7 = {0};
-              (void)__k_tmp7;
-              if (kspl_Slice_U8_Const_equals(text, kspl_lit_f362e29e)) {
-                __k_tmp7 = (ksplc_parse_normalize_Decl_kind_info){.tag = kspl_ksplc_parse_normalize_Decl_kind_info_valid, .payload.valid = {(ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_defer, text}};
-              }
-
-              else {
-                ksplc_parse_normalize_Decl_kind_info __k_tmp8 = {0};
-                (void)__k_tmp8;
-                if (kspl_Slice_U8_Const_equals(text, kspl_lit_02dd4848)) {
-                  __k_tmp8 = (ksplc_parse_normalize_Decl_kind_info){.tag = kspl_ksplc_parse_normalize_Decl_kind_info_valid, .payload.valid = {(ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_return, text}};
-                }
-
-                else {
-                  ksplc_parse_normalize_Decl_kind_info __k_tmp9 = {0};
-                  (void)__k_tmp9;
-                  if (kspl_Slice_U8_Const_equals(text, kspl_lit_a7bf95ef)) {
-                    __k_tmp9 = (ksplc_parse_normalize_Decl_kind_info){.tag = kspl_ksplc_parse_normalize_Decl_kind_info_valid, .payload.valid = {(ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_throw, text}};
-                  }
-
-                  else {
-                    ksplc_parse_normalize_Decl_kind_info __k_tmp10 = {0};
-                    (void)__k_tmp10;
-                    if (kspl_Slice_U8_Const_equals(text, kspl_lit_1e42135b)) {
-                      __k_tmp10 = (ksplc_parse_normalize_Decl_kind_info){.tag = kspl_ksplc_parse_normalize_Decl_kind_info_valid, .payload.valid = {(ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_fallback, text}};
-                    }
-
-                    else {
-                      __k_tmp10 = (ksplc_parse_normalize_Decl_kind_info){.tag = kspl_ksplc_parse_normalize_Decl_kind_info_invalid};
-                    }
-                    __k_tmp9 = __k_tmp10;
-                  }
-                  __k_tmp8 = __k_tmp9;
-                }
-                __k_tmp7 = __k_tmp8;
-              }
-              __k_tmp6 = __k_tmp7;
-            }
-            __k_tmp5 = __k_tmp6;
-          }
-          __k_tmp4 = __k_tmp5;
-        }
-        __k_tmp3 = __k_tmp4;
-      }
-      __k_tmp2 = __k_tmp3;
-    }
-    __k_tmp1 = __k_tmp2;
-  }
-  return __k_tmp1;
-}
-
 static KSPL_UNUSED Sz kspl_priv_ksplc_parse_ast_cache_temp_nonce(void) {
   if (kspl_priv_ksplc_parse_ast_cache_nonce == (Sz)0) {
     kspl_priv_ksplc_parse_ast_cache_nonce = (Sz)kspl_std_sys_mono_us() | (Sz)1;
@@ -66403,7 +66946,7 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_parse_ast_cache_build_paths(Slice_U8 log
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      const Slice_U8 d = (*(kspl_std_list_List_Slice_U8_Const_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_1f9b7a81, (Sz)66)));
+      const Slice_U8 d = (*(kspl_std_list_List_Slice_U8_Const_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_1f9b7a81, (Sz)63)));
       (void)(kspl_std_str_Str_c(kspl_std_str_Str_s(&material, d), 0));
     }
   }
@@ -66533,7 +67076,7 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_parse_ast_cache_write_subtree(ksplc_base
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_1f9b7a81, (Sz)148)));
+      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_1f9b7a81, (Sz)145)));
       if (!kspl_priv_ksplc_parse_ast_cache_write_subtree(child, tbl, body, count)) {
         return false;
       }
@@ -66553,7 +67096,7 @@ static KSPL_UNUSED void kspl_ksplc_parse_ast_cache_store(ksplc_parse_ast_cache_E
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const d = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_1f9b7a81, (Sz)161)));
+      ksplc_base_ast_Ast_node *const d = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_1f9b7a81, (Sz)158)));
       if (!kspl_Slice_U8_Const_equals(kspl_ksplc_base_ast_Loc_file(d->loc), logical_name) || !kspl_priv_ksplc_parse_ast_cache_write_subtree(d, tbl, &body, &n_nodes)) {
         {
           kspl_std_str_Str_free(&body);
@@ -66571,7 +67114,7 @@ static KSPL_UNUSED void kspl_ksplc_parse_ast_cache_store(ksplc_parse_ast_cache_E
     (void)__k_for_idx2;
     for (; __k_for_idx2 < __k_for_coll2->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
       {
-        const ksplc_base_cfg_inactive_Cfg_inactive region = (*(kspl_std_list_List_ksplc_base_cfg_inactive_Cfg_inactive_at_ref(__k_for_coll2, __k_for_idx2, kspl_lit_1f9b7a81, (Sz)172)));
+        const ksplc_base_cfg_inactive_Cfg_inactive region = (*(kspl_std_list_List_ksplc_base_cfg_inactive_Cfg_inactive_at_ref(__k_for_coll2, __k_for_idx2, kspl_lit_1f9b7a81, (Sz)169)));
         if (!kspl_Slice_U8_equals(region.file, logical_name)) {
           goto _mir_label_3;
         }
@@ -66608,7 +67151,7 @@ static KSPL_UNUSED void kspl_ksplc_parse_ast_cache_store(ksplc_parse_ast_cache_E
     Sz __k_for_idx3 = (Sz)0;
     (void)__k_for_idx3;
     for (; __k_for_idx3 < (*__k_for_coll3)->len; __k_for_idx3 = (Sz)((size_t)(__k_for_idx3) + (size_t)((Sz)1))) {
-      const Slice_U8 s = (*(kspl_std_list_List_Slice_U8_Const_at_ref((*(__k_for_coll3)), __k_for_idx3, kspl_lit_1f9b7a81, (Sz)189)));
+      const Slice_U8 s = (*(kspl_std_list_List_Slice_U8_Const_at_ref((*(__k_for_coll3)), __k_for_idx3, kspl_lit_1f9b7a81, (Sz)186)));
       kspl_priv_ksplc_parse_ast_cache_put_u32(&out, (U32)s.len);
       (void)(kspl_std_str_Str_s(&out, s));
     }
@@ -66753,13 +67296,13 @@ static KSPL_UNUSED Option_ksplc_base_ast_Ast_node_Ptr kspl_priv_ksplc_parse_ast_
       return (Option_ksplc_base_ast_Ast_node_Ptr){.tag = kspl_Option_ksplc_base_ast_Ast_node_Ptr_none};
     }
 
-    text = kspl_std_list_List_Slice_U8_Const_get(strs, (Sz)((size_t)((Sz)text_id) - (size_t)((Sz)1)), kspl_lit_1f9b7a81, (Sz)266);
+    text = kspl_std_list_List_Slice_U8_Const_get(strs, (Sz)((size_t)((Sz)text_id) - (size_t)((Sz)1)), kspl_lit_1f9b7a81, (Sz)263);
   }
 
   std_list_List_ksplc_base_ast_Ast_node_Ptr *empty = kspl_ksplc_base_ast_empty_child_list();
   Slice_U8 __k_tmp1 = text;
   (void)__k_tmp1;
-  ksplc_base_ast_Ast_node fresh = (ksplc_base_ast_Ast_node){.kind_id = (ksplc_base_ast_kinds_Ast_kind)kspl_tag_range_check((int64_t)((I32)kind_raw), 0, 0LL, 124LL, "ksplc.base.ast_kinds.Ast_kind", "ksplc/parse/ast_cache", 270), .ival = (I32)ival, .text = __k_tmp1, .loc = kspl_ksplc_base_ast_Loc_at_offset(file_loc, (Sz)offset), .children = empty};
+  ksplc_base_ast_Ast_node fresh = (ksplc_base_ast_Ast_node){.kind_id = (ksplc_base_ast_kinds_Ast_kind)kspl_tag_range_check((int64_t)((I32)kind_raw), 0, 0LL, 124LL, "ksplc.base.ast_kinds.Ast_kind", "ksplc/parse/ast_cache", 267), .ival = (I32)ival, .text = __k_tmp1, .loc = kspl_ksplc_base_ast_Loc_at_offset(file_loc, (Sz)offset), .children = empty};
   ksplc_base_ast_Ast_node *node = kspl_std_mem_Arena_create_ksplc_base_ast_Ast_node(kspl_ksplc_base_core_arena, fresh);
   if (n_children == 0U) {
     return (Option_ksplc_base_ast_Ast_node_Ptr){.tag = kspl_Option_ksplc_base_ast_Ast_node_Ptr_some, .payload.some = {node}};
@@ -66931,7 +67474,7 @@ static KSPL_UNUSED Bool kspl_ksplc_parse_ast_cache_load(ksplc_parse_ast_cache_En
       }
 
       else {
-        __k_tmp22 = kspl_std_list_List_Slice_U8_Const_get(strs, (Sz)((size_t)(flag_id) - (size_t)((Sz)1)), kspl_lit_1f9b7a81, (Sz)341);
+        __k_tmp22 = kspl_std_list_List_Slice_U8_Const_get(strs, (Sz)((size_t)(flag_id) - (size_t)((Sz)1)), kspl_lit_1f9b7a81, (Sz)338);
       }
       Slice_U8 flag = __k_tmp22;
       Slice_U8 __k_tmp23 = kspl_std_mem_Arena_dup_str(kspl_ksplc_base_core_arena, logical_name);
@@ -66955,7 +67498,7 @@ static KSPL_UNUSED Bool kspl_ksplc_parse_ast_cache_load(ksplc_parse_ast_cache_En
     Sz __k_for_idx4 = (Sz)0;
     (void)__k_for_idx4;
     for (; __k_for_idx4 < (*__k_for_coll4)->len; __k_for_idx4 = (Sz)((size_t)(__k_for_idx4) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const node = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll4)), __k_for_idx4, kspl_lit_1f9b7a81, (Sz)357)));
+      ksplc_base_ast_Ast_node *const node = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll4)), __k_for_idx4, kspl_lit_1f9b7a81, (Sz)354)));
       if (!kspl_ksplc_base_ast_Ast_node_validate_layout(node, src, logical_name)) {
         kspl_ksplc_parse_ast_cache_stats.misses = (Sz)((size_t)(kspl_ksplc_parse_ast_cache_stats.misses) + (size_t)((Sz)1));
         Bool __k_tmp27 = false;
@@ -66974,7 +67517,7 @@ static KSPL_UNUSED Bool kspl_ksplc_parse_ast_cache_load(ksplc_parse_ast_cache_En
     Sz __k_for_idx5 = (Sz)0;
     (void)__k_for_idx5;
     for (; __k_for_idx5 < (*__k_for_coll5)->len; __k_for_idx5 = (Sz)((size_t)(__k_for_idx5) + (size_t)((Sz)1))) {
-      const ksplc_base_cfg_inactive_Cfg_inactive region = (*(kspl_std_list_List_ksplc_base_cfg_inactive_Cfg_inactive_at_ref((*(__k_for_coll5)), __k_for_idx5, kspl_lit_1f9b7a81, (Sz)362)));
+      const ksplc_base_cfg_inactive_Cfg_inactive region = (*(kspl_std_list_List_ksplc_base_cfg_inactive_Cfg_inactive_at_ref((*(__k_for_coll5)), __k_for_idx5, kspl_lit_1f9b7a81, (Sz)359)));
       kspl_ksplc_base_cfg_inactive_record_cfg_inactive(logical_name, region.offset, region.span, region.flag, region.is_neg);
     }
   }
@@ -68309,12 +68852,12 @@ static KSPL_UNUSED Bool kspl_ksplc_parse_syntax_habit_append_typedef_spelling_hi
   Slice_U8 after = kspl_Slice_U8_Const_trim_spaces(kspl_Slice_U8_Const_sub_from(code, e));
   if (kspl_Slice_U8_Const_equals(word, kspl_lit_0f35fd89)) {
     Sz k = after.len;
-    for (; k > (Sz)0 && kspl_U8_is_alnum((*(kspl_Slice_U8_Const_at_ref(&after, (Sz)((size_t)(k) - (size_t)((Sz)1)), kspl_lit_fd53d276, (Sz)39))));) {
+    for (; k > (Sz)0 && kspl_U8_is_alnum((*(kspl_Slice_U8_Const_at_ref(&after, (Sz)((size_t)(k) - (size_t)((Sz)1)), kspl_lit_fd53d276, (Sz)38))));) {
       k = (Sz)((size_t)(k) - (size_t)((Sz)1));
     }
     Option_Sz __k_tmp3 = kspl_Slice_U8_Const_find_char(after, 61);
     (void)__k_tmp3;
-    if (kspl_Option_Sz_is_some(&__k_tmp3) || k == (Sz)0 || k == after.len || !kspl_U8_is_alpha((*(kspl_Slice_U8_Const_at_ref(&after, k, kspl_lit_fd53d276, (Sz)42))))) {
+    if (kspl_Option_Sz_is_some(&__k_tmp3) || k == (Sz)0 || k == after.len || !kspl_U8_is_alpha((*(kspl_Slice_U8_Const_at_ref(&after, k, kspl_lit_fd53d276, (Sz)41))))) {
       return false;
     }
 
@@ -68372,7 +68915,7 @@ static KSPL_UNUSED Bool kspl_ksplc_parse_syntax_habit_append_statement_word_hint
   Sz e = kspl_ksplc_parse_syntax_line_word_end(code, (Sz)0);
   Slice_U8 word = kspl_Slice_U8_Const_sub(code, (Sz)0, e);
   Slice_U8 rest = kspl_Slice_U8_Const_trim_spaces(kspl_Slice_U8_Const_sub_from(code, e));
-  if (e == (Sz)0 || (e < code.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&code, e, kspl_lit_fd53d276, (Sz)70))) != 32) || kspl_Slice_U8_Const_starts_with(rest, kspl_lit_07ce01c5, (Sz)0) || kspl_Slice_U8_Const_starts_with(rest, kspl_lit_488f9702, (Sz)0) || kspl_Slice_U8_Const_starts_with(rest, kspl_lit_66214057, (Sz)0)) {
+  if (e == (Sz)0 || (e < code.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&code, e, kspl_lit_fd53d276, (Sz)69))) != 32) || kspl_Slice_U8_Const_starts_with(rest, kspl_lit_07ce01c5, (Sz)0) || kspl_Slice_U8_Const_starts_with(rest, kspl_lit_488f9702, (Sz)0) || kspl_Slice_U8_Const_starts_with(rest, kspl_lit_66214057, (Sz)0)) {
     return false;
   }
 
@@ -68569,7 +69112,7 @@ static KSPL_UNUSED Bool kspl_ksplc_parse_syntax_habit_append_step_hint(std_str_S
     op = kspl_Slice_U8_Const_sub(code, (Sz)0, (Sz)2);
   }
 
-  if (place.len == (Sz)0 || !kspl_ksplc_parse_syntax_line_is_word_byte((*(kspl_Slice_U8_Const_at_ref(&place, (Sz)0, kspl_lit_fd53d276, (Sz)166))))) {
+  if (place.len == (Sz)0 || !kspl_ksplc_parse_syntax_line_is_word_byte((*(kspl_Slice_U8_Const_at_ref(&place, (Sz)0, kspl_lit_fd53d276, (Sz)165))))) {
     return false;
   }
 
@@ -68591,7 +69134,7 @@ static KSPL_UNUSED Bool kspl_ksplc_parse_syntax_habit_append_step_hint(std_str_S
   (void)__k_tmp4;
   std_str_Str *__k_tmp3 = kspl_std_str_Str_s(kspl_std_str_Str_s(__k_tmp4, place), kspl_lit_f8a26dd9);
   (void)__k_tmp3;
-  (void)(kspl_std_str_Str_s(kspl_put_std_str_Str_Ptr_std_strfmt_Char_fmt(__k_tmp3, kspl_U8_fmt_char((*(kspl_Slice_U8_Const_at_ref(&op, (Sz)0, kspl_lit_fd53d276, (Sz)171))))), kspl_lit_7b3a1075));
+  (void)(kspl_std_str_Str_s(kspl_put_std_str_Str_Ptr_std_strfmt_Char_fmt(__k_tmp3, kspl_U8_fmt_char((*(kspl_Slice_U8_Const_at_ref(&op, (Sz)0, kspl_lit_fd53d276, (Sz)170))))), kspl_lit_7b3a1075));
   return true;
 }
 
@@ -68626,14 +69169,14 @@ static KSPL_UNUSED ksplc_parse_syntax_habit_Habits kspl_priv_ksplc_parse_syntax_
   }
 
   Sz end = code.len;
-  if (is_head && end > (Sz)0 && (U8)(*(kspl_Slice_U8_Const_at_ref(&code, (Sz)((size_t)(end) - (size_t)((Sz)1)), kspl_lit_fd53d276, (Sz)200))) == 58 && !kspl_Slice_U8_Const_ends_with(code, kspl_lit_6b3fd88b)) {
+  if (is_head && end > (Sz)0 && (U8)(*(kspl_Slice_U8_Const_at_ref(&code, (Sz)((size_t)(end) - (size_t)((Sz)1)), kspl_lit_fd53d276, (Sz)199))) == 58 && !kspl_Slice_U8_Const_ends_with(code, kspl_lit_6b3fd88b)) {
     end = (Sz)((size_t)(end) - (size_t)((Sz)1));
     h.block_colon = true;
   }
 
   for (; i < end;) {
     {
-      const U8 c = (*(kspl_Slice_U8_Const_at_ref(&code, i, kspl_lit_fd53d276, (Sz)204)));
+      const U8 c = (*(kspl_Slice_U8_Const_at_ref(&code, i, kspl_lit_fd53d276, (Sz)203)));
       if ((U8)c == 34 || (U8)c == 39) {
         Sz __k_tmp4 = kspl_ksplc_base_literal_literal_end(code, i);
         (void)__k_tmp4;
@@ -68643,7 +69186,7 @@ static KSPL_UNUSED ksplc_parse_syntax_habit_Habits kspl_priv_ksplc_parse_syntax_
         goto _mir_label_2;
       }
 
-      if (!kspl_ksplc_parse_syntax_line_is_word_byte(c) || (i > (Sz)0 && kspl_ksplc_parse_syntax_line_is_word_byte((*(kspl_Slice_U8_Const_at_ref(&code, (Sz)((size_t)(i) - (size_t)((Sz)1)), kspl_lit_fd53d276, (Sz)210)))))) {
+      if (!kspl_ksplc_parse_syntax_line_is_word_byte(c) || (i > (Sz)0 && kspl_ksplc_parse_syntax_line_is_word_byte((*(kspl_Slice_U8_Const_at_ref(&code, (Sz)((size_t)(i) - (size_t)((Sz)1)), kspl_lit_fd53d276, (Sz)209)))))) {
         (void)(kspl_std_str_Arena_str_c(b, c));
         i = (Sz)((size_t)(i) + (size_t)((Sz)1));
         goto _mir_label_2;
@@ -68679,7 +69222,7 @@ static KSPL_UNUSED ksplc_parse_syntax_habit_Habits kspl_priv_ksplc_parse_syntax_
 
       (void)(kspl_std_str_Arena_str_s(b, to));
       i = e;
-      for (; kspl_Slice_U8_Const_equals(to, kspl_lit_e1b95c98) && i < end && (U8)(*(kspl_Slice_U8_Const_at_ref(&code, i, kspl_lit_fd53d276, (Sz)233))) == 32;) {
+      for (; kspl_Slice_U8_Const_equals(to, kspl_lit_e1b95c98) && i < end && (U8)(*(kspl_Slice_U8_Const_at_ref(&code, i, kspl_lit_fd53d276, (Sz)232))) == 32;) {
         i = (Sz)((size_t)(i) + (size_t)((Sz)1));
       }
     }
@@ -68717,12 +69260,12 @@ static KSPL_UNUSED Sz kspl_priv_ksplc_parse_syntax_habit_closes_at(Slice_U8 text
       Sz __k_tmp3 = kspl_Range_get(&__k_for_coll1, __k_for_idx1);
       (void)__k_tmp3;
       Sz i = __k_tmp3;
-      if ((U8)(*(kspl_Slice_U8_Const_at_ref(&text, i, kspl_lit_fd53d276, (Sz)251))) == 40) {
+      if ((U8)(*(kspl_Slice_U8_Const_at_ref(&text, i, kspl_lit_fd53d276, (Sz)250))) == 40) {
         depth = (Sz)((size_t)(depth) + (size_t)((Sz)1));
       }
 
       else
-          if ((U8)(*(kspl_Slice_U8_Const_at_ref(&text, i, kspl_lit_fd53d276, (Sz)253))) == 41) {
+          if ((U8)(*(kspl_Slice_U8_Const_at_ref(&text, i, kspl_lit_fd53d276, (Sz)252))) == 41) {
         depth = (Sz)((size_t)(depth) - (size_t)((Sz)1));
         if (depth == (Sz)0) {
           return i;
@@ -68770,7 +69313,7 @@ static KSPL_UNUSED Bool kspl_ksplc_parse_syntax_habit_append_habits_hint(std_str
 static const KSPL_UNUSED Slice_U8 kspl_lit_94645ec4 = KSPL_STR_INIT("ksplc/parse/syntax_msg");
 static KSPL_UNUSED Sz kspl_priv_ksplc_parse_syntax_msg_skip_space_back(Slice_U8 src, Sz pos) {
   Sz i = (Sz)((size_t)(pos) - (size_t)((Sz)1));
-  for (; i >= (Sz)0 && ((U8)(*(kspl_Slice_U8_Const_at_ref(&src, i, kspl_lit_94645ec4, (Sz)26))) == 32 || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, i, kspl_lit_94645ec4, (Sz)26))) == 9 || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, i, kspl_lit_94645ec4, (Sz)26))) == 10 || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, i, kspl_lit_94645ec4, (Sz)26))) == 13);) {
+  for (; i >= (Sz)0 && ((U8)(*(kspl_Slice_U8_Const_at_ref(&src, i, kspl_lit_94645ec4, (Sz)25))) == 32 || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, i, kspl_lit_94645ec4, (Sz)25))) == 9 || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, i, kspl_lit_94645ec4, (Sz)25))) == 10 || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, i, kspl_lit_94645ec4, (Sz)25))) == 13);) {
     i = (Sz)((size_t)(i) - (size_t)((Sz)1));
   }
   return i;
@@ -68781,12 +69324,12 @@ static KSPL_UNUSED Slice_U8 kspl_priv_ksplc_parse_syntax_msg_enclosing_block_hea
   Sz i = (Sz)((size_t)(pos) - (size_t)((Sz)1));
   {
     for (; i >= (Sz)0;) {
-      if ((U8)(*(kspl_Slice_U8_Const_at_ref(&src, i, kspl_lit_94645ec4, (Sz)37))) == 125) {
+      if ((U8)(*(kspl_Slice_U8_Const_at_ref(&src, i, kspl_lit_94645ec4, (Sz)36))) == 125) {
         depth = (Sz)((size_t)(depth) + (size_t)((Sz)1));
       }
 
       else
-          if ((U8)(*(kspl_Slice_U8_Const_at_ref(&src, i, kspl_lit_94645ec4, (Sz)39))) == 123) {
+          if ((U8)(*(kspl_Slice_U8_Const_at_ref(&src, i, kspl_lit_94645ec4, (Sz)38))) == 123) {
         if (depth == (Sz)0) {
           goto _mir_label_2;
         }
@@ -68826,7 +69369,7 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_parse_syntax_msg_starts_a_statement(Slic
   }
 
   else {
-    __k_tmp1 = (U8)(*(kspl_Slice_U8_Const_at_ref(&src, before, kspl_lit_94645ec4, (Sz)63))) == 59 || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, before, kspl_lit_94645ec4, (Sz)63))) == 123 || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, before, kspl_lit_94645ec4, (Sz)63))) == 125;
+    __k_tmp1 = (U8)(*(kspl_Slice_U8_Const_at_ref(&src, before, kspl_lit_94645ec4, (Sz)62))) == 59 || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, before, kspl_lit_94645ec4, (Sz)62))) == 123 || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, before, kspl_lit_94645ec4, (Sz)62))) == 125;
   }
   return __k_tmp1;
 }
@@ -68856,19 +69399,19 @@ static KSPL_UNUSED Slice_U8 kspl_priv_ksplc_parse_syntax_msg_forbidden_spelling_
     return kspl_lit_341cf3b7;
   }
 
-  if (pos < src.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, pos, kspl_lit_94645ec4, (Sz)80))) == 123 && kspl_priv_ksplc_parse_syntax_msg_starts_a_statement(src, pos)) {
+  if (pos < src.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, pos, kspl_lit_94645ec4, (Sz)79))) == 123 && kspl_priv_ksplc_parse_syntax_msg_starts_a_statement(src, pos)) {
     return kspl_lit_c99a723b;
   }
 
-  if (pos < src.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, pos, kspl_lit_94645ec4, (Sz)85))) == 123 && kspl_priv_ksplc_parse_syntax_msg_is_switch_head(src, kspl_ksplc_base_lines_line_start(src, pos), pos)) {
+  if (pos < src.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, pos, kspl_lit_94645ec4, (Sz)84))) == 123 && kspl_priv_ksplc_parse_syntax_msg_is_switch_head(src, kspl_ksplc_base_lines_line_start(src, pos), pos)) {
     return kspl_lit_525d8d99;
   }
 
-  if (pos < src.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, pos, kspl_lit_94645ec4, (Sz)89))) == 63) {
+  if (pos < src.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, pos, kspl_lit_94645ec4, (Sz)88))) == 63) {
     return kspl_lit_229b75b2;
   }
 
-  if (pos >= (Sz)1 && pos < src.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, pos, kspl_lit_94645ec4, (Sz)94))) == 46 && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, (Sz)((size_t)(pos) - (size_t)((Sz)1)), kspl_lit_94645ec4, (Sz)94))) == 46) {
+  if (pos >= (Sz)1 && pos < src.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, pos, kspl_lit_94645ec4, (Sz)93))) == 46 && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, (Sz)((size_t)(pos) - (size_t)((Sz)1)), kspl_lit_94645ec4, (Sz)93))) == 46) {
     if (kspl_priv_ksplc_parse_syntax_msg_on_case_line(src, pos)) {
       return kspl_lit_57ee9deb;
     }
@@ -68877,7 +69420,7 @@ static KSPL_UNUSED Slice_U8 kspl_priv_ksplc_parse_syntax_msg_forbidden_spelling_
   }
 
   Sz before = kspl_priv_ksplc_parse_syntax_msg_skip_space_back(src, pos);
-  if (before >= (Sz)0 && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, before, kspl_lit_94645ec4, (Sz)103))) == 41 && kspl_Slice_U8_Const_starts_with(src, kspl_lit_d04e970f, pos) && kspl_ksplc_parse_syntax_line_word_end(src, pos) == (Sz)((size_t)(pos) + (size_t)((Sz)2))) {
+  if (before >= (Sz)0 && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, before, kspl_lit_94645ec4, (Sz)102))) == 41 && kspl_Slice_U8_Const_starts_with(src, kspl_lit_d04e970f, pos) && kspl_ksplc_parse_syntax_line_word_end(src, pos) == (Sz)((size_t)(pos) + (size_t)((Sz)2))) {
     return kspl_lit_a437ac1d;
   }
 
@@ -68897,11 +69440,11 @@ static KSPL_UNUSED Slice_U8 kspl_priv_ksplc_parse_syntax_msg_forbidden_spelling_
     return kspl_lit_ca078ac7;
   }
 
-  if (pos < src.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, pos, kspl_lit_94645ec4, (Sz)125))) == 44 && kspl_Slice_U8_Const_equals(kspl_priv_ksplc_parse_syntax_msg_enclosing_block_head(src, pos), kspl_lit_4ea954fe)) {
+  if (pos < src.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, pos, kspl_lit_94645ec4, (Sz)124))) == 44 && kspl_Slice_U8_Const_equals(kspl_priv_ksplc_parse_syntax_msg_enclosing_block_head(src, pos), kspl_lit_4ea954fe)) {
     return kspl_lit_b530cde8;
   }
 
-  if (pos < src.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, pos, kspl_lit_94645ec4, (Sz)130))) == 44) {
+  if (pos < src.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, pos, kspl_lit_94645ec4, (Sz)129))) == 44) {
     Option_Slice_U8_Const __k_tmp3 = kspl_priv_ksplc_parse_syntax_msg_one_per_part_note(src, pos);
     (void)__k_tmp3;
     switch (__k_tmp3.tag) {
@@ -68921,7 +69464,7 @@ static KSPL_UNUSED Slice_U8 kspl_priv_ksplc_parse_syntax_msg_forbidden_spelling_
     return kspl_lit_9d88a8f7;
   }
 
-  if (pos < src.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, pos, kspl_lit_94645ec4, (Sz)141))) == 44 && kspl_Slice_U8_Const_equals(kspl_priv_ksplc_parse_syntax_msg_enclosing_block_head(src, pos), kspl_lit_834ace72)) {
+  if (pos < src.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, pos, kspl_lit_94645ec4, (Sz)140))) == 44 && kspl_Slice_U8_Const_equals(kspl_priv_ksplc_parse_syntax_msg_enclosing_block_head(src, pos), kspl_lit_834ace72)) {
     return kspl_lit_28179e48;
   }
 
@@ -68942,9 +69485,9 @@ static KSPL_UNUSED Option_Slice_U8_Const kspl_priv_ksplc_parse_syntax_msg_one_pe
     return (Option_Slice_U8_Const){.tag = kspl_Option_Slice_U8_Const_some, .payload.some = {kspl_lit_38898359}};
   }
 
-  if (start >= (Sz)1 && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, (Sz)((size_t)(start) - (size_t)((Sz)1)), kspl_lit_94645ec4, (Sz)159))) == 59) {
+  if (start >= (Sz)1 && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, (Sz)((size_t)(start) - (size_t)((Sz)1)), kspl_lit_94645ec4, (Sz)158))) == 59) {
     Sz cond_start = kspl_priv_ksplc_parse_syntax_msg_statement_start(src, (Sz)((size_t)(start) - (size_t)((Sz)1)));
-    if (cond_start >= (Sz)1 && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, (Sz)((size_t)(cond_start) - (size_t)((Sz)1)), kspl_lit_94645ec4, (Sz)161))) == 59 && kspl_priv_ksplc_parse_syntax_msg_loop_header_at(src, kspl_priv_ksplc_parse_syntax_msg_statement_start(src, (Sz)((size_t)(cond_start) - (size_t)((Sz)1))))) {
+    if (cond_start >= (Sz)1 && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, (Sz)((size_t)(cond_start) - (size_t)((Sz)1)), kspl_lit_94645ec4, (Sz)160))) == 59 && kspl_priv_ksplc_parse_syntax_msg_loop_header_at(src, kspl_priv_ksplc_parse_syntax_msg_statement_start(src, (Sz)((size_t)(cond_start) - (size_t)((Sz)1))))) {
       return (Option_Slice_U8_Const){.tag = kspl_Option_Slice_U8_Const_some, .payload.some = {kspl_lit_d163a3a0}};
     }
   }
@@ -68958,7 +69501,7 @@ static KSPL_UNUSED Option_Slice_U8_Const kspl_priv_ksplc_parse_syntax_msg_one_pe
 
 static KSPL_UNUSED Bool kspl_priv_ksplc_parse_syntax_msg_loop_header_at(Slice_U8 src, Sz at) {
   Sz s = at;
-  for (; s < src.len && ((U8)(*(kspl_Slice_U8_Const_at_ref(&src, s, kspl_lit_94645ec4, (Sz)174))) == 32 || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, s, kspl_lit_94645ec4, (Sz)174))) == 9 || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, s, kspl_lit_94645ec4, (Sz)174))) == 10 || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, s, kspl_lit_94645ec4, (Sz)174))) == 13);) {
+  for (; s < src.len && ((U8)(*(kspl_Slice_U8_Const_at_ref(&src, s, kspl_lit_94645ec4, (Sz)173))) == 32 || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, s, kspl_lit_94645ec4, (Sz)173))) == 9 || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, s, kspl_lit_94645ec4, (Sz)173))) == 10 || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, s, kspl_lit_94645ec4, (Sz)173))) == 13);) {
     s = (Sz)((size_t)(s) + (size_t)((Sz)1));
   }
   Slice_U8 code = kspl_ksplc_parse_syntax_line_code_line(src, s).code;
@@ -68985,7 +69528,7 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_parse_syntax_msg_loop_header_at(Slice_U8
 static KSPL_UNUSED Bool kspl_priv_ksplc_parse_syntax_msg_is_switch_head(Slice_U8 src, Sz from, Sz to) {
   Slice_U8 code = kspl_Slice_U8_Const_trim_spaces(kspl_Slice_U8_Const_sub(src, from, (Sz)((size_t)(to) - (size_t)(from))));
   Sz e = kspl_ksplc_parse_syntax_line_word_end(code, (Sz)0);
-  if (e > (Sz)0 && e < code.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&code, e, kspl_lit_94645ec4, (Sz)188))) == 58 && !kspl_Slice_U8_Const_starts_with(code, kspl_lit_6b3fd88b, e)) {
+  if (e > (Sz)0 && e < code.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&code, e, kspl_lit_94645ec4, (Sz)187))) == 58 && !kspl_Slice_U8_Const_starts_with(code, kspl_lit_6b3fd88b, e)) {
     code = kspl_Slice_U8_Const_trim_spaces(kspl_Slice_U8_Const_sub_from(code, (Sz)((size_t)(e) + (size_t)((Sz)1))));
   }
 
@@ -69013,7 +69556,7 @@ static KSPL_UNUSED Slice_U8 kspl_priv_ksplc_parse_syntax_msg_odd_indent_name(Sli
   }
 
   Sz s = kspl_ksplc_base_lines_line_start(src, pos);
-  for (; s < src.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, s, kspl_lit_94645ec4, (Sz)201))) == 32;) {
+  for (; s < src.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, s, kspl_lit_94645ec4, (Sz)200))) == 32;) {
     s = (Sz)((size_t)(s) + (size_t)((Sz)1));
   }
   if (s >= src.len) {
@@ -69028,15 +69571,15 @@ static KSPL_UNUSED Slice_U8 kspl_priv_ksplc_parse_syntax_msg_odd_indent_name(Sli
     return kspl_lit_67ed93d1;
   }
 
-  if ((U8)(*(kspl_Slice_U8_Const_at_ref(&src, s, kspl_lit_94645ec4, (Sz)209))) == 9) {
+  if ((U8)(*(kspl_Slice_U8_Const_at_ref(&src, s, kspl_lit_94645ec4, (Sz)208))) == 9) {
     return kspl_lit_8467818d;
   }
 
-  if ((U8)(*(kspl_Slice_U8_Const_at_ref(&src, s, kspl_lit_94645ec4, (Sz)211))) == 0x0c) {
+  if ((U8)(*(kspl_Slice_U8_Const_at_ref(&src, s, kspl_lit_94645ec4, (Sz)210))) == 0x0c) {
     return kspl_lit_0d0154cf;
   }
 
-  if ((U8)(*(kspl_Slice_U8_Const_at_ref(&src, s, kspl_lit_94645ec4, (Sz)213))) == 0x0b) {
+  if ((U8)(*(kspl_Slice_U8_Const_at_ref(&src, s, kspl_lit_94645ec4, (Sz)212))) == 0x0b) {
     return kspl_lit_aa38827f;
   }
 
@@ -69059,7 +69602,7 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_parse_syntax_msg_block_head_without_body
     {
       i = (Sz)((size_t)(i) + (size_t)((Sz)1));
       Sz n = (Sz)0;
-      for (; (Sz)((size_t)(i) + (size_t)(n)) < src.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, (Sz)((size_t)(i) + (size_t)(n)), kspl_lit_94645ec4, (Sz)234))) == 32;) {
+      for (; (Sz)((size_t)(i) + (size_t)(n)) < src.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, (Sz)((size_t)(i) + (size_t)(n)), kspl_lit_94645ec4, (Sz)233))) == 32;) {
         n = (Sz)((size_t)(n) + (size_t)((Sz)1));
       }
       Sz at = (Sz)((size_t)(i) + (size_t)(n));
@@ -69067,7 +69610,7 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_parse_syntax_msg_block_head_without_body
         return true;
       }
 
-      if ((U8)(*(kspl_Slice_U8_Const_at_ref(&src, at, kspl_lit_94645ec4, (Sz)239))) == 10 || kspl_Slice_U8_Const_starts_with(src, kspl_lit_46675f04, at)) {
+      if ((U8)(*(kspl_Slice_U8_Const_at_ref(&src, at, kspl_lit_94645ec4, (Sz)238))) == 10 || kspl_Slice_U8_Const_starts_with(src, kspl_lit_46675f04, at)) {
         i = kspl_ksplc_base_lines_line_end(src, at);
         goto _mir_label_1;
       }
@@ -69188,7 +69731,7 @@ static KSPL_UNUSED Sz kspl_priv_ksplc_parse_syntax_msg_statement_start(Slice_U8 
   Sz i = (Sz)((size_t)(pos) - (size_t)((Sz)1));
   {
     for (; i >= (Sz)0;) {
-      const U8 ch = (*(kspl_Slice_U8_Const_at_ref(&src, i, kspl_lit_94645ec4, (Sz)335)));
+      const U8 ch = (*(kspl_Slice_U8_Const_at_ref(&src, i, kspl_lit_94645ec4, (Sz)334)));
       if ((U8)ch == 125 || (U8)ch == 41 || (U8)ch == 93) {
         depth = (Sz)((size_t)(depth) + (size_t)((Sz)1));
       }
@@ -69216,23 +69759,23 @@ static KSPL_UNUSED Sz kspl_priv_ksplc_parse_syntax_msg_statement_start(Slice_U8 
 
 static KSPL_UNUSED Slice_U8 kspl_priv_ksplc_parse_syntax_msg_declared_name(Slice_U8 src, Sz from) {
   Sz s = from;
-  for (; s < src.len && ((U8)(*(kspl_Slice_U8_Const_at_ref(&src, s, kspl_lit_94645ec4, (Sz)352))) == 32 || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, s, kspl_lit_94645ec4, (Sz)352))) == 9 || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, s, kspl_lit_94645ec4, (Sz)352))) == 10 || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, s, kspl_lit_94645ec4, (Sz)352))) == 13);) {
+  for (; s < src.len && ((U8)(*(kspl_Slice_U8_Const_at_ref(&src, s, kspl_lit_94645ec4, (Sz)351))) == 32 || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, s, kspl_lit_94645ec4, (Sz)351))) == 9 || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, s, kspl_lit_94645ec4, (Sz)351))) == 10 || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, s, kspl_lit_94645ec4, (Sz)351))) == 13);) {
     s = (Sz)((size_t)(s) + (size_t)((Sz)1));
   }
-  if (s < src.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, s, kspl_lit_94645ec4, (Sz)354))) == 36) {
+  if (s < src.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, s, kspl_lit_94645ec4, (Sz)353))) == 36) {
     s = (Sz)((size_t)(s) + (size_t)((Sz)1));
   }
 
   Sz e = kspl_ksplc_parse_syntax_line_word_end(src, s);
-  if (e == s || kspl_U8_is_digit((*(kspl_Slice_U8_Const_at_ref(&src, s, kspl_lit_94645ec4, (Sz)357))))) {
+  if (e == s || kspl_U8_is_digit((*(kspl_Slice_U8_Const_at_ref(&src, s, kspl_lit_94645ec4, (Sz)356))))) {
     return kspl_lit_21a7a1f5;
   }
 
   Sz c = e;
-  for (; c < src.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, c, kspl_lit_94645ec4, (Sz)360))) == 32;) {
+  for (; c < src.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, c, kspl_lit_94645ec4, (Sz)359))) == 32;) {
     c = (Sz)((size_t)(c) + (size_t)((Sz)1));
   }
-  if (c >= src.len || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, c, kspl_lit_94645ec4, (Sz)362))) != 58 || kspl_Slice_U8_Const_starts_with(src, kspl_lit_6b3fd88b, c)) {
+  if (c >= src.len || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, c, kspl_lit_94645ec4, (Sz)361))) != 58 || kspl_Slice_U8_Const_starts_with(src, kspl_lit_6b3fd88b, c)) {
     return kspl_lit_21a7a1f5;
   }
 
@@ -69243,7 +69786,7 @@ static const KSPL_UNUSED Slice_U8 kspl_lit_b828660a = KSPL_STR_INIT(" if");
 static const KSPL_UNUSED Slice_U8 kspl_lit_153e11d4 = KSPL_STR_INIT(" else");
 static KSPL_UNUSED Bool kspl_priv_ksplc_parse_syntax_msg_statement_has_if_without_else(Slice_U8 src, Sz pos) {
   Sz start = (Sz)((size_t)(pos) - (size_t)((Sz)1));
-  for (; start >= (Sz)0 && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, start, kspl_lit_94645ec4, (Sz)369))) != 59 && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, start, kspl_lit_94645ec4, (Sz)369))) != 123 && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, start, kspl_lit_94645ec4, (Sz)369))) != 125;) {
+  for (; start >= (Sz)0 && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, start, kspl_lit_94645ec4, (Sz)368))) != 59 && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, start, kspl_lit_94645ec4, (Sz)368))) != 123 && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, start, kspl_lit_94645ec4, (Sz)368))) != 125;) {
     start = (Sz)((size_t)(start) - (size_t)((Sz)1));
   }
   Slice_U8 span = kspl_Slice_U8_Const_sub(src, (Sz)((size_t)(start) + (size_t)((Sz)1)), (Sz)((size_t)((Sz)((size_t)(pos) - (size_t)(start))) - (size_t)((Sz)1)));
@@ -69269,13 +69812,13 @@ static const KSPL_UNUSED Slice_U8 kspl_lit_96ae6528 = KSPL_STR_INIT("\n  Note: t
 static const KSPL_UNUSED Slice_U8 kspl_lit_3a5ab830 = KSPL_STR_INIT(" is never closed. What follows it was read as its contents. Close it where its contents end.");
 static KSPL_UNUSED Bool kspl_priv_ksplc_parse_syntax_msg_append_unclosed_bracket_hint(std_str_Str *msg, Slice_U8 src, Sz pos) {
   Sz at = kspl_priv_ksplc_parse_syntax_msg_innermost_open(src, pos);
-  if (at < (Sz)0 || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, at, kspl_lit_94645ec4, (Sz)384))) == 123) {
+  if (at < (Sz)0 || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, at, kspl_lit_94645ec4, (Sz)383))) == 123) {
     return false;
   }
 
   U8 __k_tmp1 = {0};
   (void)__k_tmp1;
-  if ((U8)(*(kspl_Slice_U8_Const_at_ref(&src, at, kspl_lit_94645ec4, (Sz)386))) == 40) {
+  if ((U8)(*(kspl_Slice_U8_Const_at_ref(&src, at, kspl_lit_94645ec4, (Sz)385))) == 40) {
     __k_tmp1 = 41;
   }
 
@@ -69283,12 +69826,12 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_parse_syntax_msg_append_unclosed_bracket
     __k_tmp1 = 93;
   }
   U8 closer = __k_tmp1;
-  if (pos < src.len && ((U8)(*(kspl_Slice_U8_Const_at_ref(&src, pos, kspl_lit_94645ec4, (Sz)387))) == 41 || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, pos, kspl_lit_94645ec4, (Sz)387))) == 93) && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, pos, kspl_lit_94645ec4, (Sz)387))) != closer) {
+  if (pos < src.len && ((U8)(*(kspl_Slice_U8_Const_at_ref(&src, pos, kspl_lit_94645ec4, (Sz)386))) == 41 || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, pos, kspl_lit_94645ec4, (Sz)386))) == 93) && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, pos, kspl_lit_94645ec4, (Sz)386))) != closer) {
     std_str_Str *__k_tmp3 = kspl_std_str_Str_s(msg, kspl_lit_5631077b);
     (void)__k_tmp3;
-    std_str_Str *__k_tmp2 = kspl_std_str_Str_s(kspl_put_std_str_Str_Ptr_std_strfmt_Char_fmt(__k_tmp3, kspl_U8_fmt_char((*(kspl_Slice_U8_Const_at_ref(&src, pos, kspl_lit_94645ec4, (Sz)388))))), kspl_lit_c31f0f3f);
+    std_str_Str *__k_tmp2 = kspl_std_str_Str_s(kspl_put_std_str_Str_Ptr_std_strfmt_Char_fmt(__k_tmp3, kspl_U8_fmt_char((*(kspl_Slice_U8_Const_at_ref(&src, pos, kspl_lit_94645ec4, (Sz)387))))), kspl_lit_c31f0f3f);
     (void)__k_tmp2;
-    (void)(kspl_std_str_Str_s(kspl_put_std_str_Str_Ptr_std_strfmt_Char_fmt(__k_tmp2, kspl_U8_fmt_char((*(kspl_Slice_U8_Const_at_ref(&src, at, kspl_lit_94645ec4, (Sz)388))))), kspl_lit_e203834d));
+    (void)(kspl_std_str_Str_s(kspl_put_std_str_Str_Ptr_std_strfmt_Char_fmt(__k_tmp2, kspl_U8_fmt_char((*(kspl_Slice_U8_Const_at_ref(&src, at, kspl_lit_94645ec4, (Sz)387))))), kspl_lit_e203834d));
     kspl_priv_ksplc_parse_syntax_msg_append_place(msg, src, at);
     std_str_Str *__k_tmp4 = kspl_std_str_Str_s(msg, kspl_lit_bbf7fa6a);
     (void)__k_tmp4;
@@ -69300,7 +69843,7 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_parse_syntax_msg_append_unclosed_bracket
   Sz j = pos;
   {
     for (; j < src.len;) {
-      const U8 c = (*(kspl_Slice_U8_Const_at_ref(&src, j, kspl_lit_94645ec4, (Sz)395)));
+      const U8 c = (*(kspl_Slice_U8_Const_at_ref(&src, j, kspl_lit_94645ec4, (Sz)394)));
       if ((U8)c == 40 || (U8)c == 91 || (U8)c == 123) {
         depth = (Sz)((size_t)(depth) + (size_t)((Sz)1));
       }
@@ -69324,7 +69867,7 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_parse_syntax_msg_append_unclosed_bracket
   }
   std_str_Str *__k_tmp7 = kspl_std_str_Str_s(msg, kspl_lit_96ae6528);
   (void)__k_tmp7;
-  (void)(kspl_std_str_Str_s(kspl_put_std_str_Str_Ptr_std_strfmt_Char_fmt(__k_tmp7, kspl_U8_fmt_char((*(kspl_Slice_U8_Const_at_ref(&src, at, kspl_lit_94645ec4, (Sz)405))))), kspl_lit_e203834d));
+  (void)(kspl_std_str_Str_s(kspl_put_std_str_Str_Ptr_std_strfmt_Char_fmt(__k_tmp7, kspl_U8_fmt_char((*(kspl_Slice_U8_Const_at_ref(&src, at, kspl_lit_94645ec4, (Sz)404))))), kspl_lit_e203834d));
   kspl_priv_ksplc_parse_syntax_msg_append_place(msg, src, at);
   (void)(kspl_std_str_Str_s(msg, kspl_lit_3a5ab830));
   return true;
@@ -69336,7 +69879,7 @@ static KSPL_UNUSED Sz kspl_priv_ksplc_parse_syntax_msg_innermost_open(Slice_U8 s
   Sz i = (Sz)0;
   for (; i < pos && i < src.len;) {
     {
-      const U8 c = (*(kspl_Slice_U8_Const_at_ref(&src, i, kspl_lit_94645ec4, (Sz)419)));
+      const U8 c = (*(kspl_Slice_U8_Const_at_ref(&src, i, kspl_lit_94645ec4, (Sz)418)));
       if (((U8)c == 34 || (U8)c == 39) && kspl_ksplc_base_literal_literal_end(src, i) > pos) {
         Sz inner = kspl_ksplc_base_literal_interpolation_open_at(src, i, pos);
         if (inner < (Sz)0) {
@@ -69355,7 +69898,7 @@ static KSPL_UNUSED Sz kspl_priv_ksplc_parse_syntax_msg_innermost_open(Slice_U8 s
 
         Sz __k_tmp3 = i;
         (void)__k_tmp3;
-        open.data[kspl_bounds_check(n, 64, "ksplc/parse/syntax_msg", 432)] = __k_tmp3;
+        open.data[kspl_bounds_check(n, 64, "ksplc/parse/syntax_msg", 431)] = __k_tmp3;
         n = (Sz)((size_t)(n) + (size_t)((Sz)1));
       }
 
@@ -69371,7 +69914,7 @@ static KSPL_UNUSED Sz kspl_priv_ksplc_parse_syntax_msg_innermost_open(Slice_U8 s
   Sz __k_tmp4 = {0};
   (void)__k_tmp4;
   if (n > (Sz)0) {
-    __k_tmp4 = open.data[kspl_bounds_check((Sz)((size_t)(n) - (size_t)((Sz)1)), 64, "ksplc/parse/syntax_msg", 437)];
+    __k_tmp4 = open.data[kspl_bounds_check((Sz)((size_t)(n) - (size_t)((Sz)1)), 64, "ksplc/parse/syntax_msg", 436)];
   }
 
   else {
@@ -69381,26 +69924,26 @@ static KSPL_UNUSED Sz kspl_priv_ksplc_parse_syntax_msg_innermost_open(Slice_U8 s
 }
 
 static KSPL_UNUSED Bool kspl_priv_ksplc_parse_syntax_msg_opened_by_layout(Slice_U8 src, Sz at) {
-  if (at < (Sz)1 || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, at, kspl_lit_94645ec4, (Sz)444))) != 123 || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, (Sz)((size_t)(at) - (size_t)((Sz)1)), kspl_lit_94645ec4, (Sz)444))) != 32) {
+  if (at < (Sz)1 || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, at, kspl_lit_94645ec4, (Sz)443))) != 123 || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, (Sz)((size_t)(at) - (size_t)((Sz)1)), kspl_lit_94645ec4, (Sz)443))) != 32) {
     return false;
   }
 
   Sz j = (Sz)((size_t)(at) + (size_t)((Sz)1));
-  for (; j < src.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, j, kspl_lit_94645ec4, (Sz)447))) == 32;) {
+  for (; j < src.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, j, kspl_lit_94645ec4, (Sz)446))) == 32;) {
     j = (Sz)((size_t)(j) + (size_t)((Sz)1));
   }
-  if (j < src.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, j, kspl_lit_94645ec4, (Sz)449))) != 10 && !kspl_Slice_U8_Const_starts_with(src, kspl_lit_46675f04, j)) {
+  if (j < src.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, j, kspl_lit_94645ec4, (Sz)448))) != 10 && !kspl_Slice_U8_Const_starts_with(src, kspl_lit_46675f04, j)) {
     return false;
   }
 
   Sz around = kspl_priv_ksplc_parse_syntax_msg_innermost_open(src, at);
-  return around < (Sz)0 || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, around, kspl_lit_94645ec4, (Sz)452))) == 123;
+  return around < (Sz)0 || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, around, kspl_lit_94645ec4, (Sz)451))) == 123;
 }
 
 static const KSPL_UNUSED Slice_U8 kspl_lit_3c0b2258 = KSPL_STR_INIT("\n  Note: a name is written with ASCII letters, digits and '_' alone. '");
 static const KSPL_UNUSED Slice_U8 kspl_lit_888d7fac = KSPL_STR_INIT("' cannot appear in a name. Spell the name in ASCII. Put other text in a string or a comment.");
 static KSPL_UNUSED Bool kspl_priv_ksplc_parse_syntax_msg_append_non_ascii_hint(std_str_Str *msg, Slice_U8 src, Sz pos) {
-  if (pos >= src.len || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, pos, kspl_lit_94645ec4, (Sz)460))) < 0x80) {
+  if (pos >= src.len || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, pos, kspl_lit_94645ec4, (Sz)459))) < 0x80) {
     return false;
   }
 
@@ -69419,11 +69962,11 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_parse_syntax_msg_append_missing_comma_hi
     return false;
   }
 
-  const U8 before = (*(kspl_Slice_U8_Const_at_ref(&src, (Sz)((size_t)(at) - (size_t)((Sz)1)), kspl_lit_94645ec4, (Sz)478)));
-  Bool call = (U8)(*(kspl_Slice_U8_Const_at_ref(&src, at, kspl_lit_94645ec4, (Sz)480))) == 40 && (kspl_U8_is_alnum(before) || (U8)before == 41 || (U8)before == 93 || (U8)before == 62);
-  Bool value = (U8)(*(kspl_Slice_U8_Const_at_ref(&src, at, kspl_lit_94645ec4, (Sz)482))) == 123 && at >= (Sz)2 && (U8)before == 58 && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, (Sz)((size_t)(at) - (size_t)((Sz)2)), kspl_lit_94645ec4, (Sz)482))) == 58;
+  const U8 before = (*(kspl_Slice_U8_Const_at_ref(&src, (Sz)((size_t)(at) - (size_t)((Sz)1)), kspl_lit_94645ec4, (Sz)477)));
+  Bool call = (U8)(*(kspl_Slice_U8_Const_at_ref(&src, at, kspl_lit_94645ec4, (Sz)479))) == 40 && (kspl_U8_is_alnum(before) || (U8)before == 41 || (U8)before == 93 || (U8)before == 62);
+  Bool value = (U8)(*(kspl_Slice_U8_Const_at_ref(&src, at, kspl_lit_94645ec4, (Sz)481))) == 123 && at >= (Sz)2 && (U8)before == 58 && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, (Sz)((size_t)(at) - (size_t)((Sz)2)), kspl_lit_94645ec4, (Sz)481))) == 58;
   Sz prev = kspl_priv_ksplc_parse_syntax_msg_skip_space_back(src, pos);
-  if (!(call || value) || prev <= at || (Sz)((size_t)(prev) + (size_t)((Sz)1)) == pos || !kspl_priv_ksplc_parse_syntax_msg_ends_item((*(kspl_Slice_U8_Const_at_ref(&src, prev, kspl_lit_94645ec4, (Sz)484))))) {
+  if (!(call || value) || prev <= at || (Sz)((size_t)(prev) + (size_t)((Sz)1)) == pos || !kspl_priv_ksplc_parse_syntax_msg_ends_item((*(kspl_Slice_U8_Const_at_ref(&src, prev, kspl_lit_94645ec4, (Sz)483))))) {
     return false;
   }
 
@@ -69449,33 +69992,33 @@ static const KSPL_UNUSED Slice_U8 kspl_lit_2ba4fc74 = KSPL_STR_INIT(", or '0x");
 static const KSPL_UNUSED Slice_U8 kspl_lit_2d49f294 = KSPL_STR_INIT("' for the octal one C would read");
 static KSPL_UNUSED Bool kspl_priv_ksplc_parse_syntax_msg_append_leading_zero_msg(std_str_Str *msg, Slice_U8 src, Sz pos) {
   Sz start = kspl_std_math_min_Sz(pos, src.len);
-  for (; start > (Sz)0 && (kspl_U8_is_digit((*(kspl_Slice_U8_Const_at_ref(&src, (Sz)((size_t)(start) - (size_t)((Sz)1)), kspl_lit_94645ec4, (Sz)502)))) || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, (Sz)((size_t)(start) - (size_t)((Sz)1)), kspl_lit_94645ec4, (Sz)502))) == 95);) {
+  for (; start > (Sz)0 && (kspl_U8_is_digit((*(kspl_Slice_U8_Const_at_ref(&src, (Sz)((size_t)(start) - (size_t)((Sz)1)), kspl_lit_94645ec4, (Sz)501)))) || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, (Sz)((size_t)(start) - (size_t)((Sz)1)), kspl_lit_94645ec4, (Sz)501))) == 95);) {
     start = (Sz)((size_t)(start) - (size_t)((Sz)1));
   }
-  if (start >= src.len || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, start, kspl_lit_94645ec4, (Sz)504))) != 48 || (Sz)((size_t)(start) + (size_t)((Sz)1)) >= src.len || !(kspl_U8_is_digit((*(kspl_Slice_U8_Const_at_ref(&src, (Sz)((size_t)(start) + (size_t)((Sz)1)), kspl_lit_94645ec4, (Sz)505)))) || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, (Sz)((size_t)(start) + (size_t)((Sz)1)), kspl_lit_94645ec4, (Sz)505))) == 95)) {
+  if (start >= src.len || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, start, kspl_lit_94645ec4, (Sz)503))) != 48 || (Sz)((size_t)(start) + (size_t)((Sz)1)) >= src.len || !(kspl_U8_is_digit((*(kspl_Slice_U8_Const_at_ref(&src, (Sz)((size_t)(start) + (size_t)((Sz)1)), kspl_lit_94645ec4, (Sz)504)))) || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, (Sz)((size_t)(start) + (size_t)((Sz)1)), kspl_lit_94645ec4, (Sz)504))) == 95)) {
     return false;
   }
 
-  if (start > (Sz)0 && (kspl_U8_is_alnum((*(kspl_Slice_U8_Const_at_ref(&src, (Sz)((size_t)(start) - (size_t)((Sz)1)), kspl_lit_94645ec4, (Sz)507)))) || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, (Sz)((size_t)(start) - (size_t)((Sz)1)), kspl_lit_94645ec4, (Sz)507))) == 46)) {
+  if (start > (Sz)0 && (kspl_U8_is_alnum((*(kspl_Slice_U8_Const_at_ref(&src, (Sz)((size_t)(start) - (size_t)((Sz)1)), kspl_lit_94645ec4, (Sz)506)))) || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, (Sz)((size_t)(start) - (size_t)((Sz)1)), kspl_lit_94645ec4, (Sz)506))) == 46)) {
     return false;
   }
 
   Sz end = start;
   U64 octal = 0ULL;
   Bool is_octal = true;
-  for (; end < src.len && (kspl_U8_is_digit((*(kspl_Slice_U8_Const_at_ref(&src, end, kspl_lit_94645ec4, (Sz)512)))) || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, end, kspl_lit_94645ec4, (Sz)512))) == 95);) {
-    if ((U8)(*(kspl_Slice_U8_Const_at_ref(&src, end, kspl_lit_94645ec4, (Sz)513))) != 95) {
-      is_octal = is_octal && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, end, kspl_lit_94645ec4, (Sz)514))) <= 55 && octal < 0x1000000000000000ULL;
+  for (; end < src.len && (kspl_U8_is_digit((*(kspl_Slice_U8_Const_at_ref(&src, end, kspl_lit_94645ec4, (Sz)511)))) || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, end, kspl_lit_94645ec4, (Sz)511))) == 95);) {
+    if ((U8)(*(kspl_Slice_U8_Const_at_ref(&src, end, kspl_lit_94645ec4, (Sz)512))) != 95) {
+      is_octal = is_octal && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, end, kspl_lit_94645ec4, (Sz)513))) <= 55 && octal < 0x1000000000000000ULL;
       U64 __k_tmp5 = octal * 8ULL;
       (void)__k_tmp5;
-      octal = __k_tmp5 + (U64)((U8)((unsigned)((U8)(*(kspl_Slice_U8_Const_at_ref(&src, end, kspl_lit_94645ec4, (Sz)515)))) - (unsigned)(48)));
+      octal = __k_tmp5 + (U64)((U8)((unsigned)((U8)(*(kspl_Slice_U8_Const_at_ref(&src, end, kspl_lit_94645ec4, (Sz)514)))) - (unsigned)(48)));
     }
 
     end = (Sz)((size_t)(end) + (size_t)((Sz)1));
   }
   Slice_U8 spelled = kspl_Slice_U8_Const_sub(src, start, (Sz)((size_t)(end) - (size_t)(start)));
   Sz rest = start;
-  for (; rest < (Sz)((size_t)(end) - (size_t)((Sz)1)) && ((U8)(*(kspl_Slice_U8_Const_at_ref(&src, rest, kspl_lit_94645ec4, (Sz)519))) == 48 || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, rest, kspl_lit_94645ec4, (Sz)519))) == 95);) {
+  for (; rest < (Sz)((size_t)(end) - (size_t)((Sz)1)) && ((U8)(*(kspl_Slice_U8_Const_at_ref(&src, rest, kspl_lit_94645ec4, (Sz)518))) == 48 || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, rest, kspl_lit_94645ec4, (Sz)518))) == 95);) {
     rest = (Sz)((size_t)(rest) + (size_t)((Sz)1));
   }
   std_str_Str *__k_tmp8 = kspl_std_str_Str_s(kspl_std_str_Str_s(kspl_std_str_Str_s(kspl_std_str_Str_s(msg, kspl_lit_b7e3fb1e), spelled), kspl_lit_8c4181d7), kspl_lit_5dbccf1c);
@@ -69501,19 +70044,19 @@ static const KSPL_UNUSED Slice_U8 kspl_lit_562092a8 = KSPL_STR_INIT("0 or 1");
 static const KSPL_UNUSED Slice_U8 kspl_lit_4a888cc4 = KSPL_STR_INIT(") after '0");
 static const KSPL_UNUSED Slice_U8 kspl_lit_e33be51f = KSPL_STR_INIT("'; '_' may stand between digits.");
 static KSPL_UNUSED Bool kspl_priv_ksplc_parse_syntax_msg_append_based_digit_hint(std_str_Str *msg, Slice_U8 src, Sz pos) {
-  if (pos <= (Sz)0 || pos >= src.len || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, (Sz)((size_t)(pos) - (size_t)((Sz)1)), kspl_lit_94645ec4, (Sz)533))) != 48 || ((U8)(*(kspl_Slice_U8_Const_at_ref(&src, pos, kspl_lit_94645ec4, (Sz)534))) != 120 && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, pos, kspl_lit_94645ec4, (Sz)534))) != 98)) {
+  if (pos <= (Sz)0 || pos >= src.len || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, (Sz)((size_t)(pos) - (size_t)((Sz)1)), kspl_lit_94645ec4, (Sz)532))) != 48 || ((U8)(*(kspl_Slice_U8_Const_at_ref(&src, pos, kspl_lit_94645ec4, (Sz)533))) != 120 && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, pos, kspl_lit_94645ec4, (Sz)533))) != 98)) {
     return false;
   }
 
-  if (pos >= (Sz)2 && (kspl_U8_is_alnum((*(kspl_Slice_U8_Const_at_ref(&src, (Sz)((size_t)(pos) - (size_t)((Sz)2)), kspl_lit_94645ec4, (Sz)537)))) || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, (Sz)((size_t)(pos) - (size_t)((Sz)2)), kspl_lit_94645ec4, (Sz)537))) == 95 || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, (Sz)((size_t)(pos) - (size_t)((Sz)2)), kspl_lit_94645ec4, (Sz)537))) == 46)) {
+  if (pos >= (Sz)2 && (kspl_U8_is_alnum((*(kspl_Slice_U8_Const_at_ref(&src, (Sz)((size_t)(pos) - (size_t)((Sz)2)), kspl_lit_94645ec4, (Sz)536)))) || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, (Sz)((size_t)(pos) - (size_t)((Sz)2)), kspl_lit_94645ec4, (Sz)536))) == 95 || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, (Sz)((size_t)(pos) - (size_t)((Sz)2)), kspl_lit_94645ec4, (Sz)536))) == 46)) {
     return false;
   }
 
   Sz end = (Sz)((size_t)(pos) + (size_t)((Sz)1));
-  for (; end < src.len && (kspl_U8_is_alnum((*(kspl_Slice_U8_Const_at_ref(&src, end, kspl_lit_94645ec4, (Sz)540)))) || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, end, kspl_lit_94645ec4, (Sz)540))) == 95);) {
+  for (; end < src.len && (kspl_U8_is_alnum((*(kspl_Slice_U8_Const_at_ref(&src, end, kspl_lit_94645ec4, (Sz)539)))) || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, end, kspl_lit_94645ec4, (Sz)539))) == 95);) {
     end = (Sz)((size_t)(end) + (size_t)((Sz)1));
   }
-  Bool hex = (U8)(*(kspl_Slice_U8_Const_at_ref(&src, pos, kspl_lit_94645ec4, (Sz)542))) == 120;
+  Bool hex = (U8)(*(kspl_Slice_U8_Const_at_ref(&src, pos, kspl_lit_94645ec4, (Sz)541))) == 120;
   std_str_Str *__k_tmp6 = kspl_std_str_Str_s(msg, kspl_lit_4a130efa);
   (void)__k_tmp6;
   std_str_Str *__k_tmp5 = kspl_std_str_Str_s(kspl_std_str_Str_s(__k_tmp6, kspl_Slice_U8_Const_sub(src, (Sz)((size_t)(pos) - (size_t)((Sz)1)), (Sz)((size_t)((Sz)((size_t)(end) - (size_t)(pos))) + (size_t)((Sz)1)))), kspl_lit_472dab27);
@@ -69540,32 +70083,32 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_parse_syntax_msg_append_based_digit_hint
   }
   std_str_Str *__k_tmp3 = kspl_std_str_Str_s(kspl_std_str_Str_s(__k_tmp4, __k_tmp8), kspl_lit_4a888cc4);
   (void)__k_tmp3;
-  (void)(kspl_std_str_Str_s(kspl_std_str_Str_c(__k_tmp3, (*(kspl_Slice_U8_Const_at_ref(&src, pos, kspl_lit_94645ec4, (Sz)545)))), kspl_lit_e33be51f));
+  (void)(kspl_std_str_Str_s(kspl_std_str_Str_c(__k_tmp3, (*(kspl_Slice_U8_Const_at_ref(&src, pos, kspl_lit_94645ec4, (Sz)544)))), kspl_lit_e33be51f));
   return true;
 }
 
 static const KSPL_UNUSED Slice_U8 kspl_lit_eb26f56a = KSPL_STR_INIT("\n  Note: an exponent is written only on a floating-point literal, after a '.'. Write '");
 static const KSPL_UNUSED Slice_U8 kspl_lit_f851ce0f = KSPL_STR_INIT("' for an F64, or the integer's digits in full.");
 static KSPL_UNUSED Bool kspl_priv_ksplc_parse_syntax_msg_append_integer_exponent_hint(std_str_Str *msg, Slice_U8 src, Sz pos) {
-  if (pos <= (Sz)0 || (Sz)((size_t)(pos) + (size_t)((Sz)1)) >= src.len || ((U8)(*(kspl_Slice_U8_Const_at_ref(&src, pos, kspl_lit_94645ec4, (Sz)553))) != 101 && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, pos, kspl_lit_94645ec4, (Sz)553))) != 69)) {
+  if (pos <= (Sz)0 || (Sz)((size_t)(pos) + (size_t)((Sz)1)) >= src.len || ((U8)(*(kspl_Slice_U8_Const_at_ref(&src, pos, kspl_lit_94645ec4, (Sz)552))) != 101 && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, pos, kspl_lit_94645ec4, (Sz)552))) != 69)) {
     return false;
   }
 
-  const U8 after = (*(kspl_Slice_U8_Const_at_ref(&src, (Sz)((size_t)(pos) + (size_t)((Sz)1)), kspl_lit_94645ec4, (Sz)555)));
-  if (!(kspl_U8_is_digit(after) || (((U8)after == 45 || (U8)after == 43) && (Sz)((size_t)(pos) + (size_t)((Sz)2)) < src.len && kspl_U8_is_digit((*(kspl_Slice_U8_Const_at_ref(&src, (Sz)((size_t)(pos) + (size_t)((Sz)2)), kspl_lit_94645ec4, (Sz)557))))))) {
+  const U8 after = (*(kspl_Slice_U8_Const_at_ref(&src, (Sz)((size_t)(pos) + (size_t)((Sz)1)), kspl_lit_94645ec4, (Sz)554)));
+  if (!(kspl_U8_is_digit(after) || (((U8)after == 45 || (U8)after == 43) && (Sz)((size_t)(pos) + (size_t)((Sz)2)) < src.len && kspl_U8_is_digit((*(kspl_Slice_U8_Const_at_ref(&src, (Sz)((size_t)(pos) + (size_t)((Sz)2)), kspl_lit_94645ec4, (Sz)556))))))) {
     return false;
   }
 
   Sz start = pos;
-  for (; start > (Sz)0 && (kspl_U8_is_digit((*(kspl_Slice_U8_Const_at_ref(&src, (Sz)((size_t)(start) - (size_t)((Sz)1)), kspl_lit_94645ec4, (Sz)560)))) || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, (Sz)((size_t)(start) - (size_t)((Sz)1)), kspl_lit_94645ec4, (Sz)560))) == 95);) {
+  for (; start > (Sz)0 && (kspl_U8_is_digit((*(kspl_Slice_U8_Const_at_ref(&src, (Sz)((size_t)(start) - (size_t)((Sz)1)), kspl_lit_94645ec4, (Sz)559)))) || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, (Sz)((size_t)(start) - (size_t)((Sz)1)), kspl_lit_94645ec4, (Sz)559))) == 95);) {
     start = (Sz)((size_t)(start) - (size_t)((Sz)1));
   }
-  if (start == pos || (start > (Sz)0 && (kspl_U8_is_alnum((*(kspl_Slice_U8_Const_at_ref(&src, (Sz)((size_t)(start) - (size_t)((Sz)1)), kspl_lit_94645ec4, (Sz)563)))) || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, (Sz)((size_t)(start) - (size_t)((Sz)1)), kspl_lit_94645ec4, (Sz)563))) == 46))) {
+  if (start == pos || (start > (Sz)0 && (kspl_U8_is_alnum((*(kspl_Slice_U8_Const_at_ref(&src, (Sz)((size_t)(start) - (size_t)((Sz)1)), kspl_lit_94645ec4, (Sz)562)))) || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, (Sz)((size_t)(start) - (size_t)((Sz)1)), kspl_lit_94645ec4, (Sz)562))) == 46))) {
     return false;
   }
 
   Sz end = (Sz)((size_t)(pos) + (size_t)((Sz)2));
-  for (; end < src.len && kspl_U8_is_digit((*(kspl_Slice_U8_Const_at_ref(&src, end, kspl_lit_94645ec4, (Sz)566))));) {
+  for (; end < src.len && kspl_U8_is_digit((*(kspl_Slice_U8_Const_at_ref(&src, end, kspl_lit_94645ec4, (Sz)565))));) {
     end = (Sz)((size_t)(end) + (size_t)((Sz)1));
   }
   Slice_U8 digits = kspl_Slice_U8_Const_sub(src, start, (Sz)((size_t)(pos) - (size_t)(start)));
@@ -69576,7 +70119,7 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_parse_syntax_msg_append_integer_exponent
 }
 
 static KSPL_UNUSED Bool kspl_priv_ksplc_parse_syntax_msg_starts_item(Slice_U8 src, Sz at) {
-  const U8 c = (*(kspl_Slice_U8_Const_at_ref(&src, at, kspl_lit_94645ec4, (Sz)578)));
+  const U8 c = (*(kspl_Slice_U8_Const_at_ref(&src, at, kspl_lit_94645ec4, (Sz)577)));
   if (!(kspl_U8_is_alnum(c) || (U8)c == 34 || (U8)c == 39 || (U8)c == 40 || (U8)c == 46 || (U8)c == 36)) {
     return false;
   }
@@ -69602,7 +70145,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_parse_syntax_msg_append_place(std_str_St
 }
 
 static KSPL_UNUSED Sz kspl_priv_ksplc_parse_syntax_msg_text_step(Slice_U8 src, Sz i) {
-  const U8 c = (*(kspl_Slice_U8_Const_at_ref(&src, i, kspl_lit_94645ec4, (Sz)602)));
+  const U8 c = (*(kspl_Slice_U8_Const_at_ref(&src, i, kspl_lit_94645ec4, (Sz)601)));
   if ((U8)c == 34 || (U8)c == 39) {
     return kspl_ksplc_base_literal_literal_end(src, i);
   }
@@ -69635,7 +70178,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_parse_syntax_msg_append_expected(std_str
     return;
   }
 
-  U8 head = kspl_U8_to_lower((*(kspl_Slice_U8_Const_at_ref(&expected.text, (Sz)0, kspl_lit_94645ec4, (Sz)625))));
+  U8 head = kspl_U8_to_lower((*(kspl_Slice_U8_Const_at_ref(&expected.text, (Sz)0, kspl_lit_94645ec4, (Sz)624))));
   Slice_U8 __k_tmp1 = {0};
   (void)__k_tmp1;
   if (head == 97 || head == 105 || head == 117 || head == 101 || head == 111) {
@@ -69655,7 +70198,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_parse_syntax_msg_append_expected(std_str
       Sz __k_tmp4 = kspl_Range_get(&__k_for_coll1, __k_for_idx1);
       (void)__k_tmp4;
       Sz i = __k_tmp4;
-      const U8 c = (*(kspl_Slice_U8_Const_at_ref(&expected.text, i, kspl_lit_94645ec4, (Sz)630)));
+      const U8 c = (*(kspl_Slice_U8_Const_at_ref(&expected.text, i, kspl_lit_94645ec4, (Sz)629)));
       U8 __k_tmp5 = {0};
       (void)__k_tmp5;
       if ((U8)c == 95) {
@@ -69711,7 +70254,7 @@ static KSPL_UNUSED Sz kspl_priv_ksplc_parse_syntax_msg_missing_stmt_end_at(kspeg
   }
 
   Sz brace = kspl_priv_ksplc_parse_syntax_msg_innermost_open(src, pos);
-  if (brace < (Sz)0 || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, brace, kspl_lit_94645ec4, (Sz)657))) != 123 || !kspl_priv_ksplc_parse_syntax_msg_inside_bracket(src, brace)) {
+  if (brace < (Sz)0 || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, brace, kspl_lit_94645ec4, (Sz)656))) != 123 || !kspl_priv_ksplc_parse_syntax_msg_inside_bracket(src, brace)) {
     return (Sz)((size_t)(0) - (size_t)((Sz)1));
   }
 
@@ -69760,7 +70303,7 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_parse_syntax_msg_expects_stmt_end(kspeg_
 static KSPL_UNUSED Bool kspl_priv_ksplc_parse_syntax_msg_inside_bracket(Slice_U8 src, Sz at) {
   Sz o = kspl_priv_ksplc_parse_syntax_msg_innermost_open(src, at);
   for (; o >= (Sz)0;) {
-    if ((U8)(*(kspl_Slice_U8_Const_at_ref(&src, o, kspl_lit_94645ec4, (Sz)679))) != 123) {
+    if ((U8)(*(kspl_Slice_U8_Const_at_ref(&src, o, kspl_lit_94645ec4, (Sz)678))) != 123) {
       return true;
     }
 
@@ -69772,7 +70315,7 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_parse_syntax_msg_inside_bracket(Slice_U8
 static KSPL_UNUSED Sz kspl_priv_ksplc_parse_syntax_msg_unclosed_string_at(Slice_U8 src, Sz pos) {
   Sz i = (Sz)0;
   for (; i < src.len;) {
-    if ((U8)(*(kspl_Slice_U8_Const_at_ref(&src, i, kspl_lit_94645ec4, (Sz)691))) == 34) {
+    if ((U8)(*(kspl_Slice_U8_Const_at_ref(&src, i, kspl_lit_94645ec4, (Sz)690))) == 34) {
       Sz e = kspl_ksplc_base_literal_literal_end(src, i);
       if (e >= src.len && !kspl_priv_ksplc_parse_syntax_msg_closes_at_end(src, i)) {
         Sz __k_tmp3 = {0};
@@ -70060,7 +70603,7 @@ static KSPL_UNUSED void kspl_ksplc_parse_load_Profiler_print_kspeg(const ksplc_p
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < __k_for_coll1->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_parse_load_Kspeg_prof_entry *const p = (*(kspl_std_list_List_ksplc_parse_load_Kspeg_prof_entry_Ptr_at_ref(__k_for_coll1, __k_for_idx1, kspl_lit_2dde05ef, (Sz)146)));
+      ksplc_parse_load_Kspeg_prof_entry *const p = (*(kspl_std_list_List_ksplc_parse_load_Kspeg_prof_entry_Ptr_at_ref(__k_for_coll1, __k_for_idx1, kspl_lit_2dde05ef, (Sz)143)));
       total = (I64)((U64)(total) + (U64)(p->calls));
       total_memo = (I64)((U64)(total_memo) + (U64)(p->memo_hits));
       if (p->memo_off) {
@@ -70092,7 +70635,7 @@ static KSPL_UNUSED void kspl_ksplc_parse_load_Profiler_print_kspeg(const ksplc_p
       Sz __k_tmp10 = kspl_Range_get(&__k_for_coll2, __k_for_idx2);
       (void)__k_tmp10;
       Sz i = __k_tmp10;
-      ksplc_parse_load_Kspeg_prof_entry *p = kspl_std_list_List_ksplc_parse_load_Kspeg_prof_entry_Ptr_get(&ranked, i, kspl_lit_2dde05ef, (Sz)160);
+      ksplc_parse_load_Kspeg_prof_entry *p = kspl_std_list_List_ksplc_parse_load_Kspeg_prof_entry_Ptr_get(&ranked, i, kspl_lit_2dde05ef, (Sz)157);
       I64 failed = (I64)((U64)((I64)((U64)(p->calls) - (U64)(p->memo_hits))) - (U64)(p->parsed_ok));
       std_str_Str sb = kspl_std_str_Str_new();
       std_str_Str *__k_tmp15 = kspl_std_str_Str_s(&sb, kspl_lit_d98025c7);
@@ -70169,7 +70712,7 @@ static KSPL_UNUSED Option_ksplc_base_ast_Ast_node_Ptr kspl_ksplc_parse_load_to_a
 
   ksplc_base_ast_kinds_Ast_kind kind_id = kspl_priv_ksplc_parse_load_rule_kind(knode->kind);
   if (knode->children->len == (Sz)1 && kspl_ksplc_parse_normalize_is_expr_wrapper_kind(kind_id)) {
-    return kspl_ksplc_parse_load_to_ast_node(kspl_std_list_List_kspeg_engine_Node_Ptr_get(knode->children, (Sz)0, kspl_lit_2dde05ef, (Sz)200), file_name, (Sz)((size_t)(depth) + (size_t)((Sz)1)));
+    return kspl_ksplc_parse_load_to_ast_node(kspl_std_list_List_kspeg_engine_Node_Ptr_get(knode->children, (Sz)0, kspl_lit_2dde05ef, (Sz)197), file_name, (Sz)((size_t)(depth) + (size_t)((Sz)1)));
   }
 
   Slice_U8 __k_tmp2 = knode->text;
@@ -70181,7 +70724,7 @@ static KSPL_UNUSED Option_ksplc_base_ast_Ast_node_Ptr kspl_ksplc_parse_load_to_a
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      kspeg_engine_Node *const raw_child = (*(kspl_std_list_List_kspeg_engine_Node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_2dde05ef, (Sz)203)));
+      kspeg_engine_Node *const raw_child = (*(kspl_std_list_List_kspeg_engine_Node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_2dde05ef, (Sz)200)));
       Option_ksplc_base_ast_Ast_node_Ptr __k_tmp5 = kspl_ksplc_parse_load_to_ast_node(raw_child, file_name, (Sz)((size_t)(depth) + (size_t)((Sz)1)));
       (void)__k_tmp5;
       switch (__k_tmp5.tag) {
@@ -70337,7 +70880,7 @@ static KSPL_UNUSED Result_ksplc_base_ast_Ast_node_Ptr_ksplc_parse_load_Parse_err
     std_str_Str msg = kspl_std_str_Str_new();
     std_str_Str *__k_tmp1 = kspl_std_str_Str_s(&msg, kspl_lit_b62ecde4);
     (void)__k_tmp1;
-    (void)(kspl_std_str_Str_s(kspl_put_std_str_Str_Ptr_std_strfmt_Hex_fmt(__k_tmp1, kspl_U8_fmt_hex((*(kspl_Slice_U8_Const_at_ref(&src, bad, kspl_lit_2dde05ef, (Sz)283))), (Sz)2, true, true)), kspl_lit_70e53bcb));
+    (void)(kspl_std_str_Str_s(kspl_put_std_str_Str_Ptr_std_strfmt_Hex_fmt(__k_tmp1, kspl_U8_fmt_hex((*(kspl_Slice_U8_Const_at_ref(&src, bad, kspl_lit_2dde05ef, (Sz)280))), (Sz)2, true, true)), kspl_lit_70e53bcb));
     Slice_U8 __k_tmp2 = kspl_std_str_Str_slice(&msg);
     (void)__k_tmp2;
     kspl_ksplc_base_diag_print_diagnostic(file_path, src, bad, (Sz)1, __k_tmp2, (ksplc_base_diag_Diagnostic_severity)kspl_ksplc_base_diag_Diagnostic_severity_error, kspl_Slice_U8_Const_line_starts(src, kspl_ksplc_base_core_arena));
@@ -70461,7 +71004,7 @@ static KSPL_UNUSED Result_ksplc_base_ast_Ast_node_Ptr_ksplc_parse_load_Parse_err
       Sz __k_for_idx1 = (Sz)0;
       (void)__k_for_idx1;
       for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-        kspeg_engine_Rule_prof *const p = (*(kspl_std_list_List_kspeg_engine_Rule_prof_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_2dde05ef, (Sz)343)));
+        kspeg_engine_Rule_prof *const p = (*(kspl_std_list_List_kspeg_engine_Rule_prof_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_2dde05ef, (Sz)340)));
         ksplc_parse_load_Kspeg_prof_entry *entry = null;
         Option_ksplc_parse_load_Kspeg_prof_entry_Ptr __k_tmp14 = kspl_std_map_Map_Slice_U8_Const_ksplc_parse_load_Kspeg_prof_entry_Ptr_get(&kspl_ksplc_parse_load_prof.kspeg_map, p->name);
         (void)__k_tmp14;
@@ -70528,7 +71071,7 @@ static KSPL_UNUSED Result_ksplc_base_ast_Ast_node_Ptr_ksplc_parse_load_Parse_err
 
 static KSPL_UNUSED std_mem_Arena_state kspl_priv_ksplc_parse_load_save_kspeg_arena(void) {
   if (kspl_ksplc_parse_load_kspeg_arena == null) {
-    kspl_ksplc_parse_load_kspeg_arena = kspl_std_mem_Arena_new((Sz)((size_t)((Sz)((size_t)((Sz)1024) * (size_t)((Sz)1024))) * (size_t)((Sz)16)), (Sz)0, kspl_lit_2dde05ef, (Sz)375);
+    kspl_ksplc_parse_load_kspeg_arena = kspl_std_mem_Arena_new((Sz)((size_t)((Sz)((size_t)((Sz)1024) * (size_t)((Sz)1024))) * (size_t)((Sz)16)), (Sz)0, kspl_lit_2dde05ef, (Sz)372);
   }
 
   return kspl_std_mem_Arena_save(kspl_ksplc_parse_load_kspeg_arena);
@@ -70653,7 +71196,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_parse_load_imports_of_broken(Slice_U8 sr
       Sz __k_for_idx1 = (Sz)0;
       (void)__k_for_idx1;
       for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-        ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_2dde05ef, (Sz)425)));
+        ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_2dde05ef, (Sz)422)));
         ksplc_base_ast_Ast_node *decl = kspl_ksplc_base_ast_Ast_node_unwrap_top_level(child);
         if (decl != null && decl->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_import) {
           kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(out, decl);
@@ -70741,10 +71284,10 @@ static KSPL_UNUSED Result_Void_ksplc_parse_load_Parse_error kspl_ksplc_parse_loa
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      const Slice_U8 seen_path = (*(kspl_std_list_List_Slice_U8_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_2dde05ef, (Sz)477)));
+      const Slice_U8 seen_path = (*(kspl_std_list_List_Slice_U8_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_2dde05ef, (Sz)474)));
       if (kspl_Slice_U8_equals(seen_path, import_path)) {
         Slice_U8 dir1 = kspl_std_filepath_get_dir_name(import_path);
-        Slice_U8 dir2 = kspl_std_filepath_get_dir_name(kspl_std_list_List_Slice_U8_get(import_stack, (Sz)((size_t)(import_stack->len) - (size_t)((Sz)1)), kspl_lit_2dde05ef, (Sz)480));
+        Slice_U8 dir2 = kspl_std_filepath_get_dir_name(kspl_std_list_List_Slice_U8_get(import_stack, (Sz)((size_t)(import_stack->len) - (size_t)((Sz)1)), kspl_lit_2dde05ef, (Sz)477));
         if (!kspl_Slice_U8_Const_equals(dir1, dir2)) {
           KSPL_START_TRACE();
           return (Result_Void_ksplc_parse_load_Parse_error){.tag = kspl_Result_Void_ksplc_parse_load_Parse_error_err, .payload.err = {.error = (ksplc_parse_load_Parse_error){.tag = kspl_ksplc_parse_load_Parse_error_circular_import, .payload.circular_import = {import_path}}}};
@@ -70760,7 +71303,7 @@ static KSPL_UNUSED Result_Void_ksplc_parse_load_Parse_error kspl_ksplc_parse_loa
     Sz __k_for_idx2 = (Sz)0;
     (void)__k_for_idx2;
     for (; __k_for_idx2 < (*__k_for_coll2)->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
-      const Slice_U8 loaded_path = (*(kspl_std_list_List_Slice_U8_at_ref((*(__k_for_coll2)), __k_for_idx2, kspl_lit_2dde05ef, (Sz)485)));
+      const Slice_U8 loaded_path = (*(kspl_std_list_List_Slice_U8_at_ref((*(__k_for_coll2)), __k_for_idx2, kspl_lit_2dde05ef, (Sz)482)));
       if (kspl_Slice_U8_equals(loaded_path, import_path)) {
         return (Result_Void_ksplc_parse_load_Parse_error){.tag = kspl_Result_Void_ksplc_parse_load_Parse_error_ok};
       }
@@ -70884,7 +71427,7 @@ static KSPL_UNUSED Result_Void_ksplc_parse_load_Parse_error kspl_ksplc_parse_loa
     (void)__k_for_idx3;
     for (; __k_for_idx3 < (*__k_for_coll3)->len; __k_for_idx3 = (Sz)((size_t)(__k_for_idx3) + (size_t)((Sz)1))) {
       {
-        ksplc_base_ast_Ast_node *const decl = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll3)), __k_for_idx3, kspl_lit_2dde05ef, (Sz)568)));
+        ksplc_base_ast_Ast_node *const decl = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll3)), __k_for_idx3, kspl_lit_2dde05ef, (Sz)565)));
         if (decl->kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_import) {
           goto _mir_label_10;
         }
@@ -70895,7 +71438,7 @@ static KSPL_UNUSED Result_Void_ksplc_parse_load_Parse_error kspl_ksplc_parse_loa
         }
 
         Slice_U8 next_path = kspl_Option_Slice_U8_Const_unwrap_or(path_opt, kspl_lit_21a7a1f5);
-        Slice_U8 __k_tmp12 = kspl_ksplc_base_package_refused_written(next_path);
+        Slice_U8 __k_tmp12 = kspl_ksplc_base_ast_Ast_node_import_group_fault(decl);
         (void)__k_tmp12;
         Result_Void_ksplc_parse_load_Parse_error __k_tmp13 = kspl_priv_ksplc_parse_load_refuse_at_import(__k_tmp12, decl, import_path, perm_src);
         (void)__k_tmp13;
@@ -70907,26 +71450,23 @@ static KSPL_UNUSED Result_Void_ksplc_parse_load_Parse_error kspl_ksplc_parse_loa
           return (Result_Void_ksplc_parse_load_Parse_error){.tag = kspl_Result_Void_ksplc_parse_load_Parse_error_err, .payload.err = {.error = __k_tmp13.payload.err.error}};
         }
 
-        std_str_Str resolved_str = kspl_Slice_U8_Const_resolve_import_path(import_path, next_path);
-        std_mem_Arena *__k_tmp14 = kspl_ksplc_base_core_arena;
+        Slice_U8 __k_tmp14 = kspl_ksplc_base_package_refused_written(next_path);
         (void)__k_tmp14;
-        Slice_U8 perm_slice = kspl_std_mem_Arena_dup_str(__k_tmp14, kspl_std_str_Str_slice(&resolved_str));
-        Slice_U8 __k_tmp15 = kspl_ksplc_base_package_refused_use(import_path, perm_slice);
+        Result_Void_ksplc_parse_load_Parse_error __k_tmp15 = kspl_priv_ksplc_parse_load_refuse_at_import(__k_tmp14, decl, import_path, perm_src);
         (void)__k_tmp15;
-        Result_Void_ksplc_parse_load_Parse_error __k_tmp16 = kspl_priv_ksplc_parse_load_refuse_at_import(__k_tmp15, decl, import_path, perm_src);
-        (void)__k_tmp16;
-        if (__k_tmp16.tag == kspl_Result_Void_ksplc_parse_load_Parse_error_err) {
-          {
-            kspl_std_str_Str_free(&resolved_str);
-          }
+        if (__k_tmp15.tag == kspl_Result_Void_ksplc_parse_load_Parse_error_err) {
           {
             (void)(kspl_std_list_List_Slice_U8_pop(import_stack));
           }
           KSPL_RECORD_TRACE();
-          return (Result_Void_ksplc_parse_load_Parse_error){.tag = kspl_Result_Void_ksplc_parse_load_Parse_error_err, .payload.err = {.error = __k_tmp16.payload.err.error}};
+          return (Result_Void_ksplc_parse_load_Parse_error){.tag = kspl_Result_Void_ksplc_parse_load_Parse_error_err, .payload.err = {.error = __k_tmp15.payload.err.error}};
         }
 
-        Slice_U8 __k_tmp17 = kspl_ksplc_base_package_refused_link(perm_slice, true);
+        std_str_Str resolved_str = kspl_Slice_U8_Const_resolve_import_path(import_path, next_path);
+        std_mem_Arena *__k_tmp16 = kspl_ksplc_base_core_arena;
+        (void)__k_tmp16;
+        Slice_U8 perm_slice = kspl_std_mem_Arena_dup_str(__k_tmp16, kspl_std_str_Str_slice(&resolved_str));
+        Slice_U8 __k_tmp17 = kspl_ksplc_base_package_refused_use(import_path, perm_slice);
         (void)__k_tmp17;
         Result_Void_ksplc_parse_load_Parse_error __k_tmp18 = kspl_priv_ksplc_parse_load_refuse_at_import(__k_tmp17, decl, import_path, perm_src);
         (void)__k_tmp18;
@@ -70941,7 +71481,7 @@ static KSPL_UNUSED Result_Void_ksplc_parse_load_Parse_error kspl_ksplc_parse_loa
           return (Result_Void_ksplc_parse_load_Parse_error){.tag = kspl_Result_Void_ksplc_parse_load_Parse_error_err, .payload.err = {.error = __k_tmp18.payload.err.error}};
         }
 
-        Slice_U8 __k_tmp19 = kspl_priv_ksplc_parse_load_refused_file_name(perm_slice);
+        Slice_U8 __k_tmp19 = kspl_ksplc_base_package_refused_link(perm_slice, true);
         (void)__k_tmp19;
         Result_Void_ksplc_parse_load_Parse_error __k_tmp20 = kspl_priv_ksplc_parse_load_refuse_at_import(__k_tmp19, decl, import_path, perm_src);
         (void)__k_tmp20;
@@ -70956,12 +71496,27 @@ static KSPL_UNUSED Result_Void_ksplc_parse_load_Parse_error kspl_ksplc_parse_loa
           return (Result_Void_ksplc_parse_load_Parse_error){.tag = kspl_Result_Void_ksplc_parse_load_Parse_error_err, .payload.err = {.error = __k_tmp20.payload.err.error}};
         }
 
+        Slice_U8 __k_tmp21 = kspl_priv_ksplc_parse_load_refused_file_name(perm_slice);
+        (void)__k_tmp21;
+        Result_Void_ksplc_parse_load_Parse_error __k_tmp22 = kspl_priv_ksplc_parse_load_refuse_at_import(__k_tmp21, decl, import_path, perm_src);
+        (void)__k_tmp22;
+        if (__k_tmp22.tag == kspl_Result_Void_ksplc_parse_load_Parse_error_err) {
+          {
+            kspl_std_str_Str_free(&resolved_str);
+          }
+          {
+            (void)(kspl_std_list_List_Slice_U8_pop(import_stack));
+          }
+          KSPL_RECORD_TRACE();
+          return (Result_Void_ksplc_parse_load_Parse_error){.tag = kspl_Result_Void_ksplc_parse_load_Parse_error_err, .payload.err = {.error = __k_tmp22.payload.err.error}};
+        }
+
         if (!kspl_priv_ksplc_parse_load_is_loaded(loaded_files, perm_slice)) {
-          Slice_U8 __k_tmp21 = kspl_ksplc_base_package_refused_spelling(perm_slice, next_path, true);
-          (void)__k_tmp21;
-          Result_Void_ksplc_parse_load_Parse_error __k_tmp22 = kspl_priv_ksplc_parse_load_refuse_at_import(__k_tmp21, decl, import_path, perm_src);
-          (void)__k_tmp22;
-          if (__k_tmp22.tag == kspl_Result_Void_ksplc_parse_load_Parse_error_err) {
+          Slice_U8 __k_tmp23 = kspl_ksplc_base_package_refused_spelling(perm_slice, next_path, true);
+          (void)__k_tmp23;
+          Result_Void_ksplc_parse_load_Parse_error __k_tmp24 = kspl_priv_ksplc_parse_load_refuse_at_import(__k_tmp23, decl, import_path, perm_src);
+          (void)__k_tmp24;
+          if (__k_tmp24.tag == kspl_Result_Void_ksplc_parse_load_Parse_error_err) {
             {
               kspl_std_str_Str_free(&resolved_str);
             }
@@ -70969,18 +71524,18 @@ static KSPL_UNUSED Result_Void_ksplc_parse_load_Parse_error kspl_ksplc_parse_loa
               (void)(kspl_std_list_List_Slice_U8_pop(import_stack));
             }
             KSPL_RECORD_TRACE();
-            return (Result_Void_ksplc_parse_load_Parse_error){.tag = kspl_Result_Void_ksplc_parse_load_Parse_error_err, .payload.err = {.error = __k_tmp22.payload.err.error}};
+            return (Result_Void_ksplc_parse_load_Parse_error){.tag = kspl_Result_Void_ksplc_parse_load_Parse_error_err, .payload.err = {.error = __k_tmp24.payload.err.error}};
           }
 
         }
 
-        Result_Void_ksplc_parse_load_Parse_error __k_tmp23 = kspl_ksplc_parse_load_load_and_parse_file(perm_slice, loaded_files, root_file, parser, source_map, import_stack, false);
-        (void)__k_tmp23;
-        if (__k_tmp23.tag == kspl_Result_Void_ksplc_parse_load_Parse_error_err) {
-          ksplc_parse_load_Parse_error e = __k_tmp23.payload.err.error;
+        Result_Void_ksplc_parse_load_Parse_error __k_tmp25 = kspl_ksplc_parse_load_load_and_parse_file(perm_slice, loaded_files, root_file, parser, source_map, import_stack, false);
+        (void)__k_tmp25;
+        if (__k_tmp25.tag == kspl_Result_Void_ksplc_parse_load_Parse_error_err) {
+          ksplc_parse_load_Parse_error e = __k_tmp25.payload.err.error;
           if (kspl_ksplc_parse_load_Parse_error_report_bad_import(e, decl, next_path, import_path, perm_src)) {
-            ksplc_parse_load_Parse_error __k_tmp25 = (ksplc_parse_load_Parse_error){.tag = kspl_ksplc_parse_load_Parse_error_syntax_error};
-            (void)__k_tmp25;
+            ksplc_parse_load_Parse_error __k_tmp27 = (ksplc_parse_load_Parse_error){.tag = kspl_ksplc_parse_load_Parse_error_syntax_error};
+            (void)__k_tmp27;
             {
               kspl_std_str_Str_free(&resolved_str);
             }
@@ -70988,12 +71543,12 @@ static KSPL_UNUSED Result_Void_ksplc_parse_load_Parse_error kspl_ksplc_parse_loa
               (void)(kspl_std_list_List_Slice_U8_pop(import_stack));
             }
             KSPL_START_TRACE();
-            return (Result_Void_ksplc_parse_load_Parse_error){.tag = kspl_Result_Void_ksplc_parse_load_Parse_error_err, .payload.err = {.error = __k_tmp25}};
+            return (Result_Void_ksplc_parse_load_Parse_error){.tag = kspl_Result_Void_ksplc_parse_load_Parse_error_err, .payload.err = {.error = __k_tmp27}};
           }
 
           if (!kspl_ksplc_parse_load_Parse_error_is_reported(e) || kspl_ksplc_base_core_config.recover_syntax) {
-            ksplc_parse_load_Parse_error __k_tmp26 = e;
-            (void)__k_tmp26;
+            ksplc_parse_load_Parse_error __k_tmp28 = e;
+            (void)__k_tmp28;
             {
               kspl_std_str_Str_free(&resolved_str);
             }
@@ -71001,7 +71556,7 @@ static KSPL_UNUSED Result_Void_ksplc_parse_load_Parse_error kspl_ksplc_parse_loa
               (void)(kspl_std_list_List_Slice_U8_pop(import_stack));
             }
             KSPL_START_TRACE();
-            return (Result_Void_ksplc_parse_load_Parse_error){.tag = kspl_Result_Void_ksplc_parse_load_Parse_error_err, .payload.err = {.error = __k_tmp26}};
+            return (Result_Void_ksplc_parse_load_Parse_error){.tag = kspl_Result_Void_ksplc_parse_load_Parse_error_err, .payload.err = {.error = __k_tmp28}};
           }
 
           failed = true;
@@ -71015,23 +71570,23 @@ static KSPL_UNUSED Result_Void_ksplc_parse_load_Parse_error kspl_ksplc_parse_loa
     }
   }
   if (failed) {
-    ksplc_parse_load_Parse_error __k_tmp27 = (ksplc_parse_load_Parse_error){.tag = kspl_ksplc_parse_load_Parse_error_syntax_error};
-    (void)__k_tmp27;
+    ksplc_parse_load_Parse_error __k_tmp29 = (ksplc_parse_load_Parse_error){.tag = kspl_ksplc_parse_load_Parse_error_syntax_error};
+    (void)__k_tmp29;
     {
       (void)(kspl_std_list_List_Slice_U8_pop(import_stack));
     }
     KSPL_START_TRACE();
-    return (Result_Void_ksplc_parse_load_Parse_error){.tag = kspl_Result_Void_ksplc_parse_load_Parse_error_err, .payload.err = {.error = __k_tmp27}};
+    return (Result_Void_ksplc_parse_load_Parse_error){.tag = kspl_Result_Void_ksplc_parse_load_Parse_error_err, .payload.err = {.error = __k_tmp29}};
   }
 
-  Result_Void_ksplc_parse_load_Parse_error __k_tmp28 = kspl_priv_ksplc_parse_load_check_embeds(decls, import_path, perm_src);
-  (void)__k_tmp28;
-  if (__k_tmp28.tag == kspl_Result_Void_ksplc_parse_load_Parse_error_err) {
+  Result_Void_ksplc_parse_load_Parse_error __k_tmp30 = kspl_priv_ksplc_parse_load_check_embeds(decls, import_path, perm_src);
+  (void)__k_tmp30;
+  if (__k_tmp30.tag == kspl_Result_Void_ksplc_parse_load_Parse_error_err) {
     {
       (void)(kspl_std_list_List_Slice_U8_pop(import_stack));
     }
     KSPL_RECORD_TRACE();
-    return (Result_Void_ksplc_parse_load_Parse_error){.tag = kspl_Result_Void_ksplc_parse_load_Parse_error_err, .payload.err = {.error = __k_tmp28.payload.err.error}};
+    return (Result_Void_ksplc_parse_load_Parse_error){.tag = kspl_Result_Void_ksplc_parse_load_Parse_error_err, .payload.err = {.error = __k_tmp30.payload.err.error}};
   }
 
   std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll4 = &decls;
@@ -71040,7 +71595,7 @@ static KSPL_UNUSED Result_Void_ksplc_parse_load_Parse_error kspl_ksplc_parse_loa
     Sz __k_for_idx4 = (Sz)0;
     (void)__k_for_idx4;
     for (; __k_for_idx4 < (*__k_for_coll4)->len; __k_for_idx4 = (Sz)((size_t)(__k_for_idx4) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const decl = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll4)), __k_for_idx4, kspl_lit_2dde05ef, (Sz)603)));
+      ksplc_base_ast_Ast_node *const decl = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll4)), __k_for_idx4, kspl_lit_2dde05ef, (Sz)602)));
       (void)(kspl_ksplc_base_ast_Ast_node_add_child(root_file, decl));
     }
   }
@@ -71061,7 +71616,7 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_parse_load_is_loaded(const std_list_List
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      const Slice_U8 loaded_path = (*(kspl_std_list_List_Slice_U8_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_2dde05ef, (Sz)607)));
+      const Slice_U8 loaded_path = (*(kspl_std_list_List_Slice_U8_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_2dde05ef, (Sz)606)));
       if (kspl_Slice_U8_equals(loaded_path, path)) {
         return true;
       }
@@ -71110,7 +71665,7 @@ static KSPL_UNUSED Result_Void_ksplc_parse_load_Parse_error kspl_priv_ksplc_pars
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
       {
-        ksplc_base_ast_Ast_node *const decl = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_2dde05ef, (Sz)634)));
+        ksplc_base_ast_Ast_node *const decl = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_2dde05ef, (Sz)633)));
         if (decl->kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_embed) {
           goto _mir_label_1;
         }
@@ -71197,7 +71752,7 @@ static KSPL_UNUSED Result_Void_ksplc_parse_load_Parse_error kspl_priv_ksplc_pars
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_2dde05ef, (Sz)672)));
+      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_2dde05ef, (Sz)671)));
       kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(out, kspl_ksplc_base_ast_Ast_node_unwrap_top_level(child));
     }
   }
@@ -71217,7 +71772,7 @@ static KSPL_UNUSED Result_Void_ksplc_parse_load_Parse_error kspl_priv_ksplc_pars
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
       {
-        ksplc_base_ast_Ast_node *const decl = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_2dde05ef, (Sz)688)));
+        ksplc_base_ast_Ast_node *const decl = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_2dde05ef, (Sz)687)));
         if (decl->kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_enum) {
           goto _mir_label_1;
         }
@@ -71312,9 +71867,9 @@ static KSPL_UNUSED Result_Void_ksplc_parse_load_Parse_error kspl_priv_ksplc_pars
       Sz __k_tmp9 = kspl_Range_get(&__k_for_coll2, __k_for_idx2);
       (void)__k_tmp9;
       Sz i = __k_tmp9;
-      ksplc_base_ast_Ast_node *__k_tmp10 = kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_get(decls, (Sz)((size_t)(from) + (size_t)(i)), kspl_lit_2dde05ef, (Sz)722);
+      ksplc_base_ast_Ast_node *__k_tmp10 = kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_get(decls, (Sz)((size_t)(from) + (size_t)(i)), kspl_lit_2dde05ef, (Sz)721);
       (void)__k_tmp10;
-      kspl_ksplc_base_ast_Ast_node_place_as_made(__k_tmp10, kspl_std_list_List_ksplc_base_ast_Loc_get(&origins, i, kspl_lit_2dde05ef, (Sz)722));
+      kspl_ksplc_base_ast_Ast_node_place_as_made(__k_tmp10, kspl_std_list_List_ksplc_base_ast_Loc_get(&origins, i, kspl_lit_2dde05ef, (Sz)721));
     }
   }
   {
@@ -71357,7 +71912,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_parse_load_write_variant_name(std_list_L
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
       {
-        ksplc_base_ast_Ast_node *const v = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_2dde05ef, (Sz)734)));
+        ksplc_base_ast_Ast_node *const v = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_2dde05ef, (Sz)733)));
         if (v->kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_enum_variant || v->children->len == (Sz)0) {
           goto _mir_label_2;
         }
@@ -71414,7 +71969,7 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_parse_load_write_variant_list(std_list_L
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
       {
-        ksplc_base_ast_Ast_node *const v = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_2dde05ef, (Sz)752)));
+        ksplc_base_ast_Ast_node *const v = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_2dde05ef, (Sz)751)));
         if (v->kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_enum_variant || v->children->len == (Sz)0) {
           goto _mir_label_1;
         }
@@ -71508,7 +72063,7 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_parse_load_has_member_name(std_list_List
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const v = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_2dde05ef, (Sz)795)));
+      ksplc_base_ast_Ast_node *const v = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_2dde05ef, (Sz)794)));
       if (v->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_enum_variant && v->children->len > (Sz)0 && kspl_Slice_U8_Const_equals(kspl_ksplc_base_ast_Ast_node_get_child(v, (Sz)0)->text, member)) {
         return true;
       }
@@ -71525,7 +72080,7 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_parse_load_has_user_method(const std_lis
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll2)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
       {
-        ksplc_base_ast_Ast_node *const decl = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx1, kspl_lit_2dde05ef, (Sz)803)));
+        ksplc_base_ast_Ast_node *const decl = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx1, kspl_lit_2dde05ef, (Sz)802)));
         if (decl->kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_impl) {
           goto _mir_label_1;
         }
@@ -71549,7 +72104,7 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_parse_load_has_user_method(const std_lis
           Sz __k_for_idx2 = (Sz)0;
           (void)__k_for_idx2;
           for (; __k_for_idx2 < (*__k_for_coll1)->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
-            ksplc_base_ast_Ast_node *const m = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx2, kspl_lit_2dde05ef, (Sz)812)));
+            ksplc_base_ast_Ast_node *const m = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx2, kspl_lit_2dde05ef, (Sz)811)));
             if (m->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_fn && kspl_Slice_U8_Const_equals(kspl_ksplc_base_ast_Ast_node_find_text(m, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_identifier), member)) {
               Bool __k_tmp5 = true;
               (void)__k_tmp5;
@@ -71583,7 +72138,7 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_parse_load_append_gen_params(ksplc_base_
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const p = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_2dde05ef, (Sz)825)));
+      ksplc_base_ast_Ast_node *const p = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_2dde05ef, (Sz)824)));
       if (kspl_ksplc_base_ast_Ast_node_is_const_gen_param(p)) {
         Bool __k_tmp3 = false;
         (void)__k_tmp3;
@@ -71627,7 +72182,7 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_parse_load_append_gen_params(ksplc_base_
         (void)(kspl_std_str_Str_s(out, kspl_lit_c3b9fd92));
       }
 
-      (void)(kspl_std_str_Str_s(out, kspl_std_list_List_Slice_U8_Const_get(&names, i, kspl_lit_2dde05ef, (Sz)839)));
+      (void)(kspl_std_str_Str_s(out, kspl_std_list_List_Slice_U8_Const_get(&names, i, kspl_lit_2dde05ef, (Sz)838)));
     }
   }
   (void)(kspl_std_str_Str_s(out, kspl_lit_7b44ecfd));
@@ -71660,7 +72215,7 @@ static KSPL_UNUSED void kspl_ksplc_fmt_text_format_text(Result_ksplc_fmt_printer
   }
 
   ksplc_base_ast_Ast_node *ast = __k_tmp1.payload.ok.value;
-  Slice_U8 sorted = kspl_ksplc_fmt_import_reorder(work, ast, kspl_ksplc_base_core_arena);
+  Slice_U8 sorted = kspl_ksplc_fmt_import_reorder(work, ast, config.column_limit, kspl_ksplc_base_core_arena);
   if (!kspl_Slice_U8_Const_equals(sorted, work)) {
     work = sorted;
     Result_ksplc_base_ast_Ast_node_Ptr_ksplc_parse_load_Parse_error __k_tmp2 = kspl_ksplc_parse_load_parse_raw_ast(work, path, parser, from_layout);
@@ -75425,7 +75980,7 @@ static KSPL_UNUSED void kspl_ksplc_sema_session_ctx_Sema_ctx_add_import_symbol(k
 
 static const KSPL_UNUSED Slice_U8 kspl_lit_4609408d = KSPL_STR_INIT("an import path must be a plain string literal in one pair of '\"', without '\\{...\\}' interpolation.");
 static const KSPL_UNUSED Slice_U8 kspl_lit_c078d9a2 = KSPL_STR_INIT("' is imported into every file. Remove this line.");
-static const KSPL_UNUSED Slice_U8 kspl_lit_035cd10e = KSPL_STR_INIT("'as' names the file. A selector list with 'as' needs '+': 'import \"p\" as m + { A }'. To import only the selected names, remove 'as'.");
+static const KSPL_UNUSED Slice_U8 kspl_lit_83ace651 = KSPL_STR_INIT("'as' names the file. A selector list with 'as' begins with '.': 'import \"p\" as m { ., A }'. To import only the selected names, remove 'as'.");
 static const KSPL_UNUSED Slice_U8 kspl_lit_38612c5d = KSPL_STR_INIT("import alias '");
 static const KSPL_UNUSED Slice_U8 kspl_lit_a3d4537b = KSPL_STR_INIT("' already points at '");
 static const KSPL_UNUSED Slice_U8 kspl_lit_e12f0a01 = KSPL_STR_INIT("'. Rename one alias with 'as'.");
@@ -75448,7 +76003,7 @@ static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_collect_import_decl(ksplc_b
   ksplc_base_ast_Ast_node *selector_list = kspl_ksplc_base_ast_Ast_node_get_decl_import_selector_list(r);
   Bool plus = kspl_ksplc_base_ast_Ast_node_has_import_plus(r);
   if (selector_list != null && !plus && kspl_ksplc_base_ast_Ast_node_get_import_alias(r).len > (Sz)0) {
-    kspl_ksplc_sema_session_ctx_Sema_ctx_err(ctx, r, kspl_lit_035cd10e);
+    kspl_ksplc_sema_session_ctx_Sema_ctx_err(ctx, r, kspl_lit_83ace651);
     return;
   }
 
@@ -75629,11 +76184,11 @@ static KSPL_UNUSED I32 kspl_ksplc_sema_type_env_Env_closure_trait(ksplc_sema_typ
     return 0;
   }
 
-  std_list_List_I32 *traits = kspl_std_list_List_ksplc_sema_type_def_Entry_Ptr_get(r->id_to_type, (Sz)base, kspl_lit_56e7a6cd, (Sz)32)->implemented_traits;
+  std_list_List_I32 *traits = kspl_std_list_List_ksplc_sema_type_def_Entry_Ptr_get(r->id_to_type, (Sz)base, kspl_lit_56e7a6cd, (Sz)31)->implemented_traits;
   I32 __k_tmp1 = {0};
   (void)__k_tmp1;
   if (traits != null && traits->len > (Sz)0) {
-    __k_tmp1 = kspl_std_list_List_I32_get(traits, (Sz)0, kspl_lit_56e7a6cd, (Sz)33);
+    __k_tmp1 = kspl_std_list_List_I32_get(traits, (Sz)0, kspl_lit_56e7a6cd, (Sz)32);
   }
 
   else {
@@ -75875,7 +76430,7 @@ static KSPL_UNUSED Writer kspl_ksplc_sema_type_env_Env_display_type_to(ksplc_sem
           res = ((res).vtable->c((res).obj, 44));
         }
 
-        I32 __k_tmp11 = kspl_std_list_List_I32_get(sig->params, i, kspl_lit_56e7a6cd, (Sz)136);
+        I32 __k_tmp11 = kspl_std_list_List_I32_get(sig->params, i, kspl_lit_56e7a6cd, (Sz)135);
         (void)__k_tmp11;
         res = kspl_ksplc_sema_type_env_Env_display_type_to(r, __k_tmp11, depth, res);
       }
@@ -75981,7 +76536,7 @@ static KSPL_UNUSED Writer kspl_ksplc_sema_type_env_Env_display_instance_to(ksplc
         res = ((res).vtable->s((res).obj, kspl_lit_c3b9fd92));
       }
 
-      const I32 id = (*(kspl_Slice_I32_Const_at_ref(&inst.args, pos, kspl_lit_56e7a6cd, (Sz)192)));
+      const I32 id = (*(kspl_Slice_I32_Const_at_ref(&inst.args, pos, kspl_lit_56e7a6cd, (Sz)191)));
       if (kspl_ksplc_base_ast_variance_names_mut(mask, pos) && !kspl_ksplc_sema_type_env_Env_is_const(r, id)) {
         res = ((res).vtable->c((res).obj, 36));
       }
@@ -76187,7 +76742,7 @@ static KSPL_UNUSED Writer kspl_ksplc_sema_type_env_Env_mangle_type_id_to(ksplc_s
     return kspl_ksplc_sema_type_env_Env_mangle_type_id_to_impl(r, type_id, out, (Sz)0);
   }
 
-  ksplc_sema_type_def_Entry *entry = kspl_std_list_List_ksplc_sema_type_def_Entry_Ptr_get(r->id_to_type, (Sz)type_id, kspl_lit_488d8970, (Sz)32);
+  ksplc_sema_type_def_Entry *entry = kspl_std_list_List_ksplc_sema_type_def_Entry_Ptr_get(r->id_to_type, (Sz)type_id, kspl_lit_488d8970, (Sz)31);
   if (entry->c_name.len == (Sz)0) {
     std_str_Str spelled = kspl_std_str_Str_new();
     (void)(kspl_ksplc_sema_type_env_Env_mangle_type_id_to_impl(r, type_id, (Writer){.obj = (void *)&spelled, .vtable = &kspl_vtable_impl_std_str_Str_Writer}, (Sz)0));
@@ -76339,7 +76894,7 @@ static KSPL_UNUSED Writer kspl_ksplc_sema_type_env_Env_type_args_to(ksplc_sema_t
 
       Writer __k_tmp4 = res;
       (void)__k_tmp4;
-      res = ((__k_tmp4).vtable->s((__k_tmp4).obj, kspl_ksplc_sema_type_env_Env_get_str(r, (*(kspl_Slice_I32_Const_at_ref(&args, i, kspl_lit_488d8970, (Sz)119))))));
+      res = ((__k_tmp4).vtable->s((__k_tmp4).obj, kspl_ksplc_sema_type_env_Env_get_str(r, (*(kspl_Slice_I32_Const_at_ref(&args, i, kspl_lit_488d8970, (Sz)118))))));
     }
   }
   return res;
@@ -76400,7 +76955,7 @@ static KSPL_UNUSED Writer kspl_ksplc_sema_type_env_Env_instance_c_name_to(ksplc_
           (void)(kspl_std_str_Str_s(&args, kspl_ksplc_base_ast_TYPE_ARG_SEP));
         }
 
-        kspl_ksplc_sema_type_env_Env_c_arg_text_to(r, (*(kspl_Slice_I32_Const_at_ref(&inst.args, i, kspl_lit_488d8970, (Sz)150))), &args, (Sz)0);
+        kspl_ksplc_sema_type_env_Env_c_arg_text_to(r, (*(kspl_Slice_I32_Const_at_ref(&inst.args, i, kspl_lit_488d8970, (Sz)149))), &args, (Sz)0);
       }
     }
     Slice_U8 __k_tmp4 = kspl_std_str_Str_slice(&args);
@@ -76531,7 +77086,7 @@ static KSPL_UNUSED Option_ksplc_sema_session_state_Generic_arg kspl_ksplc_sema_s
       Sz __k_tmp3 = kspl_Range_get(&__k_for_coll1, __k_for_idx1);
       (void)__k_tmp3;
       Sz j = __k_tmp3;
-      ksplc_sema_session_state_Generic_arg g_arg = kspl_std_list_List_ksplc_sema_session_state_Generic_arg_get(r->generics.args, j, kspl_lit_85a20775, (Sz)185);
+      ksplc_sema_session_state_Generic_arg g_arg = kspl_std_list_List_ksplc_sema_session_state_Generic_arg_get(r->generics.args, j, kspl_lit_85a20775, (Sz)184);
       if (kspl_Slice_U8_equals(kspl_ksplc_sema_type_env_Env_get_str(r->env, g_arg.param_name_id), param_name)) {
         return (Option_ksplc_sema_session_state_Generic_arg){.tag = kspl_Option_ksplc_sema_session_state_Generic_arg_some, .payload.some = {g_arg}};
       }
@@ -76856,7 +77411,7 @@ static KSPL_UNUSED Bool kspl_ksplc_sema_session_ctx_Sema_ctx_is_type_argument(co
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      const ksplc_sema_session_state_Generic_arg g_arg = (*(kspl_std_list_List_ksplc_sema_session_state_Generic_arg_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_85a20775, (Sz)393)));
+      const ksplc_sema_session_state_Generic_arg g_arg = (*(kspl_std_list_List_ksplc_sema_session_state_Generic_arg_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_85a20775, (Sz)392)));
       if (!g_arg.is_const && kspl_ksplc_sema_type_env_Env_get_clean_real_type(r->env, g_arg.bound_type_id) == want) {
         return true;
       }
@@ -76877,7 +77432,7 @@ static KSPL_UNUSED ksplc_base_lint_codes_Lint_level kspl_ksplc_sema_session_ctx_
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      const ksplc_sema_session_state_Lint_setting_entry entry = (*(kspl_std_list_List_ksplc_sema_session_state_Lint_setting_entry_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_85a20775, (Sz)405)));
+      const ksplc_sema_session_state_Lint_setting_entry entry = (*(kspl_std_list_List_ksplc_sema_session_state_Lint_setting_entry_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_85a20775, (Sz)404)));
       if (kspl_Slice_U8_Const_equals(entry.file, file) && kspl_Slice_U8_Const_equals(entry.code, code)) {
         return entry.level;
       }
@@ -77038,9 +77593,9 @@ static KSPL_UNUSED void kspl_ksplc_sema_session_ctx_Sema_ctx_carry_default_origi
       Sz __k_tmp6 = kspl_Range_get(&__k_for_coll1, __k_for_idx1);
       (void)__k_tmp6;
       Sz i = __k_tmp6;
-      ksplc_base_ast_Ast_node *__k_tmp7 = kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_get(from->children, i, kspl_lit_85a20775, (Sz)507);
+      ksplc_base_ast_Ast_node *__k_tmp7 = kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_get(from->children, i, kspl_lit_85a20775, (Sz)506);
       (void)__k_tmp7;
-      kspl_ksplc_sema_session_ctx_Sema_ctx_carry_default_origin(r, __k_tmp7, kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_get(clone->children, i, kspl_lit_85a20775, (Sz)507));
+      kspl_ksplc_sema_session_ctx_Sema_ctx_carry_default_origin(r, __k_tmp7, kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_get(clone->children, i, kspl_lit_85a20775, (Sz)506));
     }
   }
   return;
@@ -77179,7 +77734,7 @@ static KSPL_UNUSED Slice_U8 kspl_ksplc_sema_session_ctx_Sema_ctx_instance_notes(
   {
     for (; at >= (Sz)0 && at < r->generics.pending->len;) {
       {
-        ksplc_sema_session_state_Pending_inst p = kspl_std_list_List_ksplc_sema_session_state_Pending_inst_get(r->generics.pending, at, kspl_lit_85a20775, (Sz)597);
+        ksplc_sema_session_state_Pending_inst p = kspl_std_list_List_ksplc_sema_session_state_Pending_inst_get(r->generics.pending, at, kspl_lit_85a20775, (Sz)596);
         at = p.from;
         if (p.shown.len == (Sz)0) {
           goto _mir_label_1;
@@ -77336,8 +77891,8 @@ static KSPL_UNUSED void kspl_ksplc_sema_session_ctx_Sema_ctx_report_undefined_sy
 
 static const KSPL_UNUSED Slice_U8 kspl_lit_c3fda3bd = KSPL_STR_INIT("\n  Hint: 'import \"");
 static const KSPL_UNUSED Slice_U8 kspl_lit_e31a8c57 = KSPL_STR_INIT("\" { ... }' imports only the listed names. It does not make '");
-static const KSPL_UNUSED Slice_U8 kspl_lit_c03d7342 = KSPL_STR_INIT(".' available. Add a '+' to bring in the file's name as well: 'import \"");
-static const KSPL_UNUSED Slice_U8 kspl_lit_5befd155 = KSPL_STR_INIT("\" + { ... }'.");
+static const KSPL_UNUSED Slice_U8 kspl_lit_274f1082 = KSPL_STR_INIT(".' available. Begin the braces with '.' to bring in the file's name as well: 'import \"");
+static const KSPL_UNUSED Slice_U8 kspl_lit_33f86887 = KSPL_STR_INIT("\" { ., ... }'.");
 static KSPL_UNUSED Bool kspl_ksplc_sema_session_ctx_Sema_ctx_append_withheld_alias_note(ksplc_sema_session_ctx_Sema_ctx *r, Slice_U8 name) {
   std_str_Str key = kspl_std_str_Str_new();
   (void)(kspl_std_str_Str_s(kspl_std_str_Str_s(kspl_std_str_Str_s(&key, r->file_name), kspl_lit_6b3fd88b), name));
@@ -77353,7 +77908,7 @@ static KSPL_UNUSED Bool kspl_ksplc_sema_session_ctx_Sema_ctx_append_withheld_ali
     return __k_tmp2;
   }
 
-  (void)(kspl_std_str_Str_s(kspl_put_std_str_Str_Ptr_Slice_U8_Const(kspl_std_str_Str_s(kspl_put_std_str_Str_Ptr_Slice_U8_Const(kspl_std_str_Str_s(kspl_put_std_str_Str_Ptr_Slice_U8_Const(kspl_std_str_Str_s(&r->scratch, kspl_lit_c3fda3bd), path), kspl_lit_e31a8c57), name), kspl_lit_c03d7342), path), kspl_lit_5befd155));
+  (void)(kspl_std_str_Str_s(kspl_put_std_str_Str_Ptr_Slice_U8_Const(kspl_std_str_Str_s(kspl_put_std_str_Str_Ptr_Slice_U8_Const(kspl_std_str_Str_s(kspl_put_std_str_Str_Ptr_Slice_U8_Const(kspl_std_str_Str_s(&r->scratch, kspl_lit_c3fda3bd), path), kspl_lit_e31a8c57), name), kspl_lit_274f1082), path), kspl_lit_33f86887));
   Bool __k_tmp3 = true;
   (void)__k_tmp3;
   {
@@ -77696,7 +78251,7 @@ static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_collect_lint_decl(const ksp
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll2)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
       {
-        ksplc_base_ast_Ast_node *const setting = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx1, kspl_lit_85a20775, (Sz)918)));
+        ksplc_base_ast_Ast_node *const setting = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx1, kspl_lit_85a20775, (Sz)917)));
         if (setting->kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_lint_setting) {
           goto _mir_label_1;
         }
@@ -77710,7 +78265,7 @@ static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_collect_lint_decl(const ksp
           (void)__k_for_idx2;
           for (; __k_for_idx2 < (*__k_for_coll1)->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
             {
-              ksplc_base_ast_Ast_node *const part = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx2, kspl_lit_85a20775, (Sz)931)));
+              ksplc_base_ast_Ast_node *const part = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx2, kspl_lit_85a20775, (Sz)930)));
               if (part->kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_identifier) {
                 goto _mir_label_3;
               }
@@ -79538,7 +80093,7 @@ static KSPL_UNUSED void kspl_priv_std_argparse_stop(Slice_U8 asked, Slice_U8 nam
 static const KSPL_UNUSED Slice_U8 kspl_lit_fa6a1676 = KSPL_STR_INIT("std/argparse");
 static KSPL_UNUSED Sz kspl_priv_std_argparse_word_end(Slice_U8 words, Sz start) {
   Sz end = start;
-  for (; end < words.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&words, end, kspl_lit_fa6a1676, (Sz)113))) != 32;) {
+  for (; end < words.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&words, end, kspl_lit_fa6a1676, (Sz)111))) != 32;) {
     end = (Sz)((size_t)(end) + (size_t)((Sz)1));
   }
   return end;
@@ -79728,7 +80283,7 @@ static KSPL_UNUSED void kspl_std_argparse_Parser_append_names(const std_argparse
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      const std_argparse_Opt o = (*(kspl_std_list_List_std_argparse_Opt_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_fa6a1676, (Sz)373)));
+      const std_argparse_Opt o = (*(kspl_std_list_List_std_argparse_Opt_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_fa6a1676, (Sz)371)));
       kspl_std_list_List_Slice_U8_Const_push(out, o.name);
     }
   }
@@ -79775,7 +80330,7 @@ static KSPL_UNUSED Option_std_argparse_Opt_Ptr kspl_std_argparse_Parser_find(std
       Sz __k_tmp3 = kspl_Range_get(&__k_for_coll1, __k_for_idx1);
       (void)__k_tmp3;
       Sz i = __k_tmp3;
-      std_argparse_Opt *o = kspl_std_list_List_std_argparse_Opt_at(r->opts, i, kspl_lit_fa6a1676, (Sz)414);
+      std_argparse_Opt *o = kspl_std_list_List_std_argparse_Opt_at(r->opts, i, kspl_lit_fa6a1676, (Sz)412);
       if (kspl_Slice_U8_Const_equals(o->name, name)) {
         return (Option_std_argparse_Opt_Ptr){.tag = kspl_Option_std_argparse_Opt_Ptr_some, .payload.some = {o}};
       }
@@ -79794,7 +80349,7 @@ static KSPL_UNUSED Option_std_argparse_Cmd_Ptr kspl_std_argparse_Parser_find_any
       Sz __k_tmp3 = kspl_Range_get(&__k_for_coll1, __k_for_idx1);
       (void)__k_tmp3;
       Sz i = __k_tmp3;
-      std_argparse_Cmd *c = kspl_std_list_List_std_argparse_Cmd_at(r->cmds, i, kspl_lit_fa6a1676, (Sz)421);
+      std_argparse_Cmd *c = kspl_std_list_List_std_argparse_Cmd_at(r->cmds, i, kspl_lit_fa6a1676, (Sz)419);
       if (kspl_Slice_U8_Const_equals(c->name, name)) {
         return (Option_std_argparse_Cmd_Ptr){.tag = kspl_Option_std_argparse_Cmd_Ptr_some, .payload.some = {c}};
       }
@@ -79813,7 +80368,7 @@ static KSPL_UNUSED Option_std_argparse_Cmd_Ptr kspl_std_argparse_Parser_find_cmd
       Sz __k_tmp3 = kspl_Range_get(&__k_for_coll1, __k_for_idx1);
       (void)__k_tmp3;
       Sz i = __k_tmp3;
-      std_argparse_Cmd *c = kspl_std_list_List_std_argparse_Cmd_at(r->cmds, i, kspl_lit_fa6a1676, (Sz)429);
+      std_argparse_Cmd *c = kspl_std_list_List_std_argparse_Cmd_at(r->cmds, i, kspl_lit_fa6a1676, (Sz)427);
       if (!c->is_default && kspl_Slice_U8_Const_equals(c->name, name)) {
         return (Option_std_argparse_Cmd_Ptr){.tag = kspl_Option_std_argparse_Cmd_Ptr_some, .payload.some = {c}};
       }
@@ -79832,7 +80387,7 @@ static KSPL_UNUSED Option_std_argparse_Cmd_Ptr kspl_std_argparse_Parser_find_def
       Sz __k_tmp3 = kspl_Range_get(&__k_for_coll1, __k_for_idx1);
       (void)__k_tmp3;
       Sz i = __k_tmp3;
-      std_argparse_Cmd *c = kspl_std_list_List_std_argparse_Cmd_at(r->cmds, i, kspl_lit_fa6a1676, (Sz)436);
+      std_argparse_Cmd *c = kspl_std_list_List_std_argparse_Cmd_at(r->cmds, i, kspl_lit_fa6a1676, (Sz)434);
       if (c->is_default) {
         return (Option_std_argparse_Cmd_Ptr){.tag = kspl_Option_std_argparse_Cmd_Ptr_some, .payload.some = {c}};
       }
@@ -79927,7 +80482,7 @@ static KSPL_UNUSED Bool kspl_std_argparse_Parser_lists_commands(std_argparse_Par
       Sz __k_tmp3 = kspl_Range_get(&__k_for_coll1, __k_for_idx1);
       (void)__k_tmp3;
       Sz i = __k_tmp3;
-      std_argparse_Cmd *c = kspl_std_list_List_std_argparse_Cmd_at(r->cmds, i, kspl_lit_fa6a1676, (Sz)467);
+      std_argparse_Cmd *c = kspl_std_list_List_std_argparse_Cmd_at(r->cmds, i, kspl_lit_fa6a1676, (Sz)465);
       if (!c->hidden && !c->is_default) {
         return true;
       }
@@ -79987,7 +80542,7 @@ static KSPL_UNUSED Result_Void_std_argparse_Argument_error kspl_std_argparse_Par
   Sz at = (Sz)0;
   for (; at < __k_shadow0_argv->len;) {
     {
-      Slice_U8 arg = kspl_std_list_List_Slice_U8_Const_get(__k_shadow0_argv, at, kspl_lit_fa6a1676, (Sz)504);
+      Slice_U8 arg = kspl_std_list_List_Slice_U8_Const_get(__k_shadow0_argv, at, kspl_lit_fa6a1676, (Sz)502);
       at = (Sz)((size_t)(at) + (size_t)((Sz)1));
       if (target_seen) {
         kspl_std_list_List_Slice_U8_Const_push(trail, arg);
@@ -80018,7 +80573,7 @@ static KSPL_UNUSED Result_Void_std_argparse_Argument_error kspl_std_argparse_Par
           case kspl_Option_std_argparse_Cmd_Ptr_some: {
             std_argparse_Cmd *c = __k_tmp3.payload.some.value;
             if (c->trailing != null && r->rest->len > (Sz)0) {
-              Slice_U8 __k_tmp4 = kspl_std_list_List_Slice_U8_Const_get(r->rest, (Sz)0, kspl_lit_fa6a1676, (Sz)530);
+              Slice_U8 __k_tmp4 = kspl_std_list_List_Slice_U8_Const_get(r->rest, (Sz)0, kspl_lit_fa6a1676, (Sz)528);
               (void)__k_tmp4;
               KSPL_START_TRACE();
               return (Result_Void_std_argparse_Argument_error){.tag = kspl_Result_Void_std_argparse_Argument_error_err, .payload.err = {.error = (std_argparse_Argument_error){.tag = kspl_std_argparse_Argument_error_before_command, .payload.before_command = {__k_tmp4, c->name}}}};
@@ -80105,17 +80660,17 @@ static KSPL_UNUSED Result_Void_std_argparse_Argument_error kspl_std_argparse_Par
       }
       default: {
         if (!has_val) {
-          if (at >= __k_shadow0_argv->len || kspl_Slice_U8_Const_equals(kspl_std_list_List_Slice_U8_Const_get(__k_shadow0_argv, at, kspl_lit_fa6a1676, (Sz)567), kspl_lit_77d5e9e8)) {
+          if (at >= __k_shadow0_argv->len || kspl_Slice_U8_Const_equals(kspl_std_list_List_Slice_U8_Const_get(__k_shadow0_argv, at, kspl_lit_fa6a1676, (Sz)565), kspl_lit_77d5e9e8)) {
             KSPL_START_TRACE();
             return (Result_Void_std_argparse_Argument_error){.tag = kspl_Result_Void_std_argparse_Argument_error_err, .payload.err = {.error = (std_argparse_Argument_error){.tag = kspl_std_argparse_Argument_error_missing_value, .payload.missing_value = {name}}}};
           }
 
-          if (kspl_Slice_U8_Const_starts_with(kspl_std_list_List_Slice_U8_Const_get(__k_shadow0_argv, at, kspl_lit_fa6a1676, (Sz)569), kspl_lit_4d0c1394, (Sz)0)) {
+          if (kspl_Slice_U8_Const_starts_with(kspl_std_list_List_Slice_U8_Const_get(__k_shadow0_argv, at, kspl_lit_fa6a1676, (Sz)567), kspl_lit_4d0c1394, (Sz)0)) {
             KSPL_START_TRACE();
-            return (Result_Void_std_argparse_Argument_error){.tag = kspl_Result_Void_std_argparse_Argument_error_err, .payload.err = {.error = (std_argparse_Argument_error){.tag = kspl_std_argparse_Argument_error_dash_value, .payload.dash_value = {name, kspl_std_list_List_Slice_U8_Const_get(__k_shadow0_argv, at, kspl_lit_fa6a1676, (Sz)570)}}}};
+            return (Result_Void_std_argparse_Argument_error){.tag = kspl_Result_Void_std_argparse_Argument_error_err, .payload.err = {.error = (std_argparse_Argument_error){.tag = kspl_std_argparse_Argument_error_dash_value, .payload.dash_value = {name, kspl_std_list_List_Slice_U8_Const_get(__k_shadow0_argv, at, kspl_lit_fa6a1676, (Sz)568)}}}};
           }
 
-          val = kspl_std_list_List_Slice_U8_Const_get(__k_shadow0_argv, at, kspl_lit_fa6a1676, (Sz)571);
+          val = kspl_std_list_List_Slice_U8_Const_get(__k_shadow0_argv, at, kspl_lit_fa6a1676, (Sz)569);
           at = (Sz)((size_t)(at) + (size_t)((Sz)1));
         }
 
@@ -80163,7 +80718,7 @@ static KSPL_UNUSED Result_Void_std_argparse_Argument_error kspl_std_argparse_Par
       Sz __k_tmp15 = kspl_Range_get(&__k_for_coll1, __k_for_idx1);
       (void)__k_tmp15;
       Sz i = __k_tmp15;
-      std_argparse_Opt *o = kspl_std_list_List_std_argparse_Opt_at(r->opts, i, kspl_lit_fa6a1676, (Sz)582);
+      std_argparse_Opt *o = kspl_std_list_List_std_argparse_Opt_at(r->opts, i, kspl_lit_fa6a1676, (Sz)580);
       Bool applies = o->scope.len == (Sz)0 || kspl_priv_std_argparse_has_word(o->scope, chosen);
       if (o->seen && !applies) {
         KSPL_START_TRACE();
@@ -80226,7 +80781,7 @@ static KSPL_UNUSED Bool kspl_std_argparse_Parser_lists_forms(std_argparse_Parser
       Sz __k_tmp3 = kspl_Range_get(&__k_for_coll1, __k_for_idx1);
       (void)__k_tmp3;
       Sz i = __k_tmp3;
-      std_argparse_Cmd *c = kspl_std_list_List_std_argparse_Cmd_at(r->cmds, i, kspl_lit_fa6a1676, (Sz)610);
+      std_argparse_Cmd *c = kspl_std_list_List_std_argparse_Cmd_at(r->cmds, i, kspl_lit_fa6a1676, (Sz)608);
       if (c->is_default || c->form.len > (Sz)0) {
         return true;
       }
@@ -80251,7 +80806,7 @@ static KSPL_UNUSED void kspl_std_argparse_Parser_print_forms(std_argparse_Parser
         Sz __k_tmp3 = kspl_Range_get(&__k_for_coll1, __k_for_idx1);
         (void)__k_tmp3;
         Sz i = __k_tmp3;
-        std_argparse_Cmd *c = kspl_std_list_List_std_argparse_Cmd_at(r->cmds, i, kspl_lit_fa6a1676, (Sz)618);
+        std_argparse_Cmd *c = kspl_std_list_List_std_argparse_Cmd_at(r->cmds, i, kspl_lit_fa6a1676, (Sz)616);
         if (c->hidden) {
           goto _mir_label_1;
         }
@@ -80323,7 +80878,7 @@ static KSPL_UNUSED void kspl_std_argparse_Parser_print_scopes(std_argparse_Parse
       Sz __k_tmp3 = kspl_Range_get(&__k_for_coll1, __k_for_idx1);
       (void)__k_tmp3;
       Sz i = __k_tmp3;
-      limited = limited || kspl_std_list_List_std_argparse_Opt_at(r->opts, i, kspl_lit_fa6a1676, (Sz)686)->scope.len > (Sz)0;
+      limited = limited || kspl_std_list_List_std_argparse_Opt_at(r->opts, i, kspl_lit_fa6a1676, (Sz)684)->scope.len > (Sz)0;
     }
   }
   if (!limited) {
@@ -80341,7 +80896,7 @@ static KSPL_UNUSED void kspl_std_argparse_Parser_print_scopes(std_argparse_Parse
         Sz __k_tmp6 = kspl_Range_get(&__k_for_coll3, __k_for_idx2);
         (void)__k_tmp6;
         Sz i = __k_tmp6;
-        std_argparse_Cmd *c = kspl_std_list_List_std_argparse_Cmd_at(r->cmds, i, kspl_lit_fa6a1676, (Sz)693);
+        std_argparse_Cmd *c = kspl_std_list_List_std_argparse_Cmd_at(r->cmds, i, kspl_lit_fa6a1676, (Sz)691);
         if (c->hidden) {
           goto _mir_label_4;
         }
@@ -80360,7 +80915,7 @@ static KSPL_UNUSED void kspl_std_argparse_Parser_print_scopes(std_argparse_Parse
             Sz __k_tmp11 = kspl_Range_get(&__k_for_coll2, __k_for_idx3);
             (void)__k_tmp11;
             Sz j = __k_tmp11;
-            std_argparse_Opt *o = kspl_std_list_List_std_argparse_Opt_at(r->opts, j, kspl_lit_fa6a1676, (Sz)698);
+            std_argparse_Opt *o = kspl_std_list_List_std_argparse_Opt_at(r->opts, j, kspl_lit_fa6a1676, (Sz)696);
             if (o->scope.len > (Sz)0 && kspl_priv_std_argparse_has_word(o->scope, c->name)) {
               Writer __k_tmp12 = ((out).vtable->c((out).obj, 32));
               (void)__k_tmp12;
@@ -80383,7 +80938,7 @@ static KSPL_UNUSED void kspl_std_argparse_Parser_print_scopes(std_argparse_Parse
       Sz __k_tmp15 = kspl_Range_get(&__k_for_coll4, __k_for_idx4);
       (void)__k_tmp15;
       Sz i = __k_tmp15;
-      std_argparse_Opt *o = kspl_std_list_List_std_argparse_Opt_at(r->opts, i, kspl_lit_fa6a1676, (Sz)704);
+      std_argparse_Opt *o = kspl_std_list_List_std_argparse_Opt_at(r->opts, i, kspl_lit_fa6a1676, (Sz)702);
       std_argparse_Kind __k_tmp16 = o->kind;
       (void)__k_tmp16;
       switch (__k_tmp16.tag) {
@@ -80422,7 +80977,7 @@ static KSPL_UNUSED void kspl_std_argparse_Parser_print_options(std_argparse_Pars
         Sz __k_tmp3 = kspl_Range_get(&__k_for_coll1, __k_for_idx1);
         (void)__k_tmp3;
         Sz i = __k_tmp3;
-        std_argparse_Cmd *c = kspl_std_list_List_std_argparse_Cmd_at(r->cmds, i, kspl_lit_fa6a1676, (Sz)722);
+        std_argparse_Cmd *c = kspl_std_list_List_std_argparse_Cmd_at(r->cmds, i, kspl_lit_fa6a1676, (Sz)720);
         if (c->hidden || c->is_default) {
           goto _mir_label_1;
         }
@@ -80461,7 +81016,7 @@ static KSPL_UNUSED void kspl_std_argparse_Parser_print_options(std_argparse_Pars
       Sz __k_tmp9 = kspl_Range_get(&__k_for_coll2, __k_for_idx2);
       (void)__k_tmp9;
       Sz i = __k_tmp9;
-      std_argparse_Opt *o = kspl_std_list_List_std_argparse_Opt_at(r->opts, i, kspl_lit_fa6a1676, (Sz)732);
+      std_argparse_Opt *o = kspl_std_list_List_std_argparse_Opt_at(r->opts, i, kspl_lit_fa6a1676, (Sz)730);
       Slice_U8 __k_tmp10 = o->name;
       (void)__k_tmp10;
       kspl_priv_std_argparse_help_name(out, __k_tmp10, kspl_priv_std_argparse_suffix_of(o));
@@ -80734,7 +81289,7 @@ static KSPL_UNUSED void kspl_ksplc_usage_refuse_unread_std_dir(std_argparse_Pars
   default: {
   } break;
   }
-  if (!kspl_std_argparse_Parser_saw(parser, kspl_lit_3b217eba, kspl_lit_6760a3fe, (Sz)73)) {
+  if (!kspl_std_argparse_Parser_saw(parser, kspl_lit_3b217eba, kspl_lit_6760a3fe, (Sz)71)) {
     return;
   }
 
@@ -80755,8 +81310,8 @@ static KSPL_UNUSED void kspl_ksplc_usage_refuse_empty_values(std_argparse_Parser
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < __k_for_coll1->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      const Slice_U8 name = (*(kspl_std_list_List_Slice_U8_Const_at_ref(__k_for_coll1, __k_for_idx1, kspl_lit_6760a3fe, (Sz)86)));
-      if (kspl_std_argparse_Parser_saw_empty(parser, name, kspl_lit_6760a3fe, (Sz)87)) {
+      const Slice_U8 name = (*(kspl_std_list_List_Slice_U8_Const_at_ref(__k_for_coll1, __k_for_idx1, kspl_lit_6760a3fe, (Sz)84)));
+      if (kspl_std_argparse_Parser_saw_empty(parser, name, kspl_lit_6760a3fe, (Sz)85)) {
         std_str_Arena_str *__k_tmp3 = kspl_std_str_Arena_str_s(kspl_std_mem_Arena_text(kspl_ksplc_base_core_arena), kspl_lit_f79cca77);
         (void)__k_tmp3;
         kspl_ksplc_usage_error_exit(kspl_std_str_Arena_str_take(kspl_std_str_Arena_str_s(kspl_put_std_str_Arena_str_Ptr_std_argparse_Argument_error(__k_tmp3, (std_argparse_Argument_error){.tag = kspl_std_argparse_Argument_error_missing_value, .payload.missing_value = {name}}), kspl_lit_f9b2f749)));
@@ -80804,7 +81359,7 @@ static KSPL_UNUSED void kspl_ksplc_usage_print_words(const std_list_List_Slice_U
       }
       Writer __k_tmp4 = ((__k_tmp5).vtable->s((__k_tmp5).obj, __k_tmp6));
       (void)__k_tmp4;
-      (void)(((__k_tmp4).vtable->s((__k_tmp4).obj, kspl_std_list_List_Slice_U8_Const_get(words, i, kspl_lit_6760a3fe, (Sz)112))));
+      (void)(((__k_tmp4).vtable->s((__k_tmp4).obj, kspl_std_list_List_Slice_U8_Const_get(words, i, kspl_lit_6760a3fe, (Sz)110))));
     }
   }
   Writer __k_tmp7 = kspl_std_io_out();
@@ -80837,7 +81392,7 @@ static KSPL_UNUSED void kspl_ksplc_usage_command_usage_exit(Slice_U8 face, Slice
   if (kspl_ksplc_usage_cli != null) {
     std_argparse_Parser *__k_tmp2 = kspl_ksplc_usage_cli;
     (void)__k_tmp2;
-    kspl_std_argparse_Parser_print_command_usage(__k_tmp2, face, kspl_std_io_err(), kspl_lit_6760a3fe, (Sz)156);
+    kspl_std_argparse_Parser_print_command_usage(__k_tmp2, face, kspl_std_io_err(), kspl_lit_6760a3fe, (Sz)154);
   }
 
   kspl_std_sys_exit(1);
@@ -80985,7 +81540,7 @@ static KSPL_UNUSED Slice_U8 kspl_ksplc_cli_Face_only_input(ksplc_cli_Face r, con
     kspl_ksplc_cli_Face_refuse_operands(r, takes, in_files);
   }
 
-  return kspl_std_list_List_Slice_U8_Const_get(in_files, (Sz)0, kspl_lit_9d4414e3, (Sz)130);
+  return kspl_std_list_List_Slice_U8_Const_get(in_files, (Sz)0, kspl_lit_9d4414e3, (Sz)125);
 }
 
 static const KSPL_UNUSED Slice_U8 kspl_lit_7a97e5be = KSPL_STR_INIT("no operand");
@@ -81033,7 +81588,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_cli_declare_faces(std_argparse_Parser *p
       (void)__k_tmp3;
       switch (__k_tmp3) {
       case kspl_ksplc_cli_Declared_default_face: {
-        kspl_std_argparse_Parser_default_command(parser, name, kspl_lit_9d4414e3, (Sz)206);
+        kspl_std_argparse_Parser_default_command(parser, name, kspl_lit_9d4414e3, (Sz)201);
         break;
       }
       case kspl_ksplc_cli_Declared_named: {
@@ -81052,7 +81607,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_cli_declare_faces(std_argparse_Parser *p
         KSPL_UNREACHABLE();
       }
       if (row.form.len > (Sz)0) {
-        kspl_std_argparse_Parser_command_form(parser, name, row.form, kspl_lit_9d4414e3, (Sz)214);
+        kspl_std_argparse_Parser_command_form(parser, name, row.form, kspl_lit_9d4414e3, (Sz)209);
       }
     }
   }
@@ -81119,51 +81674,51 @@ static KSPL_UNUSED void kspl_priv_ksplc_cli_declare_options(std_argparse_Parser 
   kspl_priv_ksplc_cli_declare_faces(parser, cli);
   kspl_std_argparse_Parser_positional(parser, kspl_lit_d74a10cb);
   kspl_std_argparse_Parser_str_list_opt(parser, kspl_lit_8e38767e, kspl_ksplc_base_core_config.defines, kspl_lit_7c6f6067);
-  kspl_std_argparse_Parser_only_for(parser, kspl_lit_8e38767e, kspl_lit_fc50050c, kspl_lit_9d4414e3, (Sz)224);
+  kspl_std_argparse_Parser_only_for(parser, kspl_lit_8e38767e, kspl_lit_fc50050c, kspl_lit_9d4414e3, (Sz)219);
   kspl_std_argparse_Parser_str_opt(parser, kspl_lit_4c96eedb, &cli->deps_path, kspl_lit_3eb3dd6b);
-  kspl_std_argparse_Parser_only_for(parser, kspl_lit_4c96eedb, kspl_lit_bc9bd569, kspl_lit_9d4414e3, (Sz)226);
+  kspl_std_argparse_Parser_only_for(parser, kspl_lit_4c96eedb, kspl_lit_bc9bd569, kspl_lit_9d4414e3, (Sz)221);
   kspl_std_argparse_Parser_str_opt(parser, kspl_lit_29926dbc, &cli->libs_path, kspl_lit_66288686);
-  kspl_std_argparse_Parser_only_for(parser, kspl_lit_29926dbc, kspl_lit_bc9bd569, kspl_lit_9d4414e3, (Sz)230);
+  kspl_std_argparse_Parser_only_for(parser, kspl_lit_29926dbc, kspl_lit_bc9bd569, kspl_lit_9d4414e3, (Sz)225);
   kspl_std_argparse_Parser_str_opt(parser, kspl_lit_5dbeaa35, &kspl_ksplc_base_core_config.surface_path, kspl_lit_179e047d);
-  kspl_std_argparse_Parser_only_for(parser, kspl_lit_5dbeaa35, kspl_lit_d5a42197, kspl_lit_9d4414e3, (Sz)233);
+  kspl_std_argparse_Parser_only_for(parser, kspl_lit_5dbeaa35, kspl_lit_d5a42197, kspl_lit_9d4414e3, (Sz)228);
   kspl_std_argparse_Parser_str_opt(parser, kspl_lit_ed5028f6, &cli->surface_scope, kspl_lit_ed7e8de8);
-  kspl_std_argparse_Parser_only_for(parser, kspl_lit_ed5028f6, kspl_lit_d5a42197, kspl_lit_9d4414e3, (Sz)237);
+  kspl_std_argparse_Parser_only_for(parser, kspl_lit_ed5028f6, kspl_lit_d5a42197, kspl_lit_9d4414e3, (Sz)232);
   kspl_std_argparse_Parser_str_opt(parser, kspl_lit_18464385, &kspl_ksplc_base_core_config.machine, kspl_lit_6ebae13a);
-  kspl_std_argparse_Parser_only_for(parser, kspl_lit_18464385, kspl_lit_71e285dd, kspl_lit_9d4414e3, (Sz)243);
+  kspl_std_argparse_Parser_only_for(parser, kspl_lit_18464385, kspl_lit_71e285dd, kspl_lit_9d4414e3, (Sz)238);
   kspl_std_argparse_Parser_str_opt(parser, kspl_lit_3b217eba, &cli->std_dir, kspl_lit_d976bc35);
-  kspl_std_argparse_Parser_only_for(parser, kspl_lit_3b217eba, kspl_lit_8476f2dd, kspl_lit_9d4414e3, (Sz)245);
+  kspl_std_argparse_Parser_only_for(parser, kspl_lit_3b217eba, kspl_lit_8476f2dd, kspl_lit_9d4414e3, (Sz)240);
   kspl_std_argparse_Parser_str_opt(parser, kspl_lit_f381ed03, &cli->pkg_src_dir, kspl_lit_7d1a311a);
-  kspl_std_argparse_Parser_only_for(parser, kspl_lit_f381ed03, kspl_lit_75568785, kspl_lit_9d4414e3, (Sz)248);
+  kspl_std_argparse_Parser_only_for(parser, kspl_lit_f381ed03, kspl_lit_75568785, kspl_lit_9d4414e3, (Sz)243);
   kspl_std_argparse_Parser_str_opt(parser, kspl_lit_080813c4, &cli->split_units, kspl_lit_6c1b191c);
-  kspl_std_argparse_Parser_only_for(parser, kspl_lit_080813c4, kspl_lit_bc9bd569, kspl_lit_9d4414e3, (Sz)251);
+  kspl_std_argparse_Parser_only_for(parser, kspl_lit_080813c4, kspl_lit_bc9bd569, kspl_lit_9d4414e3, (Sz)246);
   kspl_std_argparse_Parser_str_opt(parser, kspl_lit_57283760, &cli->eval_source, kspl_lit_f0f2ce23);
-  kspl_std_argparse_Parser_only_for(parser, kspl_lit_57283760, kspl_lit_04c9713f, kspl_lit_9d4414e3, (Sz)256);
+  kspl_std_argparse_Parser_only_for(parser, kspl_lit_57283760, kspl_lit_04c9713f, kspl_lit_9d4414e3, (Sz)251);
   kspl_std_argparse_Parser_str_opt(parser, kspl_lit_51468448, &cli->cflags, kspl_lit_1237b5e5);
-  kspl_std_argparse_Parser_only_for(parser, kspl_lit_51468448, kspl_lit_bc9bd569, kspl_lit_9d4414e3, (Sz)261);
+  kspl_std_argparse_Parser_only_for(parser, kspl_lit_51468448, kspl_lit_bc9bd569, kspl_lit_9d4414e3, (Sz)256);
   kspl_std_argparse_Parser_str_opt(parser, kspl_lit_f9c4e206, &cli->sanitize, kspl_lit_6a8f7059);
-  kspl_std_argparse_Parser_only_for(parser, kspl_lit_f9c4e206, kspl_lit_bc9bd569, kspl_lit_9d4414e3, (Sz)268);
+  kspl_std_argparse_Parser_only_for(parser, kspl_lit_f9c4e206, kspl_lit_bc9bd569, kspl_lit_9d4414e3, (Sz)263);
   kspl_std_argparse_Parser_str_opt(parser, kspl_lit_cf5df352, &cli->style, kspl_lit_941cfd86);
-  kspl_std_argparse_Parser_only_for(parser, kspl_lit_cf5df352, kspl_lit_79aab9e4, kspl_lit_9d4414e3, (Sz)271);
+  kspl_std_argparse_Parser_only_for(parser, kspl_lit_cf5df352, kspl_lit_79aab9e4, kspl_lit_9d4414e3, (Sz)266);
   kspl_std_argparse_Parser_str_opt(parser, kspl_lit_519c229c, &cli->to_name, kspl_lit_1f135996);
-  kspl_std_argparse_Parser_only_for(parser, kspl_lit_519c229c, kspl_lit_bc9bd569, kspl_lit_9d4414e3, (Sz)277);
+  kspl_std_argparse_Parser_only_for(parser, kspl_lit_519c229c, kspl_lit_bc9bd569, kspl_lit_9d4414e3, (Sz)272);
   kspl_std_argparse_Parser_str_list_opt(parser, kspl_lit_db05cdbc, cli->lint_specs, kspl_lit_4f482c50);
-  kspl_std_argparse_Parser_only_for(parser, kspl_lit_db05cdbc, kspl_lit_71e285dd, kspl_lit_9d4414e3, (Sz)280);
+  kspl_std_argparse_Parser_only_for(parser, kspl_lit_db05cdbc, kspl_lit_71e285dd, kspl_lit_9d4414e3, (Sz)275);
   kspl_std_argparse_Parser_str_opt(parser, kspl_lit_e777a6e3, &cli->fail_on, kspl_lit_9a395096);
-  kspl_std_argparse_Parser_only_for(parser, kspl_lit_e777a6e3, kspl_lit_98fe7133, kspl_lit_9d4414e3, (Sz)284);
+  kspl_std_argparse_Parser_only_for(parser, kspl_lit_e777a6e3, kspl_lit_98fe7133, kspl_lit_9d4414e3, (Sz)279);
   kspl_std_argparse_Parser_str_opt(parser, kspl_lit_1fe7f0fd, &cli->diag_format, kspl_lit_07564fec);
-  kspl_std_argparse_Parser_only_for(parser, kspl_lit_1fe7f0fd, kspl_lit_71e285dd, kspl_lit_9d4414e3, (Sz)287);
+  kspl_std_argparse_Parser_only_for(parser, kspl_lit_1fe7f0fd, kspl_lit_71e285dd, kspl_lit_9d4414e3, (Sz)282);
   kspl_std_argparse_Parser_flag(parser, kspl_lit_545dcb3d, &kspl_ksplc_base_core_config.enable_stats, kspl_lit_ba4b1a20);
-  kspl_std_argparse_Parser_only_for(parser, kspl_lit_545dcb3d, kspl_lit_06fb62e2, kspl_lit_9d4414e3, (Sz)290);
+  kspl_std_argparse_Parser_only_for(parser, kspl_lit_545dcb3d, kspl_lit_06fb62e2, kspl_lit_9d4414e3, (Sz)285);
   kspl_std_argparse_Parser_flag(parser, kspl_lit_8ec4aff9, &kspl_ksplc_base_core_config.is_freestanding, kspl_lit_e51a34a2);
-  kspl_std_argparse_Parser_only_for(parser, kspl_lit_8ec4aff9, kspl_lit_67b3d1e4, kspl_lit_9d4414e3, (Sz)295);
+  kspl_std_argparse_Parser_only_for(parser, kspl_lit_8ec4aff9, kspl_lit_67b3d1e4, kspl_lit_9d4414e3, (Sz)290);
   kspl_std_argparse_Parser_flag(parser, kspl_lit_18c1ab2d, &kspl_ksplc_base_core_config.is_program, kspl_lit_563f7ff7);
-  kspl_std_argparse_Parser_only_for(parser, kspl_lit_18c1ab2d, kspl_lit_bc9bd569, kspl_lit_9d4414e3, (Sz)299);
+  kspl_std_argparse_Parser_only_for(parser, kspl_lit_18c1ab2d, kspl_lit_bc9bd569, kspl_lit_9d4414e3, (Sz)294);
   kspl_std_argparse_Parser_str_list_opt(parser, kspl_lit_30f07e5c, kspl_ksplc_base_core_config.interface_paths, kspl_lit_1c8c80ad);
-  kspl_std_argparse_Parser_only_for(parser, kspl_lit_30f07e5c, kspl_lit_bc9bd569, kspl_lit_9d4414e3, (Sz)304);
+  kspl_std_argparse_Parser_only_for(parser, kspl_lit_30f07e5c, kspl_lit_bc9bd569, kspl_lit_9d4414e3, (Sz)299);
   kspl_std_argparse_Parser_str_opt(parser, kspl_lit_4b6a1212, &kspl_ksplc_base_core_config.closed_package, kspl_lit_b95096fb);
-  kspl_std_argparse_Parser_only_for(parser, kspl_lit_4b6a1212, kspl_lit_bc9bd569, kspl_lit_9d4414e3, (Sz)308);
+  kspl_std_argparse_Parser_only_for(parser, kspl_lit_4b6a1212, kspl_lit_bc9bd569, kspl_lit_9d4414e3, (Sz)303);
   kspl_std_argparse_Parser_flag(parser, kspl_lit_cee368a1, &cli->fmt_in_place, kspl_lit_a9ef3375);
-  kspl_std_argparse_Parser_only_for(parser, kspl_lit_cee368a1, kspl_lit_79aab9e4, kspl_lit_9d4414e3, (Sz)310);
+  kspl_std_argparse_Parser_only_for(parser, kspl_lit_cee368a1, kspl_lit_79aab9e4, kspl_lit_9d4414e3, (Sz)305);
   return;
 }
 
@@ -81303,7 +81858,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_cli_apply_options(ksplc_cli_Cli *cli, ks
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      const Slice_U8 spec = (*(kspl_std_list_List_Slice_U8_Const_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_9d4414e3, (Sz)396)));
+      const Slice_U8 spec = (*(kspl_std_list_List_Slice_U8_Const_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_9d4414e3, (Sz)391)));
       kspl_priv_ksplc_cli_apply_lint_setting(spec);
     }
   }
@@ -81334,7 +81889,7 @@ static KSPL_UNUSED Slice_U8 kspl_priv_ksplc_cli_operand_refusal(Slice_U8 lead, c
       Sz __k_for_idx1 = (Sz)0;
       (void)__k_for_idx1;
       for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-        const Slice_U8 f = (*(kspl_std_list_List_Slice_U8_Const_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_9d4414e3, (Sz)411)));
+        const Slice_U8 f = (*(kspl_std_list_List_Slice_U8_Const_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_9d4414e3, (Sz)406)));
         (void)(kspl_std_str_Arena_str_c(kspl_std_str_Arena_str_s(kspl_std_str_Arena_str_s(said, kspl_lit_85e29231), f), 39));
       }
     }
@@ -81390,11 +81945,11 @@ static KSPL_UNUSED void kspl_priv_ksplc_cli_refuse_shared_output(Slice_U8 comman
         Sz __k_tmp3 = kspl_Range_get(&__k_for_coll2, __k_for_idx1);
         (void)__k_tmp3;
         Sz i = __k_tmp3;
-        if ((*(kspl_Slice_Const_Slice_U8_Const_at_ref(&outputs, i, kspl_lit_9d4414e3, (Sz)450))).len == (Sz)0 || kspl_priv_ksplc_cli_is_device((*(kspl_Slice_Const_Slice_U8_Const_at_ref(&outputs, i, kspl_lit_9d4414e3, (Sz)450))))) {
+        if ((*(kspl_Slice_Const_Slice_U8_Const_at_ref(&outputs, i, kspl_lit_9d4414e3, (Sz)445))).len == (Sz)0 || kspl_priv_ksplc_cli_is_device((*(kspl_Slice_Const_Slice_U8_Const_at_ref(&outputs, i, kspl_lit_9d4414e3, (Sz)445))))) {
           goto _mir_label_1;
         }
 
-        Slice_U8 one = kspl_ksplc_base_locate_canonical_path((*(kspl_Slice_Const_Slice_U8_Const_at_ref(&outputs, i, kspl_lit_9d4414e3, (Sz)452))));
+        Slice_U8 one = kspl_ksplc_base_locate_canonical_path((*(kspl_Slice_Const_Slice_U8_Const_at_ref(&outputs, i, kspl_lit_9d4414e3, (Sz)447))));
         Range __k_for_coll1 = kspl_Range_new(i);
         (void)__k_for_coll1;
         {
@@ -81404,12 +81959,12 @@ static KSPL_UNUSED void kspl_priv_ksplc_cli_refuse_shared_output(Slice_U8 comman
             Sz __k_tmp6 = kspl_Range_get(&__k_for_coll1, __k_for_idx2);
             (void)__k_tmp6;
             Sz j = __k_tmp6;
-            if ((*(kspl_Slice_Const_Slice_U8_Const_at_ref(&outputs, j, kspl_lit_9d4414e3, (Sz)454))).len > (Sz)0 && kspl_Slice_U8_Const_equals(kspl_ksplc_base_locate_canonical_path((*(kspl_Slice_Const_Slice_U8_Const_at_ref(&outputs, j, kspl_lit_9d4414e3, (Sz)454)))), one)) {
+            if ((*(kspl_Slice_Const_Slice_U8_Const_at_ref(&outputs, j, kspl_lit_9d4414e3, (Sz)449))).len > (Sz)0 && kspl_Slice_U8_Const_equals(kspl_ksplc_base_locate_canonical_path((*(kspl_Slice_Const_Slice_U8_Const_at_ref(&outputs, j, kspl_lit_9d4414e3, (Sz)449)))), one)) {
               std_str_Arena_str *__k_tmp8 = kspl_std_str_Arena_str_s(kspl_put_std_str_Arena_str_Ptr_Slice_U8_Const(kspl_std_str_Arena_str_s(kspl_std_mem_Arena_text(kspl_ksplc_base_core_arena), kspl_lit_8e9b65ca), command), kspl_lit_59bed6bf);
               (void)__k_tmp8;
-              std_str_Arena_str *__k_tmp7 = kspl_std_str_Arena_str_s(kspl_put_std_str_Arena_str_Ptr_Slice_U8_Const(__k_tmp8, (*(kspl_Slice_Const_Slice_U8_Const_at_ref(&outputs, j, kspl_lit_9d4414e3, (Sz)456)))), kspl_lit_42b87488);
+              std_str_Arena_str *__k_tmp7 = kspl_std_str_Arena_str_s(kspl_put_std_str_Arena_str_Ptr_Slice_U8_Const(__k_tmp8, (*(kspl_Slice_Const_Slice_U8_Const_at_ref(&outputs, j, kspl_lit_9d4414e3, (Sz)451)))), kspl_lit_42b87488);
               (void)__k_tmp7;
-              Slice_U8 msg = kspl_std_str_Arena_str_take(kspl_std_str_Arena_str_s(kspl_put_std_str_Arena_str_Ptr_Slice_U8_Const(__k_tmp7, (*(kspl_Slice_Const_Slice_U8_Const_at_ref(&outputs, i, kspl_lit_9d4414e3, (Sz)456)))), kspl_lit_102d1917));
+              Slice_U8 msg = kspl_std_str_Arena_str_take(kspl_std_str_Arena_str_s(kspl_put_std_str_Arena_str_Ptr_Slice_U8_Const(__k_tmp7, (*(kspl_Slice_Const_Slice_U8_Const_at_ref(&outputs, i, kspl_lit_9d4414e3, (Sz)451)))), kspl_lit_102d1917));
               kspl_ksplc_usage_error_exit(msg);
             }
           }
@@ -81569,11 +82124,11 @@ static KSPL_UNUSED ksplc_cli_Mode kspl_priv_ksplc_cli_read_mode(std_argparse_Par
       Sz __k_for_idx1 = (Sz)0;
       (void)__k_for_idx1;
       for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-        const Slice_U8 f = (*(kspl_std_list_List_Slice_U8_Const_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_9d4414e3, (Sz)576)));
+        const Slice_U8 f = (*(kspl_std_list_List_Slice_U8_Const_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_9d4414e3, (Sz)571)));
         (void)(kspl_priv_ksplc_cli_source_input(f));
       }
     }
-    if (kspl_Slice_U8_Const_equals(kspl_std_list_List_Slice_U8_Const_get(in_files, (Sz)0, kspl_lit_9d4414e3, (Sz)579), kspl_ksplc_base_core_STDIN_NAME) && (in_files->len > (Sz)1 || cli->fmt_in_place)) {
+    if (kspl_Slice_U8_Const_equals(kspl_std_list_List_Slice_U8_Const_get(in_files, (Sz)0, kspl_lit_9d4414e3, (Sz)574), kspl_ksplc_base_core_STDIN_NAME) && (in_files->len > (Sz)1 || cli->fmt_in_place)) {
       kspl_ksplc_usage_error_exit(kspl_lit_adb4f5f5);
     }
 
@@ -81601,7 +82156,7 @@ static KSPL_UNUSED ksplc_cli_Mode kspl_priv_ksplc_cli_read_mode(std_argparse_Par
       kspl_ksplc_usage_error_exit(kspl_std_str_Arena_str_take(kspl_std_str_Arena_str_s(__k_tmp3, kspl_ksplc_usage_usage_for_topics(__k_tmp4, kspl_ksplc_usage_info_topics()))));
     }
 
-    ksplc_usage_Info_topic topic = kspl_ksplc_usage_parse_info_topic(kspl_std_list_List_Slice_U8_Const_get(in_files, (Sz)0, kspl_lit_9d4414e3, (Sz)600));
+    ksplc_usage_Info_topic topic = kspl_ksplc_usage_parse_info_topic(kspl_std_list_List_Slice_U8_Const_get(in_files, (Sz)0, kspl_lit_9d4414e3, (Sz)595));
     kspl_ksplc_usage_refuse_unread_std_dir(parser, topic);
     return (ksplc_cli_Mode){.tag = kspl_ksplc_cli_Mode_info, .payload.info = {topic}};
   }
@@ -81630,7 +82185,7 @@ static KSPL_UNUSED ksplc_cli_Mode kspl_priv_ksplc_cli_read_mode(std_argparse_Par
     return (ksplc_cli_Mode){.tag = kspl_ksplc_cli_Mode_doc, .payload.doc = {kspl_priv_ksplc_cli_source_input(kspl_ksplc_cli_Face_only_input(face, in_files, kspl_lit_fc4cae70))}};
   }
   case kspl_ksplc_cli_Face_run: {
-    if (kspl_std_argparse_Parser_saw(parser, kspl_lit_57283760, kspl_lit_9d4414e3, (Sz)627)) {
+    if (kspl_std_argparse_Parser_saw(parser, kspl_lit_57283760, kspl_lit_9d4414e3, (Sz)622)) {
       std_list_List_Slice_U8_Const *args = kspl_std_list_List_Slice_U8_Const_create(kspl_ksplc_base_core_arena);
       kspl_std_list_List_Slice_U8_Const_push_all(args, kspl_std_list_List_Slice_U8_Const_slice(in_files));
       kspl_std_list_List_Slice_U8_Const_push_all(args, kspl_std_list_List_Slice_U8_Const_slice(cli->script_args));
@@ -81641,7 +82196,7 @@ static KSPL_UNUSED ksplc_cli_Mode kspl_priv_ksplc_cli_read_mode(std_argparse_Par
       kspl_ksplc_cli_Face_refuse_operands(face, kspl_lit_89ba4ec9, in_files);
     }
 
-    Slice_U8 __k_tmp5 = kspl_priv_ksplc_cli_source_input(kspl_std_list_List_Slice_U8_Const_get(in_files, (Sz)0, kspl_lit_9d4414e3, (Sz)636));
+    Slice_U8 __k_tmp5 = kspl_priv_ksplc_cli_source_input(kspl_std_list_List_Slice_U8_Const_get(in_files, (Sz)0, kspl_lit_9d4414e3, (Sz)631));
     (void)__k_tmp5;
     return (ksplc_cli_Mode){.tag = kspl_ksplc_cli_Mode_run, .payload.run = {__k_tmp5, cli->script_args}};
   }
@@ -81649,32 +82204,32 @@ static KSPL_UNUSED ksplc_cli_Mode kspl_priv_ksplc_cli_read_mode(std_argparse_Par
     if (kind == (ksplc_cli_Output_kind)kspl_ksplc_cli_Output_kind_executable) {
       Slice_U8 __k_tmp6 = kspl_ksplc_cli_Face_face_name(face);
       (void)__k_tmp6;
-      Slice_U8 __k_tmp7 = kspl_std_list_List_Slice_U8_Const_get(in_files, (Sz)0, kspl_lit_9d4414e3, (Sz)639);
+      Slice_U8 __k_tmp7 = kspl_std_list_List_Slice_U8_Const_get(in_files, (Sz)0, kspl_lit_9d4414e3, (Sz)634);
       (void)__k_tmp7;
-      kspl_priv_ksplc_cli_refuse_output_on_input(__k_tmp6, __k_tmp7, (Slice_Slice_U8_Const){.ptr = (Slice_U8 *)((const Slice_U8_Const_Array_1){.data = {kspl_std_list_List_Slice_U8_Const_get(in_files, (Sz)1, kspl_lit_9d4414e3, (Sz)640)}}).data, .len = 1});
-      Slice_U8 __k_tmp8 = kspl_priv_ksplc_cli_source_input(kspl_std_list_List_Slice_U8_Const_get(in_files, (Sz)0, kspl_lit_9d4414e3, (Sz)641));
+      kspl_priv_ksplc_cli_refuse_output_on_input(__k_tmp6, __k_tmp7, (Slice_Slice_U8_Const){.ptr = (Slice_U8 *)((const Slice_U8_Const_Array_1){.data = {kspl_std_list_List_Slice_U8_Const_get(in_files, (Sz)1, kspl_lit_9d4414e3, (Sz)635)}}).data, .len = 1});
+      Slice_U8 __k_tmp8 = kspl_priv_ksplc_cli_source_input(kspl_std_list_List_Slice_U8_Const_get(in_files, (Sz)0, kspl_lit_9d4414e3, (Sz)636));
       (void)__k_tmp8;
-      Slice_U8 __k_tmp9 = kspl_std_list_List_Slice_U8_Const_get(in_files, (Sz)1, kspl_lit_9d4414e3, (Sz)641);
+      Slice_U8 __k_tmp9 = kspl_std_list_List_Slice_U8_Const_get(in_files, (Sz)1, kspl_lit_9d4414e3, (Sz)636);
       (void)__k_tmp9;
       return (ksplc_cli_Mode){.tag = kspl_ksplc_cli_Mode_executable, .payload.executable = {__k_tmp8, __k_tmp9, cli->cflags}};
     }
 
     std_list_List_Slice_U8_Const *outputs = kspl_std_list_List_Slice_U8_Const_create(kspl_ksplc_base_core_arena);
-    kspl_std_list_List_Slice_U8_Const_push(outputs, kspl_std_list_List_Slice_U8_Const_get(in_files, (Sz)1, kspl_lit_9d4414e3, (Sz)645));
+    kspl_std_list_List_Slice_U8_Const_push(outputs, kspl_std_list_List_Slice_U8_Const_get(in_files, (Sz)1, kspl_lit_9d4414e3, (Sz)640));
     kspl_std_list_List_Slice_U8_Const_push(outputs, cli->deps_path);
     kspl_std_list_List_Slice_U8_Const_push(outputs, cli->libs_path);
     kspl_std_list_List_Slice_U8_Const_push_all(outputs, kspl_std_list_List_Slice_U8_Const_slice(kspl_ksplc_base_core_config.interface_paths));
     Slice_U8 __k_tmp10 = kspl_ksplc_cli_Face_face_name(face);
     (void)__k_tmp10;
-    Slice_U8 __k_tmp11 = kspl_std_list_List_Slice_U8_Const_get(in_files, (Sz)0, kspl_lit_9d4414e3, (Sz)649);
+    Slice_U8 __k_tmp11 = kspl_std_list_List_Slice_U8_Const_get(in_files, (Sz)0, kspl_lit_9d4414e3, (Sz)644);
     (void)__k_tmp11;
     kspl_priv_ksplc_cli_refuse_output_on_input(__k_tmp10, __k_tmp11, kspl_std_list_List_Slice_U8_Const_slice(outputs));
     Slice_U8 __k_tmp12 = kspl_ksplc_cli_Face_face_name(face);
     (void)__k_tmp12;
     kspl_priv_ksplc_cli_refuse_shared_output(__k_tmp12, kspl_std_list_List_Slice_U8_Const_slice(outputs));
-    Slice_U8 __k_tmp13 = kspl_priv_ksplc_cli_source_input(kspl_std_list_List_Slice_U8_Const_get(in_files, (Sz)0, kspl_lit_9d4414e3, (Sz)651));
+    Slice_U8 __k_tmp13 = kspl_priv_ksplc_cli_source_input(kspl_std_list_List_Slice_U8_Const_get(in_files, (Sz)0, kspl_lit_9d4414e3, (Sz)646));
     (void)__k_tmp13;
-    Slice_U8 __k_tmp14 = kspl_std_list_List_Slice_U8_Const_get(in_files, (Sz)1, kspl_lit_9d4414e3, (Sz)651);
+    Slice_U8 __k_tmp14 = kspl_std_list_List_Slice_U8_Const_get(in_files, (Sz)1, kspl_lit_9d4414e3, (Sz)646);
     (void)__k_tmp14;
     return (ksplc_cli_Mode){.tag = kspl_ksplc_cli_Mode_compile, .payload.compile = {__k_tmp13, __k_tmp14, cli->deps_path, cli->libs_path}};
   }
@@ -81704,7 +82259,7 @@ static KSPL_UNUSED ksplc_cli_Output_kind kspl_priv_ksplc_cli_compile_kind(std_ar
         Sz __k_for_idx1 = (Sz)0;
         (void)__k_for_idx1;
         for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-          const Slice_U8 f = (*(kspl_std_list_List_Slice_U8_Const_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_9d4414e3, (Sz)663)));
+          const Slice_U8 f = (*(kspl_std_list_List_Slice_U8_Const_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_9d4414e3, (Sz)658)));
           Writer __k_tmp6 = kspl_std_io_err();
           (void)__k_tmp6;
           Writer __k_tmp5 = ((__k_tmp6).vtable->s((__k_tmp6).obj, kspl_lit_caa304f6));
@@ -81725,10 +82280,10 @@ static KSPL_UNUSED ksplc_cli_Output_kind kspl_priv_ksplc_cli_compile_kind(std_ar
     kspl_ksplc_usage_usage_exit();
   }
 
-  Slice_U8 out = kspl_std_list_List_Slice_U8_Const_get(in_files, (Sz)1, kspl_lit_9d4414e3, (Sz)671);
+  Slice_U8 out = kspl_std_list_List_Slice_U8_Const_get(in_files, (Sz)1, kspl_lit_9d4414e3, (Sz)666);
   ksplc_cli_Output_kind kind = kspl_priv_ksplc_cli_output_kind(out, cli->to_name);
   if (kind == (ksplc_cli_Output_kind)kspl_ksplc_cli_Output_kind_executable) {
-    if (kspl_Slice_U8_Const_equals(kspl_std_list_List_Slice_U8_Const_get(in_files, (Sz)0, kspl_lit_9d4414e3, (Sz)676), kspl_ksplc_base_core_STDIN_NAME)) {
+    if (kspl_Slice_U8_Const_equals(kspl_std_list_List_Slice_U8_Const_get(in_files, (Sz)0, kspl_lit_9d4414e3, (Sz)671), kspl_ksplc_base_core_STDIN_NAME)) {
       kspl_ksplc_usage_error_exit(kspl_lit_ea6a0f57);
     }
 
@@ -81739,7 +82294,7 @@ static KSPL_UNUSED ksplc_cli_Output_kind kspl_priv_ksplc_cli_compile_kind(std_ar
       (void)__k_for_idx2;
       for (; __k_for_idx2 < __k_for_coll2.len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
         const Slice_U8 name = (*(__k_for_coll2.ptr + __k_for_idx2));
-        if (kspl_std_argparse_Parser_saw(parser, name, kspl_lit_9d4414e3, (Sz)681)) {
+        if (kspl_std_argparse_Parser_saw(parser, name, kspl_lit_9d4414e3, (Sz)676)) {
           Slice_U8 refusal = kspl_std_str_Arena_str_take(kspl_std_str_Arena_str_s(kspl_put_std_str_Arena_str_Ptr_Slice_U8_Const(kspl_std_str_Arena_str_s(kspl_put_std_str_Arena_str_Ptr_Slice_U8_Const(kspl_std_str_Arena_str_s(kspl_std_mem_Arena_text(kspl_ksplc_base_core_arena), kspl_lit_7e91a663), name), kspl_lit_1cddcd73), out), kspl_lit_4ab3d80d));
           kspl_ksplc_usage_error_exit(refusal);
         }
@@ -81748,7 +82303,7 @@ static KSPL_UNUSED ksplc_cli_Output_kind kspl_priv_ksplc_cli_compile_kind(std_ar
   }
 
   else
-      if (kspl_std_argparse_Parser_saw(parser, kspl_lit_51468448, kspl_lit_9d4414e3, (Sz)687)) {
+      if (kspl_std_argparse_Parser_saw(parser, kspl_lit_51468448, kspl_lit_9d4414e3, (Sz)682)) {
     std_str_Arena_str *__k_tmp10 = kspl_std_str_Arena_str_s(kspl_put_std_str_Arena_str_Ptr_Slice_U8_Const(kspl_std_str_Arena_str_s(kspl_std_mem_Arena_text(kspl_ksplc_base_core_arena), kspl_lit_8f31fd6c), out), kspl_lit_1b04f1a3);
     (void)__k_tmp10;
     Slice_U8 refusal = kspl_std_str_Arena_str_take(kspl_std_str_Arena_str_s(kspl_put_std_str_Arena_str_Ptr_Slice_U8_Const(__k_tmp10, kspl_ksplc_cli_Output_kind_said(kind)), kspl_lit_f9b2f749));
@@ -81769,7 +82324,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_cli_refuse_missed_subcommand(const std_l
     return;
   }
 
-  Slice_U8 first = kspl_std_list_List_Slice_U8_Const_get(in_files, (Sz)0, kspl_lit_9d4414e3, (Sz)701);
+  Slice_U8 first = kspl_std_list_List_Slice_U8_Const_get(in_files, (Sz)0, kspl_lit_9d4414e3, (Sz)696);
   Slice_U8 said = kspl_lit_21a7a1f5;
   if (kspl_Slice_U8_Const_equals(first, kspl_lit_0ef1080f)) {
     kspl_ksplc_usage_error_exit(kspl_lit_5cbdfb51);
@@ -81875,7 +82430,7 @@ static KSPL_UNUSED ksplc_cli_Mode kspl_ksplc_cli_Mode_new(void) {
       (void)__k_tmp7;
       Sz i = __k_tmp7;
       Bool reads_stdin = i == (Sz)0 && (face == (ksplc_cli_Face)kspl_ksplc_cli_Face_compile || face == (ksplc_cli_Face)kspl_ksplc_cli_Face_run || face == (ksplc_cli_Face)kspl_ksplc_cli_Face_lint || face == (ksplc_cli_Face)kspl_ksplc_cli_Face_fmt);
-      if (kspl_Slice_U8_Const_equals(kspl_std_list_List_Slice_U8_Const_get(in_files, i, kspl_lit_9d4414e3, (Sz)764), kspl_ksplc_base_core_STDIN_NAME) && !reads_stdin) {
+      if (kspl_Slice_U8_Const_equals(kspl_std_list_List_Slice_U8_Const_get(in_files, i, kspl_lit_9d4414e3, (Sz)759), kspl_ksplc_base_core_STDIN_NAME) && !reads_stdin) {
         Writer __k_tmp8 = kspl_std_io_err();
         (void)__k_tmp8;
         (void)(((__k_tmp8).vtable->s((__k_tmp8).obj, kspl_lit_91a02dd6)));
@@ -81980,7 +82535,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_cli_check_sanitize(const ksplc_cli_Cli *
       Sz __k_for_idx1 = (Sz)0;
       (void)__k_for_idx1;
       for (; __k_for_idx1 < __k_for_coll1.len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-        Slice_U8 w = (*(kspl_std_list_List_Slice_U8_Const_at(&__k_for_coll1, __k_for_idx1, kspl_lit_9d4414e3, (Sz)830)));
+        Slice_U8 w = (*(kspl_std_list_List_Slice_U8_Const_at(&__k_for_coll1, __k_for_idx1, kspl_lit_9d4414e3, (Sz)825)));
         if (kspl_Slice_U8_Const_starts_with(w, kspl_lit_d6cb5f8b, (Sz)0)) {
           kspl_ksplc_usage_error_exit(kspl_lit_aa7c382a);
         }
@@ -82006,7 +82561,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_cli_check_sanitize(const ksplc_cli_Cli *
     Sz __k_for_idx2 = (Sz)0;
     (void)__k_for_idx2;
     for (; __k_for_idx2 < __k_for_coll3.len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
-      Slice_U8 name = (*(kspl_std_list_List_Slice_U8_Const_at(&__k_for_coll3, __k_for_idx2, kspl_lit_9d4414e3, (Sz)848)));
+      Slice_U8 name = (*(kspl_std_list_List_Slice_U8_Const_at(&__k_for_coll3, __k_for_idx2, kspl_lit_9d4414e3, (Sz)843)));
       if (!kspl_Slice_Const_Slice_U8_Const_contains((Slice_Slice_U8_Const){.ptr = (Slice_U8 *)kspl_priv_ksplc_cli_SANITIZER_NAMES.data, .len = 4}, name)) {
         std_str_Arena_str *said = kspl_std_str_Arena_str_s(kspl_std_str_Arena_str_s(kspl_std_str_Arena_str_s(kspl_std_mem_Arena_text(kspl_ksplc_base_core_arena), kspl_lit_a9c8f88f), name), kspl_lit_bf314de1);
         Range __k_for_coll2 = kspl_Range_new((Sz)4);
@@ -82029,7 +82584,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_cli_check_sanitize(const ksplc_cli_Cli *
             }
             std_str_Arena_str *__k_tmp8 = kspl_std_str_Arena_str_s(said, __k_tmp9);
             (void)__k_tmp8;
-            (void)(kspl_std_str_Arena_str_s(__k_tmp8, kspl_priv_ksplc_cli_SANITIZER_NAMES.data[kspl_bounds_check(i, 4, "ksplc/cli", 853)]));
+            (void)(kspl_std_str_Arena_str_s(__k_tmp8, kspl_priv_ksplc_cli_SANITIZER_NAMES.data[kspl_bounds_check(i, 4, "ksplc/cli", 848)]));
           }
         }
         kspl_ksplc_usage_error_exit(kspl_std_str_Arena_str_take(kspl_std_str_Arena_str_c(said, 10)));
@@ -82057,7 +82612,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_cli_check_interface_paths(void) {
       Sz __k_tmp3 = kspl_Range_get(&__k_for_coll2, __k_for_idx1);
       (void)__k_tmp3;
       Sz i = __k_tmp3;
-      Slice_U8 path = kspl_std_list_List_Slice_U8_Const_get(paths, i, kspl_lit_9d4414e3, (Sz)869);
+      Slice_U8 path = kspl_std_list_List_Slice_U8_Const_get(paths, i, kspl_lit_9d4414e3, (Sz)864);
       ksplc_tools_interface_Form __k_tmp4 = kspl_ksplc_tools_interface_form_of(path);
       (void)__k_tmp4;
       switch (__k_tmp4) {
@@ -82078,7 +82633,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_cli_check_interface_paths(void) {
           Sz __k_tmp7 = kspl_Range_get(&__k_for_coll1, __k_for_idx2);
           (void)__k_tmp7;
           Sz j = __k_tmp7;
-          if (kspl_Slice_U8_Const_equals(kspl_std_list_List_Slice_U8_Const_get(paths, j, kspl_lit_9d4414e3, (Sz)878), path)) {
+          if (kspl_Slice_U8_Const_equals(kspl_std_list_List_Slice_U8_Const_get(paths, j, kspl_lit_9d4414e3, (Sz)873), path)) {
             Slice_U8 why = kspl_std_str_Arena_str_take(kspl_std_str_Arena_str_s(kspl_std_str_Arena_str_s(kspl_std_str_Arena_str_s(kspl_std_mem_Arena_text(kspl_ksplc_base_core_arena), kspl_lit_34a36283), path), kspl_lit_91c6e73b));
             kspl_ksplc_usage_error_exit(why);
           }
@@ -82959,7 +83514,7 @@ static KSPL_UNUSED void kspl_ksplc_compile_source_checks_report_all(std_list_Lis
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < __k_for_coll1->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      const ksplc_compile_source_checks_Read_file f = (*(kspl_std_list_List_ksplc_compile_source_checks_Read_file_at_ref(__k_for_coll1, __k_for_idx1, kspl_lit_63edf58e, (Sz)36)));
+      const ksplc_compile_source_checks_Read_file f = (*(kspl_std_list_List_ksplc_compile_source_checks_Read_file_at_ref(__k_for_coll1, __k_for_idx1, kspl_lit_63edf58e, (Sz)35)));
       kspl_priv_ksplc_compile_source_checks_report_comment_caps(f, ctx);
     }
   }
@@ -82973,7 +83528,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_compile_source_checks_report_layout_note
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < __k_for_coll1.len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      Slice_U8 file = (*(kspl_std_list_List_Slice_U8_Const_at(&__k_for_coll1, __k_for_idx1, kspl_lit_63edf58e, (Sz)43)));
+      Slice_U8 file = (*(kspl_std_list_List_Slice_U8_Const_at(&__k_for_coll1, __k_for_idx1, kspl_lit_63edf58e, (Sz)42)));
       Option_Slice_U8 __k_tmp3 = kspl_std_map_Map_Slice_U8_Const_Slice_U8_get(source_map, file);
       (void)__k_tmp3;
       switch (__k_tmp3.tag) {
@@ -83025,9 +83580,9 @@ static KSPL_UNUSED void kspl_priv_ksplc_compile_source_checks_report_notes_of(ks
           goto _mir_label_1;
         }
 
-        Sz at = kspl_ksplc_base_lines_skip_blanks(src, kspl_std_list_List_Sz_get(starts, (Sz)((size_t)(nt.line) - (size_t)((Sz)1)), kspl_lit_63edf58e, (Sz)56));
+        Sz at = kspl_ksplc_base_lines_skip_blanks(src, kspl_std_list_List_Sz_get(starts, (Sz)((size_t)(nt.line) - (size_t)((Sz)1)), kspl_lit_63edf58e, (Sz)55));
         Sz span = (Sz)1;
-        for (; (Sz)((size_t)(at) + (size_t)(span)) < src.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, (Sz)((size_t)(at) + (size_t)(span)), kspl_lit_63edf58e, (Sz)58))) != 10 && span < (Sz)40;) {
+        for (; (Sz)((size_t)(at) + (size_t)(span)) < src.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, (Sz)((size_t)(at) + (size_t)(span)), kspl_lit_63edf58e, (Sz)57))) != 10 && span < (Sz)40;) {
           span = (Sz)((size_t)(span) + (size_t)((Sz)1));
         }
         ksplc_parse_layout_Note_kind __k_tmp5 = nt.kind;
@@ -83051,12 +83606,12 @@ static KSPL_UNUSED void kspl_priv_ksplc_compile_source_checks_report_notes_of(ks
         }
         case kspl_ksplc_parse_layout_Note_kind_terminator: {
           Sz col = __k_tmp5.payload.terminator.col;
-          kspl_ksplc_sema_session_ctx_Sema_ctx_report_diagnostic_at(ctx, file, src, (Sz)((size_t)(kspl_std_list_List_Sz_get(starts, (Sz)((size_t)(nt.line) - (size_t)((Sz)1)), kspl_lit_63edf58e, (Sz)78)) + (size_t)(col)), (Sz)1, (ksplc_base_diag_Diagnostic_severity)kspl_ksplc_base_diag_Diagnostic_severity_error, kspl_lit_9e76a84b);
+          kspl_ksplc_sema_session_ctx_Sema_ctx_report_diagnostic_at(ctx, file, src, (Sz)((size_t)(kspl_std_list_List_Sz_get(starts, (Sz)((size_t)(nt.line) - (size_t)((Sz)1)), kspl_lit_63edf58e, (Sz)77)) + (size_t)(col)), (Sz)1, (ksplc_base_diag_Diagnostic_severity)kspl_ksplc_base_diag_Diagnostic_severity_error, kspl_lit_9e76a84b);
           break;
         }
         case kspl_ksplc_parse_layout_Note_kind_block_end: {
           Sz col = __k_tmp5.payload.block_end.col;
-          kspl_ksplc_sema_session_ctx_Sema_ctx_report_diagnostic_at(ctx, file, src, (Sz)((size_t)(kspl_std_list_List_Sz_get(starts, (Sz)((size_t)(nt.line) - (size_t)((Sz)1)), kspl_lit_63edf58e, (Sz)84)) + (size_t)(col)), (Sz)1, (ksplc_base_diag_Diagnostic_severity)kspl_ksplc_base_diag_Diagnostic_severity_error, kspl_lit_5bdd2c78);
+          kspl_ksplc_sema_session_ctx_Sema_ctx_report_diagnostic_at(ctx, file, src, (Sz)((size_t)(kspl_std_list_List_Sz_get(starts, (Sz)((size_t)(nt.line) - (size_t)((Sz)1)), kspl_lit_63edf58e, (Sz)83)) + (size_t)(col)), (Sz)1, (ksplc_base_diag_Diagnostic_severity)kspl_ksplc_base_diag_Diagnostic_severity_error, kspl_lit_5bdd2c78);
           break;
         }
         case kspl_ksplc_parse_layout_Note_kind_leading_operator: {
@@ -83085,7 +83640,7 @@ static const KSPL_UNUSED Slice_U8 kspl_lit_605926a7 = KSPL_STR_INIT("For a value
 static const KSPL_UNUSED Slice_U8 kspl_lit_03c4b36f = KSPL_STR_INIT("To continue line ");
 static const KSPL_UNUSED Slice_U8 kspl_lit_dbd41e39 = KSPL_STR_INIT(", indent this line deeper");
 static KSPL_UNUSED Slice_U8 kspl_priv_ksplc_compile_source_checks_leading_operator_why(Slice_U8 src, const std_list_List_Sz *starts, U8 op, Sz above) {
-  Sz from = kspl_ksplc_base_lines_skip_blanks(src, kspl_std_list_List_Sz_get(starts, (Sz)((size_t)(above) - (size_t)((Sz)1)), kspl_lit_63edf58e, (Sz)96));
+  Sz from = kspl_ksplc_base_lines_skip_blanks(src, kspl_std_list_List_Sz_get(starts, (Sz)((size_t)(above) - (size_t)((Sz)1)), kspl_lit_63edf58e, (Sz)95));
   Sz to = kspl_ksplc_base_lines_line_end(src, from);
   to = kspl_std_math_min_Sz(to, (Sz)((size_t)(from) + (size_t)((Sz)40)));
   std_str_Arena_str *out = kspl_std_mem_Arena_text(kspl_ksplc_base_core_arena);
@@ -83118,7 +83673,7 @@ static KSPL_UNUSED std_list_List_ksplc_compile_source_checks_Read_file kspl_priv
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      const Slice_U8 name = (*(kspl_std_list_List_Slice_U8_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_63edf58e, (Sz)121)));
+      const Slice_U8 name = (*(kspl_std_list_List_Slice_U8_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_63edf58e, (Sz)120)));
       Slice_U8 src = kspl_Option_Slice_U8_unwrap_or(kspl_std_map_Map_Slice_U8_Const_Slice_U8_get(source_map, name), kspl_lit_21a7a1f5);
       kspl_std_list_List_ksplc_compile_source_checks_Read_file_push(&out, (ksplc_compile_source_checks_Read_file){.name = name, .src = src});
     }
@@ -83137,7 +83692,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_compile_source_checks_report_doc_marks(c
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      const ksplc_compile_source_checks_Read_file f = (*(kspl_std_list_List_ksplc_compile_source_checks_Read_file_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_63edf58e, (Sz)132)));
+      const ksplc_compile_source_checks_Read_file f = (*(kspl_std_list_List_ksplc_compile_source_checks_Read_file_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_63edf58e, (Sz)131)));
       Slice_U8 src = f.src;
       Sz own = kspl_ksplc_base_ast_doc_file_doc_at(src);
       if (own < src.len) {
@@ -83308,10 +83863,10 @@ static KSPL_UNUSED void kspl_priv_ksplc_compile_source_checks_report_summary_sto
 
 static KSPL_UNUSED Sz kspl_priv_ksplc_compile_source_checks_comment_text_start(Slice_U8 src, Sz at, Sz stop) {
   Sz i = (Sz)((size_t)(at) + (size_t)((Sz)2));
-  for (; i < stop && ((U8)(*(kspl_Slice_U8_Const_at_ref(&src, i, kspl_lit_63edf58e, (Sz)263))) == 60 || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, i, kspl_lit_63edf58e, (Sz)263))) == 47 || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, i, kspl_lit_63edf58e, (Sz)263))) == 33);) {
+  for (; i < stop && ((U8)(*(kspl_Slice_U8_Const_at_ref(&src, i, kspl_lit_63edf58e, (Sz)262))) == 60 || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, i, kspl_lit_63edf58e, (Sz)262))) == 47 || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, i, kspl_lit_63edf58e, (Sz)262))) == 33);) {
     i = (Sz)((size_t)(i) + (size_t)((Sz)1));
   }
-  for (; i < stop && ((U8)(*(kspl_Slice_U8_Const_at_ref(&src, i, kspl_lit_63edf58e, (Sz)265))) == 32 || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, i, kspl_lit_63edf58e, (Sz)265))) == 9);) {
+  for (; i < stop && ((U8)(*(kspl_Slice_U8_Const_at_ref(&src, i, kspl_lit_63edf58e, (Sz)264))) == 32 || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, i, kspl_lit_63edf58e, (Sz)264))) == 9);) {
     i = (Sz)((size_t)(i) + (size_t)((Sz)1));
   }
   return i;
@@ -83335,7 +83890,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_compile_source_checks_report_comments(co
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      const ksplc_compile_source_checks_Read_file f = (*(kspl_std_list_List_ksplc_compile_source_checks_Read_file_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_63edf58e, (Sz)285)));
+      const ksplc_compile_source_checks_Read_file f = (*(kspl_std_list_List_ksplc_compile_source_checks_Read_file_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_63edf58e, (Sz)284)));
       Slice_U8 src = f.src;
       Sz at = kspl_ksplc_parse_layout_next_line_comment(src, (Sz)0);
       for (; at < src.len;) {
@@ -83345,7 +83900,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_compile_source_checks_report_comments(co
         {
           for (;;) {
             Sz stop = next;
-            for (; stop < src.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, stop, kspl_lit_63edf58e, (Sz)294))) != 10 && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, stop, kspl_lit_63edf58e, (Sz)294))) != 13;) {
+            for (; stop < src.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, stop, kspl_lit_63edf58e, (Sz)293))) != 10 && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, stop, kspl_lit_63edf58e, (Sz)293))) != 13;) {
               stop = (Sz)((size_t)(stop) + (size_t)((Sz)1));
             }
             Slice_U8 text = kspl_Slice_U8_Const_sub(src, next, (Sz)((size_t)(stop) - (size_t)(next)));
@@ -83390,10 +83945,10 @@ static KSPL_UNUSED void kspl_priv_ksplc_compile_source_checks_report_comments(co
             }
 
             from = p.end;
-            for (; (Sz)((size_t)(line) + (size_t)((Sz)1)) < run.len && kspl_std_list_List_ksplc_compile_source_checks_Run_line_get(&run, (Sz)((size_t)(line) + (size_t)((Sz)1)), kspl_lit_63edf58e, (Sz)322).joined <= p.at;) {
+            for (; (Sz)((size_t)(line) + (size_t)((Sz)1)) < run.len && kspl_std_list_List_ksplc_compile_source_checks_Run_line_get(&run, (Sz)((size_t)(line) + (size_t)((Sz)1)), kspl_lit_63edf58e, (Sz)321).joined <= p.at;) {
               line = (Sz)((size_t)(line) + (size_t)((Sz)1));
             }
-            ksplc_compile_source_checks_Run_line ln = kspl_std_list_List_ksplc_compile_source_checks_Run_line_get(&run, line, kspl_lit_63edf58e, (Sz)324);
+            ksplc_compile_source_checks_Run_line ln = kspl_std_list_List_ksplc_compile_source_checks_Run_line_get(&run, line, kspl_lit_63edf58e, (Sz)323);
             Sz pos = (Sz)((size_t)((Sz)((size_t)(ln.from) + (size_t)(p.at))) - (size_t)(ln.joined));
             Slice_U8 name = kspl_Slice_U8_sub(text, p.at, p.len);
             ksplc_sema_session_pointer_Pointed pointed = kspl_ksplc_sema_session_pointer_pointed_at(ctx, root_file, f.name, pos, name);
@@ -83466,14 +84021,14 @@ static KSPL_UNUSED void kspl_priv_ksplc_compile_source_checks_report_pointer(ksp
   Sz cut = (Sz)0;
   Sz seen = (Sz)0;
   for (; cut < name.len && seen < part;) {
-    if ((U8)(*(kspl_Slice_U8_Const_at_ref(&name, cut, kspl_lit_63edf58e, (Sz)372))) == 46) {
+    if ((U8)(*(kspl_Slice_U8_Const_at_ref(&name, cut, kspl_lit_63edf58e, (Sz)371))) == 46) {
       seen = (Sz)((size_t)(seen) + (size_t)((Sz)1));
     }
 
     cut = (Sz)((size_t)(cut) + (size_t)((Sz)1));
   }
   Sz member_end = cut;
-  for (; member_end < name.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&name, member_end, kspl_lit_63edf58e, (Sz)376))) != 46;) {
+  for (; member_end < name.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&name, member_end, kspl_lit_63edf58e, (Sz)375))) != 46;) {
     member_end = (Sz)((size_t)(member_end) + (size_t)((Sz)1));
   }
   Slice_U8 owner = kspl_Slice_U8_Const_sub(name, (Sz)0, (Sz)((size_t)(cut) - (size_t)((Sz)1)));
@@ -84023,9 +84578,9 @@ static KSPL_UNUSED Writer kspl_priv_ksplc_gen_runtime_put_header(Writer out, Sli
       Sz last = (Sz)((size_t)(helpers->list.len) - (size_t)((Sz)1));
       std_list_List_ksplc_gen_runtime_Helper *__k_tmp5 = &helpers->list;
       (void)__k_tmp5;
-      Slice_U8 __k_tmp6 = kspl_std_list_List_ksplc_gen_runtime_Helper_get(&helpers->list, last, kspl_lit_88296881, (Sz)299).name;
+      Slice_U8 __k_tmp6 = kspl_std_list_List_ksplc_gen_runtime_Helper_get(&helpers->list, last, kspl_lit_88296881, (Sz)298).name;
       (void)__k_tmp6;
-      kspl_std_list_List_ksplc_gen_runtime_Helper_set(&(*(__k_tmp5)), last, (ksplc_gen_runtime_Helper){.name = __k_tmp6, .text = kspl_Slice_U8_Const_sub(text, start, (Sz)((size_t)(next) - (size_t)(start)))}, kspl_lit_88296881, (Sz)298);
+      kspl_std_list_List_ksplc_gen_runtime_Helper_set(&(*(__k_tmp5)), last, (ksplc_gen_runtime_Helper){.name = __k_tmp6, .text = kspl_Slice_U8_Const_sub(text, start, (Sz)((size_t)(next) - (size_t)(start)))}, kspl_lit_88296881, (Sz)297);
     }
 
     else {
@@ -84064,7 +84619,7 @@ static KSPL_UNUSED void kspl_ksplc_gen_runtime_mark_called(Slice_U8 name, ksplc_
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < __k_for_coll1->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      const ksplc_gen_runtime_Helper h = (*(kspl_std_list_List_ksplc_gen_runtime_Helper_at_ref(__k_for_coll1, __k_for_idx1, kspl_lit_88296881, (Sz)323)));
+      const ksplc_gen_runtime_Helper h = (*(kspl_std_list_List_ksplc_gen_runtime_Helper_at_ref(__k_for_coll1, __k_for_idx1, kspl_lit_88296881, (Sz)322)));
       if (kspl_Slice_U8_Const_equals(h.name, name)) {
         kspl_std_map_Map_Slice_U8_Const_ksplc_gen_runtime_Helper_use_set(&helpers->use, h.name, (ksplc_gen_runtime_Helper_use)kspl_ksplc_gen_runtime_Helper_use_called);
         return;
@@ -84084,7 +84639,7 @@ static KSPL_UNUSED Writer kspl_ksplc_gen_runtime_write_called_helpers(Writer out
       Sz __k_for_idx1 = (Sz)0;
       (void)__k_for_idx1;
       for (; __k_for_idx1 < __k_for_coll2->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-        const ksplc_gen_runtime_Helper h = (*(kspl_std_list_List_ksplc_gen_runtime_Helper_at_ref(__k_for_coll2, __k_for_idx1, kspl_lit_88296881, (Sz)333)));
+        const ksplc_gen_runtime_Helper h = (*(kspl_std_list_List_ksplc_gen_runtime_Helper_at_ref(__k_for_coll2, __k_for_idx1, kspl_lit_88296881, (Sz)332)));
         if (kspl_Option_ksplc_gen_runtime_Helper_use_unwrap_or(kspl_std_map_Map_Slice_U8_Const_ksplc_gen_runtime_Helper_use_get(&helpers->use, h.name), (ksplc_gen_runtime_Helper_use)kspl_ksplc_gen_runtime_Helper_use_read) == (ksplc_gen_runtime_Helper_use)kspl_ksplc_gen_runtime_Helper_use_called) {
           kspl_std_map_Map_Slice_U8_Const_ksplc_gen_runtime_Helper_use_set(&helpers->use, h.name, (ksplc_gen_runtime_Helper_use)kspl_ksplc_gen_runtime_Helper_use_read);
           const std_list_List_ksplc_gen_runtime_Helper *__k_for_coll1 = &helpers->list;
@@ -84093,7 +84648,7 @@ static KSPL_UNUSED Writer kspl_ksplc_gen_runtime_write_called_helpers(Writer out
             Sz __k_for_idx2 = (Sz)0;
             (void)__k_for_idx2;
             for (; __k_for_idx2 < __k_for_coll1->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
-              const ksplc_gen_runtime_Helper g = (*(kspl_std_list_List_ksplc_gen_runtime_Helper_at_ref(__k_for_coll1, __k_for_idx2, kspl_lit_88296881, (Sz)336)));
+              const ksplc_gen_runtime_Helper g = (*(kspl_std_list_List_ksplc_gen_runtime_Helper_at_ref(__k_for_coll1, __k_for_idx2, kspl_lit_88296881, (Sz)335)));
               if (kspl_Slice_U8_Const_equals(g.name, h.name)) {
                 kspl_priv_ksplc_gen_runtime_note_called_helpers(g.text, helpers);
               }
@@ -84111,7 +84666,7 @@ static KSPL_UNUSED Writer kspl_ksplc_gen_runtime_write_called_helpers(Writer out
     Sz __k_for_idx3 = (Sz)0;
     (void)__k_for_idx3;
     for (; __k_for_idx3 < __k_for_coll3->len; __k_for_idx3 = (Sz)((size_t)(__k_for_idx3) + (size_t)((Sz)1))) {
-      const ksplc_gen_runtime_Helper h = (*(kspl_std_list_List_ksplc_gen_runtime_Helper_at_ref(__k_for_coll3, __k_for_idx3, kspl_lit_88296881, (Sz)341)));
+      const ksplc_gen_runtime_Helper h = (*(kspl_std_list_List_ksplc_gen_runtime_Helper_at_ref(__k_for_coll3, __k_for_idx3, kspl_lit_88296881, (Sz)340)));
       if (kspl_Option_ksplc_gen_runtime_Helper_use_unwrap_or(kspl_std_map_Map_Slice_U8_Const_ksplc_gen_runtime_Helper_use_get(&helpers->use, h.name), (ksplc_gen_runtime_Helper_use)kspl_ksplc_gen_runtime_Helper_use_unused) == (ksplc_gen_runtime_Helper_use)kspl_ksplc_gen_runtime_Helper_use_read) {
         w = ((w).vtable->s((w).obj, h.text));
       }
@@ -84250,7 +84805,7 @@ static KSPL_UNUSED std_list_List_Slice_U8_Const kspl_ksplc_gen_runtime_c_names(v
 
 static KSPL_UNUSED Sz kspl_priv_ksplc_gen_runtime_c_name_len(Slice_U8 text, Sz at) {
   Sz end = (Sz)((size_t)(at) + (size_t)((Sz)1));
-  for (; end < text.len && kspl_U8_is_alnum((*(kspl_Slice_U8_Const_at_ref(&text, end, kspl_lit_88296881, (Sz)425))));) {
+  for (; end < text.len && kspl_U8_is_alnum((*(kspl_Slice_U8_Const_at_ref(&text, end, kspl_lit_88296881, (Sz)424))));) {
     end = (Sz)((size_t)(end) + (size_t)((Sz)1));
   }
   return (Sz)((size_t)(end) - (size_t)(at));
@@ -84259,17 +84814,17 @@ static KSPL_UNUSED Sz kspl_priv_ksplc_gen_runtime_c_name_len(Slice_U8 text, Sz a
 static KSPL_UNUSED Sz kspl_priv_ksplc_gen_runtime_next_c_name(Slice_U8 text, Sz from) {
   Sz i = from;
   for (; i < text.len;) {
-    const U8 b = (*(kspl_Slice_U8_Const_at_ref(&text, i, kspl_lit_88296881, (Sz)434)));
+    const U8 b = (*(kspl_Slice_U8_Const_at_ref(&text, i, kspl_lit_88296881, (Sz)433)));
     if (kspl_U8_is_alpha(b)) {
       return i;
     }
 
-    if ((U8)b == 47 && (Sz)((size_t)(i) + (size_t)((Sz)1)) < text.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&text, (Sz)((size_t)(i) + (size_t)((Sz)1)), kspl_lit_88296881, (Sz)437))) == 42) {
+    if ((U8)b == 47 && (Sz)((size_t)(i) + (size_t)((Sz)1)) < text.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&text, (Sz)((size_t)(i) + (size_t)((Sz)1)), kspl_lit_88296881, (Sz)436))) == 42) {
       i = kspl_priv_ksplc_gen_runtime_skip_past(text, (Sz)((size_t)(i) + (size_t)((Sz)2)), kspl_lit_40ac9def);
     }
 
     else
-        if ((U8)b == 47 && (Sz)((size_t)(i) + (size_t)((Sz)1)) < text.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&text, (Sz)((size_t)(i) + (size_t)((Sz)1)), kspl_lit_88296881, (Sz)439))) == 47) {
+        if ((U8)b == 47 && (Sz)((size_t)(i) + (size_t)((Sz)1)) < text.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&text, (Sz)((size_t)(i) + (size_t)((Sz)1)), kspl_lit_88296881, (Sz)438))) == 47) {
       i = kspl_priv_ksplc_gen_runtime_skip_past(text, (Sz)((size_t)(i) + (size_t)((Sz)2)), kspl_lit_f9b2f749);
     }
 
@@ -84280,7 +84835,7 @@ static KSPL_UNUSED Sz kspl_priv_ksplc_gen_runtime_next_c_name(Slice_U8 text, Sz 
 
     else
         if (kspl_U8_is_digit(b)) {
-      for (; i < text.len && (kspl_U8_is_alnum((*(kspl_Slice_U8_Const_at_ref(&text, i, kspl_lit_88296881, (Sz)445)))) || (U8)(*(kspl_Slice_U8_Const_at_ref(&text, i, kspl_lit_88296881, (Sz)445))) == 46);) {
+      for (; i < text.len && (kspl_U8_is_alnum((*(kspl_Slice_U8_Const_at_ref(&text, i, kspl_lit_88296881, (Sz)444)))) || (U8)(*(kspl_Slice_U8_Const_at_ref(&text, i, kspl_lit_88296881, (Sz)444))) == 46);) {
         i = (Sz)((size_t)(i) + (size_t)((Sz)1));
       }
     }
@@ -84310,12 +84865,12 @@ static KSPL_UNUSED Sz kspl_priv_ksplc_gen_runtime_skip_past(Slice_U8 text, Sz fr
 }
 
 static KSPL_UNUSED Sz kspl_priv_ksplc_gen_runtime_skip_literal(Slice_U8 text, Sz open) {
-  const U8 quote = (*(kspl_Slice_U8_Const_at_ref(&text, open, kspl_lit_88296881, (Sz)458)));
+  const U8 quote = (*(kspl_Slice_U8_Const_at_ref(&text, open, kspl_lit_88296881, (Sz)457)));
   Sz i = (Sz)((size_t)(open) + (size_t)((Sz)1));
-  for (; i < text.len && (*(kspl_Slice_U8_Const_at_ref(&text, i, kspl_lit_88296881, (Sz)460))) != quote && (U8)(*(kspl_Slice_U8_Const_at_ref(&text, i, kspl_lit_88296881, (Sz)460))) != 10;) {
+  for (; i < text.len && (*(kspl_Slice_U8_Const_at_ref(&text, i, kspl_lit_88296881, (Sz)459))) != quote && (U8)(*(kspl_Slice_U8_Const_at_ref(&text, i, kspl_lit_88296881, (Sz)459))) != 10;) {
     I32 __k_tmp4 = {0};
     (void)__k_tmp4;
-    if ((U8)(*(kspl_Slice_U8_Const_at_ref(&text, i, kspl_lit_88296881, (Sz)461))) != 92) {
+    if ((U8)(*(kspl_Slice_U8_Const_at_ref(&text, i, kspl_lit_88296881, (Sz)460))) != 92) {
       __k_tmp4 = 1;
     }
 
@@ -84347,7 +84902,7 @@ static KSPL_UNUSED Sz kspl_ksplc_gen_c_ctx_unit_for(Slice_U8 file_path, Sz unit_
     return (Sz)0;
   }
 
-  return (Sz)(kspl_Slice_U8_Const_hash(file_path) % (U32)kspl_div_check((U32)unit_count, "ksplc/gen/c/ctx", 83));
+  return (Sz)(kspl_Slice_U8_Const_hash(file_path) % (U32)kspl_div_check((U32)unit_count, "ksplc/gen/c/ctx", 82));
 }
 
 static KSPL_UNUSED Bool kspl_ksplc_gen_c_ctx_binds_by_asm_label(ksplc_base_ast_Ast_node *decl) {
@@ -84635,7 +85190,7 @@ static KSPL_UNUSED Writer kspl_ksplc_gen_c_ctx_Genc_ctx_map_c_type_to_impl(ksplc
   if (kspl_ksplc_sema_type_env_is_builtin(type_id)) {
     Writer __k_tmp3 = res;
     (void)__k_tmp3;
-    return ((__k_tmp3).vtable->s((__k_tmp3).obj, kspl_ksplc_sema_type_env_BUILTIN_TYPES.data[kspl_bounds_check((Sz)type_id, 15, "ksplc/gen/c/ctx", 399)].name));
+    return ((__k_tmp3).vtable->s((__k_tmp3).obj, kspl_ksplc_sema_type_env_BUILTIN_TYPES.data[kspl_bounds_check((Sz)type_id, 15, "ksplc/gen/c/ctx", 398)].name));
   }
 
   return kspl_ksplc_sema_type_env_Env_mangle_type_id_to(r->env, type_id, res);
@@ -84709,7 +85264,7 @@ static KSPL_UNUSED Sz kspl_ksplc_gen_c_ctx_Genc_ctx_zero_init_depth(ksplc_gen_c_
       return (Sz)1;
     }
 
-    return (Sz)((size_t)((Sz)1) + (size_t)(kspl_ksplc_gen_c_ctx_Genc_ctx_zero_init_depth(r, kspl_std_list_List_ksplc_sema_type_def_Struct_field_Ptr_get(def->fields_list, (Sz)0, kspl_lit_1e898ca6, (Sz)444)->type_id, (Sz)((size_t)(depth) + (size_t)((Sz)1)))));
+    return (Sz)((size_t)((Sz)1) + (size_t)(kspl_ksplc_gen_c_ctx_Genc_ctx_zero_init_depth(r, kspl_std_list_List_ksplc_sema_type_def_Struct_field_Ptr_get(def->fields_list, (Sz)0, kspl_lit_1e898ca6, (Sz)443)->type_id, (Sz)((size_t)(depth) + (size_t)((Sz)1)))));
   }
   case kspl_ksplc_sema_type_env_Info_enum_type: {
     ksplc_sema_type_def_Enum_def *def = __k_tmp1.payload.enum_type.def;
@@ -84823,7 +85378,7 @@ static KSPL_UNUSED ksplc_gen_c_ctx_Genc_ctx *kspl_ksplc_gen_c_ctx_Genc_ctx_flush
       Sz __k_for_idx1 = (Sz)0;
       (void)__k_for_idx1;
       for (; __k_for_idx1 < __k_for_coll1->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-        const Slice_U8 piece = (*(kspl_std_list_List_Slice_U8_at_ref(__k_for_coll1, __k_for_idx1, kspl_lit_1e898ca6, (Sz)514)));
+        const Slice_U8 piece = (*(kspl_std_list_List_Slice_U8_at_ref(__k_for_coll1, __k_for_idx1, kspl_lit_1e898ca6, (Sz)513)));
         Writer __k_tmp4 = ((r->out).vtable->s((r->out).obj, piece));
         (void)__k_tmp4;
         r->out = __k_tmp4;
@@ -84849,7 +85404,7 @@ static KSPL_UNUSED void kspl_ksplc_gen_c_ctx_Genc_ctx_free(ksplc_gen_c_ctx_Genc_
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < __k_for_coll1->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      const Slice_U8 piece = (*(kspl_std_list_List_Slice_U8_at_ref(__k_for_coll1, __k_for_idx1, kspl_lit_1e898ca6, (Sz)526)));
+      const Slice_U8 piece = (*(kspl_std_list_List_Slice_U8_at_ref(__k_for_coll1, __k_for_idx1, kspl_lit_1e898ca6, (Sz)525)));
       kspl_std_mem_dealloc((void *)piece.ptr);
     }
   }
@@ -85231,7 +85786,7 @@ static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_name_string_literals(ksplc_
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_6716628f, (Sz)192)));
+      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_6716628f, (Sz)190)));
       kspl_ksplc_base_ast_Ast_node_name_string_literals(child, cg);
     }
   }
@@ -86733,8 +87288,8 @@ static KSPL_UNUSED Option_ksplc_sema_decl_name_Alias_reach kspl_ksplc_sema_sessi
 
 static const KSPL_UNUSED Slice_U8 kspl_lit_19970b81 = KSPL_STR_INIT("missing import alias prefix. '");
 static const KSPL_UNUSED Slice_U8 kspl_lit_84280e83 = KSPL_STR_INIT("' is declared in '");
-static const KSPL_UNUSED Slice_U8 kspl_lit_356b3a7d = KSPL_STR_INIT("This file imports only names listed from it. Add a '+' ('import \"");
-static const KSPL_UNUSED Slice_U8 kspl_lit_02761fb1 = KSPL_STR_INIT("\" + { ... }') and write '");
+static const KSPL_UNUSED Slice_U8 kspl_lit_ef5fc669 = KSPL_STR_INIT("This file imports only names listed from it. Begin the braces with '.' ('import \"");
+static const KSPL_UNUSED Slice_U8 kspl_lit_ba58503a = KSPL_STR_INIT("\" { ., ... }') and write '");
 static const KSPL_UNUSED Slice_U8 kspl_lit_c66ba158 = KSPL_STR_INIT("', or list '");
 static const KSPL_UNUSED Slice_U8 kspl_lit_4ffb1ebf = KSPL_STR_INIT("This file imports it as '");
 static const KSPL_UNUSED Slice_U8 kspl_lit_8940a982 = KSPL_STR_INIT("This file imports it without an alias. Give the import an alias ('import \"");
@@ -86743,7 +87298,7 @@ static KSPL_UNUSED void kspl_ksplc_sema_session_ctx_Sema_ctx_report_without_alia
   (void)(kspl_std_str_Str_s(kspl_put_std_str_Str_Ptr_Slice_U8_Const(kspl_std_str_Str_s(kspl_put_std_str_Str_Ptr_Slice_U8_Const(kspl_std_str_Str_s(kspl_ksplc_sema_session_ctx_Sema_ctx_clear_scratch(r), kspl_lit_19970b81), name), kspl_lit_84280e83), path), kspl_lit_f6092d75));
   Slice_U8 withheld = kspl_ksplc_sema_session_ctx_Sema_ctx_withheld_name_of(r, path);
   if (withheld.len > (Sz)0) {
-    (void)(kspl_std_str_Str_s(kspl_put_std_str_Str_Ptr_Slice_U8_Const(kspl_std_str_Str_s(kspl_put_std_str_Str_Ptr_Slice_U8_Const(kspl_std_str_Str_s(kspl_put_std_str_Str_Ptr_Slice_U8_Const(kspl_std_str_Str_s(kspl_put_std_str_Str_Ptr_Slice_U8_Const(kspl_std_str_Str_s(&r->scratch, kspl_lit_356b3a7d), path), kspl_lit_02761fb1), withheld), kspl_lit_66214057), name), kspl_lit_c66ba158), name), kspl_lit_b7e3fb1e));
+    (void)(kspl_std_str_Str_s(kspl_put_std_str_Str_Ptr_Slice_U8_Const(kspl_std_str_Str_s(kspl_put_std_str_Str_Ptr_Slice_U8_Const(kspl_std_str_Str_s(kspl_put_std_str_Str_Ptr_Slice_U8_Const(kspl_std_str_Str_s(kspl_put_std_str_Str_Ptr_Slice_U8_Const(kspl_std_str_Str_s(&r->scratch, kspl_lit_ef5fc669), path), kspl_lit_ba58503a), withheld), kspl_lit_66214057), name), kspl_lit_c66ba158), name), kspl_lit_b7e3fb1e));
   }
 
   else {
@@ -88399,7 +88954,7 @@ static KSPL_UNUSED void kspl_ksplc_sema_type_env_Env_owned_parts(ksplc_sema_type
       Sz __k_for_idx1 = (Sz)0;
       (void)__k_for_idx1;
       for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-        ksplc_sema_type_def_Struct_field *const f = (*(kspl_std_list_List_ksplc_sema_type_def_Struct_field_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_58a98777, (Sz)96)));
+        ksplc_sema_type_def_Struct_field *const f = (*(kspl_std_list_List_ksplc_sema_type_def_Struct_field_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_58a98777, (Sz)94)));
         kspl_std_list_List_I32_push(out, f->type_id);
       }
     }
@@ -88413,14 +88968,14 @@ static KSPL_UNUSED void kspl_ksplc_sema_type_env_Env_owned_parts(ksplc_sema_type
       Sz __k_for_idx2 = (Sz)0;
       (void)__k_for_idx2;
       for (; __k_for_idx2 < (*__k_for_coll3)->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
-        ksplc_sema_type_def_Enum_variant *const v = (*(kspl_std_list_List_ksplc_sema_type_def_Enum_variant_Ptr_at_ref((*(__k_for_coll3)), __k_for_idx2, kspl_lit_58a98777, (Sz)99)));
+        ksplc_sema_type_def_Enum_variant *const v = (*(kspl_std_list_List_ksplc_sema_type_def_Enum_variant_Ptr_at_ref((*(__k_for_coll3)), __k_for_idx2, kspl_lit_58a98777, (Sz)97)));
         std_list_List_ksplc_sema_type_def_Struct_field_Ptr *const *__k_for_coll2 = &v->payload_fields;
         (void)__k_for_coll2;
         {
           Sz __k_for_idx3 = (Sz)0;
           (void)__k_for_idx3;
           for (; __k_for_idx3 < (*__k_for_coll2)->len; __k_for_idx3 = (Sz)((size_t)(__k_for_idx3) + (size_t)((Sz)1))) {
-            ksplc_sema_type_def_Struct_field *const f = (*(kspl_std_list_List_ksplc_sema_type_def_Struct_field_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx3, kspl_lit_58a98777, (Sz)100)));
+            ksplc_sema_type_def_Struct_field *const f = (*(kspl_std_list_List_ksplc_sema_type_def_Struct_field_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx3, kspl_lit_58a98777, (Sz)98)));
             kspl_std_list_List_I32_push(out, f->type_id);
           }
         }
@@ -88498,7 +89053,7 @@ static KSPL_UNUSED Bool kspl_ksplc_sema_type_env_Env_type_has_arc_content_impl(k
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      const I32 seen_id = (*(kspl_std_list_List_I32_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_58a98777, (Sz)138)));
+      const I32 seen_id = (*(kspl_std_list_List_I32_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_58a98777, (Sz)136)));
       if ((I32)seen_id == real_id) {
         return false;
       }
@@ -88515,7 +89070,7 @@ static KSPL_UNUSED Bool kspl_ksplc_sema_type_env_Env_type_has_arc_content_impl(k
       Sz __k_for_idx2 = (Sz)0;
       (void)__k_for_idx2;
       for (; __k_for_idx2 < __k_for_coll2->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
-        const I32 part = (*(kspl_std_list_List_I32_at_ref(__k_for_coll2, __k_for_idx2, kspl_lit_58a98777, (Sz)145)));
+        const I32 part = (*(kspl_std_list_List_I32_at_ref(__k_for_coll2, __k_for_idx2, kspl_lit_58a98777, (Sz)143)));
         if (kspl_ksplc_sema_type_env_Env_owns_arc_content_impl(r, part, memo, resolving)) {
           found = true;
           goto _mir_label_4;
@@ -88524,7 +89079,7 @@ static KSPL_UNUSED Bool kspl_ksplc_sema_type_env_Env_type_has_arc_content_impl(k
     }
   _mir_label_4:;
   }
-  kspl_std_list_List_I32_truncate(resolving, (Sz)((size_t)(resolving->len) - (size_t)((Sz)1)), kspl_lit_58a98777, (Sz)149);
+  kspl_std_list_List_I32_truncate(resolving, (Sz)((size_t)(resolving->len) - (size_t)((Sz)1)), kspl_lit_58a98777, (Sz)147);
   I32 __k_tmp5 = {0};
   (void)__k_tmp5;
   if (found) {
@@ -88653,7 +89208,7 @@ static KSPL_UNUSED Sz kspl_ksplc_sema_type_env_Env_one_thread_count_path(ksplc_s
             Sz __k_for_idx2 = (Sz)0;
             (void)__k_for_idx2;
             for (; __k_for_idx2 < __k_for_coll1->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
-              const I32 part = (*(kspl_std_list_List_I32_at_ref(__k_for_coll1, __k_for_idx2, kspl_lit_58a98777, (Sz)212)));
+              const I32 part = (*(kspl_std_list_List_I32_at_ref(__k_for_coll1, __k_for_idx2, kspl_lit_58a98777, (Sz)210)));
               if (!kspl_std_list_List_I32_contains(&named, part) && (kspl_ksplc_sema_type_env_Env_is_one_thread_count(r, part) || kspl_Option_I32_unwrap_or(kspl_std_map_Map_I32_I32_get(&memo, part), 0) == kspl_priv_ksplc_sema_type_arc_MEMO_YES)) {
                 next = part;
                 goto _mir_label_7;
@@ -88749,8 +89304,8 @@ static KSPL_UNUSED void kspl_ksplc_sema_type_env_Env_held_parts(ksplc_sema_type_
           Sz __k_tmp3 = kspl_Range_get(&__k_for_coll1, __k_for_idx1);
           (void)__k_tmp3;
           Sz i = __k_tmp3;
-          if (kspl_std_list_List_I32_get(r->upcasts, i, kspl_lit_58a98777, (Sz)255) == clean) {
-            kspl_std_list_List_I32_push(out, kspl_std_list_List_I32_get(r->upcasts, (Sz)((size_t)(i) + (size_t)((Sz)1)), kspl_lit_58a98777, (Sz)256));
+          if (kspl_std_list_List_I32_get(r->upcasts, i, kspl_lit_58a98777, (Sz)253) == clean) {
+            kspl_std_list_List_I32_push(out, kspl_std_list_List_I32_get(r->upcasts, (Sz)((size_t)(i) + (size_t)((Sz)1)), kspl_lit_58a98777, (Sz)254));
           }
         }
       }
@@ -88808,7 +89363,7 @@ static KSPL_UNUSED Bool kspl_ksplc_sema_type_env_Env_derives_marker(ksplc_sema_t
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      const I32 seen_id = (*(kspl_std_list_List_I32_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_58a98777, (Sz)284)));
+      const I32 seen_id = (*(kspl_std_list_List_I32_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_58a98777, (Sz)282)));
       if ((I32)seen_id == target_id) {
         return false;
       }
@@ -88832,7 +89387,7 @@ static KSPL_UNUSED Bool kspl_ksplc_sema_type_env_Env_derives_marker(ksplc_sema_t
       Sz __k_for_idx2 = (Sz)0;
       (void)__k_for_idx2;
       for (; __k_for_idx2 < __k_for_coll2->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
-        const I32 part = (*(kspl_std_list_List_I32_at_ref(__k_for_coll2, __k_for_idx2, kspl_lit_58a98777, (Sz)297)));
+        const I32 part = (*(kspl_std_list_List_I32_at_ref(__k_for_coll2, __k_for_idx2, kspl_lit_58a98777, (Sz)295)));
         if (kspl_ksplc_sema_type_env_Env_derives_marker(r, part, test, memo, resolving, (Sz)((size_t)(depth) + (size_t)((Sz)1)))) {
           derived = true;
           goto _mir_label_5;
@@ -88841,7 +89396,7 @@ static KSPL_UNUSED Bool kspl_ksplc_sema_type_env_Env_derives_marker(ksplc_sema_t
     }
   _mir_label_5:;
   }
-  kspl_std_list_List_I32_truncate(resolving, (Sz)((size_t)(resolving->len) - (size_t)((Sz)1)), kspl_lit_58a98777, (Sz)301);
+  kspl_std_list_List_I32_truncate(resolving, (Sz)((size_t)(resolving->len) - (size_t)((Sz)1)), kspl_lit_58a98777, (Sz)299);
   I32 __k_tmp6 = {0};
   (void)__k_tmp6;
   if (derived) {
@@ -89708,7 +90263,7 @@ static KSPL_UNUSED Result_Void_ksplc_sema_session_ctx_Sema_error kspl_ksplc_base
       Sz __k_for_idx1 = (Sz)0;
       (void)__k_for_idx1;
       for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-        ksplc_base_ast_Ast_node *const m_node = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_4575dcbc, (Sz)85)));
+        ksplc_base_ast_Ast_node *const m_node = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_4575dcbc, (Sz)84)));
         if (kspl_ksplc_base_ast_Ast_node_is_fn_decl(m_node)) {
           ksplc_base_ast_Ast_node *m_name_node = kspl_ksplc_base_ast_Ast_node_find_child(m_node, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_identifier);
           if (m_name_node != null) {
@@ -89812,7 +90367,7 @@ static KSPL_UNUSED Result_Void_ksplc_sema_session_ctx_Sema_error kspl_ksplc_base
         ctx->fn_ctx.impl_name = outer_impl;
       }
       {
-        kspl_std_list_List_I32_truncate(ctx->resolving.registries, (Sz)((size_t)(ctx->resolving.registries->len) - (size_t)((Sz)1)), kspl_lit_4575dcbc, (Sz)127);
+        kspl_std_list_List_I32_truncate(ctx->resolving.registries, (Sz)((size_t)(ctx->resolving.registries->len) - (size_t)((Sz)1)), kspl_lit_4575dcbc, (Sz)126);
       }
       KSPL_RECORD_TRACE();
       return (Result_Void_ksplc_sema_session_ctx_Sema_error){.tag = kspl_Result_Void_ksplc_sema_session_ctx_Sema_error_err, .payload.err = {.error = __k_tmp6.payload.err.error}};
@@ -89822,7 +90377,7 @@ static KSPL_UNUSED Result_Void_ksplc_sema_session_ctx_Sema_error kspl_ksplc_base
       ctx->fn_ctx.impl_name = outer_impl;
     }
     {
-      kspl_std_list_List_I32_truncate(ctx->resolving.registries, (Sz)((size_t)(ctx->resolving.registries->len) - (size_t)((Sz)1)), kspl_lit_4575dcbc, (Sz)127);
+      kspl_std_list_List_I32_truncate(ctx->resolving.registries, (Sz)((size_t)(ctx->resolving.registries->len) - (size_t)((Sz)1)), kspl_lit_4575dcbc, (Sz)126);
     }
     break;
   }
@@ -89849,7 +90404,7 @@ static KSPL_UNUSED Result_Void_ksplc_sema_session_ctx_Sema_error kspl_ksplc_base
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
       {
-        ksplc_base_ast_Ast_node *const c_node = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_4575dcbc, (Sz)145)));
+        ksplc_base_ast_Ast_node *const c_node = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_4575dcbc, (Sz)144)));
         if (c_node->kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_struct_field) {
           goto _mir_label_1;
         }
@@ -89948,7 +90503,7 @@ static KSPL_UNUSED Result_Void_ksplc_sema_session_ctx_Sema_error kspl_ksplc_base
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll2)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
       {
-        ksplc_base_ast_Ast_node *const f_list = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx1, kspl_lit_4575dcbc, (Sz)195)));
+        ksplc_base_ast_Ast_node *const f_list = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx1, kspl_lit_4575dcbc, (Sz)194)));
         if (f_list->kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_enum_payload) {
           goto _mir_label_1;
         }
@@ -89960,7 +90515,7 @@ static KSPL_UNUSED Result_Void_ksplc_sema_session_ctx_Sema_error kspl_ksplc_base
           (void)__k_for_idx2;
           for (; __k_for_idx2 < (*__k_for_coll1)->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
             {
-              ksplc_base_ast_Ast_node *const f_node = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx2, kspl_lit_4575dcbc, (Sz)198)));
+              ksplc_base_ast_Ast_node *const f_node = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx2, kspl_lit_4575dcbc, (Sz)197)));
               if (f_node->kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_enum_field) {
                 goto _mir_label_3;
               }
@@ -90062,7 +90617,7 @@ static KSPL_UNUSED Result_Void_ksplc_sema_session_ctx_Sema_error kspl_ksplc_base
         ctx->fn_ctx.impl_name = outer_impl;
       }
       {
-        kspl_std_list_List_I32_truncate(ctx->resolving.registries, (Sz)((size_t)(ctx->resolving.registries->len) - (size_t)((Sz)1)), kspl_lit_4575dcbc, (Sz)240);
+        kspl_std_list_List_I32_truncate(ctx->resolving.registries, (Sz)((size_t)(ctx->resolving.registries->len) - (size_t)((Sz)1)), kspl_lit_4575dcbc, (Sz)239);
       }
       KSPL_RECORD_TRACE();
       return (Result_Void_ksplc_sema_session_ctx_Sema_error){.tag = kspl_Result_Void_ksplc_sema_session_ctx_Sema_error_err, .payload.err = {.error = __k_tmp5.payload.err.error}};
@@ -90072,7 +90627,7 @@ static KSPL_UNUSED Result_Void_ksplc_sema_session_ctx_Sema_error kspl_ksplc_base
       ctx->fn_ctx.impl_name = outer_impl;
     }
     {
-      kspl_std_list_List_I32_truncate(ctx->resolving.registries, (Sz)((size_t)(ctx->resolving.registries->len) - (size_t)((Sz)1)), kspl_lit_4575dcbc, (Sz)240);
+      kspl_std_list_List_I32_truncate(ctx->resolving.registries, (Sz)((size_t)(ctx->resolving.registries->len) - (size_t)((Sz)1)), kspl_lit_4575dcbc, (Sz)239);
     }
     break;
   }
@@ -90128,7 +90683,7 @@ static KSPL_UNUSED Result_Void_ksplc_sema_session_ctx_Sema_error kspl_ksplc_base
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
       {
-        ksplc_base_ast_Ast_node *const v_node = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_4575dcbc, (Sz)267)));
+        ksplc_base_ast_Ast_node *const v_node = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_4575dcbc, (Sz)266)));
         if (v_node->kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_enum_variant) {
           goto _mir_label_3;
         }
@@ -90277,7 +90832,7 @@ static KSPL_UNUSED Option_ksplc_base_ast_Ast_node_Ptr kspl_ksplc_base_ast_Ast_no
       Sz __k_for_idx1 = (Sz)0;
       (void)__k_for_idx1;
       for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-        ksplc_base_ast_Ast_node *const v_node = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_4575dcbc, (Sz)333)));
+        ksplc_base_ast_Ast_node *const v_node = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_4575dcbc, (Sz)332)));
         if (v_node->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_enum_variant) {
           ksplc_base_ast_Ast_node *id_node = kspl_ksplc_base_ast_Ast_node_find_child(v_node, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_identifier);
           if (id_node != null && kspl_Slice_U8_Const_equals(id_node->text, tag->text)) {
@@ -90306,7 +90861,7 @@ static KSPL_UNUSED Option_ksplc_base_ast_Ast_node_Ptr kspl_ksplc_base_ast_Ast_no
     (void)__k_for_idx2;
     for (; __k_for_idx2 < (*__k_for_coll2)->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
       {
-        ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx2, kspl_lit_4575dcbc, (Sz)343)));
+        ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx2, kspl_lit_4575dcbc, (Sz)342)));
         if (child == member) {
           goto _mir_label_6;
         }
@@ -97833,7 +98388,7 @@ static KSPL_UNUSED Sz kspl_priv_ksplc_sema_decl_mono_count_generic_params(const 
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const p = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_e92160bf, (Sz)78)));
+      ksplc_base_ast_Ast_node *const p = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_e92160bf, (Sz)77)));
       Option_ksplc_base_ast_Ast_node_Ptr __k_tmp3 = kspl_ksplc_base_ast_Ast_node_gen_param_id_node(p);
       (void)__k_tmp3;
       switch (__k_tmp3.tag) {
@@ -98166,7 +98721,7 @@ static KSPL_UNUSED Result_std_str_Str_ksplc_sema_session_ctx_Sema_error kspl_ksp
   kspl_ksplc_sema_type_env_Env_note_instance(r->env, sym->type_id, inst_rec);
   if (is_trait) {
     ksplc_sema_type_def_Trait_def *trait_def = kspl_ksplc_sema_type_def_Trait_def_new();
-    ksplc_sema_type_def_Entry *entry = kspl_std_list_List_ksplc_sema_type_def_Entry_Ptr_get(r->env->id_to_type, (Sz)sym->type_id, kspl_lit_e92160bf, (Sz)245);
+    ksplc_sema_type_def_Entry *entry = kspl_std_list_List_ksplc_sema_type_def_Entry_Ptr_get(r->env->id_to_type, (Sz)sym->type_id, kspl_lit_e92160bf, (Sz)244);
     ksplc_sema_type_env_Info __k_tmp21 = (ksplc_sema_type_env_Info){.tag = kspl_ksplc_sema_type_env_Info_trait_type, .payload.trait_type = {trait_def}};
     (void)__k_tmp21;
     entry->info = __k_tmp21;
@@ -98177,7 +98732,7 @@ static KSPL_UNUSED Result_std_str_Str_ksplc_sema_session_ctx_Sema_error kspl_ksp
       Sz __k_for_idx3 = (Sz)0;
       (void)__k_for_idx3;
       for (; __k_for_idx3 < (*__k_for_coll3)->len; __k_for_idx3 = (Sz)((size_t)(__k_for_idx3) + (size_t)((Sz)1))) {
-        ksplc_base_ast_Ast_node *const m_node = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll3)), __k_for_idx3, kspl_lit_e92160bf, (Sz)249)));
+        ksplc_base_ast_Ast_node *const m_node = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll3)), __k_for_idx3, kspl_lit_e92160bf, (Sz)248)));
         ksplc_base_ast_Ast_node *m_name_node = kspl_ksplc_base_ast_Ast_node_find_child(m_node, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_identifier);
         if (kspl_ksplc_base_ast_Ast_node_is_fn_decl(m_node) && m_name_node != null) {
           Result_ksplc_sema_type_scope_Sema_symbol_Ptr_ksplc_sema_session_ctx_Sema_error __k_tmp24 = kspl_ksplc_sema_session_ctx_Sema_ctx_add_trait_method(r, m_node, m_name_node->text, trait_def, trait_vis);
@@ -98222,7 +98777,7 @@ static KSPL_UNUSED Result_std_str_Str_ksplc_sema_session_ctx_Sema_error kspl_ksp
       return (Result_std_str_Str_ksplc_sema_session_ctx_Sema_error){.tag = kspl_Result_std_str_Str_ksplc_sema_session_ctx_Sema_error_err, .payload.err = {.error = __k_tmp25.payload.err.error}};
     }
 
-    ksplc_sema_type_def_Entry *entry = kspl_std_list_List_ksplc_sema_type_def_Entry_Ptr_get(r->env->id_to_type, (Sz)sym->type_id, kspl_lit_e92160bf, (Sz)260);
+    ksplc_sema_type_def_Entry *entry = kspl_std_list_List_ksplc_sema_type_def_Entry_Ptr_get(r->env->id_to_type, (Sz)sym->type_id, kspl_lit_e92160bf, (Sz)259);
     ksplc_sema_type_env_Info __k_tmp26 = (ksplc_sema_type_env_Info){.tag = kspl_ksplc_sema_type_env_Info_enum_type, .payload.enum_type = {enum_def}};
     (void)__k_tmp26;
     entry->info = __k_tmp26;
@@ -98247,7 +98802,7 @@ static KSPL_UNUSED Result_std_str_Str_ksplc_sema_session_ctx_Sema_error kspl_ksp
       return (Result_std_str_Str_ksplc_sema_session_ctx_Sema_error){.tag = kspl_Result_std_str_Str_ksplc_sema_session_ctx_Sema_error_err, .payload.err = {.error = __k_tmp27.payload.err.error}};
     }
 
-    ksplc_sema_type_def_Entry *entry = kspl_std_list_List_ksplc_sema_type_def_Entry_Ptr_get(r->env->id_to_type, (Sz)sym->type_id, kspl_lit_e92160bf, (Sz)266);
+    ksplc_sema_type_def_Entry *entry = kspl_std_list_List_ksplc_sema_type_def_Entry_Ptr_get(r->env->id_to_type, (Sz)sym->type_id, kspl_lit_e92160bf, (Sz)265);
     ksplc_sema_type_env_Info __k_tmp28 = (ksplc_sema_type_env_Info){.tag = kspl_ksplc_sema_type_env_Info_struct_type, .payload.struct_type = {struct_def}};
     (void)__k_tmp28;
     entry->info = __k_tmp28;
@@ -98285,7 +98840,7 @@ static KSPL_UNUSED ksplc_sema_decl_mono_Mono_state_backup kspl_ksplc_sema_sessio
 static KSPL_UNUSED void kspl_ksplc_sema_session_ctx_Sema_ctx_restore_mono_state(ksplc_sema_session_ctx_Sema_ctx *r, const ksplc_sema_decl_mono_Mono_state_backup *backup) {
   kspl_ksplc_sema_session_ctx_Sema_ctx_set_current_file(r, backup->file_name);
   r->fn_ctx.impl_name = backup->current_impl;
-  kspl_std_list_List_ksplc_sema_session_state_Generic_arg_truncate(r->generics.args, backup->generic_args_depth, kspl_lit_e92160bf, (Sz)283);
+  kspl_std_list_List_ksplc_sema_session_state_Generic_arg_truncate(r->generics.args, backup->generic_args_depth, kspl_lit_e92160bf, (Sz)282);
   return;
 }
 
@@ -98319,7 +98874,7 @@ static KSPL_UNUSED void kspl_ksplc_sema_session_ctx_Sema_ctx_bind_generic_args(k
       (void)__k_for_idx1;
       for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
         {
-          ksplc_base_ast_Ast_node *const p = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_e92160bf, (Sz)310)));
+          ksplc_base_ast_Ast_node *const p = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_e92160bf, (Sz)309)));
           Option_ksplc_base_ast_Ast_node_Ptr __k_tmp3 = kspl_ksplc_base_ast_Ast_node_gen_param_id_node(p);
           (void)__k_tmp3;
           ksplc_base_ast_Ast_node *__k_tmp4 = {0};
@@ -98340,7 +98895,7 @@ static KSPL_UNUSED void kspl_ksplc_sema_session_ctx_Sema_ctx_bind_generic_args(k
           (void)__k_tmp6;
           I32 __k_tmp7 = kspl_ksplc_sema_type_env_Env_get_or_add(r->env, param_id_node->text);
           (void)__k_tmp7;
-          I32 __k_tmp8 = (*(kspl_Slice_I32_Const_at_ref(&args, p_idx, kspl_lit_e92160bf, (Sz)317)));
+          I32 __k_tmp8 = (*(kspl_Slice_I32_Const_at_ref(&args, p_idx, kspl_lit_e92160bf, (Sz)316)));
           (void)__k_tmp8;
           kspl_std_list_List_ksplc_sema_session_state_Generic_arg_push(__k_tmp6, (ksplc_sema_session_state_Generic_arg){.param_name_id = __k_tmp7, .bound_type_id = __k_tmp8, .is_const = kspl_ksplc_base_ast_Ast_node_is_const_gen_param(p)});
           p_idx = (Sz)((size_t)(p_idx) + (size_t)((Sz)1));
@@ -98363,7 +98918,7 @@ static KSPL_UNUSED void kspl_ksplc_sema_session_ctx_Sema_ctx_bind_generic_args(k
       (void)__k_for_idx2;
       for (; __k_for_idx2 < (*__k_for_coll2)->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
         {
-          ksplc_base_ast_Ast_node *const p = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx2, kspl_lit_e92160bf, (Sz)323)));
+          ksplc_base_ast_Ast_node *const p = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx2, kspl_lit_e92160bf, (Sz)322)));
           Option_ksplc_base_ast_Ast_node_Ptr __k_tmp11 = kspl_ksplc_base_ast_Ast_node_gen_param_id_node(p);
           (void)__k_tmp11;
           ksplc_base_ast_Ast_node *__k_tmp12 = {0};
@@ -98380,7 +98935,7 @@ static KSPL_UNUSED void kspl_ksplc_sema_session_ctx_Sema_ctx_bind_generic_args(k
             goto _mir_label_10;
           }
 
-          const I32 a_id = (*(kspl_Slice_I32_Const_at_ref(&args, p_idx, kspl_lit_e92160bf, (Sz)328)));
+          const I32 a_id = (*(kspl_Slice_I32_Const_at_ref(&args, p_idx, kspl_lit_e92160bf, (Sz)327)));
           p_idx = (Sz)((size_t)(p_idx) + (size_t)((Sz)1));
           if (kspl_ksplc_base_ast_Ast_node_is_const_gen_param(p)) {
             Slice_U8 __k_tmp14 = param_id_node->text;
@@ -98548,7 +99103,7 @@ static KSPL_UNUSED Result_Void_ksplc_sema_session_ctx_Sema_error kspl_ksplc_sema
             }
 
             {
-              kspl_std_list_List_ksplc_sema_session_state_Generic_arg_truncate(r->generics.args, saved_args, kspl_lit_e92160bf, (Sz)399);
+              kspl_std_list_List_ksplc_sema_session_state_Generic_arg_truncate(r->generics.args, saved_args, kspl_lit_e92160bf, (Sz)398);
             }
             break;
           }
@@ -98695,7 +99250,7 @@ static KSPL_UNUSED Slice_ksplc_base_ast_Ast_node_Ptr kspl_ksplc_sema_session_ctx
   ksplc_sema_session_state_Generic_state *g = &r->generics;
   Slice_U8 prev_file = r->file_name;
   for (; g->impls_indexed < g->impls->len;) {
-    ksplc_base_ast_Ast_node *generic_impl = kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_get(g->impls, g->impls_indexed, kspl_lit_e92160bf, (Sz)487);
+    ksplc_base_ast_Ast_node *generic_impl = kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_get(g->impls, g->impls_indexed, kspl_lit_e92160bf, (Sz)486);
     g->impls_indexed = (Sz)((size_t)(g->impls_indexed) + (size_t)((Sz)1));
     kspl_ksplc_sema_session_ctx_Sema_ctx_set_current_file(r, kspl_ksplc_base_ast_Loc_file(generic_impl->loc));
     std_mem_Arena *__k_tmp3 = kspl_ksplc_base_core_arena;
@@ -98728,7 +99283,7 @@ static KSPL_UNUSED Slice_ksplc_base_ast_Ast_node_Ptr kspl_ksplc_sema_session_ctx
 static KSPL_UNUSED Result_Void_ksplc_sema_session_ctx_Sema_error kspl_ksplc_sema_session_ctx_Sema_ctx_instantiate_generic_methods(ksplc_sema_session_ctx_Sema_ctx *r, I32 type_id, ksplc_sema_type_env_Instance inst, ksplc_base_ast_Ast_node *site) {
   Slice_U8 impl_name = kspl_ksplc_sema_type_env_Env_get_str(r->env, type_id);
   I32 real_id = kspl_ksplc_sema_type_env_Env_get_real_type(r->env, type_id);
-  ksplc_sema_type_def_Entry *t_entry = kspl_std_list_List_ksplc_sema_type_def_Entry_Ptr_get(r->env->id_to_type, (Sz)real_id, kspl_lit_e92160bf, (Sz)510);
+  ksplc_sema_type_def_Entry *t_entry = kspl_std_list_List_ksplc_sema_type_def_Entry_Ptr_get(r->env->id_to_type, (Sz)real_id, kspl_lit_e92160bf, (Sz)509);
   Slice_ksplc_base_ast_Ast_node_Ptr __k_for_coll2 = kspl_ksplc_sema_session_ctx_Sema_ctx_generic_impls_for(r, inst.template);
   (void)__k_for_coll2;
   {
@@ -98751,7 +99306,7 @@ static KSPL_UNUSED Result_Void_ksplc_sema_session_ctx_Sema_error kspl_ksplc_sema
           (void)__k_for_idx2;
           for (; __k_for_idx2 < (*__k_for_coll1)->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
             {
-              ksplc_base_ast_Ast_node *const m_node = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx2, kspl_lit_e92160bf, (Sz)521)));
+              ksplc_base_ast_Ast_node *const m_node = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx2, kspl_lit_e92160bf, (Sz)520)));
               if (m_node->kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_fn) {
                 goto _mir_label_3;
               }
@@ -98774,7 +99329,7 @@ static KSPL_UNUSED Result_Void_ksplc_sema_session_ctx_Sema_error kspl_ksplc_sema
               (void)__k_tmp5;
               if (__k_tmp5.tag == kspl_Result_std_str_Str_ksplc_sema_session_ctx_Sema_error_err) {
                 {
-                  kspl_std_list_List_ksplc_sema_session_state_Generic_arg_truncate(r->generics.args, saved_args, kspl_lit_e92160bf, (Sz)519);
+                  kspl_std_list_List_ksplc_sema_session_state_Generic_arg_truncate(r->generics.args, saved_args, kspl_lit_e92160bf, (Sz)518);
                 }
                 KSPL_RECORD_TRACE();
                 return (Result_Void_ksplc_sema_session_ctx_Sema_error){.tag = kspl_Result_Void_ksplc_sema_session_ctx_Sema_error_err, .payload.err = {.error = __k_tmp5.payload.err.error}};
@@ -98823,7 +99378,7 @@ static KSPL_UNUSED Result_Void_ksplc_sema_session_ctx_Sema_error kspl_ksplc_sema
           }
         }
         {
-          kspl_std_list_List_ksplc_sema_session_state_Generic_arg_truncate(r->generics.args, saved_args, kspl_lit_e92160bf, (Sz)519);
+          kspl_std_list_List_ksplc_sema_session_state_Generic_arg_truncate(r->generics.args, saved_args, kspl_lit_e92160bf, (Sz)518);
         }
       }
     _mir_label_1:;
@@ -101564,7 +102119,7 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_sema_flow_report_holds_fixed_array(ksplc
       Sz __k_for_idx1 = (Sz)0;
       (void)__k_for_idx1;
       for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-        ksplc_sema_type_def_Struct_field *const f = (*(kspl_std_list_List_ksplc_sema_type_def_Struct_field_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_d1bb81cd, (Sz)41)));
+        ksplc_sema_type_def_Struct_field *const f = (*(kspl_std_list_List_ksplc_sema_type_def_Struct_field_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_d1bb81cd, (Sz)40)));
         if (kspl_priv_ksplc_sema_flow_report_holds_fixed_array(ctx, f->type_id, (Sz)((size_t)(depth) + (size_t)((Sz)1)))) {
           return true;
         }
@@ -101586,7 +102141,7 @@ static KSPL_UNUSED Sz kspl_priv_ksplc_sema_flow_report_subtree_end(const ksplc_b
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const ch = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_d1bb81cd, (Sz)49)));
+      ksplc_base_ast_Ast_node *const ch = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_d1bb81cd, (Sz)48)));
       if (ch != null) {
         Sz __k_tmp3 = end;
         (void)__k_tmp3;
@@ -101615,7 +102170,7 @@ static KSPL_UNUSED Slice_U8 kspl_priv_ksplc_sema_flow_report_dropped_read_cfg(ks
     (void)__k_for_idx1;
     for (; __k_for_idx1 < __k_for_coll1->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
       {
-        const ksplc_base_cfg_inactive_Cfg_inactive region = (*(kspl_std_list_List_ksplc_base_cfg_inactive_Cfg_inactive_at_ref(__k_for_coll1, __k_for_idx1, kspl_lit_d1bb81cd, (Sz)66)));
+        const ksplc_base_cfg_inactive_Cfg_inactive region = (*(kspl_std_list_List_ksplc_base_cfg_inactive_Cfg_inactive_at_ref(__k_for_coll1, __k_for_idx1, kspl_lit_d1bb81cd, (Sz)65)));
         if (!kspl_ksplc_base_locate_is_same_file(region.file, file) || region.offset <= from || region.offset > to || (Sz)((size_t)(region.offset) + (size_t)(region.span)) > src.len) {
           goto _mir_label_1;
         }
@@ -101637,9 +102192,9 @@ static KSPL_UNUSED Slice_U8 kspl_priv_ksplc_sema_flow_report_dropped_read_cfg(ks
             }
             Sz found = __k_tmp6;
             Sz i = (Sz)((size_t)(at) + (size_t)(found));
-            Bool before_ok = i == (Sz)0 || !(kspl_U8_is_alnum((*(kspl_Slice_U8_Const_at_ref(&text, (Sz)((size_t)(i) - (size_t)((Sz)1)), kspl_lit_d1bb81cd, (Sz)76)))) || (U8)(*(kspl_Slice_U8_Const_at_ref(&text, (Sz)((size_t)(i) - (size_t)((Sz)1)), kspl_lit_d1bb81cd, (Sz)76))) == 95);
+            Bool before_ok = i == (Sz)0 || !(kspl_U8_is_alnum((*(kspl_Slice_U8_Const_at_ref(&text, (Sz)((size_t)(i) - (size_t)((Sz)1)), kspl_lit_d1bb81cd, (Sz)75)))) || (U8)(*(kspl_Slice_U8_Const_at_ref(&text, (Sz)((size_t)(i) - (size_t)((Sz)1)), kspl_lit_d1bb81cd, (Sz)75))) == 95);
             Sz after = (Sz)((size_t)(i) + (size_t)(name.len));
-            Bool after_ok = after >= text.len || !(kspl_U8_is_alnum((*(kspl_Slice_U8_Const_at_ref(&text, after, kspl_lit_d1bb81cd, (Sz)79)))) || (U8)(*(kspl_Slice_U8_Const_at_ref(&text, after, kspl_lit_d1bb81cd, (Sz)79))) == 95);
+            Bool after_ok = after >= text.len || !(kspl_U8_is_alnum((*(kspl_Slice_U8_Const_at_ref(&text, after, kspl_lit_d1bb81cd, (Sz)78)))) || (U8)(*(kspl_Slice_U8_Const_at_ref(&text, after, kspl_lit_d1bb81cd, (Sz)78))) == 95);
             if (before_ok && after_ok) {
               std_str_Arena_str *__k_tmp8 = kspl_std_str_Arena_str_s(kspl_std_mem_Arena_text(kspl_ksplc_base_core_arena), kspl_lit_2daf4c5a);
               (void)__k_tmp8;
@@ -101884,7 +102439,7 @@ static KSPL_UNUSED void kspl_ksplc_sema_flow_report_report_moved_field_if_needed
     Sz i = state->moved_fields.items.len;
     for (; i > (Sz)0; i = (Sz)((size_t)(i) - (size_t)((Sz)1))) {
       {
-        ksplc_base_ast_Ast_node *m = kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_get(&state->moved_fields.items, (Sz)((size_t)(i) - (size_t)((Sz)1)), kspl_lit_d1bb81cd, (Sz)239);
+        ksplc_base_ast_Ast_node *m = kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_get(&state->moved_fields.items, (Sz)((size_t)(i) - (size_t)((Sz)1)), kspl_lit_d1bb81cd, (Sz)238);
         if (kspl_Option_ksplc_base_ast_Ast_node_Ptr_unwrap_or(kspl_ksplc_base_ast_Ast_node_field_path_root(m), null) != root) {
           goto _mir_label_1;
         }
@@ -102678,7 +103233,7 @@ static KSPL_UNUSED Bool kspl_ksplc_base_ast_Ast_node_spells_writable_pointer(con
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const tc = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_9a3dc66c, (Sz)138)));
+      ksplc_base_ast_Ast_node *const tc = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_9a3dc66c, (Sz)137)));
       if (tc->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_type_postfix) {
         last = tc->text;
       }
@@ -102700,7 +103255,7 @@ static KSPL_UNUSED Bool kspl_ksplc_base_ast_Ast_node_returns_writable_view(ksplc
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const ch = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_9a3dc66c, (Sz)151)));
+      ksplc_base_ast_Ast_node *const ch = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_9a3dc66c, (Sz)150)));
       if (ch->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_type_expr) {
         ret = ch;
       }
@@ -102747,7 +103302,7 @@ static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_note_fixed_signatures(ksplc
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const ch = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_9a3dc66c, (Sz)172)));
+      ksplc_base_ast_Ast_node *const ch = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_9a3dc66c, (Sz)171)));
       if (kspl_ksplc_base_ast_Ast_node_unwrap_top_level(ch)->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_fn) {
         kspl_std_map_Map_Slice_U8_Const_Bool_set(fixed, kspl_priv_ksplc_sema_flow_pointee_loc_key(kspl_ksplc_base_ast_Ast_node_unwrap_top_level(ch)->loc), true);
       }
@@ -102798,9 +103353,9 @@ static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_note_fn_values(ksplc_base_a
 static KSPL_UNUSED void kspl_ksplc_sema_flow_track_Df_ctx_mark_written_through(ksplc_sema_flow_track_Df_ctx *r, ksplc_base_ast_Ast_node *binding) {
   I32 i = kspl_ksplc_sema_flow_track_Df_ctx_find_local(r, binding);
   if (i >= 0) {
-    ksplc_sema_flow_track_Local_state st = kspl_std_list_List_ksplc_sema_flow_track_Local_state_get(r->locals, (Sz)i, kspl_lit_9a3dc66c, (Sz)201);
+    ksplc_sema_flow_track_Local_state st = kspl_std_list_List_ksplc_sema_flow_track_Local_state_get(r->locals, (Sz)i, kspl_lit_9a3dc66c, (Sz)200);
     st.writes_through = true;
-    kspl_std_list_List_ksplc_sema_flow_track_Local_state_set(r->locals, (Sz)i, st, kspl_lit_9a3dc66c, (Sz)203);
+    kspl_std_list_List_ksplc_sema_flow_track_Local_state_set(r->locals, (Sz)i, st, kspl_lit_9a3dc66c, (Sz)202);
   }
 
   return;
@@ -102820,7 +103375,7 @@ static KSPL_UNUSED void kspl_ksplc_sema_flow_track_Df_ctx_keep_pointee_marks(ksp
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
       {
-        const ksplc_sema_flow_track_Local_state st = (*(kspl_std_list_List_ksplc_sema_flow_track_Local_state_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_9a3dc66c, (Sz)212)));
+        const ksplc_sema_flow_track_Local_state st = (*(kspl_std_list_List_ksplc_sema_flow_track_Local_state_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_9a3dc66c, (Sz)211)));
         ksplc_base_ast_Ast_node *p = st.node;
         I32 real = kspl_ksplc_sema_type_env_Env_get_clean_real_type(env, p->type_id);
         if (p->kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_fn_param || !kspl_ksplc_sema_type_env_Env_is_pointer(env, real) || kspl_ksplc_sema_type_env_Env_is_const(env, kspl_ksplc_sema_type_env_Env_strip_ptr(env, real))) {
@@ -102880,7 +103435,7 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_sema_flow_pointee_holds_writable_view(ks
       Sz __k_for_idx1 = (Sz)0;
       (void)__k_for_idx1;
       for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-        ksplc_sema_type_def_Struct_field *const f = (*(kspl_std_list_List_ksplc_sema_type_def_Struct_field_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_9a3dc66c, (Sz)244)));
+        ksplc_sema_type_def_Struct_field *const f = (*(kspl_std_list_List_ksplc_sema_type_def_Struct_field_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_9a3dc66c, (Sz)243)));
         if (kspl_priv_ksplc_sema_flow_pointee_holds_writable_view(df, f->type_id, (Sz)((size_t)(depth) + (size_t)((Sz)1)))) {
           return true;
         }
@@ -102918,7 +103473,7 @@ static KSPL_UNUSED void kspl_ksplc_sema_flow_pointee_report_pointee_params(const
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const child_node = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_9a3dc66c, (Sz)266)));
+      ksplc_base_ast_Ast_node *const child_node = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_9a3dc66c, (Sz)265)));
       ksplc_base_ast_Ast_node *child = kspl_ksplc_base_ast_Ast_node_unwrap_top_level(child_node);
       kspl_ksplc_base_ast_Ast_node_note_fixed_signatures(child, &fixed);
       kspl_ksplc_base_ast_Ast_node_note_fn_values(child, &fixed, false);
@@ -102930,7 +103485,7 @@ static KSPL_UNUSED void kspl_ksplc_sema_flow_pointee_report_pointee_params(const
     Sz __k_for_idx2 = (Sz)0;
     (void)__k_for_idx2;
     for (; __k_for_idx2 < (*__k_for_coll2)->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const inst = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx2, kspl_lit_9a3dc66c, (Sz)270)));
+      ksplc_base_ast_Ast_node *const inst = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx2, kspl_lit_9a3dc66c, (Sz)269)));
       kspl_ksplc_base_ast_Ast_node_note_fn_values(inst, &fixed, false);
     }
   }
@@ -106877,7 +107432,7 @@ static KSPL_UNUSED U64 kspl_priv_ksplc_sema_body_value_range_pow2(I32 bits) {
   }
 
   else {
-    __k_tmp1 = 1ULL << kspl_shift_check((U64)bits, 64, 1, "ksplc/sema/body/value_range", 55);
+    __k_tmp1 = 1ULL << kspl_shift_check((U64)bits, 64, 1, "ksplc/sema/body/value_range", 54);
   }
   return __k_tmp1;
 }
@@ -107150,11 +107705,11 @@ static KSPL_UNUSED ksplc_sema_body_value_range_Value_range kspl_priv_ksplc_sema_
 
 static KSPL_UNUSED ksplc_sema_body_value_range_Value_range kspl_priv_ksplc_sema_body_value_range_wrapped(ksplc_sema_session_ctx_Sema_ctx *ctx, I64 lo, I64 hi, I32 type_id) {
   I32 w = kspl_ksplc_sema_type_env_Env_get_primitive_bit_size(ctx->env, type_id);
-  if (w >= 63 || (I64)((U64)(hi) - (U64)(lo)) >= (I64)((U64)(1LL) << kspl_shift_check((I64)w, 64, 0, "ksplc/sema/body/value_range", 186))) {
+  if (w >= 63 || (I64)((U64)(hi) - (U64)(lo)) >= (I64)((U64)(1LL) << kspl_shift_check((I64)w, 64, 0, "ksplc/sema/body/value_range", 185))) {
     return kspl_priv_ksplc_sema_body_value_range_type_range(ctx, type_id);
   }
 
-  I64 m = (I64)((U64)(1LL) << kspl_shift_check((I64)w, 64, 0, "ksplc/sema/body/value_range", 188));
+  I64 m = (I64)((U64)(1LL) << kspl_shift_check((I64)w, 64, 0, "ksplc/sema/body/value_range", 187));
   I64 __k_tmp1 = {0};
   (void)__k_tmp1;
   if (kspl_ksplc_sema_type_env_Env_is_unsigned(ctx->env, type_id)) {
@@ -107165,7 +107720,7 @@ static KSPL_UNUSED ksplc_sema_body_value_range_Value_range kspl_priv_ksplc_sema_
     __k_tmp1 = (I64)((U64)(0) - (U64)(m / (2LL)));
   }
   I64 base = __k_tmp1;
-  I64 from = (I64)kspl_smod((I64)((I64)((U64)(lo) - (U64)(base))), (I64)(m), "ksplc/sema/body/value_range", 190);
+  I64 from = (I64)kspl_smod((I64)((I64)((U64)(lo) - (U64)(base))), (I64)(m), "ksplc/sema/body/value_range", 189);
   if (from < 0LL) {
     from = (I64)((U64)(from) + (U64)(m));
   }
@@ -108057,7 +108612,7 @@ static KSPL_UNUSED Option_Bool kspl_priv_ksplc_sema_body_fixed_answer_mask_rules
     }
 
     else {
-      __k_tmp1 = (1ULL << kspl_shift_check((U64)bits, 64, 1, "ksplc/sema/body/fixed_answer", 222)) - 1ULL;
+      __k_tmp1 = (1ULL << kspl_shift_check((U64)bits, 64, 1, "ksplc/sema/body/fixed_answer", 221)) - 1ULL;
     }
     U64 width = __k_tmp1;
     U64 km = (U64)constant & width;
@@ -112966,8 +113521,8 @@ static KSPL_UNUSED Slice_U8 kspl_priv_ksplc_sema_body_binary_op_method_name(Slic
   {
     Sz i = (Sz)0;
     for (; (Sz)((size_t)(i) + (size_t)((Sz)1)) < (Sz)14; i = (Sz)((size_t)(i) + (size_t)((Sz)2))) {
-      if (kspl_Slice_U8_Const_equals(kspl_priv_ksplc_sema_body_binary_OP_METHODS.data[kspl_bounds_check(i, 14, "ksplc/sema/body/binary", 523)], op)) {
-        return kspl_priv_ksplc_sema_body_binary_OP_METHODS.data[kspl_bounds_check((Sz)((size_t)(i) + (size_t)((Sz)1)), 14, "ksplc/sema/body/binary", 524)];
+      if (kspl_Slice_U8_Const_equals(kspl_priv_ksplc_sema_body_binary_OP_METHODS.data[kspl_bounds_check(i, 14, "ksplc/sema/body/binary", 522)], op)) {
+        return kspl_priv_ksplc_sema_body_binary_OP_METHODS.data[kspl_bounds_check((Sz)((size_t)(i) + (size_t)((Sz)1)), 14, "ksplc/sema/body/binary", 523)];
       }
     }
   }
@@ -113688,7 +114243,7 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_sema_body_lint_stmt_subtree_has_multilin
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_0a0ba55a, (Sz)88)));
+      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_0a0ba55a, (Sz)87)));
       if (kspl_priv_ksplc_sema_body_lint_stmt_subtree_has_multiline_call(ctx, child)) {
         return true;
       }
@@ -113725,7 +114280,7 @@ static KSPL_UNUSED Bool kspl_ksplc_sema_body_lint_stmt_lint_multiline_nested_cal
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_0a0ba55a, (Sz)113)));
+      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_0a0ba55a, (Sz)112)));
       if (kspl_ksplc_sema_body_lint_stmt_lint_multiline_nested_call(ctx, child)) {
         return true;
       }
@@ -113917,7 +114472,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_sema_body_lint_stmt_collect_idents(ksplc
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_0a0ba55a, (Sz)244)));
+      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_0a0ba55a, (Sz)243)));
       kspl_priv_ksplc_sema_body_lint_stmt_collect_idents(child, out);
     }
   }
@@ -113939,7 +114494,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_sema_body_lint_stmt_collect_if_cond_iden
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_0a0ba55a, (Sz)254)));
+      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_0a0ba55a, (Sz)253)));
       kspl_priv_ksplc_sema_body_lint_stmt_collect_if_cond_idents(child, out);
     }
   }
@@ -114024,7 +114579,7 @@ static KSPL_UNUSED Bool kspl_ksplc_sema_body_lint_stmt_contains_throw_guard(kspl
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_0a0ba55a, (Sz)298)));
+      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_0a0ba55a, (Sz)297)));
       if (kspl_ksplc_sema_body_lint_stmt_contains_throw_guard(child)) {
         return true;
       }
@@ -114067,7 +114622,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_sema_body_lint_stmt_find_accumulator_ass
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_0a0ba55a, (Sz)324)));
+      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_0a0ba55a, (Sz)323)));
       kspl_priv_ksplc_sema_body_lint_stmt_find_accumulator_assigns(ctx, child, guarded_names, has_preceding_bound_check);
     }
   }
@@ -118772,7 +119327,7 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_sema_body_lint_loop_bound_fits_range(con
     return false;
   }
 
-  ksplc_sema_type_env_Builtin_type_id __k_tmp1 = (ksplc_sema_type_env_Builtin_type_id)kspl_tag_range_check((int64_t)(kspl_ksplc_sema_type_env_Env_get_real_type(ctx->env, bound->type_id)), 0, 0LL, 14LL, "ksplc.sema.type.env.Builtin_type_id", "ksplc/sema/body/lint_loop", 226);
+  ksplc_sema_type_env_Builtin_type_id __k_tmp1 = (ksplc_sema_type_env_Builtin_type_id)kspl_tag_range_check((int64_t)(kspl_ksplc_sema_type_env_Env_get_real_type(ctx->env, bound->type_id)), 0, 0LL, 14LL, "ksplc.sema.type.env.Builtin_type_id", "ksplc/sema/body/lint_loop", 225);
   (void)__k_tmp1;
   switch (__k_tmp1) {
   case kspl_ksplc_sema_type_env_Builtin_type_id_i8_type:
@@ -118798,7 +119353,7 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_sema_body_lint_loop_watches(ksplc_sema_b
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      const Slice_U8 w = (*(kspl_std_list_List_Slice_U8_Const_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_084b64fd, (Sz)233)));
+      const Slice_U8 w = (*(kspl_std_list_List_Slice_U8_Const_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_084b64fd, (Sz)232)));
       if (kspl_Slice_U8_Const_equals(w, name)) {
         return true;
       }
@@ -118860,7 +119415,7 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_sema_body_lint_loop_may_write(ksplc_sema
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_084b64fd, (Sz)265)));
+      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_084b64fd, (Sz)264)));
       if (kspl_priv_ksplc_sema_body_lint_loop_may_write(ctx, child, shape)) {
         return true;
       }
@@ -118893,7 +119448,7 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_sema_body_lint_loop_passes_watched(ksplc
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const arg = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_084b64fd, (Sz)288)));
+      ksplc_base_ast_Ast_node *const arg = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_084b64fd, (Sz)287)));
       if (kspl_priv_ksplc_sema_body_lint_loop_watches(shape, kspl_priv_ksplc_sema_body_lint_loop_root_name(arg)) && (kspl_ksplc_sema_type_env_Env_is_pointer(ctx->env, arg->type_id) || kspl_ksplc_sema_type_env_Env_is_slice(ctx->env, arg->type_id))) {
         return true;
       }
@@ -118961,7 +119516,7 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_sema_body_lint_loop_reads_index_as_eleme
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_084b64fd, (Sz)319)));
+      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_084b64fd, (Sz)318)));
       if (!kspl_priv_ksplc_sema_body_lint_loop_reads_index_as_element(ctx, child, index, seq)) {
         return false;
       }
@@ -118997,7 +119552,7 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_sema_body_lint_loop_reads_index_anywhere
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_084b64fd, (Sz)332)));
+      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_084b64fd, (Sz)331)));
       if (kspl_priv_ksplc_sema_body_lint_loop_reads_index_anywhere(child, index)) {
         return true;
       }
@@ -120411,7 +120966,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_sema_body_stmt_push_optional_label(ksplc
 static const KSPL_UNUSED Slice_U8 kspl_lit_bd8aaca8 = KSPL_STR_INIT("ksplc/sema/body/stmt");
 static KSPL_UNUSED void kspl_priv_ksplc_sema_body_stmt_pop_optional_label(ksplc_sema_session_ctx_Sema_ctx *ctx, const ksplc_base_ast_Ast_node *name_node) {
   if (name_node != null && name_node->text.len > (Sz)0) {
-    kspl_std_list_List_ksplc_sema_session_ctx_Jump_label_truncate(ctx->jump_stack, (Sz)((size_t)(ctx->jump_stack->len) - (size_t)((Sz)1)), kspl_lit_bd8aaca8, (Sz)103);
+    kspl_std_list_List_ksplc_sema_session_ctx_Jump_label_truncate(ctx->jump_stack, (Sz)((size_t)(ctx->jump_stack->len) - (size_t)((Sz)1)), kspl_lit_bd8aaca8, (Sz)102);
   }
 
   return;
@@ -120432,7 +120987,7 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_sema_body_stmt_reads_untyped_binding(ksp
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_bd8aaca8, (Sz)112)));
+      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_bd8aaca8, (Sz)111)));
       if (kspl_priv_ksplc_sema_body_stmt_reads_untyped_binding(child)) {
         return true;
       }
@@ -120463,7 +121018,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_sema_body_stmt_fill_captures(ksplc_sema_
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll2)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
       {
-        ksplc_base_ast_Ast_node *const a = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx1, kspl_lit_bd8aaca8, (Sz)138)));
+        ksplc_base_ast_Ast_node *const a = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx1, kspl_lit_bd8aaca8, (Sz)137)));
         Sz pos = kspl_ksplc_base_ast_anon_capture_pos(a->text);
         if (a->type_id != 0 || pos == (Sz)0 || args == null) {
           goto _mir_label_1;
@@ -120477,7 +121032,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_sema_body_stmt_fill_captures(ksplc_sema_
           (void)__k_for_idx2;
           for (; __k_for_idx2 < (*__k_for_coll1)->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
             {
-              ksplc_base_ast_Ast_node *const arg = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx2, kspl_lit_bd8aaca8, (Sz)143)));
+              ksplc_base_ast_Ast_node *const arg = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx2, kspl_lit_bd8aaca8, (Sz)142)));
               if (kspl_ksplc_base_ast_Ast_node_is_literal(arg, kspl_lit_541722d5)) {
                 goto _mir_label_3;
               }
@@ -121154,7 +121709,7 @@ static KSPL_UNUSED Result_Void_ksplc_sema_session_ctx_Sema_error kspl_ksplc_base
     if (__k_tmp3.tag == kspl_Result_I32_ksplc_sema_session_ctx_Sema_error_err) {
       {
         kspl_ksplc_sema_type_scope_Symbol_table_exit_scope(ctx->symtab);
-        kspl_std_list_List_ksplc_sema_session_ctx_Jump_label_truncate(ctx->jump_stack, (Sz)((size_t)(ctx->jump_stack->len) - (size_t)((Sz)1)), kspl_lit_bd8aaca8, (Sz)464);
+        kspl_std_list_List_ksplc_sema_session_ctx_Jump_label_truncate(ctx->jump_stack, (Sz)((size_t)(ctx->jump_stack->len) - (size_t)((Sz)1)), kspl_lit_bd8aaca8, (Sz)463);
       }
       KSPL_RECORD_TRACE();
       return (Result_Void_ksplc_sema_session_ctx_Sema_error){.tag = kspl_Result_Void_ksplc_sema_session_ctx_Sema_error_err, .payload.err = {.error = __k_tmp3.payload.err.error}};
@@ -121194,7 +121749,7 @@ static KSPL_UNUSED Result_Void_ksplc_sema_session_ctx_Sema_error kspl_ksplc_base
     (void)__k_tmp4;
     {
       kspl_ksplc_sema_type_scope_Symbol_table_exit_scope(ctx->symtab);
-      kspl_std_list_List_ksplc_sema_session_ctx_Jump_label_truncate(ctx->jump_stack, (Sz)((size_t)(ctx->jump_stack->len) - (size_t)((Sz)1)), kspl_lit_bd8aaca8, (Sz)464);
+      kspl_std_list_List_ksplc_sema_session_ctx_Jump_label_truncate(ctx->jump_stack, (Sz)((size_t)(ctx->jump_stack->len) - (size_t)((Sz)1)), kspl_lit_bd8aaca8, (Sz)463);
     }
     KSPL_START_TRACE();
     return (Result_Void_ksplc_sema_session_ctx_Sema_error){.tag = kspl_Result_Void_ksplc_sema_session_ctx_Sema_error_err, .payload.err = {.error = __k_tmp4}};
@@ -121202,12 +121757,12 @@ static KSPL_UNUSED Result_Void_ksplc_sema_session_ctx_Sema_error kspl_ksplc_base
 
   {
     kspl_ksplc_sema_type_scope_Symbol_table_exit_scope(ctx->symtab);
-    kspl_std_list_List_ksplc_sema_session_ctx_Jump_label_truncate(ctx->jump_stack, (Sz)((size_t)(ctx->jump_stack->len) - (size_t)((Sz)1)), kspl_lit_bd8aaca8, (Sz)464);
+    kspl_std_list_List_ksplc_sema_session_ctx_Jump_label_truncate(ctx->jump_stack, (Sz)((size_t)(ctx->jump_stack->len) - (size_t)((Sz)1)), kspl_lit_bd8aaca8, (Sz)463);
   }
   return (Result_Void_ksplc_sema_session_ctx_Sema_error){.tag = kspl_Result_Void_ksplc_sema_session_ctx_Sema_error_ok};
   {
     kspl_ksplc_sema_type_scope_Symbol_table_exit_scope(ctx->symtab);
-    kspl_std_list_List_ksplc_sema_session_ctx_Jump_label_truncate(ctx->jump_stack, (Sz)((size_t)(ctx->jump_stack->len) - (size_t)((Sz)1)), kspl_lit_bd8aaca8, (Sz)464);
+    kspl_std_list_List_ksplc_sema_session_ctx_Jump_label_truncate(ctx->jump_stack, (Sz)((size_t)(ctx->jump_stack->len) - (size_t)((Sz)1)), kspl_lit_bd8aaca8, (Sz)463);
   }
   KSPL_UNREACHABLE();
 }
@@ -121737,7 +122292,7 @@ static KSPL_UNUSED Result_Void_ksplc_sema_session_ctx_Sema_error kspl_ksplc_base
       {
         I32 i = (I32)((U32)((I32)ctx->jump_stack->len) - (U32)(1));
         for (; i >= 0; i = (I32)((U32)(i) - (U32)(1))) {
-          Slice_U8 __k_tmp4 = kspl_std_list_List_ksplc_sema_session_ctx_Jump_label_get(ctx->jump_stack, (Sz)i, kspl_lit_bd8aaca8, (Sz)767).name;
+          Slice_U8 __k_tmp4 = kspl_std_list_List_ksplc_sema_session_ctx_Jump_label_get(ctx->jump_stack, (Sz)i, kspl_lit_bd8aaca8, (Sz)766).name;
           (void)__k_tmp4;
           if (kspl_Slice_U8_Const_equals(__k_tmp4, target_label)) {
             found = true;
@@ -121757,7 +122312,7 @@ static KSPL_UNUSED Result_Void_ksplc_sema_session_ctx_Sema_error kspl_ksplc_base
       return (Result_Void_ksplc_sema_session_ctx_Sema_error){.tag = kspl_Result_Void_ksplc_sema_session_ctx_Sema_error_err, .payload.err = {.error = (ksplc_sema_session_ctx_Sema_error)kspl_ksplc_sema_session_ctx_Sema_error_analysis_failed}};
     }
 
-    if (r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_continue && !kspl_std_list_List_ksplc_sema_session_ctx_Jump_label_get(ctx->jump_stack, (Sz)target_idx, kspl_lit_bd8aaca8, (Sz)775).is_loop) {
+    if (r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_continue && !kspl_std_list_List_ksplc_sema_session_ctx_Jump_label_get(ctx->jump_stack, (Sz)target_idx, kspl_lit_bd8aaca8, (Sz)774).is_loop) {
       std_str_Str *__k_tmp6 = kspl_std_str_Str_s(kspl_ksplc_sema_session_ctx_Sema_ctx_clear_scratch(ctx), kspl_lit_8d74c98c);
       (void)__k_tmp6;
       (void)(kspl_std_str_Str_s(kspl_put_std_str_Str_Ptr_Slice_U8_Const(__k_tmp6, target_label), kspl_lit_b7e3fb1e));
@@ -121766,7 +122321,7 @@ static KSPL_UNUSED Result_Void_ksplc_sema_session_ctx_Sema_error kspl_ksplc_base
       return (Result_Void_ksplc_sema_session_ctx_Sema_error){.tag = kspl_Result_Void_ksplc_sema_session_ctx_Sema_error_err, .payload.err = {.error = (ksplc_sema_session_ctx_Sema_error)kspl_ksplc_sema_session_ctx_Sema_error_analysis_failed}};
     }
 
-    ksplc_base_ast_Ast_node *__k_tmp7 = kspl_std_list_List_ksplc_sema_session_ctx_Jump_label_get(ctx->jump_stack, (Sz)target_idx, kspl_lit_bd8aaca8, (Sz)781).name_node;
+    ksplc_base_ast_Ast_node *__k_tmp7 = kspl_std_list_List_ksplc_sema_session_ctx_Jump_label_get(ctx->jump_stack, (Sz)target_idx, kspl_lit_bd8aaca8, (Sz)780).name_node;
     (void)__k_tmp7;
     label_node->def_node = __k_tmp7;
   }
@@ -121776,7 +122331,7 @@ static KSPL_UNUSED Result_Void_ksplc_sema_session_ctx_Sema_error kspl_ksplc_base
       {
         I32 i = (I32)((U32)((I32)ctx->jump_stack->len) - (U32)(1));
         for (; i >= 0; i = (I32)((U32)(i) - (U32)(1))) {
-          if (kspl_std_list_List_ksplc_sema_session_ctx_Jump_label_get(ctx->jump_stack, (Sz)i, kspl_lit_bd8aaca8, (Sz)784).is_loop) {
+          if (kspl_std_list_List_ksplc_sema_session_ctx_Jump_label_get(ctx->jump_stack, (Sz)i, kspl_lit_bd8aaca8, (Sz)783).is_loop) {
             target_idx = i;
             goto _mir_label_9;
           }
@@ -121802,11 +122357,11 @@ static KSPL_UNUSED Result_Void_ksplc_sema_session_ctx_Sema_error kspl_ksplc_base
     return (Result_Void_ksplc_sema_session_ctx_Sema_error){.tag = kspl_Result_Void_ksplc_sema_session_ctx_Sema_error_err, .payload.err = {.error = (ksplc_sema_session_ctx_Sema_error)kspl_ksplc_sema_session_ctx_Sema_error_analysis_failed}};
   }
 
-  ksplc_base_ast_Ast_node *__k_tmp12 = kspl_std_list_List_ksplc_sema_session_ctx_Jump_label_get(ctx->jump_stack, (Sz)target_idx, kspl_lit_bd8aaca8, (Sz)799).stmt;
+  ksplc_base_ast_Ast_node *__k_tmp12 = kspl_std_list_List_ksplc_sema_session_ctx_Jump_label_get(ctx->jump_stack, (Sz)target_idx, kspl_lit_bd8aaca8, (Sz)798).stmt;
   (void)__k_tmp12;
   r->def_node = __k_tmp12;
   if (r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_break) {
-    kspl_ksplc_base_ast_Ast_node_mark_left_by_break(kspl_std_list_List_ksplc_sema_session_ctx_Jump_label_get(ctx->jump_stack, (Sz)target_idx, kspl_lit_bd8aaca8, (Sz)801).stmt);
+    kspl_ksplc_base_ast_Ast_node_mark_left_by_break(kspl_std_list_List_ksplc_sema_session_ctx_Jump_label_get(ctx->jump_stack, (Sz)target_idx, kspl_lit_bd8aaca8, (Sz)800).stmt);
   }
 
   return (Result_Void_ksplc_sema_session_ctx_Sema_error){.tag = kspl_Result_Void_ksplc_sema_session_ctx_Sema_error_ok};
@@ -125038,7 +125593,7 @@ static KSPL_UNUSED void kspl_ksplc_sema_body_call_check_variant_call_arity(ksplc
       Sz __k_for_idx1 = (Sz)0;
       (void)__k_for_idx1;
       for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-        ksplc_base_ast_Ast_node *const arg_node = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_39746ee9, (Sz)57)));
+        ksplc_base_ast_Ast_node *const arg_node = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_39746ee9, (Sz)56)));
         if (!kspl_ksplc_base_ast_Ast_node_is_literal(arg_node, kspl_lit_541722d5)) {
           actual_args = (I32)((U32)(actual_args) + (U32)(1));
         }
@@ -125242,7 +125797,7 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_sema_body_call_refuses_fn_name_binding(k
     (void)__k_for_idx2;
     for (; __k_for_idx2 < (*__k_for_coll2)->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
       {
-        ksplc_base_ast_Ast_node *const arg_node = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx2, kspl_lit_39746ee9, (Sz)154)));
+        ksplc_base_ast_Ast_node *const arg_node = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx2, kspl_lit_39746ee9, (Sz)153)));
         if (arg_node->type_id != mark_id) {
           goto _mir_label_3;
         }
@@ -125272,13 +125827,13 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_sema_body_call_refuses_spawn_arg(ksplc_s
     return false;
   }
 
-  if (kspl_ksplc_sema_session_ctx_Sema_ctx_refuses_one_thread_count(ctx, (*(kspl_Slice_I32_Const_at_ref(&inst_args, (Sz)0, kspl_lit_39746ee9, (Sz)181))), (ksplc_sema_decl_access_Count_reach){.tag = kspl_ksplc_sema_decl_access_Count_reach_spawn_arg}, node)) {
+  if (kspl_ksplc_sema_session_ctx_Sema_ctx_refuses_one_thread_count(ctx, (*(kspl_Slice_I32_Const_at_ref(&inst_args, (Sz)0, kspl_lit_39746ee9, (Sz)180))), (ksplc_sema_decl_access_Count_reach){.tag = kspl_ksplc_sema_decl_access_Count_reach_spawn_arg}, node)) {
     return true;
   }
 
   std_list_List_ksplc_sema_session_ctx_Spawn_arg *__k_tmp1 = ctx->spawn_args;
   (void)__k_tmp1;
-  kspl_std_list_List_ksplc_sema_session_ctx_Spawn_arg_push(__k_tmp1, (ksplc_sema_session_ctx_Spawn_arg){.type_id = (*(kspl_Slice_I32_Const_at_ref(&inst_args, (Sz)0, kspl_lit_39746ee9, (Sz)183))), .site = node});
+  kspl_std_list_List_ksplc_sema_session_ctx_Spawn_arg_push(__k_tmp1, (ksplc_sema_session_ctx_Spawn_arg){.type_id = (*(kspl_Slice_I32_Const_at_ref(&inst_args, (Sz)0, kspl_lit_39746ee9, (Sz)182))), .site = node});
   return false;
 }
 
@@ -125334,7 +125889,7 @@ static KSPL_UNUSED Result_Bool_ksplc_sema_session_ctx_Sema_error kspl_priv_ksplc
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll2)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
       {
-        ksplc_base_ast_Ast_node *const arg_node = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx1, kspl_lit_39746ee9, (Sz)212)));
+        ksplc_base_ast_Ast_node *const arg_node = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx1, kspl_lit_39746ee9, (Sz)211)));
         Option_ksplc_base_ast_Ast_node_Ptr __k_tmp3 = kspl_ksplc_sema_body_short_fn_open_slots(ctx, arg_node);
         (void)__k_tmp3;
         ksplc_base_ast_Ast_node *__k_tmp4 = {0};
@@ -125364,14 +125919,14 @@ static KSPL_UNUSED Result_Bool_ksplc_sema_session_ctx_Sema_error kspl_priv_ksplc
             Sz __k_tmp8 = kspl_Range_get(&__k_for_coll1, __k_for_idx2);
             (void)__k_tmp8;
             Sz i = __k_tmp8;
-            fixed = fixed && !kspl_ksplc_sema_type_env_is_unknown((*(kspl_Slice_I32_Const_at_ref(&one, i, kspl_lit_39746ee9, (Sz)223))));
+            fixed = fixed && !kspl_ksplc_sema_type_env_is_unknown((*(kspl_Slice_I32_Const_at_ref(&one, i, kspl_lit_39746ee9, (Sz)222))));
           }
         }
         if (!fixed) {
           goto _mir_label_1;
         }
 
-        I32 ret_id = (*(kspl_Slice_I32_Const_at_ref(&one, last, kspl_lit_39746ee9, (Sz)227)));
+        I32 ret_id = (*(kspl_Slice_I32_Const_at_ref(&one, last, kspl_lit_39746ee9, (Sz)226)));
         if (kspl_ksplc_sema_body_short_fn_result_open(slots) && kspl_ksplc_sema_type_env_is_unknown(ret_id)) {
           ksplc_base_stats_Span_mark trial = kspl_ksplc_base_stats_Short_fn_begin(&kspl_ksplc_base_stats_short_fn);
           ret_id = kspl_ksplc_sema_body_short_result_result_of(ctx, arg_node, kspl_Slice_I32_Const_sub(one, (Sz)0, last));
@@ -125412,7 +125967,7 @@ static KSPL_UNUSED Result_Void_ksplc_sema_session_ctx_Sema_error kspl_priv_ksplc
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const arg_node = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_39746ee9, (Sz)246)));
+      ksplc_base_ast_Ast_node *const arg_node = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_39746ee9, (Sz)245)));
       Option_ksplc_base_ast_Ast_node_Ptr __k_tmp3 = kspl_ksplc_sema_body_short_fn_open_slots(ctx, arg_node);
       (void)__k_tmp3;
       switch (__k_tmp3.tag) {
@@ -125620,7 +126175,7 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_sema_body_call_holds_call_method(ksplc_s
       Sz __k_for_idx1 = (Sz)0;
       (void)__k_for_idx1;
       for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-        ksplc_sema_type_scope_Sema_symbol *const m = (*(kspl_std_list_List_ksplc_sema_type_scope_Sema_symbol_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_39746ee9, (Sz)357)));
+        ksplc_sema_type_scope_Sema_symbol *const m = (*(kspl_std_list_List_ksplc_sema_type_scope_Sema_symbol_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_39746ee9, (Sz)356)));
         if (kspl_Slice_U8_Const_equals(m->name, kspl_lit_5e85823a)) {
           return true;
         }
@@ -125640,7 +126195,7 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_sema_body_call_holds_call_method(ksplc_s
 
   std_list_List_ksplc_sema_type_def_Entry_Ptr *__k_tmp6 = ctx->env->id_to_type;
   (void)__k_tmp6;
-  ksplc_sema_type_def_Entry *entry = kspl_std_list_List_ksplc_sema_type_def_Entry_Ptr_get(__k_tmp6, (Sz)kspl_ksplc_sema_type_env_Env_get_real_type(ctx->env, base), kspl_lit_39746ee9, (Sz)362);
+  ksplc_sema_type_def_Entry *entry = kspl_std_list_List_ksplc_sema_type_def_Entry_Ptr_get(__k_tmp6, (Sz)kspl_ksplc_sema_type_env_Env_get_real_type(ctx->env, base), kspl_lit_39746ee9, (Sz)361);
   if (entry == null) {
     return false;
   }
@@ -126423,7 +126978,7 @@ static KSPL_UNUSED Result_Void_ksplc_sema_session_ctx_Sema_error kspl_priv_ksplc
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
       {
-        ksplc_base_ast_Ast_node *const ch = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_39746ee9, (Sz)760)));
+        ksplc_base_ast_Ast_node *const ch = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_39746ee9, (Sz)759)));
         if (kspl_ksplc_base_ast_Ast_node_is_literal(ch, kspl_lit_541722d5)) {
           goto _mir_label_1;
         }
@@ -126587,7 +127142,7 @@ static KSPL_UNUSED Result_Void_ksplc_sema_session_ctx_Sema_error kspl_priv_ksplc
     return (Result_Void_ksplc_sema_session_ctx_Sema_error){.tag = kspl_Result_Void_ksplc_sema_session_ctx_Sema_error_err, .payload.err = {.error = __k_tmp4.payload.err.error}};
   }
 
-  ksplc_sema_type_def_Entry *t_entry = kspl_std_list_List_ksplc_sema_type_def_Entry_Ptr_get(ctx->env->id_to_type, (Sz)base_id, kspl_lit_39746ee9, (Sz)840);
+  ksplc_sema_type_def_Entry *t_entry = kspl_std_list_List_ksplc_sema_type_def_Entry_Ptr_get(ctx->env->id_to_type, (Sz)base_id, kspl_lit_39746ee9, (Sz)839);
   if (t_entry == null) {
     return (Result_Void_ksplc_sema_session_ctx_Sema_error){.tag = kspl_Result_Void_ksplc_sema_session_ctx_Sema_error_ok};
   }
@@ -126642,7 +127197,7 @@ static KSPL_UNUSED Result_Void_ksplc_sema_session_ctx_Sema_error kspl_priv_ksplc
   else {
     name_arg = kspl_ksplc_base_ast_Ast_node_build_method_call(value, kspl_lit_fb85b2e8, null, 0, value->loc);
   }
-  kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_set(args->children, (Sz)1, name_arg, kspl_lit_39746ee9, (Sz)870);
+  kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_set(args->children, (Sz)1, name_arg, kspl_lit_39746ee9, (Sz)869);
   if (value->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_enum_init) {
     Result_I32_ksplc_sema_session_ctx_Sema_error __k_tmp10 = kspl_ksplc_base_ast_Ast_node_infer_expr(name_arg, ctx, 0);
     (void)__k_tmp10;
@@ -129443,7 +129998,7 @@ static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_emit_block_inline(const ksp
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_ae252df3, (Sz)167)));
+      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_ae252df3, (Sz)166)));
       kspl_ksplc_base_ast_Ast_node_emit(child, cg);
     }
   }
@@ -134594,7 +135149,7 @@ static KSPL_UNUSED void kspl_ksplc_lower_root_run(ksplc_sema_session_ctx_Sema_ct
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const helper = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_5a4daa4b, (Sz)51)));
+      ksplc_base_ast_Ast_node *const helper = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_5a4daa4b, (Sz)50)));
       (void)(kspl_ksplc_base_ast_Ast_node_add_child(root, helper));
     }
   }
@@ -134843,7 +135398,7 @@ static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_lower_block(ksplc_base_ast_
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll2)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const stmt = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx1, kspl_lit_5a4daa4b, (Sz)205)));
+      ksplc_base_ast_Ast_node *const stmt = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx1, kspl_lit_5a4daa4b, (Sz)204)));
       kspl_ksplc_base_ast_Ast_node_lower_block_item(stmt, lctx, new_children);
       if (lctx->following->len > (Sz)0) {
         std_list_List_ksplc_base_ast_Ast_node_Ptr *follow = lctx->following;
@@ -134856,7 +135411,7 @@ static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_lower_block(ksplc_base_ast_
           Sz __k_for_idx2 = (Sz)0;
           (void)__k_for_idx2;
           for (; __k_for_idx2 < (*__k_for_coll1)->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
-            ksplc_base_ast_Ast_node *const f = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx2, kspl_lit_5a4daa4b, (Sz)211)));
+            ksplc_base_ast_Ast_node *const f = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx2, kspl_lit_5a4daa4b, (Sz)210)));
             kspl_ksplc_base_ast_Ast_node_lower_block_item(f, lctx, new_children);
           }
         }
@@ -134867,12 +135422,12 @@ static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_lower_block(ksplc_base_ast_
   {
     Sz j = scope_len;
     for (; j > (Sz)0; j = (Sz)((size_t)(j) - (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *d_node = kspl_ksplc_lower_ctx_Lowering_ctx_lower_and_wrap_cleanup(lctx, kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_get(cleanup_scope, (Sz)((size_t)(j) - (size_t)((Sz)1)), kspl_lit_5a4daa4b, (Sz)215));
+      ksplc_base_ast_Ast_node *d_node = kspl_ksplc_lower_ctx_Lowering_ctx_lower_and_wrap_cleanup(lctx, kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_get(cleanup_scope, (Sz)((size_t)(j) - (size_t)((Sz)1)), kspl_lit_5a4daa4b, (Sz)214));
       kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(new_children, d_node);
     }
   }
   r->children = new_children;
-  kspl_std_list_List_std_list_List_ksplc_base_ast_Ast_node_Ptr_Ptr_truncate(lctx->cleanup_stack, (Sz)((size_t)(lctx->cleanup_stack->len) - (size_t)((Sz)1)), kspl_lit_5a4daa4b, (Sz)219);
+  kspl_std_list_List_std_list_List_ksplc_base_ast_Ast_node_Ptr_Ptr_truncate(lctx->cleanup_stack, (Sz)((size_t)(lctx->cleanup_stack->len) - (size_t)((Sz)1)), kspl_lit_5a4daa4b, (Sz)218);
   lctx->relocating = outer_relocating;
   lctx->lasting_decls = outer_lasting;
   return;
@@ -134888,10 +135443,10 @@ static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_lower_block_item(ksplc_base
   {
     Sz k = start_decls;
     for (; k < lctx->stmt_decls->len; k = (Sz)((size_t)(k) + (size_t)((Sz)1))) {
-      kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(out, kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_get(lctx->stmt_decls, k, kspl_lit_5a4daa4b, (Sz)232));
+      kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(out, kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_get(lctx->stmt_decls, k, kspl_lit_5a4daa4b, (Sz)231));
     }
   }
-  kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_truncate(lctx->stmt_decls, start_decls, kspl_lit_5a4daa4b, (Sz)233);
+  kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_truncate(lctx->stmt_decls, start_decls, kspl_lit_5a4daa4b, (Sz)232);
   kspl_ksplc_lower_ctx_Lowering_ctx_flush_pre_stmts_to_list(lctx, start_pre, out);
   if (r->kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_empty) {
     kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(out, r);
@@ -135055,7 +135610,7 @@ static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_lower_stmt_for(ksplc_base_a
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const step_stmt = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_5a4daa4b, (Sz)357)));
+      ksplc_base_ast_Ast_node *const step_stmt = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_5a4daa4b, (Sz)356)));
       (void)(kspl_ksplc_base_ast_Ast_node_add_child(body_block, step_stmt));
     }
   }
@@ -135125,7 +135680,7 @@ static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_lower_stmt_switch(ksplc_bas
           {
             Sz k = retains->len;
             for (; k > (Sz)0; k = (Sz)((size_t)(k) - (size_t)((Sz)1))) {
-              kspl_ksplc_base_ast_Ast_node_insert_child(child, (Sz)0, kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_get(retains, (Sz)((size_t)(k) - (size_t)((Sz)1)), kspl_lit_5a4daa4b, (Sz)403));
+              kspl_ksplc_base_ast_Ast_node_insert_child(child, (Sz)0, kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_get(retains, (Sz)((size_t)(k) - (size_t)((Sz)1)), kspl_lit_5a4daa4b, (Sz)402));
             }
           }
         }
@@ -135302,7 +135857,7 @@ static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_declare_payload_bindings(ks
         }
 
         if (field_idx < variant->payload_fields->len) {
-          ksplc_sema_type_def_Struct_field *f = kspl_std_list_List_ksplc_sema_type_def_Struct_field_Ptr_get(variant->payload_fields, field_idx, kspl_lit_5a4daa4b, (Sz)489);
+          ksplc_sema_type_def_Struct_field *f = kspl_std_list_List_ksplc_sema_type_def_Struct_field_Ptr_get(variant->payload_fields, field_idx, kspl_lit_5a4daa4b, (Sz)488);
           ksplc_base_ast_Ast_node *__k_tmp8 = kspl_ksplc_base_ast_Ast_node_clone(subject);
           (void)__k_tmp8;
           ksplc_base_ast_Ast_node *read = kspl_ksplc_base_ast_Ast_node_build_payload_access(__k_tmp8, r->ival, f->name, (I32)field_idx, f->type_id, b->loc);
@@ -135327,7 +135882,7 @@ static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_lower_default(const ksplc_b
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_5a4daa4b, (Sz)499)));
+      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_5a4daa4b, (Sz)498)));
       kspl_ksplc_base_ast_Ast_node_lower(child, lctx);
     }
   }
@@ -136203,7 +136758,7 @@ static KSPL_UNUSED Bool kspl_ksplc_base_ast_Ast_node_open_section(ksplc_base_ast
       Sz __k_tmp6 = kspl_Range_get(&__k_for_coll1, __k_for_idx1);
       (void)__k_tmp6;
       Sz i = __k_tmp6;
-      if ((U8)(*(kspl_Slice_U8_Const_at_ref(&name, i, kspl_lit_1cc5e3c8, (Sz)98))) == 46) {
+      if ((U8)(*(kspl_Slice_U8_Const_at_ref(&name, i, kspl_lit_1cc5e3c8, (Sz)97))) == 46) {
         if (i > (Sz)0) {
           (void)(kspl_ksplc_gen_c_ctx_Genc_ctx_c(cg, 95));
         }
@@ -136211,7 +136766,7 @@ static KSPL_UNUSED Bool kspl_ksplc_base_ast_Ast_node_open_section(ksplc_base_ast
       }
 
       else {
-        (void)(kspl_ksplc_gen_c_ctx_Genc_ctx_c(cg, (*(kspl_Slice_U8_Const_at_ref(&name, i, kspl_lit_1cc5e3c8, (Sz)102)))));
+        (void)(kspl_ksplc_gen_c_ctx_Genc_ctx_c(cg, (*(kspl_Slice_U8_Const_at_ref(&name, i, kspl_lit_1cc5e3c8, (Sz)101)))));
       }
     }
   }
@@ -136359,7 +136914,7 @@ static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_emit_param_list(ksplc_base_
       Sz __k_for_idx1 = (Sz)0;
       (void)__k_for_idx1;
       for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-        ksplc_base_ast_Ast_node *const item = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_1cc5e3c8, (Sz)190)));
+        ksplc_base_ast_Ast_node *const item = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_1cc5e3c8, (Sz)189)));
         if (item->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_fn_param) {
           if (!is_first) {
             (void)(kspl_ksplc_gen_c_ctx_Genc_ctx_s(cg, kspl_lit_c3b9fd92));
@@ -136435,7 +136990,7 @@ static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_emit_forward_declarations(k
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
       {
-        ksplc_base_ast_Ast_node *const raw = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_1cc5e3c8, (Sz)231)));
+        ksplc_base_ast_Ast_node *const raw = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_1cc5e3c8, (Sz)230)));
         ksplc_base_ast_Ast_node *child = kspl_ksplc_base_ast_Ast_node_unwrap_top_level(raw);
         if (!kspl_ksplc_base_ast_Ast_node_is_emittable(child)) {
           goto _mir_label_1;
@@ -136470,7 +137025,7 @@ static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_emit_function_prototypes(ks
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll2)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
       {
-        ksplc_base_ast_Ast_node *const raw = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx1, kspl_lit_1cc5e3c8, (Sz)251)));
+        ksplc_base_ast_Ast_node *const raw = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx1, kspl_lit_1cc5e3c8, (Sz)250)));
         ksplc_base_ast_Ast_node *child = kspl_ksplc_base_ast_Ast_node_unwrap_top_level(raw);
         if (!kspl_ksplc_base_ast_Ast_node_is_emittable(child)) {
           goto _mir_label_1;
@@ -136491,7 +137046,7 @@ static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_emit_function_prototypes(ks
             Sz __k_for_idx2 = (Sz)0;
             (void)__k_for_idx2;
             for (; __k_for_idx2 < (*__k_for_coll1)->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
-              ksplc_base_ast_Ast_node *const m = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx2, kspl_lit_1cc5e3c8, (Sz)260)));
+              ksplc_base_ast_Ast_node *const m = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx2, kspl_lit_1cc5e3c8, (Sz)259)));
               if (m->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_fn && kspl_ksplc_base_ast_Ast_node_is_emittable(m) && kspl_ksplc_base_ast_Ast_node_proto_belongs_here(m, cg, kspl_ksplc_base_ast_Loc_file(child->loc))) {
                 kspl_ksplc_base_ast_Ast_node_emit_single_func_proto(m, cg);
               }
@@ -136513,7 +137068,7 @@ static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_emit_fwd_extern_decls(const
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll2)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
       {
-        ksplc_base_ast_Ast_node *const raw = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx1, kspl_lit_1cc5e3c8, (Sz)266)));
+        ksplc_base_ast_Ast_node *const raw = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx1, kspl_lit_1cc5e3c8, (Sz)265)));
         ksplc_base_ast_Ast_node *child = kspl_ksplc_base_ast_Ast_node_unwrap_top_level(raw);
         if (child->kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_extern || !kspl_ksplc_base_ast_Ast_node_is_alive_for_backend(child)) {
           goto _mir_label_1;
@@ -136525,7 +137080,7 @@ static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_emit_fwd_extern_decls(const
           Sz __k_for_idx2 = (Sz)0;
           (void)__k_for_idx2;
           for (; __k_for_idx2 < (*__k_for_coll1)->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
-            ksplc_base_ast_Ast_node *const item = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx2, kspl_lit_1cc5e3c8, (Sz)270)));
+            ksplc_base_ast_Ast_node *const item = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx2, kspl_lit_1cc5e3c8, (Sz)269)));
             if (kspl_ksplc_base_ast_Ast_node_is_alive_for_backend(item)) {
               kspl_ksplc_base_ast_Ast_node_emit_fwd_extern_item(item, cg);
             }
@@ -136882,7 +137437,7 @@ static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_emit_fwd_externs_and_embeds
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
       {
-        ksplc_base_ast_Ast_node *const raw = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_1cc5e3c8, (Sz)501)));
+        ksplc_base_ast_Ast_node *const raw = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_1cc5e3c8, (Sz)500)));
         ksplc_base_ast_Ast_node *child = kspl_ksplc_base_ast_Ast_node_unwrap_top_level(raw);
         if (!kspl_ksplc_base_ast_Ast_node_is_emittable(child)) {
           goto _mir_label_1;
@@ -136950,7 +137505,7 @@ static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_emit_fwd_aliases(const kspl
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const raw = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_1cc5e3c8, (Sz)545)));
+      ksplc_base_ast_Ast_node *const raw = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_1cc5e3c8, (Sz)544)));
       ksplc_base_ast_Ast_node *child = kspl_ksplc_base_ast_Ast_node_unwrap_top_level(raw);
       if (child->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_typedef && kspl_ksplc_base_ast_Ast_node_is_emittable(child) && child->type_id != 0 && kspl_ksplc_base_ast_Ast_node_alias_target_node(child) != null) {
         kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(&pending, child);
@@ -136970,8 +137525,8 @@ static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_emit_fwd_aliases(const kspl
         Sz __k_tmp7 = kspl_Range_get(&__k_for_coll2, __k_for_idx2);
         (void)__k_tmp7;
         Sz i = __k_tmp7;
-        if (!kspl_std_list_List_Bool_get(&emitted, i, kspl_lit_1cc5e3c8, (Sz)556)) {
-          kspl_std_map_Map_I32_Bool_set(&waiting, kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_get(&pending, i, kspl_lit_1cc5e3c8, (Sz)557)->type_id, true);
+        if (!kspl_std_list_List_Bool_get(&emitted, i, kspl_lit_1cc5e3c8, (Sz)555)) {
+          kspl_std_map_Map_I32_Bool_set(&waiting, kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_get(&pending, i, kspl_lit_1cc5e3c8, (Sz)556)->type_id, true);
         }
       }
     }
@@ -136986,9 +137541,9 @@ static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_emit_fwd_aliases(const kspl
           Sz __k_tmp10 = kspl_Range_get(&__k_for_coll3, __k_for_idx3);
           (void)__k_tmp10;
           Sz i = __k_tmp10;
-          ksplc_base_ast_Ast_node *child = kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_get(&pending, i, kspl_lit_1cc5e3c8, (Sz)560);
+          ksplc_base_ast_Ast_node *child = kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_get(&pending, i, kspl_lit_1cc5e3c8, (Sz)559);
           ksplc_base_ast_Ast_node *t_node = kspl_ksplc_base_ast_Ast_node_alias_target_node(child);
-          if (kspl_std_list_List_Bool_get(&emitted, i, kspl_lit_1cc5e3c8, (Sz)562) || kspl_priv_ksplc_gen_c_decl_alias_refs_waiting(cg, t_node, &waiting)) {
+          if (kspl_std_list_List_Bool_get(&emitted, i, kspl_lit_1cc5e3c8, (Sz)561) || kspl_priv_ksplc_gen_c_decl_alias_refs_waiting(cg, t_node, &waiting)) {
             goto _mir_label_8;
           }
 
@@ -136996,7 +137551,7 @@ static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_emit_fwd_aliases(const kspl
           (void)(kspl_ksplc_gen_c_ctx_Genc_ctx_s(cg, kspl_lit_a13fc292));
           kspl_ksplc_base_ast_Ast_node_emit_c_decl(t_node, cg, alias_name, false);
           (void)(kspl_ksplc_gen_c_ctx_Genc_ctx_s(cg, kspl_lit_d5491be7));
-          kspl_std_list_List_Bool_set(&emitted, i, true, kspl_lit_1cc5e3c8, (Sz)568);
+          kspl_std_list_List_Bool_set(&emitted, i, true, kspl_lit_1cc5e3c8, (Sz)567);
           left = (Sz)((size_t)(left) - (size_t)((Sz)1));
           progress = true;
         }
@@ -137014,16 +137569,16 @@ static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_emit_fwd_aliases(const kspl
             Sz __k_tmp13 = kspl_Range_get(&__k_for_coll4, __k_for_idx4);
             (void)__k_tmp13;
             Sz i = __k_tmp13;
-            if (kspl_std_list_List_Bool_get(&emitted, i, kspl_lit_1cc5e3c8, (Sz)574)) {
+            if (kspl_std_list_List_Bool_get(&emitted, i, kspl_lit_1cc5e3c8, (Sz)573)) {
               goto _mir_label_11;
             }
 
-            ksplc_base_ast_Ast_node *child = kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_get(&pending, i, kspl_lit_1cc5e3c8, (Sz)576);
+            ksplc_base_ast_Ast_node *child = kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_get(&pending, i, kspl_lit_1cc5e3c8, (Sz)575);
             Slice_U8 alias_name = kspl_ksplc_gen_c_ctx_Genc_ctx_mangled_in_scratch(cg, child->type_id);
             (void)(kspl_ksplc_gen_c_ctx_Genc_ctx_s(cg, kspl_lit_a13fc292));
             kspl_ksplc_base_ast_Ast_node_emit_c_decl(kspl_ksplc_base_ast_Ast_node_alias_target_node(child), cg, alias_name, false);
             (void)(kspl_ksplc_gen_c_ctx_Genc_ctx_s(cg, kspl_lit_d5491be7));
-            kspl_std_list_List_Bool_set(&emitted, i, true, kspl_lit_1cc5e3c8, (Sz)581);
+            kspl_std_list_List_Bool_set(&emitted, i, true, kspl_lit_1cc5e3c8, (Sz)580);
           }
         _mir_label_11:;
         }
@@ -137173,7 +137728,7 @@ static KSPL_UNUSED void kspl_ksplc_gen_c_decl_emit_single_complex_type(ksplc_gen
           (void)(kspl_ksplc_gen_c_ctx_Genc_ctx_s(cg, kspl_lit_c3b9fd92));
         }
 
-        (void)(kspl_ksplc_gen_c_ctx_Genc_ctx_t(cg, kspl_std_list_List_I32_get(sig->params, i, kspl_lit_1cc5e3c8, (Sz)658)));
+        (void)(kspl_ksplc_gen_c_ctx_Genc_ctx_t(cg, kspl_std_list_List_I32_get(sig->params, i, kspl_lit_1cc5e3c8, (Sz)657)));
       }
     }
     (void)(kspl_ksplc_gen_c_ctx_Genc_ctx_s(cg, kspl_lit_fe2baa06));
@@ -137193,7 +137748,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_gen_c_decl_emit_complex_types_fwd(ksplc_
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      const I32 type_id = (*(kspl_std_list_List_I32_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_1cc5e3c8, (Sz)666)));
+      const I32 type_id = (*(kspl_std_list_List_I32_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_1cc5e3c8, (Sz)665)));
       ksplc_sema_type_env_Info __k_tmp3 = kspl_ksplc_sema_type_env_Env_get_info(cg->env, type_id);
       (void)__k_tmp3;
       switch (__k_tmp3.tag) {
@@ -137268,7 +137823,7 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_gen_c_decl_alias_refs_waiting(ksplc_gen_
   Sz q_idx = (Sz)0;
   for (; q_idx < queue.len;) {
     {
-      ksplc_base_ast_Ast_node *curr = kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_get(&queue, q_idx, kspl_lit_1cc5e3c8, (Sz)707);
+      ksplc_base_ast_Ast_node *curr = kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_get(&queue, q_idx, kspl_lit_1cc5e3c8, (Sz)706);
       q_idx = (Sz)((size_t)(q_idx) + (size_t)((Sz)1));
       if (curr == null) {
         goto _mir_label_1;
@@ -139229,7 +139784,7 @@ static KSPL_UNUSED void kspl_ksplc_gen_llvm_ctx_Genllvm_ctx_emit_sanitize_attrs(
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < __k_for_coll1.len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      Slice_U8 name = (*(kspl_std_list_List_Slice_U8_Const_at(&__k_for_coll1, __k_for_idx1, kspl_lit_8097a0ed, (Sz)253)));
+      Slice_U8 name = (*(kspl_std_list_List_Slice_U8_Const_at(&__k_for_coll1, __k_for_idx1, kspl_lit_8097a0ed, (Sz)251)));
       (void)(kspl_ksplc_gen_llvm_ctx_Genllvm_ctx_c(kspl_ksplc_gen_llvm_ctx_Genllvm_ctx_s(kspl_ksplc_gen_llvm_ctx_Genllvm_ctx_s(r, kspl_lit_72be9e93), name), 32));
     }
   }
@@ -141952,7 +142507,7 @@ static KSPL_UNUSED Slice_U8 kspl_priv_ksplc_gen_llvm_expr_emit_tag_check(ksplc_g
         }
         ksplc_gen_llvm_ctx_Genllvm_ctx *__k_tmp5 = kspl_ksplc_gen_llvm_ctx_Genllvm_ctx_s(kspl_ksplc_gen_llvm_ctx_Genllvm_ctx_s(cg, __k_tmp6), kspl_lit_7c8cd281);
         (void)__k_tmp5;
-        (void)(kspl_put_ksplc_gen_llvm_ctx_Genllvm_ctx_Ptr_I64(__k_tmp5, kspl_std_list_List_ksplc_sema_type_def_Enum_variant_Ptr_get(def->variants_list, i, kspl_lit_a867e1f8, (Sz)521)->tag_value));
+        (void)(kspl_put_ksplc_gen_llvm_ctx_Genllvm_ctx_Ptr_I64(__k_tmp5, kspl_std_list_List_ksplc_sema_type_def_Enum_variant_Ptr_get(def->variants_list, i, kspl_lit_a867e1f8, (Sz)519)->tag_value));
       }
     }
     ksplc_gen_llvm_ctx_Genllvm_ctx *__k_tmp7 = kspl_ksplc_gen_llvm_ctx_Genllvm_ctx_s(cg, kspl_lit_d33c5808);
@@ -142026,8 +142581,8 @@ static KSPL_UNUSED Slice_U8 kspl_priv_ksplc_gen_llvm_expr_extend_constant_text(k
     return kspl_std_mem_Arena_dup_str(kspl_ksplc_base_core_arena, text);
   }
 
-  I64 lo = (I64)((U64)(0) - (U64)((I64)((U64)(1LL) << kspl_shift_check((I64)((I32)((U32)(bits) - (U32)(1))), 64, 0, "ksplc/gen/llvm/expr", 546))));
-  I64 hi = (I64)((U64)((I64)((U64)(1LL) << kspl_shift_check((I64)bits, 64, 0, "ksplc/gen/llvm/expr", 547))) - (U64)(1LL));
+  I64 lo = (I64)((U64)(0) - (U64)((I64)((U64)(1LL) << kspl_shift_check((I64)((I32)((U32)(bits) - (U32)(1))), 64, 0, "ksplc/gen/llvm/expr", 544))));
+  I64 hi = (I64)((U64)((I64)((U64)(1LL) << kspl_shift_check((I64)bits, 64, 0, "ksplc/gen/llvm/expr", 545))) - (U64)(1LL));
   if (v < lo || v > hi) {
     return kspl_std_mem_Arena_dup_str(kspl_ksplc_base_core_arena, text);
   }
@@ -142368,7 +142923,7 @@ static KSPL_UNUSED Slice_U8 kspl_priv_ksplc_gen_llvm_expr_llvm_cmp_pred(Slice_U8
     {
       Sz i = (Sz)0;
       for (; i < preds.len; i = (Sz)((size_t)(i) + (size_t)((Sz)4))) {
-        if (kspl_Slice_U8_Const_equals(op, (*(kspl_Slice_Const_Slice_U8_Const_at_ref(&preds, i, kspl_lit_a867e1f8, (Sz)644))))) {
+        if (kspl_Slice_U8_Const_equals(op, (*(kspl_Slice_Const_Slice_U8_Const_at_ref(&preds, i, kspl_lit_a867e1f8, (Sz)642))))) {
           row = i;
           goto _mir_label_2;
         }
@@ -142379,18 +142934,18 @@ static KSPL_UNUSED Slice_U8 kspl_priv_ksplc_gen_llvm_expr_llvm_cmp_pred(Slice_U8
   Slice_U8 __k_tmp3 = {0};
   (void)__k_tmp3;
   if (is_float) {
-    __k_tmp3 = (*(kspl_Slice_Const_Slice_U8_Const_at_ref(&preds, (Sz)((size_t)(row) + (size_t)((Sz)1)), kspl_lit_a867e1f8, (Sz)647)));
+    __k_tmp3 = (*(kspl_Slice_Const_Slice_U8_Const_at_ref(&preds, (Sz)((size_t)(row) + (size_t)((Sz)1)), kspl_lit_a867e1f8, (Sz)645)));
   }
 
   else {
     Slice_U8 __k_tmp4 = {0};
     (void)__k_tmp4;
     if (is_unsigned) {
-      __k_tmp4 = (*(kspl_Slice_Const_Slice_U8_Const_at_ref(&preds, (Sz)((size_t)(row) + (size_t)((Sz)2)), kspl_lit_a867e1f8, (Sz)647)));
+      __k_tmp4 = (*(kspl_Slice_Const_Slice_U8_Const_at_ref(&preds, (Sz)((size_t)(row) + (size_t)((Sz)2)), kspl_lit_a867e1f8, (Sz)645)));
     }
 
     else {
-      __k_tmp4 = (*(kspl_Slice_Const_Slice_U8_Const_at_ref(&preds, (Sz)((size_t)(row) + (size_t)((Sz)3)), kspl_lit_a867e1f8, (Sz)647)));
+      __k_tmp4 = (*(kspl_Slice_Const_Slice_U8_Const_at_ref(&preds, (Sz)((size_t)(row) + (size_t)((Sz)3)), kspl_lit_a867e1f8, (Sz)645)));
     }
     __k_tmp3 = __k_tmp4;
   }
@@ -147865,7 +148420,7 @@ static KSPL_UNUSED ksplc_sema_decl_attrs_Directive_args kspl_priv_ksplc_sema_dec
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
       {
-        ksplc_base_ast_Ast_node *const ch = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_b45dac31, (Sz)87)));
+        ksplc_base_ast_Ast_node *const ch = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_b45dac31, (Sz)86)));
         if (ch->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_literal || ch->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_keyword || ch->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_directive_prefix) {
           goto _mir_label_1;
         }
@@ -147954,7 +148509,7 @@ static KSPL_UNUSED ksplc_sema_decl_attrs_Directive_shape kspl_priv_ksplc_sema_de
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
       {
-        ksplc_base_ast_Ast_node *const ch = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_b45dac31, (Sz)148)));
+        ksplc_base_ast_Ast_node *const ch = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_b45dac31, (Sz)147)));
         if (ch->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_literal || ch->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_keyword || ch->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_directive_prefix) {
           goto _mir_label_1;
         }
@@ -147993,7 +148548,7 @@ static KSPL_UNUSED ksplc_sema_decl_attrs_Directive_shape kspl_priv_ksplc_sema_de
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
       {
-        ksplc_base_ast_Ast_node *const ch = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_b45dac31, (Sz)171)));
+        ksplc_base_ast_Ast_node *const ch = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_b45dac31, (Sz)170)));
         if (ch->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_literal || ch->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_keyword || ch->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_directive_prefix) {
           goto _mir_label_1;
         }
@@ -148086,7 +148641,7 @@ static KSPL_UNUSED ksplc_sema_decl_attrs_Attr_owner kspl_priv_ksplc_sema_decl_at
 }
 
 static KSPL_UNUSED U32 kspl_ksplc_sema_decl_attrs_Attr_owner_bit(ksplc_sema_decl_attrs_Attr_owner r) {
-  return 1U << kspl_shift_check((U32)r, 32, 1, "ksplc/sema/decl/attrs", 233);
+  return 1U << kspl_shift_check((U32)r, 32, 1, "ksplc/sema/decl/attrs", 232);
 }
 
 static const KSPL_UNUSED Slice_U8 kspl_lit_b4c6bbee = KSPL_STR_INIT("functions");
@@ -148281,7 +148836,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_sema_decl_attrs_check_attributes_under(k
       Sz __k_for_idx1 = (Sz)0;
       (void)__k_for_idx1;
       for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-        ksplc_base_ast_Ast_node *const attr = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_b45dac31, (Sz)422)));
+        ksplc_base_ast_Ast_node *const attr = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_b45dac31, (Sz)421)));
         if (attr->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_attribute) {
           kspl_priv_ksplc_sema_decl_attrs_check_one_attribute(attr, owner, ctx);
         }
@@ -148312,7 +148867,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_sema_decl_attrs_check_attributes_under(k
     Sz __k_for_idx2 = (Sz)0;
     (void)__k_for_idx2;
     for (; __k_for_idx2 < (*__k_for_coll2)->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx2, kspl_lit_b45dac31, (Sz)431)));
+      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx2, kspl_lit_b45dac31, (Sz)430)));
       kspl_priv_ksplc_sema_decl_attrs_check_attributes_under(child, inside, body, ctx);
     }
   }
@@ -148337,7 +148892,7 @@ static KSPL_UNUSED void kspl_ksplc_sema_session_ctx_Sema_ctx_check_closed_packag
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
       {
-        ksplc_base_ast_Ast_node *const top = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_360f75b4, (Sz)34)));
+        ksplc_base_ast_Ast_node *const top = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_360f75b4, (Sz)33)));
         Slice_U8 file = kspl_ksplc_base_ast_Loc_file(kspl_ksplc_base_ast_Ast_node_unwrap_top_level(top)->loc);
         if (!kspl_Slice_U8_Const_equals(kspl_ksplc_base_locate_package_of(file), closed)) {
           goto _mir_label_1;
@@ -148384,7 +148939,7 @@ static KSPL_UNUSED void kspl_ksplc_sema_session_ctx_Sema_ctx_refuse_c_reach(kspl
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_360f75b4, (Sz)61)));
+      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_360f75b4, (Sz)60)));
       kspl_ksplc_sema_session_ctx_Sema_ctx_refuse_c_reach(r, child, closed);
     }
   }
@@ -148462,7 +149017,7 @@ static KSPL_UNUSED void kspl_ksplc_sema_body_lint_free_lint_unfreed(ksplc_sema_s
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_daaa90dc, (Sz)45)));
+      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_daaa90dc, (Sz)44)));
       kspl_ksplc_sema_body_lint_free_lint_unfreed(ctx, child);
     }
   }
@@ -148639,7 +149194,7 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_sema_body_lint_free_holds_arena(ksplc_se
       Sz __k_for_idx1 = (Sz)0;
       (void)__k_for_idx1;
       for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-        ksplc_sema_type_def_Struct_field *const f = (*(kspl_std_list_List_ksplc_sema_type_def_Struct_field_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_daaa90dc, (Sz)156)));
+        ksplc_sema_type_def_Struct_field *const f = (*(kspl_std_list_List_ksplc_sema_type_def_Struct_field_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_daaa90dc, (Sz)155)));
         Bool __k_tmp6 = kspl_ksplc_sema_body_lint_free_is_arena(ctx, f->type_id);
         (void)__k_tmp6;
         if (!__k_tmp6) {
@@ -148677,7 +149232,7 @@ static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_find_arena_arg(ksplc_base_a
       Sz __k_for_idx1 = (Sz)0;
       (void)__k_for_idx1;
       for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-        ksplc_base_ast_Ast_node *const arg = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_daaa90dc, (Sz)174)));
+        ksplc_base_ast_Ast_node *const arg = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_daaa90dc, (Sz)173)));
         if (arg->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_null) {
           if ((*(found)) == (ksplc_sema_body_lint_free_Arena_arg)kspl_ksplc_sema_body_lint_free_Arena_arg_none) {
             (*(found)) = (ksplc_sema_body_lint_free_Arena_arg)kspl_ksplc_sema_body_lint_free_Arena_arg_null_given;
@@ -148699,7 +149254,7 @@ static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_find_arena_arg(ksplc_base_a
     Sz __k_for_idx2 = (Sz)0;
     (void)__k_for_idx2;
     for (; __k_for_idx2 < (*__k_for_coll2)->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx2, kspl_lit_daaa90dc, (Sz)180)));
+      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx2, kspl_lit_daaa90dc, (Sz)179)));
       kspl_ksplc_base_ast_Ast_node_find_arena_arg(child, ctx, found);
     }
   }
@@ -148721,7 +149276,7 @@ static KSPL_UNUSED Bool kspl_ksplc_base_ast_Ast_node_refs_decl(ksplc_base_ast_As
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_daaa90dc, (Sz)188)));
+      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_daaa90dc, (Sz)187)));
       if (kspl_ksplc_base_ast_Ast_node_refs_decl(child, decl)) {
         return true;
       }
@@ -148761,7 +149316,7 @@ static KSPL_UNUSED Bool kspl_ksplc_base_ast_Ast_node_frees_local(ksplc_base_ast_
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_daaa90dc, (Sz)202)));
+      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_daaa90dc, (Sz)201)));
       if (kspl_ksplc_base_ast_Ast_node_frees_local(child, ctx, decl)) {
         return true;
       }
@@ -148837,7 +149392,7 @@ static KSPL_UNUSED Bool kspl_ksplc_base_ast_Ast_node_hands_on(ksplc_base_ast_Ast
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_daaa90dc, (Sz)239)));
+      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_daaa90dc, (Sz)238)));
       if (kspl_ksplc_base_ast_Ast_node_hands_on(child, ctx, decl, r)) {
         return true;
       }
@@ -148928,7 +149483,7 @@ static KSPL_UNUSED Option_ksplc_base_ast_Ast_node_Ptr kspl_ksplc_base_ast_Ast_no
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_daaa90dc, (Sz)292)));
+      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_daaa90dc, (Sz)291)));
       Option_ksplc_base_ast_Ast_node_Ptr __k_tmp3 = kspl_ksplc_base_ast_Ast_node_way_out(child, nested);
       (void)__k_tmp3;
       switch (__k_tmp3.tag) {
@@ -148995,7 +149550,7 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_sema_body_lint_free_free_writes_receiver
 
   std_list_List_ksplc_sema_type_def_Entry_Ptr *__k_tmp1 = ctx->env->id_to_type;
   (void)__k_tmp1;
-  ksplc_sema_type_def_Entry *entry = kspl_std_list_List_ksplc_sema_type_def_Entry_Ptr_get(__k_tmp1, (Sz)kspl_ksplc_sema_type_env_Env_receiver_base_id(ctx->env, type_id), kspl_lit_daaa90dc, (Sz)334);
+  ksplc_sema_type_def_Entry *entry = kspl_std_list_List_ksplc_sema_type_def_Entry_Ptr_get(__k_tmp1, (Sz)kspl_ksplc_sema_type_env_Env_receiver_base_id(ctx->env, type_id), kspl_lit_daaa90dc, (Sz)333);
   if (entry == null) {
     return false;
   }
@@ -149201,7 +149756,7 @@ static KSPL_UNUSED ksplc_sema_body_lint_free_Flow kspl_ksplc_sema_body_lint_free
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_daaa90dc, (Sz)421)));
+      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_daaa90dc, (Sz)420)));
       if (child->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_block) {
         arms = (Sz)((size_t)(arms) + (size_t)((Sz)1));
         if (kspl_ksplc_sema_body_lint_free_Scan_seq(r, child, (Sz)0, in_loop) == (ksplc_sema_body_lint_free_Flow)kspl_ksplc_sema_body_lint_free_Flow_open) {
@@ -149351,7 +149906,7 @@ static KSPL_UNUSED Option_ksplc_base_ast_Ast_node_Ptr kspl_ksplc_sema_body_lint_
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const s = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_daaa90dc, (Sz)489)));
+      ksplc_base_ast_Ast_node *const s = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_daaa90dc, (Sz)488)));
       if (s == r->decl) {
         after = true;
       }
@@ -149375,7 +149930,7 @@ static KSPL_UNUSED void kspl_ksplc_sema_body_lint_written_lint_written(const ksp
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const child_node = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_28a7c4f4, (Sz)30)));
+      ksplc_base_ast_Ast_node *const child_node = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_28a7c4f4, (Sz)29)));
       ksplc_base_ast_Ast_node *child = kspl_ksplc_base_ast_Ast_node_unwrap_top_level(child_node);
       if (child->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_enum && !kspl_ksplc_base_ast_Ast_node_is_generic_template(child)) {
         Slice_U8 __k_tmp3 = kspl_ksplc_base_ast_Loc_file(child->loc);
@@ -149391,7 +149946,7 @@ static KSPL_UNUSED void kspl_ksplc_sema_body_lint_written_lint_written(const ksp
     Sz __k_for_idx2 = (Sz)0;
     (void)__k_for_idx2;
     for (; __k_for_idx2 < (*__k_for_coll2)->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const child_node = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx2, kspl_lit_28a7c4f4, (Sz)35)));
+      ksplc_base_ast_Ast_node *const child_node = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx2, kspl_lit_28a7c4f4, (Sz)34)));
       ksplc_base_ast_Ast_node *child = kspl_ksplc_base_ast_Ast_node_unwrap_top_level(child_node);
       kspl_ksplc_sema_session_ctx_Sema_ctx_set_current_file(ctx, kspl_ksplc_base_ast_Loc_file(child->loc));
       if (child->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_fn) {
@@ -149599,7 +150154,7 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_sema_body_lint_written_has_methods(const
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const m = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_28a7c4f4, (Sz)122)));
+      ksplc_base_ast_Ast_node *const m = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_28a7c4f4, (Sz)121)));
       if (m->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_fn) {
         return true;
       }
@@ -149645,7 +150200,7 @@ static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_lint_written_under(ksplc_ba
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const ch = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_28a7c4f4, (Sz)144)));
+      ksplc_base_ast_Ast_node *const ch = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_28a7c4f4, (Sz)143)));
       kspl_ksplc_base_ast_Ast_node_lint_written_under(ch, ctx, inner, members);
     }
   }
@@ -149679,7 +150234,7 @@ static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_collect_local_names(ksplc_b
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const ch = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_28a7c4f4, (Sz)160)));
+      ksplc_base_ast_Ast_node *const ch = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_28a7c4f4, (Sz)159)));
       kspl_ksplc_base_ast_Ast_node_collect_local_names(ch, out);
     }
   }
@@ -149698,7 +150253,7 @@ static KSPL_UNUSED Option_ksplc_base_ast_Ast_node_Ptr kspl_ksplc_base_ast_Ast_no
       (void)__k_for_idx1;
       for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
         {
-          ksplc_base_ast_Ast_node *const ch = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_28a7c4f4, (Sz)169)));
+          ksplc_base_ast_Ast_node *const ch = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_28a7c4f4, (Sz)168)));
           if (ch->kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_identifier) {
             goto _mir_label_1;
           }
@@ -149746,7 +150301,7 @@ static KSPL_UNUSED Bool kspl_ksplc_base_ast_Ast_node_names_arena(ksplc_base_ast_
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const ch = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_28a7c4f4, (Sz)192)));
+      ksplc_base_ast_Ast_node *const ch = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_28a7c4f4, (Sz)191)));
       if (kspl_ksplc_base_ast_Ast_node_names_arena(ch)) {
         return true;
       }
@@ -149850,7 +150405,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_sema_body_lint_written_lint_one_letter_p
           }
 
           Slice_U8 name = kspl_Slice_U8_Const_strip_prefix(id->text, kspl_lit_500508e0);
-          if (name.len != (Sz)1 || kspl_priv_ksplc_sema_body_lint_written_is_well_known_letter((*(kspl_Slice_U8_Const_at_ref(&name, (Sz)0, kspl_lit_28a7c4f4, (Sz)257))), is_receiver)) {
+          if (name.len != (Sz)1 || kspl_priv_ksplc_sema_body_lint_written_is_well_known_letter((*(kspl_Slice_U8_Const_at_ref(&name, (Sz)0, kspl_lit_28a7c4f4, (Sz)256))), is_receiver)) {
             goto _mir_label_1;
           }
 
@@ -150358,8 +150913,8 @@ static KSPL_UNUSED Option_std_list_List_ksplc_sema_type_def_Struct_field_Ptr_Ptr
 
 static const KSPL_UNUSED Slice_U8 kspl_lit_1922c235 = KSPL_STR_INIT("this file holds a suite, and '");
 static const KSPL_UNUSED Slice_U8 kspl_lit_25ebb5b7 = KSPL_STR_INIT("' holds 'test_…' functions, but the import names no alias to call them through. Import the file whole ('import \"");
-static const KSPL_UNUSED Slice_U8 kspl_lit_34d7c86b = KSPL_STR_INIT("\"'), or add '+' ('import \"");
-static const KSPL_UNUSED Slice_U8 kspl_lit_14ae4792 = KSPL_STR_INIT("\" + { ... }')");
+static const KSPL_UNUSED Slice_U8 kspl_lit_3ba3f8b6 = KSPL_STR_INIT("\"'), or begin its braces with '.' ('import \"");
+static const KSPL_UNUSED Slice_U8 kspl_lit_693f3a11 = KSPL_STR_INIT("\" { ., ... }')");
 static KSPL_UNUSED void kspl_ksplc_sema_session_ctx_Sema_ctx_add_imported_tests(ksplc_sema_session_ctx_Sema_ctx *r, ksplc_base_ast_Ast_node *imp, const std_map_Map_Slice_U8_Const_std_list_List_ksplc_base_ast_Ast_node_Ptr_Ptr *tests, std_list_List_ksplc_sema_decl_suite_Reached *reached, std_map_Map_Slice_U8_Const_Bool *reached_files) {
   Slice_U8 clean = kspl_Option_Slice_U8_Const_unwrap_or(kspl_ksplc_base_ast_Ast_node_get_import_path_text(imp), kspl_lit_21a7a1f5);
   if (clean.len == (Sz)0) {
@@ -150380,7 +150935,7 @@ static KSPL_UNUSED void kspl_ksplc_sema_session_ctx_Sema_ctx_add_imported_tests(
   (void)__k_tmp1;
   kspl_std_map_Map_Slice_U8_Const_Bool_set(reached_files, kspl_std_mem_Arena_dup_str(__k_tmp1, kspl_std_str_Str_slice(&target_sb)), true);
   if (kspl_ksplc_base_ast_Ast_node_get_decl_import_selector_list(imp) != null && !kspl_ksplc_base_ast_Ast_node_has_import_plus(imp)) {
-    (void)(kspl_std_str_Str_s(kspl_put_std_str_Str_Ptr_Slice_U8_Const(kspl_std_str_Str_s(kspl_put_std_str_Str_Ptr_Slice_U8_Const(kspl_std_str_Str_s(kspl_put_std_str_Str_Ptr_Slice_U8_Const(kspl_std_str_Str_s(kspl_ksplc_sema_session_ctx_Sema_ctx_clear_scratch(r), kspl_lit_1922c235), clean), kspl_lit_25ebb5b7), clean), kspl_lit_34d7c86b), clean), kspl_lit_14ae4792));
+    (void)(kspl_std_str_Str_s(kspl_put_std_str_Str_Ptr_Slice_U8_Const(kspl_std_str_Str_s(kspl_put_std_str_Str_Ptr_Slice_U8_Const(kspl_std_str_Str_s(kspl_put_std_str_Str_Ptr_Slice_U8_Const(kspl_std_str_Str_s(kspl_ksplc_sema_session_ctx_Sema_ctx_clear_scratch(r), kspl_lit_1922c235), clean), kspl_lit_25ebb5b7), clean), kspl_lit_3ba3f8b6), clean), kspl_lit_693f3a11));
     kspl_ksplc_sema_session_ctx_Sema_ctx_err(r, imp, kspl_std_str_Str_slice(&r->scratch));
     {
       kspl_std_str_Str_free(&target_sb);
@@ -150402,7 +150957,7 @@ static KSPL_UNUSED void kspl_ksplc_sema_session_ctx_Sema_ctx_add_imported_tests(
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const d = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_7d456036, (Sz)235)));
+      ksplc_base_ast_Ast_node *const d = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_7d456036, (Sz)236)));
       kspl_std_list_List_ksplc_sema_decl_suite_Reached_push(reached, (ksplc_sema_decl_suite_Reached){.decl = d, .prefix = prefix});
     }
   }
@@ -150572,7 +151127,7 @@ static KSPL_UNUSED Bool kspl_ksplc_sema_session_ctx_Sema_ctx_check_test_param(ks
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
       {
-        ksplc_sema_type_def_Struct_field *const f = (*(kspl_std_list_List_ksplc_sema_type_def_Struct_field_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_7d456036, (Sz)295)));
+        ksplc_sema_type_def_Struct_field *const f = (*(kspl_std_list_List_ksplc_sema_type_def_Struct_field_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_7d456036, (Sz)296)));
         if (!kspl_Slice_U8_Const_equals(f->name, p_name)) {
           goto _mir_label_4;
         }
@@ -152024,7 +152579,8 @@ static KSPL_UNUSED void kspl_ksplc_sema_session_ctx_Sema_ctx_check_redundant_imp
 }
 
 static const KSPL_UNUSED Slice_U8 kspl_lit_02315912 = KSPL_STR_INIT("[I0401] Unused import alias '");
-static const KSPL_UNUSED Slice_U8 kspl_lit_d9e8ad7a = KSPL_STR_INIT("'. Prefix the alias with '_' to suppress this diagnostic.");
+static const KSPL_UNUSED Slice_U8 kspl_lit_bf93d649 = KSPL_STR_INIT("Remove it from the import group, or write it on an import line of its own, with an alias that starts with '_'.");
+static const KSPL_UNUSED Slice_U8 kspl_lit_0ac4fc81 = KSPL_STR_INIT("Prefix the alias with '_' to suppress this diagnostic.");
 static const KSPL_UNUSED Slice_U8 kspl_lit_3c8592bb = KSPL_STR_INIT("[I0401] Unused import symbol '");
 static const KSPL_UNUSED Slice_U8 kspl_lit_f96ab66b = KSPL_STR_INIT("'. Remove '");
 static const KSPL_UNUSED Slice_U8 kspl_lit_a963f481 = KSPL_STR_INIT("' from the braces of the import, or the whole import where it names nothing else.");
@@ -152057,7 +152613,15 @@ static KSPL_UNUSED void kspl_ksplc_sema_session_ctx_Sema_ctx_check_unused_import
         }
 
         if (!info->is_used && info->decl_node != null && !kspl_Slice_U8_Const_starts_with(ali_name, kspl_lit_500508e0, (Sz)0)) {
-          (void)(kspl_std_str_Str_s(kspl_put_std_str_Str_Ptr_Slice_U8_Const(kspl_std_str_Str_s(kspl_ksplc_sema_session_ctx_Sema_ctx_clear_scratch(r), kspl_lit_02315912), ali_name), kspl_lit_d9e8ad7a));
+          (void)(kspl_std_str_Str_s(kspl_put_std_str_Str_Ptr_Slice_U8_Const(kspl_std_str_Str_s(kspl_ksplc_sema_session_ctx_Sema_ctx_clear_scratch(r), kspl_lit_02315912), ali_name), kspl_lit_f6092d75));
+          ksplc_base_ast_Ast_node *path_node = kspl_ksplc_base_ast_Ast_node_get_import_path(info->decl_node);
+          if (path_node != null && path_node->ival > 0) {
+            (void)(kspl_std_str_Str_s(&r->scratch, kspl_lit_bf93d649));
+          }
+
+          else {
+            (void)(kspl_std_str_Str_s(&r->scratch, kspl_lit_0ac4fc81));
+          }
           ksplc_base_ast_Ast_node *__k_tmp6 = info->decl_node;
           (void)__k_tmp6;
           kspl_ksplc_sema_session_ctx_Sema_ctx_information(r, __k_tmp6, kspl_std_str_Str_slice(&r->scratch));
@@ -152209,7 +152773,7 @@ static KSPL_UNUSED void kspl_ksplc_sema_session_prof_Sema_prof_print_rows(KSPL_U
       Sz __k_tmp4 = kspl_Range_get(&__k_for_coll1, __k_for_idx1);
       (void)__k_tmp4;
       Sz i = __k_tmp4;
-      ksplc_sema_session_prof_Body_prof_entry *e = kspl_std_list_List_ksplc_sema_session_prof_Body_prof_entry_Ptr_get(&ranked, i, kspl_lit_a8df04a7, (Sz)109);
+      ksplc_sema_session_prof_Body_prof_entry *e = kspl_std_list_List_ksplc_sema_session_prof_Body_prof_entry_Ptr_get(&ranked, i, kspl_lit_a8df04a7, (Sz)106);
       std_str_Str sb = kspl_std_str_Str_new();
       std_str_Str *__k_tmp9 = kspl_std_str_Str_s(&sb, kspl_lit_d98025c7);
       (void)__k_tmp9;
@@ -153867,18 +154431,18 @@ static KSPL_UNUSED Result_Void_ksplc_compile_pipeline_Compile_error kspl_ksplc_c
       Sz __k_tmp3 = kspl_Range_get(&__k_for_coll1, __k_for_idx1);
       (void)__k_tmp3;
       Sz i = __k_tmp3;
-      Slice_U8 __k_tmp4 = kspl_std_list_List_Slice_U8_Const_get(&r->tmps, i, kspl_lit_01de0b65, (Sz)273);
+      Slice_U8 __k_tmp4 = kspl_std_list_List_Slice_U8_Const_get(&r->tmps, i, kspl_lit_01de0b65, (Sz)268);
       (void)__k_tmp4;
-      Result_Void_std_fs_Fs_error __k_tmp5 = kspl_std_fs_rename_path(__k_tmp4, kspl_std_list_List_Slice_U8_Const_get(&r->paths, i, kspl_lit_01de0b65, (Sz)273));
+      Result_Void_std_fs_Fs_error __k_tmp5 = kspl_std_fs_rename_path(__k_tmp4, kspl_std_list_List_Slice_U8_Const_get(&r->paths, i, kspl_lit_01de0b65, (Sz)268));
       (void)__k_tmp5;
       if (__k_tmp5.tag == kspl_Result_Void_std_fs_Fs_error_err) {
         std_fs_Fs_error __k_e = __k_tmp5.payload.err.error;
         (void)__k_e;
         KSPL_START_TRACE();
-        return (Result_Void_ksplc_compile_pipeline_Compile_error){.tag = kspl_Result_Void_ksplc_compile_pipeline_Compile_error_err, .payload.err = {.error = (ksplc_compile_pipeline_Compile_error){.tag = kspl_ksplc_compile_pipeline_Compile_error_io, .payload.io = {(std_io_Io_error){.tag = kspl_std_io_Io_error_write_failed, .payload.write_failed = {kspl_std_list_List_Slice_U8_Const_get(&r->paths, i, kspl_lit_01de0b65, (Sz)274)}}}}}};
+        return (Result_Void_ksplc_compile_pipeline_Compile_error){.tag = kspl_Result_Void_ksplc_compile_pipeline_Compile_error_err, .payload.err = {.error = (ksplc_compile_pipeline_Compile_error){.tag = kspl_ksplc_compile_pipeline_Compile_error_io, .payload.io = {(std_io_Io_error){.tag = kspl_std_io_Io_error_write_failed, .payload.write_failed = {kspl_std_list_List_Slice_U8_Const_get(&r->paths, i, kspl_lit_01de0b65, (Sz)269)}}}}}};
       }
 
-      kspl_std_list_List_Slice_U8_Const_set(&r->tmps, i, kspl_lit_21a7a1f5, kspl_lit_01de0b65, (Sz)275);
+      kspl_std_list_List_Slice_U8_Const_set(&r->tmps, i, kspl_lit_21a7a1f5, kspl_lit_01de0b65, (Sz)270);
     }
   }
   return (Result_Void_ksplc_compile_pipeline_Compile_error){.tag = kspl_Result_Void_ksplc_compile_pipeline_Compile_error_ok};
@@ -153891,7 +154455,7 @@ static KSPL_UNUSED void kspl_ksplc_compile_pipeline_Staged_outputs_free(ksplc_co
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < __k_for_coll1->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      const Slice_U8 tmp = (*(kspl_std_list_List_Slice_U8_Const_at_ref(__k_for_coll1, __k_for_idx1, kspl_lit_01de0b65, (Sz)279)));
+      const Slice_U8 tmp = (*(kspl_std_list_List_Slice_U8_Const_at_ref(__k_for_coll1, __k_for_idx1, kspl_lit_01de0b65, (Sz)274)));
       if (tmp.len > (Sz)0) {
         Result_Void_std_fs_Fs_error __k_tmp3 = kspl_std_fs_remove_path(tmp);
         (void)__k_tmp3;
@@ -154051,7 +154615,7 @@ static KSPL_UNUSED Result_Void_ksplc_sema_session_ctx_Sema_error kspl_ksplc_comp
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      const Slice_U8 loaded = (*(kspl_std_list_List_Slice_U8_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_01de0b65, (Sz)401)));
+      const Slice_U8 loaded = (*(kspl_std_list_List_Slice_U8_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_01de0b65, (Sz)396)));
       kspl_ksplc_base_lint_codes_validate_config_for_file(loaded);
     }
   }
@@ -154791,7 +155355,7 @@ static const KSPL_UNUSED Slice_U8 kspl_lit_29331c2b = KSPL_STR_INIT("[W0208]");
 static const KSPL_UNUSED Slice_U8 kspl_lit_4d4a28d7 = KSPL_STR_INIT("tags");
 static const KSPL_UNUSED Slice_U8 kspl_lit_76c6be8a = KSPL_STR_INIT("diagnostics");
 static KSPL_UNUSED void kspl_ksplc_lsp_msg_send_diagnostics_list(Slice_U8 uri, const std_list_List_ksplc_base_diag_Lsp_diagnostic *diags) {
-  std_mem_Arena *arena = kspl_std_mem_Arena_new((Sz)((size_t)((Sz)((size_t)((Sz)2) * (size_t)((Sz)1024))) * (size_t)((Sz)1024)), (Sz)0, kspl_lit_10d273a4, (Sz)226);
+  std_mem_Arena *arena = kspl_std_mem_Arena_new((Sz)((size_t)((Sz)((size_t)((Sz)2) * (size_t)((Sz)1024))) * (size_t)((Sz)1024)), (Sz)0, kspl_lit_10d273a4, (Sz)223);
   std_json_Json_builder b = kspl_std_json_Json_builder_new(arena);
   std_str_Str final_uri = kspl_std_str_Str_new();
   (void)(kspl_std_str_Str_s(&final_uri, uri));
@@ -154805,7 +155369,7 @@ static KSPL_UNUSED void kspl_ksplc_lsp_msg_send_diagnostics_list(Slice_U8 uri, c
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
       {
-        const ksplc_base_diag_Lsp_diagnostic d = (*(kspl_std_list_List_ksplc_base_diag_Lsp_diagnostic_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_10d273a4, (Sz)236)));
+        const ksplc_base_diag_Lsp_diagnostic d = (*(kspl_std_list_List_ksplc_base_diag_Lsp_diagnostic_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_10d273a4, (Sz)233)));
         if (!kspl_ksplc_base_locate_is_same_file(local_uri, d.file)) {
           goto _mir_label_1;
         }
@@ -154912,7 +155476,7 @@ static KSPL_UNUSED I32 kspl_ksplc_lsp_msg_marker_at(Slice_U8 src, Sz start, Slic
   {
     Sz i = start;
     for (; (Sz)((size_t)(i) + (size_t)(total)) <= src.len; i = (Sz)((size_t)(i) + (size_t)((Sz)1))) {
-      if ((U8)(*(kspl_Slice_U8_Const_at_ref(&src, i, kspl_lit_10d273a4, (Sz)304))) == 0 && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, (Sz)((size_t)((Sz)((size_t)(i) + (size_t)(total))) - (size_t)((Sz)1)), kspl_lit_10d273a4, (Sz)304))) == 0 && kspl_Slice_U8_Const_equals(kspl_Slice_U8_Const_sub(src, (Sz)((size_t)(i) + (size_t)((Sz)1)), tag.len), tag)) {
+      if ((U8)(*(kspl_Slice_U8_Const_at_ref(&src, i, kspl_lit_10d273a4, (Sz)301))) == 0 && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, (Sz)((size_t)((Sz)((size_t)(i) + (size_t)(total))) - (size_t)((Sz)1)), kspl_lit_10d273a4, (Sz)301))) == 0 && kspl_Slice_U8_Const_equals(kspl_Slice_U8_Const_sub(src, (Sz)((size_t)(i) + (size_t)((Sz)1)), tag.len), tag)) {
         return (I32)i;
       }
     }
@@ -156828,7 +157392,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_lsp_call_hier_add_call_entry(ksplc_lsp_c
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const r = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_5c269f6c, (Sz)60)));
+      ksplc_base_ast_Ast_node *const r = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_5c269f6c, (Sz)59)));
       Bool __k_tmp6 = r->loc.offset == range_node->loc.offset;
       (void)__k_tmp6;
       if (__k_tmp6) {
@@ -156948,7 +157512,7 @@ static KSPL_UNUSED std_json_Value kspl_priv_ksplc_lsp_call_hier_build_call_hier_
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const r_node = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_5c269f6c, (Sz)112)));
+      ksplc_base_ast_Ast_node *const r_node = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_5c269f6c, (Sz)111)));
       Slice_U8 r_file = kspl_ksplc_base_ast_Loc_file(r_node->loc);
       Slice_U8 r_src = kspl_ksplc_base_core_source_of(ctx->source_map, r_file);
       std_list_List_Sz *r_starts = kspl_ksplc_sema_session_ctx_Sema_ctx_line_starts_for(ctx, r_file, r_src);
@@ -157036,7 +157600,7 @@ static KSPL_UNUSED Option_ksplc_base_ast_Ast_node_Ptr kspl_ksplc_base_ast_Ast_no
       Sz __k_tmp3 = kspl_Range_get(&__k_for_coll1, __k_for_idx1);
       (void)__k_tmp3;
       Sz i = __k_tmp3;
-      Option_ksplc_base_ast_Ast_node_Ptr __k_tmp4 = kspl_ksplc_base_ast_Ast_node_called_name(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_get(r->children, i, kspl_lit_5c269f6c, (Sz)161), target, (Sz)((size_t)(depth) + (size_t)((Sz)1)));
+      Option_ksplc_base_ast_Ast_node_Ptr __k_tmp4 = kspl_ksplc_base_ast_Ast_node_called_name(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_get(r->children, i, kspl_lit_5c269f6c, (Sz)160), target, (Sz)((size_t)(depth) + (size_t)((Sz)1)));
       (void)__k_tmp4;
       switch (__k_tmp4.tag) {
       case kspl_Option_ksplc_base_ast_Ast_node_Ptr_some: {
@@ -157201,7 +157765,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_lsp_call_hier_collect_callee_ids(ksplc_b
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_5c269f6c, (Sz)259)));
+      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_5c269f6c, (Sz)258)));
       kspl_priv_ksplc_lsp_call_hier_collect_callee_ids(child, set, (Sz)((size_t)(depth) + (size_t)((Sz)1)));
     }
   }
@@ -157223,7 +157787,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_lsp_call_hier_mark_fn_ids(ksplc_base_ast
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_5c269f6c, (Sz)268)));
+      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_5c269f6c, (Sz)267)));
       kspl_priv_ksplc_lsp_call_hier_mark_fn_ids(child, set, (Sz)((size_t)(depth) + (size_t)((Sz)1)));
     }
   }
@@ -157275,7 +157839,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_lsp_call_hier_find_incoming_calls(ksplc_
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_5c269f6c, (Sz)305)));
+      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_5c269f6c, (Sz)304)));
       kspl_priv_ksplc_lsp_call_hier_find_incoming_calls(search, child, target_fqn, current_caller, (Sz)((size_t)(depth) + (size_t)((Sz)1)));
     }
   }
@@ -157313,7 +157877,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_lsp_call_hier_find_outgoing_calls(ksplc_
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_5c269f6c, (Sz)330)));
+      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_5c269f6c, (Sz)329)));
       kspl_priv_ksplc_lsp_call_hier_find_outgoing_calls(search, child, (Sz)((size_t)(depth) + (size_t)((Sz)1)));
     }
   }
@@ -157336,7 +157900,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_lsp_call_hier_collect_defs_by_fqn(ksplc_
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_5c269f6c, (Sz)343)));
+      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_5c269f6c, (Sz)342)));
       kspl_priv_ksplc_lsp_call_hier_collect_defs_by_fqn(child, idx, target_fqn, out, (Sz)((size_t)(depth) + (size_t)((Sz)1)));
     }
   }
@@ -157501,7 +158065,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_lsp_call_hier_respond_with_call_hier_ent
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < __k_for_coll2->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_lsp_call_hier_Call_hier_entry *const call = (*(kspl_std_list_List_ksplc_lsp_call_hier_Call_hier_entry_Ptr_at_ref(__k_for_coll2, __k_for_idx1, kspl_lit_5c269f6c, (Sz)422)));
+      ksplc_lsp_call_hier_Call_hier_entry *const call = (*(kspl_std_list_List_ksplc_lsp_call_hier_Call_hier_entry_Ptr_at_ref(__k_for_coll2, __k_for_idx1, kspl_lit_5c269f6c, (Sz)421)));
       std_json_Value res_obj = kspl_priv_ksplc_lsp_call_hier_build_call_hier_json(ctx, idx, call, is_incoming, style, builder);
       arr = kspl_std_json_Array_builder_push(arr, res_obj);
     }
@@ -157536,7 +158100,7 @@ static KSPL_UNUSED std_list_List_ksplc_base_ast_Ast_node_Ptr *kspl_priv_ksplc_ls
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const d = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_5c269f6c, (Sz)449)));
+      ksplc_base_ast_Ast_node *const d = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_5c269f6c, (Sz)448)));
       if (d->sym_ptr != null) {
         kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(out, d);
       }
@@ -157591,7 +158155,7 @@ static KSPL_UNUSED void kspl_ksplc_lsp_call_hier_handle_calls(ksplc_lsp_state_Do
       Sz __k_for_idx1 = (Sz)0;
       (void)__k_for_idx1;
       for (; __k_for_idx1 < __k_for_coll1->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-        ksplc_base_ast_Ast_node *target_def = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at(__k_for_coll1, __k_for_idx1, kspl_lit_5c269f6c, (Sz)481)));
+        ksplc_base_ast_Ast_node *target_def = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at(__k_for_coll1, __k_for_idx1, kspl_lit_5c269f6c, (Sz)480)));
         kspl_priv_ksplc_lsp_call_hier_find_outgoing_calls(search, target_def, (Sz)0);
       }
     }
@@ -159049,7 +159613,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_lsp_fold_body(ksplc_lsp_fold_Ctx *ctx, k
       Sz __k_for_idx1 = (Sz)0;
       (void)__k_for_idx1;
       for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-        ksplc_base_ast_Ast_node *const ch = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_11a0c5bf, (Sz)81)));
+        ksplc_base_ast_Ast_node *const ch = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_11a0c5bf, (Sz)80)));
         kspl_priv_ksplc_lsp_fold_methods(ctx, ch, (Sz)node->loc.offset, end);
       }
     }
@@ -159063,7 +159627,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_lsp_fold_body(ksplc_lsp_fold_Ctx *ctx, k
       Sz __k_for_idx2 = (Sz)0;
       (void)__k_for_idx2;
       for (; __k_for_idx2 < (*__k_for_coll2)->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
-        ksplc_base_ast_Ast_node *const ch = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx2, kspl_lit_11a0c5bf, (Sz)84)));
+        ksplc_base_ast_Ast_node *const ch = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx2, kspl_lit_11a0c5bf, (Sz)83)));
         kspl_priv_ksplc_lsp_fold_blocks(ctx, ch, from);
       }
     }
@@ -159090,7 +159654,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_lsp_fold_blocks(ksplc_lsp_fold_Ctx *ctx,
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const ch = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_11a0c5bf, (Sz)97)));
+      ksplc_base_ast_Ast_node *const ch = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_11a0c5bf, (Sz)96)));
       kspl_priv_ksplc_lsp_fold_blocks(ctx, ch, head);
     }
   }
@@ -159113,7 +159677,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_lsp_fold_methods(ksplc_lsp_fold_Ctx *ctx
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const ch = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_11a0c5bf, (Sz)107)));
+      ksplc_base_ast_Ast_node *const ch = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_11a0c5bf, (Sz)106)));
       kspl_priv_ksplc_lsp_fold_methods(ctx, ch, lo, hi);
     }
   }
@@ -159129,7 +159693,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_lsp_fold_imports(ksplc_lsp_fold_Ctx *ctx
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const ch = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_11a0c5bf, (Sz)115)));
+      ksplc_base_ast_Ast_node *const ch = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_11a0c5bf, (Sz)114)));
       ksplc_base_ast_Ast_node *d = kspl_ksplc_base_ast_Ast_node_unwrap_top_level(ch);
       if (kspl_priv_ksplc_lsp_fold_own(ctx, d) && !kspl_priv_ksplc_lsp_fold_is_import(ctx, d) && kspl_priv_ksplc_lsp_fold_written(ctx, d)) {
         first_decl = kspl_std_math_min_Sz(first_decl, (Sz)d->loc.offset);
@@ -159144,7 +159708,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_lsp_fold_imports(ksplc_lsp_fold_Ctx *ctx
     Sz __k_for_idx2 = (Sz)0;
     (void)__k_for_idx2;
     for (; __k_for_idx2 < (*__k_for_coll2)->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const ch = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx2, kspl_lit_11a0c5bf, (Sz)121)));
+      ksplc_base_ast_Ast_node *const ch = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx2, kspl_lit_11a0c5bf, (Sz)120)));
       ksplc_base_ast_Ast_node *d = kspl_ksplc_base_ast_Ast_node_unwrap_top_level(ch);
       if (kspl_priv_ksplc_lsp_fold_own(ctx, d) && kspl_priv_ksplc_lsp_fold_is_import(ctx, d) && (Sz)d->loc.offset < first_decl) {
         from = kspl_std_math_min_Sz(from, (Sz)d->loc.offset);
@@ -159180,7 +159744,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_lsp_fold_comments(ksplc_lsp_fold_Ctx *ct
       if (k < ctx->starts->len) {
         Slice_U8 __k_tmp4 = ctx->src;
         (void)__k_tmp4;
-        Sz at = kspl_ksplc_base_lines_skip_blanks(__k_tmp4, kspl_std_list_List_Sz_get(ctx->starts, k, kspl_lit_11a0c5bf, (Sz)135));
+        Sz at = kspl_ksplc_base_lines_skip_blanks(__k_tmp4, kspl_std_list_List_Sz_get(ctx->starts, k, kspl_lit_11a0c5bf, (Sz)134));
         is_doc = kspl_Slice_U8_Const_starts_with(kspl_Slice_U8_Const_sub_from(ctx->src, at), kspl_lit_d40832f0, (Sz)0);
       }
 
@@ -159219,7 +159783,7 @@ static KSPL_UNUSED void kspl_ksplc_lsp_fold_handle(ksplc_lsp_state_Doc_state *st
       (void)__k_for_idx1;
       for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
         {
-          ksplc_base_ast_Ast_node *const ch = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_11a0c5bf, (Sz)157)));
+          ksplc_base_ast_Ast_node *const ch = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_11a0c5bf, (Sz)156)));
           ksplc_base_ast_Ast_node *d = kspl_ksplc_base_ast_Ast_node_unwrap_top_level(ch);
           if (!kspl_priv_ksplc_lsp_fold_own(&c, d)) {
             goto _mir_label_1;
@@ -162036,11 +162600,11 @@ static KSPL_UNUSED Bool kspl_ksplc_lsp_workspace_holds(Slice_U8 path, std_mem_Ar
 
 static const KSPL_UNUSED Slice_U8 kspl_lit_f273b13e = KSPL_STR_INIT("ksplc/lsp/workspace");
 static KSPL_UNUSED Bool kspl_priv_ksplc_lsp_workspace_takes(Slice_U8 name) {
-  return name.len > (Sz)0 && (U8)(*(kspl_Slice_U8_Const_at_ref(&name, (Sz)0, kspl_lit_f273b13e, (Sz)61))) != 46 && kspl_Slice_U8_Const_has_kspl_ext(name);
+  return name.len > (Sz)0 && (U8)(*(kspl_Slice_U8_Const_at_ref(&name, (Sz)0, kspl_lit_f273b13e, (Sz)57))) != 46 && kspl_Slice_U8_Const_has_kspl_ext(name);
 }
 
 static KSPL_UNUSED Bool kspl_priv_ksplc_lsp_workspace_enters(Slice_U8 name, Slice_U8 dir, Slice_Slice_U8_Const skip) {
-  return name.len > (Sz)0 && (U8)(*(kspl_Slice_U8_Const_at_ref(&name, (Sz)0, kspl_lit_f273b13e, (Sz)67))) != 46 && !kspl_Slice_Const_Slice_U8_Const_contains(skip, name) && !kspl_std_fs_is_link(dir);
+  return name.len > (Sz)0 && (U8)(*(kspl_Slice_U8_Const_at_ref(&name, (Sz)0, kspl_lit_f273b13e, (Sz)63))) != 46 && !kspl_Slice_Const_Slice_U8_Const_contains(skip, name) && !kspl_std_fs_is_link(dir);
 }
 
 static KSPL_UNUSED std_list_List_Slice_U8_Const kspl_priv_ksplc_lsp_workspace_read_ignored_dirs(std_mem_Arena *arena) {
@@ -162065,7 +162629,7 @@ static KSPL_UNUSED std_list_List_Slice_U8_Const kspl_priv_ksplc_lsp_workspace_re
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < __k_for_coll1.len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      Slice_U8 line = (*(kspl_std_list_List_Slice_U8_Const_at(&__k_for_coll1, __k_for_idx1, kspl_lit_f273b13e, (Sz)77)));
+      Slice_U8 line = (*(kspl_std_list_List_Slice_U8_Const_at(&__k_for_coll1, __k_for_idx1, kspl_lit_f273b13e, (Sz)73)));
       Option_Slice_U8_Const __k_tmp6 = kspl_priv_ksplc_lsp_workspace_ignored_dir(kspl_Slice_U8_Const_trim_spaces(line));
       (void)__k_tmp6;
       switch (__k_tmp6.tag) {
@@ -162087,16 +162651,16 @@ static KSPL_UNUSED std_list_List_Slice_U8_Const kspl_priv_ksplc_lsp_workspace_re
 
 static KSPL_UNUSED Option_Slice_U8_Const kspl_priv_ksplc_lsp_workspace_ignored_dir(Slice_U8 line) {
   Slice_U8 s = line;
-  if (s.len < (Sz)2 || (U8)(*(kspl_Slice_U8_Const_at_ref(&s, (Sz)0, kspl_lit_f273b13e, (Sz)84))) == 35 || (U8)(*(kspl_Slice_U8_Const_at_ref(&s, (Sz)0, kspl_lit_f273b13e, (Sz)84))) == 33) {
+  if (s.len < (Sz)2 || (U8)(*(kspl_Slice_U8_Const_at_ref(&s, (Sz)0, kspl_lit_f273b13e, (Sz)80))) == 35 || (U8)(*(kspl_Slice_U8_Const_at_ref(&s, (Sz)0, kspl_lit_f273b13e, (Sz)80))) == 33) {
     return (Option_Slice_U8_Const){.tag = kspl_Option_Slice_U8_Const_none};
   }
 
-  if ((U8)(*(kspl_Slice_U8_Const_at_ref(&s, (Sz)((size_t)(s.len) - (size_t)((Sz)1)), kspl_lit_f273b13e, (Sz)86))) != 47) {
+  if ((U8)(*(kspl_Slice_U8_Const_at_ref(&s, (Sz)((size_t)(s.len) - (size_t)((Sz)1)), kspl_lit_f273b13e, (Sz)82))) != 47) {
     return (Option_Slice_U8_Const){.tag = kspl_Option_Slice_U8_Const_none};
   }
 
   s = kspl_Slice_U8_Const_sub(s, (Sz)0, (Sz)((size_t)(s.len) - (size_t)((Sz)1)));
-  if (s.len > (Sz)0 && (U8)(*(kspl_Slice_U8_Const_at_ref(&s, (Sz)0, kspl_lit_f273b13e, (Sz)89))) == 47) {
+  if (s.len > (Sz)0 && (U8)(*(kspl_Slice_U8_Const_at_ref(&s, (Sz)0, kspl_lit_f273b13e, (Sz)85))) == 47) {
     s = kspl_Slice_U8_Const_sub_from(s, (Sz)1);
   }
 
@@ -162175,12 +162739,12 @@ static KSPL_UNUSED void kspl_priv_ksplc_lsp_workspace_walk(Slice_U8 rel, Slice_S
     (void)__k_for_idx1;
     for (; __k_for_idx1 < __k_for_coll1->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
       {
-        const Slice_U8 name = (*(kspl_std_list_List_Slice_U8_Const_at_ref(__k_for_coll1, __k_for_idx1, kspl_lit_f273b13e, (Sz)106)));
+        const Slice_U8 name = (*(kspl_std_list_List_Slice_U8_Const_at_ref(__k_for_coll1, __k_for_idx1, kspl_lit_f273b13e, (Sz)102)));
         if (out->len >= kspl_ksplc_lsp_workspace_MAX_FILES) {
           return;
         }
 
-        if (name.len == (Sz)0 || (U8)(*(kspl_Slice_U8_Const_at_ref(&name, (Sz)0, kspl_lit_f273b13e, (Sz)109))) == 46) {
+        if (name.len == (Sz)0 || (U8)(*(kspl_Slice_U8_Const_at_ref(&name, (Sz)0, kspl_lit_f273b13e, (Sz)105))) == 46) {
           goto _mir_label_5;
         }
 
@@ -163019,11 +163583,11 @@ static KSPL_UNUSED Slice_U8 kspl_priv_ksplc_lsp_worker_word_at(Slice_U8 src, Sz 
   }
 
   Sz from = at;
-  for (; from > (Sz)0 && kspl_U8_is_alnum((*(kspl_Slice_U8_Const_at_ref(&src, (Sz)((size_t)(from) - (size_t)((Sz)1)), kspl_lit_322ce80d, (Sz)122))));) {
+  for (; from > (Sz)0 && kspl_U8_is_alnum((*(kspl_Slice_U8_Const_at_ref(&src, (Sz)((size_t)(from) - (size_t)((Sz)1)), kspl_lit_322ce80d, (Sz)120))));) {
     from = (Sz)((size_t)(from) - (size_t)((Sz)1));
   }
   Sz to = at;
-  for (; to < src.len && kspl_U8_is_alnum((*(kspl_Slice_U8_Const_at_ref(&src, to, kspl_lit_322ce80d, (Sz)125))));) {
+  for (; to < src.len && kspl_U8_is_alnum((*(kspl_Slice_U8_Const_at_ref(&src, to, kspl_lit_322ce80d, (Sz)123))));) {
     to = (Sz)((size_t)(to) + (size_t)((Sz)1));
   }
   return kspl_Slice_U8_Const_sub(src, from, (Sz)((size_t)(to) - (size_t)(from)));
@@ -163111,11 +163675,11 @@ static KSPL_UNUSED ksplc_lsp_state_Doc_state *kspl_priv_ksplc_lsp_worker_build_w
     (void)__k_for_idx1;
     for (; __k_for_idx1 < __k_for_coll1->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
       {
-        const Slice_U8 file_path = (*(kspl_std_list_List_Slice_U8_Const_at_ref(__k_for_coll1, __k_for_idx1, kspl_lit_322ce80d, (Sz)173)));
+        const Slice_U8 file_path = (*(kspl_std_list_List_Slice_U8_Const_at_ref(__k_for_coll1, __k_for_idx1, kspl_lit_322ce80d, (Sz)171)));
         kspl_ksplc_base_core_report_progress();
         Slice_U8 logical = kspl_Slice_U8_Const_strip_kspl_ext(kspl_priv_ksplc_lsp_worker_doc_name(file_path));
         for (; synced_len < compiler->loaded_files->len;) {
-          kspl_std_map_Map_Slice_U8_Const_I32_set(loaded_set, kspl_std_list_List_Slice_U8_get(compiler->loaded_files, synced_len, kspl_lit_322ce80d, (Sz)178), 1);
+          kspl_std_map_Map_Slice_U8_Const_I32_set(loaded_set, kspl_std_list_List_Slice_U8_get(compiler->loaded_files, synced_len, kspl_lit_322ce80d, (Sz)176), 1);
           synced_len = (Sz)((size_t)(synced_len) + (size_t)((Sz)1));
         }
         Bool already_loaded = kspl_Option_I32_unwrap_or(kspl_std_map_Map_Slice_U8_Const_I32_get(loaded_set, logical), 0) != 0;
@@ -163205,7 +163769,7 @@ static const KSPL_UNUSED Slice_U8 kspl_lit_eef0327b = KSPL_STR_INIT("injected te
 static const KSPL_UNUSED Slice_U8 kspl_lit_4215d36c = KSPL_STR_INIT("This file could not be analysed, and no diagnostic says why: run `ksplc lint` on it to see the compiler's own report");
 static KSPL_UNUSED ksplc_lsp_state_Doc_state *kspl_priv_ksplc_lsp_worker_build_document_state(ksplc_lsp_state_Server *server, Slice_U8 src, Slice_U8 uri, Bool send_diag) {
   if (kspl_Slice_U8_Const_starts_with(uri, kspl_priv_ksplc_lsp_worker_TEST_POISON_SCHEME, (Sz)0)) {
-    kspl_std_lang_panic(kspl_lit_eef0327b, kspl_lit_322ce80d, (Sz)226);
+    kspl_std_lang_panic(kspl_lit_eef0327b, kspl_lit_322ce80d, (Sz)224);
   }
 
   Slice_U8 uri_perm = kspl_std_mem_Arena_dup_str(kspl_ksplc_base_core_arena, uri);
@@ -163700,7 +164264,7 @@ static KSPL_UNUSED void kspl_ksplc_lsp_state_Server_handle_did_open_change(ksplc
     src_val = kspl_std_json_Value_get(&__k_tmp2, kspl_lit_9a13cd0a);
   }
   Slice_U8 sent = kspl_Option_Slice_U8_Const_unwrap_or(kspl_std_json_Value_as_str(&src_val), kspl_lit_21a7a1f5);
-  std_mem_Arena *scratch = kspl_std_mem_Arena_new(kspl_priv_ksplc_lsp_worker_LAYOUT_SCRATCH_BYTES, (Sz)0, kspl_lit_322ce80d, (Sz)494);
+  std_mem_Arena *scratch = kspl_std_mem_Arena_new(kspl_priv_ksplc_lsp_worker_LAYOUT_SCRATCH_BYTES, (Sz)0, kspl_lit_322ce80d, (Sz)492);
   std_list_List_ksplc_parse_layout_Note laid_notes = kspl_std_list_List_ksplc_parse_layout_Note_new(scratch);
   Option_Slice_U8_Const __k_tmp3 = kspl_ksplc_lsp_state_Server_store_converted(r, uri, sent, &laid_notes, scratch);
   (void)__k_tmp3;
@@ -163735,7 +164299,7 @@ static KSPL_UNUSED void kspl_ksplc_lsp_state_Server_handle_did_open_change(ksplc
 
 static KSPL_UNUSED void kspl_ksplc_lsp_state_Server_handle_restore(ksplc_lsp_state_Server *r, std_json_Value params) {
   std_json_Value text_doc = kspl_std_json_Value_get(&params, kspl_lit_31ff5dac);
-  std_mem_Arena *scratch = kspl_std_mem_Arena_new(kspl_priv_ksplc_lsp_worker_LAYOUT_SCRATCH_BYTES, (Sz)0, kspl_lit_322ce80d, (Sz)515);
+  std_mem_Arena *scratch = kspl_std_mem_Arena_new(kspl_priv_ksplc_lsp_worker_LAYOUT_SCRATCH_BYTES, (Sz)0, kspl_lit_322ce80d, (Sz)513);
   std_list_List_ksplc_parse_layout_Note notes = kspl_std_list_List_ksplc_parse_layout_Note_new(scratch);
   std_json_Value __k_tmp2 = kspl_std_json_Value_get(&text_doc, kspl_lit_d310c9c4);
   (void)__k_tmp2;
@@ -163880,7 +164444,7 @@ static const KSPL_UNUSED Slice_U8 kspl_lit_7c53ce8e = KSPL_STR_INIT("injected te
 static const KSPL_UNUSED Slice_U8 kspl_lit_d318d84a = KSPL_STR_INIT("end of the injected test noise\n");
 static KSPL_UNUSED void kspl_priv_ksplc_lsp_worker_write_test_noise(void) {
   Slice_U8 line = kspl_lit_7c53ce8e;
-  Range __k_for_coll1 = kspl_Range_new((Sz)((size_t)((Sz)kspl_sdiv((I64)(kspl_priv_ksplc_lsp_worker_TEST_NOISE_BYTES), (I64)(line.len), "ksplc/lsp/worker", 604)) + (size_t)((Sz)1)));
+  Range __k_for_coll1 = kspl_Range_new((Sz)((size_t)((Sz)kspl_sdiv((I64)(kspl_priv_ksplc_lsp_worker_TEST_NOISE_BYTES), (I64)(line.len), "ksplc/lsp/worker", 602)) + (size_t)((Sz)1)));
   (void)__k_for_coll1;
   {
     Sz __k_for_idx1 = (Sz)0;
@@ -163913,7 +164477,7 @@ static KSPL_UNUSED void kspl_ksplc_lsp_worker_run_lsp_worker(kspeg_engine_Target
   kspl_ksplc_base_core_config.recover_syntax = true;
   kspl_ksplc_base_core_progress_hook = kspl_ksplc_lsp_msg_send_worker_alive;
   ksplc_lsp_state_Server *server = kspl_ksplc_lsp_state_Server_new(base_parser);
-  std_mem_Arena *msg_arena = kspl_std_mem_Arena_new((Sz)((size_t)((Sz)((size_t)((Sz)8) * (size_t)((Sz)1024))) * (size_t)((Sz)1024)), (Sz)0, kspl_lit_322ce80d, (Sz)620);
+  std_mem_Arena *msg_arena = kspl_std_mem_Arena_new((Sz)((size_t)((Sz)((size_t)((Sz)8) * (size_t)((Sz)1024))) * (size_t)((Sz)1024)), (Sz)0, kspl_lit_322ce80d, (Sz)618);
   std_mem_Arena_state init_state = kspl_std_mem_Arena_save(msg_arena);
   std_str_Str payload = kspl_std_str_Str_new();
   {
@@ -163952,7 +164516,7 @@ static KSPL_UNUSED void kspl_ksplc_lsp_worker_run_lsp_worker(kspeg_engine_Target
         (void)__k_tmp8;
         Slice_U8 method = kspl_Option_Slice_U8_Const_unwrap_or(kspl_std_json_Value_as_str(&__k_tmp8), kspl_lit_21a7a1f5);
         if (kspl_Slice_U8_Const_equals(method, kspl_lit_9ca306a3)) {
-          kspl_std_lang_panic(kspl_lit_28bd28dd, kspl_lit_322ce80d, (Sz)647);
+          kspl_std_lang_panic(kspl_lit_28bd28dd, kspl_lit_322ce80d, (Sz)645);
         }
 
         if (kspl_Slice_U8_Const_equals(method, kspl_lit_23ed8b46)) {
@@ -165100,7 +165664,7 @@ static const KSPL_UNUSED Slice_U8 kspl_lit_110b591a = KSPL_STR_INIT("\"exit\"");
 static const KSPL_UNUSED Slice_U8 kspl_lit_7804353d = KSPL_STR_INIT("exit");
 KSPL_EXPORT(ksplc_lsp_read_editor)
 void *ksplc_lsp_read_editor(ksplc_lsp_server_Editor_reader *reader) {
-  std_mem_Arena *arena = kspl_std_mem_Arena_new((Sz)((size_t)((Sz)64) * (size_t)((Sz)1024)), (Sz)0, kspl_lit_c58b603a, (Sz)421);
+  std_mem_Arena *arena = kspl_std_mem_Arena_new((Sz)((size_t)((Sz)64) * (size_t)((Sz)1024)), (Sz)0, kspl_lit_c58b603a, (Sz)415);
   std_mem_Arena_state base = kspl_std_mem_Arena_save(arena);
   {
     for (;;) {
@@ -165306,7 +165870,7 @@ static KSPL_UNUSED Bool kspl_ksplc_lsp_server_Editor_reader_stop(ksplc_lsp_serve
 }
 
 static KSPL_UNUSED ksplc_lsp_server_Waiting kspl_ksplc_lsp_server_Waiting_new(void) {
-  std_mem_Arena *a = kspl_std_mem_Arena_new((Sz)((size_t)((Sz)64) * (size_t)((Sz)1024)), (Sz)0, kspl_lit_c58b603a, (Sz)526);
+  std_mem_Arena *a = kspl_std_mem_Arena_new((Sz)((size_t)((Sz)64) * (size_t)((Sz)1024)), (Sz)0, kspl_lit_c58b603a, (Sz)520);
   std_mem_Arena_state __k_tmp1 = kspl_std_mem_Arena_save(a);
   (void)__k_tmp1;
   return (ksplc_lsp_server_Waiting){.arena = a, .empty = __k_tmp1, .held = kspl_std_list_List_ksplc_lsp_server_Held_new(a), .head = (Sz)0};
@@ -165317,7 +165881,7 @@ static KSPL_UNUSED ksplc_lsp_server_Inbound kspl_ksplc_lsp_server_Waiting_next(k
     return kspl_ksplc_lsp_server_Editor_reader_next(reader, wait, arena);
   }
 
-  Slice_U8 body = kspl_std_mem_Arena_dup_str(arena, kspl_std_list_List_ksplc_lsp_server_Held_get(&r->held, r->head, kspl_lit_c58b603a, (Sz)533).body);
+  Slice_U8 body = kspl_std_mem_Arena_dup_str(arena, kspl_std_list_List_ksplc_lsp_server_Held_get(&r->held, r->head, kspl_lit_c58b603a, (Sz)527).body);
   r->head = (Sz)((size_t)(r->head) + (size_t)((Sz)1));
   if (r->head >= r->held.len) {
     std_list_List_ksplc_lsp_server_Held __k_tmp1 = kspl_std_list_List_ksplc_lsp_server_Held_new(r->arena);
@@ -165334,7 +165898,7 @@ static KSPL_UNUSED Bool kspl_ksplc_lsp_server_Waiting_replaced(ksplc_lsp_server_
   Sz at = r->head;
   for (;;) {
     for (; at < r->held.len;) {
-      ksplc_lsp_server_Held h = kspl_std_list_List_ksplc_lsp_server_Held_get(&r->held, at, kspl_lit_c58b603a, (Sz)549);
+      ksplc_lsp_server_Held h = kspl_std_list_List_ksplc_lsp_server_Held_get(&r->held, at, kspl_lit_c58b603a, (Sz)543);
       at = (Sz)((size_t)(at) + (size_t)((Sz)1));
       if (h.asks) {
         return false;
@@ -165419,7 +165983,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_lsp_server_supervise(ksplc_lsp_server_Ed
   Option_std_subproc_Piped_child worker = first_worker;
   ksplc_lsp_server_Lsp_docs docs = kspl_ksplc_lsp_server_Lsp_docs_new();
   ksplc_lsp_server_Waiting waiting = kspl_ksplc_lsp_server_Waiting_new();
-  std_mem_Arena *arena = kspl_std_mem_Arena_new((Sz)((size_t)((Sz)((size_t)((Sz)8) * (size_t)((Sz)1024))) * (size_t)((Sz)1024)), (Sz)0, kspl_lit_c58b603a, (Sz)599);
+  std_mem_Arena *arena = kspl_std_mem_Arena_new((Sz)((size_t)((Sz)((size_t)((Sz)8) * (size_t)((Sz)1024))) * (size_t)((Sz)1024)), (Sz)0, kspl_lit_c58b603a, (Sz)593);
   std_mem_Arena_state base = kspl_std_mem_Arena_save(arena);
   {
     for (;;) {
@@ -166482,7 +167046,7 @@ static const KSPL_UNUSED Slice_U8 kspl_lit_d933ee80 = KSPL_STR_INIT("ksplc/tools
 static KSPL_UNUSED Slice_U8 kspl_priv_ksplc_tools_doc_summary_of(Slice_U8 doc) {
   Sz i = (Sz)0;
   for (; (Sz)((size_t)(i) + (size_t)((Sz)1)) < doc.len;) {
-    if ((U8)(*(kspl_Slice_U8_Const_at_ref(&doc, i, kspl_lit_d933ee80, (Sz)115))) == 46 && (U8)(*(kspl_Slice_U8_Const_at_ref(&doc, (Sz)((size_t)(i) + (size_t)((Sz)1)), kspl_lit_d933ee80, (Sz)115))) == 32) {
+    if ((U8)(*(kspl_Slice_U8_Const_at_ref(&doc, i, kspl_lit_d933ee80, (Sz)113))) == 46 && (U8)(*(kspl_Slice_U8_Const_at_ref(&doc, (Sz)((size_t)(i) + (size_t)((Sz)1)), kspl_lit_d933ee80, (Sz)113))) == 32) {
       return kspl_Slice_U8_Const_sub(doc, (Sz)0, (Sz)((size_t)(i) + (size_t)((Sz)1)));
     }
 
@@ -166527,7 +167091,7 @@ static KSPL_UNUSED Slice_U8 kspl_priv_ksplc_tools_doc_anchor_taken(std_list_List
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      const Slice_U8 one = (*(kspl_std_list_List_Slice_U8_Const_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_d933ee80, (Sz)138)));
+      const Slice_U8 one = (*(kspl_std_list_List_Slice_U8_Const_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_d933ee80, (Sz)136)));
       if (kspl_Slice_U8_Const_equals(one, kspl_std_str_Str_slice(&base))) {
         n = (Sz)((size_t)(n) + (size_t)((Sz)1));
       }
@@ -166572,7 +167136,7 @@ static KSPL_UNUSED std_list_List_Slice_U8_Const kspl_priv_ksplc_tools_doc_anchor
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      const ksplc_tools_surface_Line r = (*(kspl_std_list_List_ksplc_tools_surface_Line_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_d933ee80, (Sz)152)));
+      const ksplc_tools_surface_Line r = (*(kspl_std_list_List_ksplc_tools_surface_Line_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_d933ee80, (Sz)150)));
       if (kspl_priv_ksplc_tools_doc_shown(r)) {
         kspl_std_list_List_Slice_U8_Const_push(&out, kspl_priv_ksplc_tools_doc_anchor_taken(&seen, r.key));
       }
@@ -166626,8 +167190,8 @@ static KSPL_UNUSED Slice_U8 kspl_priv_ksplc_tools_doc_link_for(const std_list_Li
       Sz __k_tmp3 = kspl_Range_get(&__k_for_coll1, __k_for_idx1);
       (void)__k_tmp3;
       Sz i = __k_tmp3;
-      if (kspl_priv_ksplc_tools_doc_shown(kspl_std_list_List_ksplc_tools_surface_Line_get(rows, i, kspl_lit_d933ee80, (Sz)181)) && kspl_priv_ksplc_tools_doc_names_entry(kspl_std_list_List_ksplc_tools_surface_Line_get(rows, i, kspl_lit_d933ee80, (Sz)181).key, name)) {
-        return kspl_std_list_List_Slice_U8_Const_get(links, i, kspl_lit_d933ee80, (Sz)182);
+      if (kspl_priv_ksplc_tools_doc_shown(kspl_std_list_List_ksplc_tools_surface_Line_get(rows, i, kspl_lit_d933ee80, (Sz)179)) && kspl_priv_ksplc_tools_doc_names_entry(kspl_std_list_List_ksplc_tools_surface_Line_get(rows, i, kspl_lit_d933ee80, (Sz)179).key, name)) {
+        return kspl_std_list_List_Slice_U8_Const_get(links, i, kspl_lit_d933ee80, (Sz)180);
       }
     }
   }
@@ -166669,7 +167233,7 @@ static KSPL_UNUSED Sz kspl_priv_ksplc_tools_doc_next_label(Slice_U8 doc, Sz from
           }
           Sz at = __k_tmp6;
           here = (Sz)((size_t)(i) + (size_t)(at));
-          if (here > from && (U8)(*(kspl_Slice_U8_Const_at_ref(&doc, (Sz)((size_t)(here) - (size_t)((Sz)1)), kspl_lit_d933ee80, (Sz)204))) == 32) {
+          if (here > from && (U8)(*(kspl_Slice_U8_Const_at_ref(&doc, (Sz)((size_t)(here) - (size_t)((Sz)1)), kspl_lit_d933ee80, (Sz)202))) == 32) {
             if ((Sz)((size_t)(here) - (size_t)((Sz)1)) < best) {
               best = (Sz)((size_t)(here) - (size_t)((Sz)1));
             }
@@ -166715,7 +167279,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_tools_doc_write_parts(const std_list_Lis
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
       {
-        const ksplc_tools_surface_Line r = (*(kspl_std_list_List_ksplc_tools_surface_Line_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_d933ee80, (Sz)231)));
+        const ksplc_tools_surface_Line r = (*(kspl_std_list_List_ksplc_tools_surface_Line_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_d933ee80, (Sz)229)));
         if (!kspl_Slice_U8_Const_equals(kspl_ksplc_tools_surface_owner_of(r.key), key)) {
           goto _mir_label_1;
         }
@@ -166748,7 +167312,7 @@ static const KSPL_UNUSED Slice_U8 kspl_lit_ccbbd1d2 = KSPL_STR_INIT("`\n\n");
 static const KSPL_UNUSED Slice_U8 kspl_lit_48b5f366 = KSPL_STR_INIT("```\n");
 static const KSPL_UNUSED Slice_U8 kspl_lit_20e86881 = KSPL_STR_INIT("\n```\n");
 static KSPL_UNUSED void kspl_priv_ksplc_tools_doc_write_entry(const std_list_List_ksplc_tools_surface_Line *rows, const std_list_List_Slice_U8_Const *links, Slice_U8 tail, Sz at, std_str_Str *out) {
-  ksplc_tools_surface_Line r = kspl_std_list_List_ksplc_tools_surface_Line_get(rows, at, kspl_lit_d933ee80, (Sz)248);
+  ksplc_tools_surface_Line r = kspl_std_list_List_ksplc_tools_surface_Line_get(rows, at, kspl_lit_d933ee80, (Sz)246);
   Slice_U8 __k_tmp1 = {0};
   (void)__k_tmp1;
   Option_Sz __k_tmp2 = kspl_Slice_U8_Const_find_char(r.key, 46);
@@ -166797,7 +167361,7 @@ static KSPL_UNUSED Slice_U8 kspl_priv_ksplc_tools_doc_said_of_file(const std_lis
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      const ksplc_tools_surface_Line r = (*(kspl_std_list_List_ksplc_tools_surface_Line_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_d933ee80, (Sz)266)));
+      const ksplc_tools_surface_Line r = (*(kspl_std_list_List_ksplc_tools_surface_Line_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_d933ee80, (Sz)264)));
       if (kspl_ksplc_tools_surface_is_file_row(r.key)) {
         return r.doc;
       }
@@ -166814,7 +167378,7 @@ static KSPL_UNUSED Sz kspl_priv_ksplc_tools_doc_entries_in(const std_list_List_k
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      const ksplc_tools_surface_Line r = (*(kspl_std_list_List_ksplc_tools_surface_Line_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_d933ee80, (Sz)273)));
+      const ksplc_tools_surface_Line r = (*(kspl_std_list_List_ksplc_tools_surface_Line_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_d933ee80, (Sz)271)));
       if (kspl_priv_ksplc_tools_doc_shown(r)) {
         n = (Sz)((size_t)(n) + (size_t)((Sz)1));
       }
@@ -166869,14 +167433,14 @@ static KSPL_UNUSED void kspl_priv_ksplc_tools_doc_write_file(Slice_U8 file, cons
         Sz __k_tmp3 = kspl_Range_get(&__k_for_coll1, __k_for_idx1);
         (void)__k_tmp3;
         Sz i = __k_tmp3;
-        ksplc_tools_surface_Line r = kspl_std_list_List_ksplc_tools_surface_Line_get(rows, i, kspl_lit_d933ee80, (Sz)302);
+        ksplc_tools_surface_Line r = kspl_std_list_List_ksplc_tools_surface_Line_get(rows, i, kspl_lit_d933ee80, (Sz)300);
         if (!kspl_priv_ksplc_tools_doc_shown(r)) {
           goto _mir_label_1;
         }
 
         std_str_Str *__k_tmp4 = kspl_std_str_Str_s(kspl_std_str_Str_s(kspl_std_str_Str_s(out, kspl_lit_a55f3b43), r.key), kspl_lit_a3aac925);
         (void)__k_tmp4;
-        (void)(kspl_std_str_Str_s(kspl_std_str_Str_s(__k_tmp4, kspl_std_list_List_Slice_U8_Const_get(&links, i, kspl_lit_d933ee80, (Sz)305)), kspl_lit_2960d690));
+        (void)(kspl_std_str_Str_s(kspl_std_str_Str_s(__k_tmp4, kspl_std_list_List_Slice_U8_Const_get(&links, i, kspl_lit_d933ee80, (Sz)303)), kspl_lit_2960d690));
         Slice_U8 first = kspl_priv_ksplc_tools_doc_summary_of(r.doc);
         if (first.len > (Sz)0) {
           (void)(kspl_std_str_Str_s(kspl_std_str_Str_s(out, kspl_lit_abf2feb3), first));
@@ -166897,7 +167461,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_tools_doc_write_file(Slice_U8 file, cons
       Sz __k_tmp7 = kspl_Range_get(&__k_for_coll2, __k_for_idx2);
       (void)__k_tmp7;
       Sz i = __k_tmp7;
-      if (kspl_priv_ksplc_tools_doc_shown(kspl_std_list_List_ksplc_tools_surface_Line_get(rows, i, kspl_lit_d933ee80, (Sz)312))) {
+      if (kspl_priv_ksplc_tools_doc_shown(kspl_std_list_List_ksplc_tools_surface_Line_get(rows, i, kspl_lit_d933ee80, (Sz)310))) {
         kspl_priv_ksplc_tools_doc_write_entry(rows, &links, tail, i, out);
       }
     }
@@ -166917,8 +167481,8 @@ static KSPL_UNUSED Slice_U8 kspl_priv_ksplc_tools_doc_without_type_args(Slice_U8
   Sz i = (Sz)0;
   for (; i < key.len;) {
     {
-      Bool opens = (Sz)((size_t)(i) + (size_t)((Sz)1)) < key.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&key, i, kspl_lit_d933ee80, (Sz)323))) == 60 && (U8)(*(kspl_Slice_U8_Const_at_ref(&key, (Sz)((size_t)(i) + (size_t)((Sz)1)), kspl_lit_d933ee80, (Sz)323))) == 124;
-      Bool closes = depth > (Sz)0 && (Sz)((size_t)(i) + (size_t)((Sz)1)) < key.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&key, i, kspl_lit_d933ee80, (Sz)324))) == 124 && (U8)(*(kspl_Slice_U8_Const_at_ref(&key, (Sz)((size_t)(i) + (size_t)((Sz)1)), kspl_lit_d933ee80, (Sz)324))) == 62;
+      Bool opens = (Sz)((size_t)(i) + (size_t)((Sz)1)) < key.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&key, i, kspl_lit_d933ee80, (Sz)321))) == 60 && (U8)(*(kspl_Slice_U8_Const_at_ref(&key, (Sz)((size_t)(i) + (size_t)((Sz)1)), kspl_lit_d933ee80, (Sz)321))) == 124;
+      Bool closes = depth > (Sz)0 && (Sz)((size_t)(i) + (size_t)((Sz)1)) < key.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&key, i, kspl_lit_d933ee80, (Sz)322))) == 124 && (U8)(*(kspl_Slice_U8_Const_at_ref(&key, (Sz)((size_t)(i) + (size_t)((Sz)1)), kspl_lit_d933ee80, (Sz)322))) == 62;
       if (opens || closes) {
         Sz __k_tmp4 = {0};
         (void)__k_tmp4;
@@ -166935,7 +167499,7 @@ static KSPL_UNUSED Slice_U8 kspl_priv_ksplc_tools_doc_without_type_args(Slice_U8
       }
 
       if (depth == (Sz)0) {
-        (void)(kspl_std_str_Arena_str_c(b, (*(kspl_Slice_U8_Const_at_ref(&key, i, kspl_lit_d933ee80, (Sz)330)))));
+        (void)(kspl_std_str_Arena_str_c(b, (*(kspl_Slice_U8_Const_at_ref(&key, i, kspl_lit_d933ee80, (Sz)328)))));
       }
 
       i = (Sz)((size_t)(i) + (size_t)((Sz)1));
@@ -166960,7 +167524,7 @@ static KSPL_UNUSED Sz kspl_priv_ksplc_tools_doc_write_one(Slice_U8 file, const s
         Sz __k_tmp3 = kspl_Range_get(&__k_for_coll1, __k_for_idx1);
         (void)__k_tmp3;
         Sz i = __k_tmp3;
-        ksplc_tools_surface_Line r = kspl_std_list_List_ksplc_tools_surface_Line_get(rows, i, kspl_lit_d933ee80, (Sz)346);
+        ksplc_tools_surface_Line r = kspl_std_list_List_ksplc_tools_surface_Line_get(rows, i, kspl_lit_d933ee80, (Sz)344);
         if (!kspl_priv_ksplc_tools_doc_shown(r)) {
           goto _mir_label_1;
         }
@@ -167029,13 +167593,13 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_tools_doc_write_folder(Slice_U8 name, Sl
     (void)__k_for_idx1;
     for (; __k_for_idx1 < __k_for_coll1->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
       {
-        const Slice_U8 path = (*(kspl_std_list_List_Slice_U8_Const_at_ref(__k_for_coll1, __k_for_idx1, kspl_lit_d933ee80, (Sz)377)));
+        const Slice_U8 path = (*(kspl_std_list_List_Slice_U8_Const_at_ref(__k_for_coll1, __k_for_idx1, kspl_lit_d933ee80, (Sz)375)));
         if (!kspl_Slice_U8_Const_has_kspl_ext(path)) {
           goto _mir_label_9;
         }
 
         Slice_U8 rest = kspl_Slice_U8_Const_sub_from(path, dir.len);
-        for (; rest.len > (Sz)0 && kspl_std_filepath_is_path_sep((*(kspl_Slice_U8_Const_at_ref(&rest, (Sz)0, kspl_lit_d933ee80, (Sz)383))));) {
+        for (; rest.len > (Sz)0 && kspl_std_filepath_is_path_sep((*(kspl_Slice_U8_Const_at_ref(&rest, (Sz)0, kspl_lit_d933ee80, (Sz)381))));) {
           rest = kspl_Slice_U8_Const_sub_from(rest, (Sz)1);
         }
         Slice_U8 __k_tmp13 = {0};
@@ -167093,7 +167657,7 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_tools_doc_write_folder(Slice_U8 name, Sl
       Sz __k_for_idx2 = (Sz)0;
       (void)__k_for_idx2;
       for (; __k_for_idx2 < __k_for_coll2->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
-        const Slice_U8 one = (*(kspl_std_list_List_Slice_U8_Const_at_ref(__k_for_coll2, __k_for_idx2, kspl_lit_d933ee80, (Sz)409)));
+        const Slice_U8 one = (*(kspl_std_list_List_Slice_U8_Const_at_ref(__k_for_coll2, __k_for_idx2, kspl_lit_d933ee80, (Sz)407)));
         (void)(kspl_std_str_Str_s(kspl_std_str_Str_s(kspl_std_str_Str_s(out, kspl_lit_fe8497a7), one), kspl_lit_c9459344));
       }
     }
@@ -167401,7 +167965,7 @@ static KSPL_UNUSED void kspl_ksplc_tools_folders_print_folders(void) {
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll6)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      const ksplc_base_package_Folder_rule rule = (*(kspl_std_list_List_ksplc_base_package_Folder_rule_at_ref((*(__k_for_coll6)), __k_for_idx1, kspl_lit_8a3a5352, (Sz)29)));
+      const ksplc_base_package_Folder_rule rule = (*(kspl_std_list_List_ksplc_base_package_Folder_rule_at_ref((*(__k_for_coll6)), __k_for_idx1, kspl_lit_8a3a5352, (Sz)27)));
       std_list_List_Slice_U8_Const may = kspl_std_list_List_Slice_U8_Const_new(kspl_ksplc_base_core_arena);
       std_list_List_ksplc_base_package_Folder_rule *const *__k_for_coll1 = &decl.folders;
       (void)__k_for_coll1;
@@ -167409,7 +167973,7 @@ static KSPL_UNUSED void kspl_ksplc_tools_folders_print_folders(void) {
         Sz __k_for_idx2 = (Sz)0;
         (void)__k_for_idx2;
         for (; __k_for_idx2 < (*__k_for_coll1)->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
-          const ksplc_base_package_Folder_rule other = (*(kspl_std_list_List_ksplc_base_package_Folder_rule_at_ref((*(__k_for_coll1)), __k_for_idx2, kspl_lit_8a3a5352, (Sz)31)));
+          const ksplc_base_package_Folder_rule other = (*(kspl_std_list_List_ksplc_base_package_Folder_rule_at_ref((*(__k_for_coll1)), __k_for_idx2, kspl_lit_8a3a5352, (Sz)29)));
           if (kspl_ksplc_base_package_holds(other.importers, rule.key)) {
             kspl_std_list_List_Slice_U8_Const_push(&may, other.key);
           }
@@ -167428,7 +167992,7 @@ static KSPL_UNUSED void kspl_ksplc_tools_folders_print_folders(void) {
         Sz __k_for_idx3 = (Sz)0;
         (void)__k_for_idx3;
         for (; __k_for_idx3 < __k_for_coll2->len; __k_for_idx3 = (Sz)((size_t)(__k_for_idx3) + (size_t)((Sz)1))) {
-          const Slice_U8 name = (*(kspl_std_list_List_Slice_U8_Const_at_ref(__k_for_coll2, __k_for_idx3, kspl_lit_8a3a5352, (Sz)35)));
+          const Slice_U8 name = (*(kspl_std_list_List_Slice_U8_Const_at_ref(__k_for_coll2, __k_for_idx3, kspl_lit_8a3a5352, (Sz)33)));
           Writer __k_tmp11 = kspl_std_io_out();
           (void)__k_tmp11;
           Writer __k_tmp10 = ((__k_tmp11).vtable->c((__k_tmp11).obj, 32));
@@ -167478,7 +168042,7 @@ static KSPL_UNUSED void kspl_ksplc_tools_folders_print_folders(void) {
             (void)__k_tmp21;
             Writer __k_tmp20 = ((__k_tmp21).vtable->c((__k_tmp21).obj, 34));
             (void)__k_tmp20;
-            Writer __k_tmp19 = ((__k_tmp20).vtable->s((__k_tmp20).obj, kspl_std_list_List_Slice_U8_Const_get(rule.row, i, kspl_lit_8a3a5352, (Sz)41)));
+            Writer __k_tmp19 = ((__k_tmp20).vtable->s((__k_tmp20).obj, kspl_std_list_List_Slice_U8_Const_get(rule.row, i, kspl_lit_8a3a5352, (Sz)39)));
             (void)__k_tmp19;
             (void)(((__k_tmp19).vtable->c((__k_tmp19).obj, 34)));
           }
@@ -167502,7 +168066,7 @@ static KSPL_UNUSED void kspl_ksplc_tools_folders_print_folders(void) {
         Sz __k_for_idx5 = (Sz)0;
         (void)__k_for_idx5;
         for (; __k_for_idx5 < (*__k_for_coll4)->len; __k_for_idx5 = (Sz)((size_t)(__k_for_idx5) + (size_t)((Sz)1))) {
-          const Slice_U8 name = (*(kspl_std_list_List_Slice_U8_Const_at_ref((*(__k_for_coll4)), __k_for_idx5, kspl_lit_8a3a5352, (Sz)46)));
+          const Slice_U8 name = (*(kspl_std_list_List_Slice_U8_Const_at_ref((*(__k_for_coll4)), __k_for_idx5, kspl_lit_8a3a5352, (Sz)44)));
           if (!kspl_priv_ksplc_tools_folders_imports(&edges, name, rule.key)) {
             kspl_std_list_List_Slice_U8_Const_push(&unused, name);
           }
@@ -167518,7 +168082,7 @@ static KSPL_UNUSED void kspl_ksplc_tools_folders_print_folders(void) {
           Sz __k_for_idx6 = (Sz)0;
           (void)__k_for_idx6;
           for (; __k_for_idx6 < __k_for_coll5->len; __k_for_idx6 = (Sz)((size_t)(__k_for_idx6) + (size_t)((Sz)1))) {
-            const Slice_U8 name = (*(kspl_std_list_List_Slice_U8_Const_at_ref(__k_for_coll5, __k_for_idx6, kspl_lit_8a3a5352, (Sz)51)));
+            const Slice_U8 name = (*(kspl_std_list_List_Slice_U8_Const_at_ref(__k_for_coll5, __k_for_idx6, kspl_lit_8a3a5352, (Sz)49)));
             Writer __k_tmp33 = kspl_std_io_out();
             (void)__k_tmp33;
             Writer __k_tmp32 = kspl_put_Writer_Slice_U8_Const(((__k_tmp33).vtable->s((__k_tmp33).obj, kspl_lit_0e9dcb70)), name);
@@ -167542,7 +168106,7 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_tools_folders_imports(const std_list_Lis
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      const ksplc_tools_folders_Edge e = (*(kspl_std_list_List_ksplc_tools_folders_Edge_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_8a3a5352, (Sz)56)));
+      const ksplc_tools_folders_Edge e = (*(kspl_std_list_List_ksplc_tools_folders_Edge_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_8a3a5352, (Sz)54)));
       if (kspl_Slice_U8_Const_equals(e.from, from) && kspl_Slice_U8_Const_equals(e.to, to)) {
         return true;
       }
@@ -167552,7 +168116,7 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_tools_folders_imports(const std_list_Lis
 }
 
 static KSPL_UNUSED Bool kspl_priv_ksplc_tools_folders_skips(Slice_U8 name) {
-  return name.len > (Sz)0 && (U8)(*(kspl_Slice_U8_Const_at_ref(&name, (Sz)0, kspl_lit_8a3a5352, (Sz)62))) == 46;
+  return name.len > (Sz)0 && (U8)(*(kspl_Slice_U8_Const_at_ref(&name, (Sz)0, kspl_lit_8a3a5352, (Sz)60))) == 46;
 }
 
 static KSPL_UNUSED std_list_List_ksplc_tools_folders_Edge kspl_priv_ksplc_tools_folders_edges_in(ksplc_base_package_Package_decl decl) {
@@ -167579,7 +168143,7 @@ static KSPL_UNUSED std_list_List_ksplc_tools_folders_Edge kspl_priv_ksplc_tools_
     (void)__k_for_idx1;
     for (; __k_for_idx1 < __k_for_coll2->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
       {
-        const Slice_U8 path = (*(kspl_std_list_List_Slice_U8_Const_at_ref(__k_for_coll2, __k_for_idx1, kspl_lit_8a3a5352, (Sz)70)));
+        const Slice_U8 path = (*(kspl_std_list_List_Slice_U8_Const_at_ref(__k_for_coll2, __k_for_idx1, kspl_lit_8a3a5352, (Sz)68)));
         if (!kspl_Slice_U8_Const_has_kspl_ext(path)) {
           goto _mir_label_4;
         }
@@ -167608,8 +168172,8 @@ static KSPL_UNUSED std_list_List_ksplc_tools_folders_Edge kspl_priv_ksplc_tools_
           (void)__k_for_idx2;
           for (; __k_for_idx2 < __k_for_coll1.len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
             {
-              Slice_U8 target = (*(kspl_std_list_List_Slice_U8_Const_at(&__k_for_coll1, __k_for_idx2, kspl_lit_8a3a5352, (Sz)78)));
-              if (!kspl_Slice_U8_Const_starts_with(target, decl.name, (Sz)0) || target.len <= decl.name.len || (U8)(*(kspl_Slice_U8_Const_at_ref(&target, decl.name.len, kspl_lit_8a3a5352, (Sz)80))) != 47) {
+              Slice_U8 target = (*(kspl_std_list_List_Slice_U8_Const_at(&__k_for_coll1, __k_for_idx2, kspl_lit_8a3a5352, (Sz)76)));
+              if (!kspl_Slice_U8_Const_starts_with(target, decl.name, (Sz)0) || target.len <= decl.name.len || (U8)(*(kspl_Slice_U8_Const_at_ref(&target, decl.name.len, kspl_lit_8a3a5352, (Sz)78))) != 47) {
                 goto _mir_label_9;
               }
 
@@ -167644,18 +168208,17 @@ static KSPL_UNUSED Slice_U8 kspl_priv_ksplc_tools_folders_key_of(ksplc_base_pack
 }
 
 static const KSPL_UNUSED Slice_U8 kspl_lit_a5348c5d = KSPL_STR_INIT("embed \"");
-static const KSPL_UNUSED Slice_U8 kspl_lit_f555ecc9 = KSPL_STR_INIT("import \"");
 static KSPL_UNUSED std_list_List_Slice_U8_Const kspl_priv_ksplc_tools_folders_targets_in(Slice_U8 text, Slice_U8 logical) {
   std_list_List_Slice_U8_Const out = kspl_std_list_List_Slice_U8_Const_new(kspl_ksplc_base_core_arena);
   Bool in_text = false;
-  std_list_List_Slice_U8_Const __k_for_coll1 = kspl_Slice_U8_Const_lines(text, kspl_ksplc_base_core_arena);
-  (void)__k_for_coll1;
+  std_list_List_Slice_U8_Const __k_for_coll2 = kspl_Slice_U8_Const_lines(text, kspl_ksplc_base_core_arena);
+  (void)__k_for_coll2;
   {
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
-    for (; __k_for_idx1 < __k_for_coll1.len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
+    for (; __k_for_idx1 < __k_for_coll2.len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
       {
-        Slice_U8 line = (*(kspl_std_list_List_Slice_U8_Const_at(&__k_for_coll1, __k_for_idx1, kspl_lit_8a3a5352, (Sz)98)));
+        Slice_U8 line = (*(kspl_std_list_List_Slice_U8_Const_at(&__k_for_coll2, __k_for_idx1, kspl_lit_8a3a5352, (Sz)96)));
         if (kspl_Slice_U8_Const_count_str(line, kspl_lit_46760860) % ((Sz)2) == (Sz)1) {
           in_text = !in_text;
           goto _mir_label_1;
@@ -167679,15 +168242,23 @@ static KSPL_UNUSED std_list_List_Slice_U8_Const kspl_priv_ksplc_tools_folders_ta
         Slice_U8 written = kspl_Slice_U8_Const_sub(line, (Sz)((size_t)(at) + (size_t)((Sz)1)), (Sz)((size_t)((Sz)((size_t)(end) - (size_t)(at))) - (size_t)((Sz)2)));
         if (is_embed) {
           kspl_std_list_List_Slice_U8_Const_push(&out, kspl_Slice_U8_Const_resolve_embed_path(logical, written));
+          goto _mir_label_1;
         }
 
-        else {
-          std_str_Str resolved = kspl_Slice_U8_Const_resolve_import_path(logical, written);
-          std_mem_Arena *__k_tmp3 = kspl_ksplc_base_core_arena;
-          (void)__k_tmp3;
-          kspl_std_list_List_Slice_U8_Const_push(&out, kspl_std_mem_Arena_dup_str(__k_tmp3, kspl_std_str_Str_slice(&resolved)));
-          {
-            kspl_std_str_Str_free(&resolved);
+        std_list_List_Slice_U8_Const __k_for_coll1 = kspl_ksplc_base_locate_import_files(written, kspl_ksplc_base_core_arena);
+        (void)__k_for_coll1;
+        {
+          Sz __k_for_idx2 = (Sz)0;
+          (void)__k_for_idx2;
+          for (; __k_for_idx2 < __k_for_coll1.len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
+            Slice_U8 one = (*(kspl_std_list_List_Slice_U8_Const_at(&__k_for_coll1, __k_for_idx2, kspl_lit_8a3a5352, (Sz)114)));
+            std_str_Str resolved = kspl_Slice_U8_Const_resolve_import_path(logical, one);
+            std_mem_Arena *__k_tmp5 = kspl_ksplc_base_core_arena;
+            (void)__k_tmp5;
+            kspl_std_list_List_Slice_U8_Const_push(&out, kspl_std_mem_Arena_dup_str(__k_tmp5, kspl_std_str_Str_slice(&resolved)));
+            {
+              kspl_std_str_Str_free(&resolved);
+            }
           }
         }
       }
@@ -167822,10 +168393,10 @@ static KSPL_UNUSED Slice_U8 kspl_ksplc_tools_run_start_linked_name_on(Slice_U8 o
   }
 
   Sz at = output.len;
-  for (; at > (Sz)0 && (U8)(*(kspl_Slice_U8_Const_at_ref(&output, (Sz)((size_t)(at) - (size_t)((Sz)1)), kspl_lit_968ce061, (Sz)72))) != 47 && (U8)(*(kspl_Slice_U8_Const_at_ref(&output, (Sz)((size_t)(at) - (size_t)((Sz)1)), kspl_lit_968ce061, (Sz)72))) != 92 && (U8)(*(kspl_Slice_U8_Const_at_ref(&output, (Sz)((size_t)(at) - (size_t)((Sz)1)), kspl_lit_968ce061, (Sz)72))) != 46;) {
+  for (; at > (Sz)0 && (U8)(*(kspl_Slice_U8_Const_at_ref(&output, (Sz)((size_t)(at) - (size_t)((Sz)1)), kspl_lit_968ce061, (Sz)68))) != 47 && (U8)(*(kspl_Slice_U8_Const_at_ref(&output, (Sz)((size_t)(at) - (size_t)((Sz)1)), kspl_lit_968ce061, (Sz)68))) != 92 && (U8)(*(kspl_Slice_U8_Const_at_ref(&output, (Sz)((size_t)(at) - (size_t)((Sz)1)), kspl_lit_968ce061, (Sz)68))) != 46;) {
     at = (Sz)((size_t)(at) - (size_t)((Sz)1));
   }
-  if (at > (Sz)0 && (U8)(*(kspl_Slice_U8_Const_at_ref(&output, (Sz)((size_t)(at) - (size_t)((Sz)1)), kspl_lit_968ce061, (Sz)74))) == 46) {
+  if (at > (Sz)0 && (U8)(*(kspl_Slice_U8_Const_at_ref(&output, (Sz)((size_t)(at) - (size_t)((Sz)1)), kspl_lit_968ce061, (Sz)70))) == 46) {
     return output;
   }
 
@@ -167891,7 +168462,7 @@ static KSPL_UNUSED Slice_U8 kspl_ksplc_tools_run_start_start_failure_on(I32 code
 
 static const KSPL_UNUSED Slice_U8 kspl_lit_085ebe28 = KSPL_STR_INIT("ksplc/tools/run");
 static KSPL_UNUSED Bool kspl_priv_ksplc_tools_run_strips_unused_sections(void) {
-  std_mem_Arena *scratch = kspl_std_mem_Arena_new((Sz)((size_t)((Sz)64) * (size_t)((Sz)1024)), (Sz)0, kspl_lit_085ebe28, (Sz)68);
+  std_mem_Arena *scratch = kspl_std_mem_Arena_new((Sz)((size_t)((Sz)64) * (size_t)((Sz)1024)), (Sz)0, kspl_lit_085ebe28, (Sz)62);
   Bool __k_tmp1 = !kspl_priv_ksplc_tools_run_target_kind(scratch).windows;
   (void)__k_tmp1;
   {
@@ -167943,7 +168514,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_tools_run_append_flags_key(std_str_Str *
       }
       std_str_Str *__k_tmp4 = kspl_std_str_Str_s(key, __k_tmp5);
       (void)__k_tmp4;
-      (void)(kspl_std_str_Str_s(__k_tmp4, kspl_std_list_List_Slice_U8_Const_get(&flags, i, kspl_lit_085ebe28, (Sz)88)));
+      (void)(kspl_std_str_Str_s(__k_tmp4, kspl_std_list_List_Slice_U8_Const_get(&flags, i, kspl_lit_085ebe28, (Sz)82)));
     }
   }
   {
@@ -168135,7 +168706,7 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_tools_run_shadowed_now(Slice_U8 path) {
         }
 
         Slice_U8 rest = kspl_Slice_U8_Const_sub_from(path, base.len);
-        if (rest.len == (Sz)0 || (U8)(*(kspl_Slice_U8_Const_at_ref(&rest, (Sz)0, kspl_lit_085ebe28, (Sz)203))) != 47) {
+        if (rest.len == (Sz)0 || (U8)(*(kspl_Slice_U8_Const_at_ref(&rest, (Sz)0, kspl_lit_085ebe28, (Sz)197))) != 47) {
           goto _mir_label_2;
         }
 
@@ -168189,7 +168760,7 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_tools_run_deps_are_fresh(Slice_U8 deps_p
     (void)__k_for_idx1;
     for (; __k_for_idx1 < __k_for_coll1.len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
       {
-        Slice_U8 line = (*(kspl_std_list_List_Slice_U8_Const_at(&__k_for_coll1, __k_for_idx1, kspl_lit_085ebe28, (Sz)225)));
+        Slice_U8 line = (*(kspl_std_list_List_Slice_U8_Const_at(&__k_for_coll1, __k_for_idx1, kspl_lit_085ebe28, (Sz)219)));
         if (line.len < (Sz)((size_t)(kspl_ksplc_base_cache_HASH_HEX_LEN) + (size_t)((Sz)2))) {
           Bool __k_tmp6 = false;
           (void)__k_tmp6;
@@ -168277,7 +168848,7 @@ static KSPL_UNUSED Option_Slice_U8_Const kspl_ksplc_tools_run_deps_text(const st
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
       {
-        const Slice_U8 import_path = (*(kspl_std_list_List_Slice_U8_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_085ebe28, (Sz)250)));
+        const Slice_U8 import_path = (*(kspl_std_list_List_Slice_U8_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_085ebe28, (Sz)244)));
         if (kspl_Slice_U8_equals(import_path, kspl_ksplc_base_core_STDIN_NAME)) {
           goto _mir_label_1;
         }
@@ -168309,7 +168880,7 @@ static KSPL_UNUSED Option_Slice_U8_Const kspl_ksplc_tools_run_deps_text(const st
     Sz __k_for_idx2 = (Sz)0;
     (void)__k_for_idx2;
     for (; __k_for_idx2 < __k_for_coll2->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
-      Slice_U8 input = (*(kspl_std_list_List_Slice_U8_Const_at(__k_for_coll2, __k_for_idx2, kspl_lit_085ebe28, (Sz)263)));
+      Slice_U8 input = (*(kspl_std_list_List_Slice_U8_Const_at(__k_for_coll2, __k_for_idx2, kspl_lit_085ebe28, (Sz)257)));
       if (!kspl_priv_ksplc_tools_run_append_dep_line(input, &out)) {
         Option_Slice_U8_Const __k_tmp6 = (Option_Slice_U8_Const){.tag = kspl_Option_Slice_U8_Const_none};
         (void)__k_tmp6;
@@ -168326,7 +168897,7 @@ static KSPL_UNUSED Option_Slice_U8_Const kspl_ksplc_tools_run_deps_text(const st
     Sz __k_for_idx3 = (Sz)0;
     (void)__k_for_idx3;
     for (; __k_for_idx3 < __k_for_coll3->len; __k_for_idx3 = (Sz)((size_t)(__k_for_idx3) + (size_t)((Sz)1))) {
-      Slice_U8 cfg = (*(kspl_std_list_List_Slice_U8_Const_at(__k_for_coll3, __k_for_idx3, kspl_lit_085ebe28, (Sz)269)));
+      Slice_U8 cfg = (*(kspl_std_list_List_Slice_U8_Const_at(__k_for_coll3, __k_for_idx3, kspl_lit_085ebe28, (Sz)263)));
       if (!kspl_priv_ksplc_tools_run_append_dep_line(cfg, &out)) {
         Option_Slice_U8_Const __k_tmp9 = (Option_Slice_U8_Const){.tag = kspl_Option_Slice_U8_Const_none};
         (void)__k_tmp9;
@@ -168343,7 +168914,7 @@ static KSPL_UNUSED Option_Slice_U8_Const kspl_ksplc_tools_run_deps_text(const st
     Sz __k_for_idx4 = (Sz)0;
     (void)__k_for_idx4;
     for (; __k_for_idx4 < __k_for_coll5->len; __k_for_idx4 = (Sz)((size_t)(__k_for_idx4) + (size_t)((Sz)1))) {
-      Slice_U8 cfg = (*(kspl_std_list_List_Slice_U8_Const_at(__k_for_coll5, __k_for_idx4, kspl_lit_085ebe28, (Sz)275)));
+      Slice_U8 cfg = (*(kspl_std_list_List_Slice_U8_Const_at(__k_for_coll5, __k_for_idx4, kspl_lit_085ebe28, (Sz)269)));
       Range __k_for_coll4 = kspl_Range_new(kspl_ksplc_base_cache_HASH_HEX_LEN);
       (void)__k_for_coll4;
       {
@@ -168442,7 +169013,7 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_tools_run_append_slot_key(Slice_U8 scrip
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      const Slice_U8 d = (*(kspl_std_list_List_Slice_U8_Const_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_085ebe28, (Sz)325)));
+      const Slice_U8 d = (*(kspl_std_list_List_Slice_U8_Const_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_085ebe28, (Sz)319)));
       (void)(kspl_std_str_Str_c(kspl_std_str_Str_s(&h, d), 0));
     }
   }
@@ -168473,7 +169044,7 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_tools_run_has_obj(const std_list_List_ks
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      const ksplc_tools_run_Unit u = (*(kspl_std_list_List_ksplc_tools_run_Unit_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_085ebe28, (Sz)358)));
+      const ksplc_tools_run_Unit u = (*(kspl_std_list_List_ksplc_tools_run_Unit_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_085ebe28, (Sz)352)));
       if (kspl_Slice_U8_Const_equals(u.obj, obj)) {
         return true;
       }
@@ -168601,7 +169172,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_tools_run_sweep_objects(Slice_U8 obj_dir
     (void)__k_for_idx1;
     for (; __k_for_idx1 < __k_for_coll2->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
       {
-        const Slice_U8 name = (*(kspl_std_list_List_Slice_U8_Const_at_ref(__k_for_coll2, __k_for_idx1, kspl_lit_085ebe28, (Sz)408)));
+        const Slice_U8 name = (*(kspl_std_list_List_Slice_U8_Const_at_ref(__k_for_coll2, __k_for_idx1, kspl_lit_085ebe28, (Sz)402)));
         if (name.len != (Sz)((size_t)(kspl_ksplc_base_cache_HASH_HEX_LEN) + (size_t)((Sz)2)) || !kspl_Slice_U8_Const_ends_with(name, kspl_lit_b7dc7a36)) {
           goto _mir_label_4;
         }
@@ -168613,7 +169184,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_tools_run_sweep_objects(Slice_U8 obj_dir
           Sz __k_for_idx2 = (Sz)0;
           (void)__k_for_idx2;
           for (; __k_for_idx2 < (*__k_for_coll1)->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
-            const ksplc_tools_run_Unit u = (*(kspl_std_list_List_ksplc_tools_run_Unit_at_ref((*(__k_for_coll1)), __k_for_idx2, kspl_lit_085ebe28, (Sz)412)));
+            const ksplc_tools_run_Unit u = (*(kspl_std_list_List_ksplc_tools_run_Unit_at_ref((*(__k_for_coll1)), __k_for_idx2, kspl_lit_085ebe28, (Sz)406)));
             if (kspl_Slice_U8_Const_ends_with(u.obj, name)) {
               keep = true;
             }
@@ -168662,7 +169233,7 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_tools_run_compile_units(std_list_List_ks
         Sz __k_tmp3 = kspl_Range_get(&__k_for_coll1, __k_for_idx1);
         (void)__k_tmp3;
         Sz i = __k_tmp3;
-        ksplc_tools_run_Unit u = kspl_std_list_List_ksplc_tools_run_Unit_get(units, i, kspl_lit_085ebe28, (Sz)438);
+        ksplc_tools_run_Unit u = kspl_std_list_List_ksplc_tools_run_Unit_get(units, i, kspl_lit_085ebe28, (Sz)432);
         if (u.cached) {
           goto _mir_label_1;
         }
@@ -168692,7 +169263,7 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_tools_run_compile_units(std_list_List_ks
           Writer __k_tmp7 = kspl_put_Writer_Slice_U8_Const(__k_tmp8, kspl_priv_ksplc_tools_run_cc_name());
           (void)__k_tmp7;
           (void)(((__k_tmp7).vtable->s((__k_tmp7).obj, kspl_lit_f9b2f749)));
-          (*(kspl_std_list_List_ksplc_tools_run_Unit_at(units, i, kspl_lit_085ebe28, (Sz)451))).failed = true;
+          (*(kspl_std_list_List_ksplc_tools_run_Unit_at(units, i, kspl_lit_085ebe28, (Sz)445))).failed = true;
           ok = false;
           goto _mir_label_1;
         }
@@ -168703,7 +169274,7 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_tools_run_compile_units(std_list_List_ks
         std_subproc_Child child = __k_tmp5;
         Option_std_subproc_Child __k_tmp10 = (Option_std_subproc_Child){.tag = kspl_Option_std_subproc_Child_some, .payload.some = {child}};
         (void)__k_tmp10;
-        (*(kspl_std_list_List_ksplc_tools_run_Unit_at(units, i, kspl_lit_085ebe28, (Sz)454))).child = __k_tmp10;
+        (*(kspl_std_list_List_ksplc_tools_run_Unit_at(units, i, kspl_lit_085ebe28, (Sz)448))).child = __k_tmp10;
       }
     _mir_label_1:;
     }
@@ -168717,21 +169288,21 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_tools_run_compile_units(std_list_List_ks
       Sz __k_tmp13 = kspl_Range_get(&__k_for_coll2, __k_for_idx2);
       (void)__k_tmp13;
       Sz i = __k_tmp13;
-      Option_std_subproc_Child taken = (*(kspl_std_list_List_ksplc_tools_run_Unit_at(units, i, kspl_lit_085ebe28, (Sz)458))).child;
-      (*(kspl_std_list_List_ksplc_tools_run_Unit_at(units, i, kspl_lit_085ebe28, (Sz)459))).child = (Option_std_subproc_Child){.tag = kspl_Option_std_subproc_Child_none};
+      Option_std_subproc_Child taken = (*(kspl_std_list_List_ksplc_tools_run_Unit_at(units, i, kspl_lit_085ebe28, (Sz)452))).child;
+      (*(kspl_std_list_List_ksplc_tools_run_Unit_at(units, i, kspl_lit_085ebe28, (Sz)453))).child = (Option_std_subproc_Child){.tag = kspl_Option_std_subproc_Child_none};
       switch (taken.tag) {
       case kspl_Option_std_subproc_Child_some: {
         std_subproc_Child c = taken.payload.some.value;
         std_subproc_Child child = c;
         if (kspl_Option_I32_unwrap_or(kspl_std_subproc_Child_wait(&child), (I32)((U32)(0) - (U32)(1))) != 0) {
-          (*(kspl_std_list_List_ksplc_tools_run_Unit_at(units, i, kspl_lit_085ebe28, (Sz)463))).failed = true;
+          (*(kspl_std_list_List_ksplc_tools_run_Unit_at(units, i, kspl_lit_085ebe28, (Sz)457))).failed = true;
           ok = false;
-          if ((*(kspl_std_list_List_ksplc_tools_run_Unit_at(units, i, kspl_lit_085ebe28, (Sz)465))).named) {
+          if ((*(kspl_std_list_List_ksplc_tools_run_Unit_at(units, i, kspl_lit_085ebe28, (Sz)459))).named) {
             Writer __k_tmp16 = kspl_std_io_err();
             (void)__k_tmp16;
             Writer __k_tmp15 = ((__k_tmp16).vtable->s((__k_tmp16).obj, kspl_lit_262853ae));
             (void)__k_tmp15;
-            Writer __k_tmp14 = kspl_put_Writer_Slice_U8_Const(__k_tmp15, (*(kspl_std_list_List_ksplc_tools_run_Unit_at(units, i, kspl_lit_085ebe28, (Sz)466))).src);
+            Writer __k_tmp14 = kspl_put_Writer_Slice_U8_Const(__k_tmp15, (*(kspl_std_list_List_ksplc_tools_run_Unit_at(units, i, kspl_lit_085ebe28, (Sz)460))).src);
             (void)__k_tmp14;
             (void)(((__k_tmp14).vtable->s((__k_tmp14).obj, kspl_lit_f9b2f749)));
           }
@@ -168772,7 +169343,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_tools_run_append_child_ksplc(std_list_Li
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      const Slice_U8 d = (*(kspl_std_list_List_Slice_U8_Const_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_085ebe28, (Sz)486)));
+      const Slice_U8 d = (*(kspl_std_list_List_Slice_U8_Const_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_085ebe28, (Sz)480)));
       kspl_std_list_List_Slice_U8_Const_push(list, kspl_std_str_Arena_str_take(kspl_std_str_Arena_str_s(kspl_std_str_Arena_str_s(kspl_std_mem_Arena_text(arena), kspl_lit_7d0bc4ba), d)));
     }
   }
@@ -168946,7 +169517,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_tools_run_sweep_aside(Slice_U8 exe_path,
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < __k_for_coll1->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      const Slice_U8 name = (*(kspl_std_list_List_Slice_U8_Const_at_ref(__k_for_coll1, __k_for_idx1, kspl_lit_085ebe28, (Sz)548)));
+      const Slice_U8 name = (*(kspl_std_list_List_Slice_U8_Const_at_ref(__k_for_coll1, __k_for_idx1, kspl_lit_085ebe28, (Sz)542)));
       if (kspl_Slice_U8_Const_starts_with(name, stem, (Sz)0)) {
         Result_Void_std_fs_Fs_error __k_tmp7 = kspl_std_fs_remove_path(kspl_std_filepath_join(dir, name, arena));
         (void)__k_tmp7;
@@ -169076,7 +169647,7 @@ static KSPL_UNUSED void kspl_ksplc_tools_run_run_source(Slice_U8 source, std_lis
 }
 
 static KSPL_UNUSED KSPL_NORETURN void kspl_priv_ksplc_tools_run_run_program(Slice_U8 script, Option_Slice_U8_Const given, std_list_List_Slice_U8_Const *script_args) {
-  std_mem_Arena *arena = kspl_std_mem_Arena_new((Sz)((size_t)((Sz)64) * (size_t)((Sz)1024)), (Sz)0, kspl_lit_085ebe28, (Sz)608);
+  std_mem_Arena *arena = kspl_std_mem_Arena_new((Sz)((size_t)((Sz)64) * (size_t)((Sz)1024)), (Sz)0, kspl_lit_085ebe28, (Sz)602);
   ksplc_tools_run_Run_slot slot = kspl_priv_ksplc_tools_run_open_run_slot(script, given, arena);
   std_fs_File_lock lock = kspl_priv_ksplc_tools_run_hold_slot(kspl_std_filepath_join(slot.dir, kspl_lit_7817b322, arena));
   if (!(slot.cacheable && kspl_priv_ksplc_tools_run_exe_is_recorded(&slot, arena) && kspl_priv_ksplc_tools_run_deps_are_fresh(slot.deps, arena))) {
@@ -169209,7 +169780,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_tools_run_rebuild_in_slot(const ksplc_to
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < __k_for_coll1->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      const Slice_U8 word = (*(kspl_std_list_List_Slice_U8_Const_at_ref(__k_for_coll1, __k_for_idx1, kspl_lit_085ebe28, (Sz)691)));
+      const Slice_U8 word = (*(kspl_std_list_List_Slice_U8_Const_at_ref(__k_for_coll1, __k_for_idx1, kspl_lit_085ebe28, (Sz)685)));
       if (kspl_ksplc_tools_libs_names_c_file(word)) {
         kspl_std_list_List_Slice_U8_Const_push(&sources, word);
       }
@@ -169475,7 +170046,7 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_tools_run_plan_sources(const ksplc_tools
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
       {
-        const Slice_U8 source = (*(kspl_std_list_List_Slice_U8_Const_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_085ebe28, (Sz)791)));
+        const Slice_U8 source = (*(kspl_std_list_List_Slice_U8_Const_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_085ebe28, (Sz)785)));
         Result_Slice_U8_Const_std_filepath_Absolute_error __k_tmp6 = kspl_std_filepath_absolute(source, arena);
         (void)__k_tmp6;
         Slice_U8 __k_tmp7 = {0};
@@ -169541,7 +170112,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_tools_run_build_and_link(const ksplc_too
         Sz __k_for_idx1 = (Sz)0;
         (void)__k_for_idx1;
         for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-          const ksplc_tools_run_Unit u = (*(kspl_std_list_List_ksplc_tools_run_Unit_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_085ebe28, (Sz)816)));
+          const ksplc_tools_run_Unit u = (*(kspl_std_list_List_ksplc_tools_run_Unit_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_085ebe28, (Sz)810)));
           if (u.failed && !u.named) {
             Writer __k_tmp5 = kspl_std_io_err();
             (void)__k_tmp5;
@@ -169574,7 +170145,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_tools_run_build_and_link(const ksplc_too
     Sz __k_for_idx2 = (Sz)0;
     (void)__k_for_idx2;
     for (; __k_for_idx2 < (*__k_for_coll2)->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
-      const ksplc_tools_run_Unit u = (*(kspl_std_list_List_ksplc_tools_run_Unit_at_ref((*(__k_for_coll2)), __k_for_idx2, kspl_lit_085ebe28, (Sz)826)));
+      const ksplc_tools_run_Unit u = (*(kspl_std_list_List_ksplc_tools_run_Unit_at_ref((*(__k_for_coll2)), __k_for_idx2, kspl_lit_085ebe28, (Sz)820)));
       kspl_std_list_List_Slice_U8_Const_push(&link_argv, kspl_priv_ksplc_tools_run_under_slot(u.obj, slot->dir));
     }
   }
@@ -169693,7 +170264,7 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_tools_run_append_link_record(Slice_U8 ex
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      const ksplc_tools_run_Unit u = (*(kspl_std_list_List_ksplc_tools_run_Unit_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_085ebe28, (Sz)878)));
+      const ksplc_tools_run_Unit u = (*(kspl_std_list_List_ksplc_tools_run_Unit_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_085ebe28, (Sz)872)));
       Result_std_fs_File_info_std_fs_Fs_error __k_tmp3 = kspl_std_fs_stat(u.obj);
       (void)__k_tmp3;
       std_fs_File_info __k_tmp4 = {0};
@@ -169721,7 +170292,7 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_tools_run_append_link_record(Slice_U8 ex
     Sz __k_for_idx2 = (Sz)0;
     (void)__k_for_idx2;
     for (; __k_for_idx2 < (*__k_for_coll2)->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
-      const Slice_U8 lib = (*(kspl_std_list_List_Slice_U8_Const_at_ref((*(__k_for_coll2)), __k_for_idx2, kspl_lit_085ebe28, (Sz)884)));
+      const Slice_U8 lib = (*(kspl_std_list_List_Slice_U8_Const_at_ref((*(__k_for_coll2)), __k_for_idx2, kspl_lit_085ebe28, (Sz)878)));
       (void)(kspl_std_str_Str_c(kspl_std_str_Str_s(out, lib), 10));
     }
   }
@@ -169804,7 +170375,7 @@ static const KSPL_UNUSED Slice_U8 kspl_lit_d5d06810 = KSPL_STR_INIT("ksplc: the 
 static const KSPL_UNUSED Slice_U8 kspl_lit_ea8da573 = KSPL_STR_INIT("ksplc: the C compiler failed on ");
 static const KSPL_UNUSED Slice_U8 kspl_lit_9e3c5146 = KSPL_STR_INIT(" or on the C files a ##compile names");
 static KSPL_UNUSED void kspl_ksplc_tools_run_build_program(Slice_U8 input, Slice_U8 output, Slice_U8 cflags) {
-  std_mem_Arena *arena = kspl_std_mem_Arena_new((Sz)((size_t)((Sz)64) * (size_t)((Sz)1024)), (Sz)0, kspl_lit_085ebe28, (Sz)930);
+  std_mem_Arena *arena = kspl_std_mem_Arena_new((Sz)((size_t)((Sz)64) * (size_t)((Sz)1024)), (Sz)0, kspl_lit_085ebe28, (Sz)924);
   if (!kspl_std_fs_exists(input)) {
     Writer __k_tmp2 = kspl_std_io_err();
     (void)__k_tmp2;
@@ -169878,7 +170449,7 @@ static KSPL_UNUSED void kspl_ksplc_tools_run_build_program(Slice_U8 input, Slice
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < __k_for_coll1.len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      Slice_U8 w = (*(kspl_std_list_List_Slice_U8_Const_at(&__k_for_coll1, __k_for_idx1, kspl_lit_085ebe28, (Sz)969)));
+      Slice_U8 w = (*(kspl_std_list_List_Slice_U8_Const_at(&__k_for_coll1, __k_for_idx1, kspl_lit_085ebe28, (Sz)963)));
       if (w.len > (Sz)0) {
         kspl_std_list_List_Slice_U8_Const_push(&cc, w);
       }
@@ -169902,7 +170473,7 @@ static KSPL_UNUSED void kspl_ksplc_tools_run_build_program(Slice_U8 input, Slice
         Sz __k_for_idx2 = (Sz)0;
         (void)__k_for_idx2;
         for (; __k_for_idx2 < __k_for_coll2->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
-          const Slice_U8 word = (*(kspl_std_list_List_Slice_U8_Const_at_ref(__k_for_coll2, __k_for_idx2, kspl_lit_085ebe28, (Sz)981)));
+          const Slice_U8 word = (*(kspl_std_list_List_Slice_U8_Const_at_ref(__k_for_coll2, __k_for_idx2, kspl_lit_085ebe28, (Sz)975)));
           if (kspl_ksplc_tools_libs_names_c_file(word)) {
             Writer __k_tmp17 = kspl_std_io_err();
             (void)__k_tmp17;
@@ -170010,7 +170581,7 @@ static KSPL_UNUSED Result_Void_ksplc_compile_pipeline_Compile_error kspl_ksplc_c
     break;
   }
   case kspl_ksplc_cli_Mode_clean: {
-    std_mem_Arena *arena = kspl_std_mem_Arena_new((Sz)((size_t)((Sz)8) * (size_t)((Sz)1024)), (Sz)0, kspl_lit_2f6a3f0a, (Sz)75);
+    std_mem_Arena *arena = kspl_std_mem_Arena_new((Sz)((size_t)((Sz)8) * (size_t)((Sz)1024)), (Sz)0, kspl_lit_2f6a3f0a, (Sz)73);
     std_str_Str dir = kspl_std_str_Str_new();
     if (!kspl_ksplc_base_cache_clear_all(&dir, arena)) {
       kspl_ksplc_base_cache_exit_unlocated(kspl_lit_c4ee22b5);
@@ -170095,7 +170666,7 @@ static KSPL_UNUSED Result_Void_ksplc_compile_pipeline_Compile_error kspl_ksplc_c
       Sz __k_for_idx1 = (Sz)0;
       (void)__k_for_idx1;
       for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-        const Slice_U8 f_path = (*(kspl_std_list_List_Slice_U8_Const_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_2f6a3f0a, (Sz)102)));
+        const Slice_U8 f_path = (*(kspl_std_list_List_Slice_U8_Const_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_2f6a3f0a, (Sz)100)));
         Result_Void_ksplc_fmt_file_Fmt_error __k_tmp9 = kspl_ksplc_fmt_file_format_file(f_path, parser, config, in_place, &fixed);
         (void)__k_tmp9;
         if (__k_tmp9.tag == kspl_Result_Void_ksplc_fmt_file_Fmt_error_err) {
@@ -170121,7 +170692,7 @@ static KSPL_UNUSED Result_Void_ksplc_compile_pipeline_Compile_error kspl_ksplc_c
         Sz __k_for_idx2 = (Sz)0;
         (void)__k_for_idx2;
         for (; __k_for_idx2 < __k_for_coll2->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
-          const Slice_U8 f = (*(kspl_std_list_List_Slice_U8_Const_at_ref(__k_for_coll2, __k_for_idx2, kspl_lit_2f6a3f0a, (Sz)108)));
+          const Slice_U8 f = (*(kspl_std_list_List_Slice_U8_Const_at_ref(__k_for_coll2, __k_for_idx2, kspl_lit_2f6a3f0a, (Sz)106)));
           Writer __k_tmp18 = kspl_std_io_err();
           (void)__k_tmp18;
           Writer __k_tmp17 = ((__k_tmp18).vtable->s((__k_tmp18).obj, kspl_lit_53c95c66));
@@ -170319,7 +170890,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_main_run_keyword_dump(kspeg_engine_Targe
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < __k_for_coll1->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      kspeg_engine_Rule_keywords *entry = (*(kspl_std_list_List_kspeg_engine_Rule_keywords_Ptr_at(__k_for_coll1, __k_for_idx1, kspl_lit_2f6a3f0a, (Sz)170)));
+      kspeg_engine_Rule_keywords *entry = (*(kspl_std_list_List_kspeg_engine_Rule_keywords_Ptr_at(__k_for_coll1, __k_for_idx1, kspl_lit_2f6a3f0a, (Sz)168)));
       kspl_std_list_List_Slice_U8_Const_push_all(every_name, kspl_std_list_List_Slice_U8_Const_slice(entry->keywords));
     }
   }
@@ -170335,7 +170906,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_main_run_keyword_dump(kspeg_engine_Targe
     Sz __k_for_idx2 = (Sz)0;
     (void)__k_for_idx2;
     for (; __k_for_idx2 < __k_for_coll2->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
-      const Slice_U8 kw = (*(kspl_std_list_List_Slice_U8_Const_at_ref(__k_for_coll2, __k_for_idx2, kspl_lit_2f6a3f0a, (Sz)174)));
+      const Slice_U8 kw = (*(kspl_std_list_List_Slice_U8_Const_at_ref(__k_for_coll2, __k_for_idx2, kspl_lit_2f6a3f0a, (Sz)172)));
       Writer __k_tmp6 = kspl_std_io_out();
       (void)__k_tmp6;
       Writer __k_tmp5 = ((__k_tmp6).vtable->s((__k_tmp6).obj, kw));
@@ -170347,7 +170918,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_main_run_keyword_dump(kspeg_engine_Targe
 }
 
 static KSPL_UNUSED void kspl_priv_ksplc_main_print_flag_words(void (*append)(std_list_List_Slice_U8_Const *list, std_mem_Arena *arena)) {
-  std_mem_Arena *arena = kspl_std_mem_Arena_new((Sz)((size_t)((Sz)8) * (size_t)((Sz)1024)), (Sz)0, kspl_lit_2f6a3f0a, (Sz)179);
+  std_mem_Arena *arena = kspl_std_mem_Arena_new((Sz)((size_t)((Sz)8) * (size_t)((Sz)1024)), (Sz)0, kspl_lit_2f6a3f0a, (Sz)177);
   std_list_List_Slice_U8_Const words = kspl_std_list_List_Slice_U8_Const_new(arena);
   append(&words, arena);
   kspl_ksplc_usage_print_words(&words);
@@ -170434,7 +171005,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_main_print_diag_summary(ksplc_compile_pi
         }
         Writer __k_tmp12 = ((__k_tmp13).vtable->s((__k_tmp13).obj, __k_tmp14));
         (void)__k_tmp12;
-        (void)(((__k_tmp12).vtable->s((__k_tmp12).obj, kspl_std_list_List_Slice_U8_Const_get(codes, i, kspl_lit_2f6a3f0a, (Sz)210))));
+        (void)(((__k_tmp12).vtable->s((__k_tmp12).obj, kspl_std_list_List_Slice_U8_Const_get(codes, i, kspl_lit_2f6a3f0a, (Sz)208))));
       }
     }
     Writer __k_tmp15 = kspl_std_io_err();
@@ -170598,7 +171169,7 @@ static KSPL_UNUSED Result_Void_ksplc_compile_pipeline_Compile_error kspl_priv_ks
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      const Slice_U8 path = (*(kspl_std_list_List_Slice_U8_Const_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_2f6a3f0a, (Sz)298)));
+      const Slice_U8 path = (*(kspl_std_list_List_Slice_U8_Const_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_2f6a3f0a, (Sz)296)));
       ksplc_base_ast_Ast_node *__k_tmp7 = compiler->root_file;
       (void)__k_tmp7;
       ksplc_sema_session_ctx_Sema_ctx *__k_tmp8 = compiler->sema;
@@ -170714,9 +171285,9 @@ static KSPL_UNUSED Result_Void_ksplc_compile_pipeline_Compile_error kspl_priv_ks
       Sz __k_tmp18 = kspl_Range_get(&__k_for_coll2, __k_for_idx2);
       (void)__k_tmp18;
       Sz i = __k_tmp18;
-      Slice_U8 __k_tmp19 = kspl_std_list_List_Slice_U8_Const_get(kspl_ksplc_base_core_config.interface_paths, i, kspl_lit_2f6a3f0a, (Sz)328);
+      Slice_U8 __k_tmp19 = kspl_std_list_List_Slice_U8_Const_get(kspl_ksplc_base_core_config.interface_paths, i, kspl_lit_2f6a3f0a, (Sz)326);
       (void)__k_tmp19;
-      Result_Void_ksplc_compile_pipeline_Compile_error __k_tmp20 = kspl_ksplc_compile_pipeline_Staged_outputs_write_whole(&staged, __k_tmp19, kspl_std_list_List_Slice_U8_Const_get(&interface_texts, i, kspl_lit_2f6a3f0a, (Sz)328));
+      Result_Void_ksplc_compile_pipeline_Compile_error __k_tmp20 = kspl_ksplc_compile_pipeline_Staged_outputs_write_whole(&staged, __k_tmp19, kspl_std_list_List_Slice_U8_Const_get(&interface_texts, i, kspl_lit_2f6a3f0a, (Sz)326));
       (void)__k_tmp20;
       if (__k_tmp20.tag == kspl_Result_Void_ksplc_compile_pipeline_Compile_error_err) {
         {
@@ -171937,8 +172508,8 @@ static KSPL_UNUSED Slice_U8 kspl_Slice_U8_Const_with_source_ext(Slice_U8 r) {
   }
 
   Sz at = r.len;
-  for (; at > (Sz)0 && (U8)(*(kspl_Slice_U8_Const_at_ref(&r, (Sz)((size_t)(at) - (size_t)((Sz)1)), kspl_lit_f627c86a, (Sz)362))) != 47 && (U8)(*(kspl_Slice_U8_Const_at_ref(&r, (Sz)((size_t)(at) - (size_t)((Sz)1)), kspl_lit_f627c86a, (Sz)362))) != 92;) {
-    if ((U8)(*(kspl_Slice_U8_Const_at_ref(&r, (Sz)((size_t)(at) - (size_t)((Sz)1)), kspl_lit_f627c86a, (Sz)363))) == 46) {
+  for (; at > (Sz)0 && (U8)(*(kspl_Slice_U8_Const_at_ref(&r, (Sz)((size_t)(at) - (size_t)((Sz)1)), kspl_lit_f627c86a, (Sz)360))) != 47 && (U8)(*(kspl_Slice_U8_Const_at_ref(&r, (Sz)((size_t)(at) - (size_t)((Sz)1)), kspl_lit_f627c86a, (Sz)360))) != 92;) {
+    if ((U8)(*(kspl_Slice_U8_Const_at_ref(&r, (Sz)((size_t)(at) - (size_t)((Sz)1)), kspl_lit_f627c86a, (Sz)361))) == 46) {
       return r;
     }
 
@@ -172095,7 +172666,7 @@ static KSPL_UNUSED Slice_U8 kspl_Slice_U8_Const_strip_file_uri_on(Slice_U8 r, Bo
     __k_tmp2 = __k_tmp1.payload.ok.value;
   }
   Slice_U8 path = __k_tmp2;
-  if (windows && path.len >= (Sz)3 && (U8)(*(kspl_Slice_U8_Const_at_ref(&path, (Sz)0, kspl_lit_ca05f8ff, (Sz)469))) == 47 && (U8)(*(kspl_Slice_U8_Const_at_ref(&path, (Sz)2, kspl_lit_ca05f8ff, (Sz)469))) == 58 && kspl_U8_is_alpha((*(kspl_Slice_U8_Const_at_ref(&path, (Sz)1, kspl_lit_ca05f8ff, (Sz)469))))) {
+  if (windows && path.len >= (Sz)3 && (U8)(*(kspl_Slice_U8_Const_at_ref(&path, (Sz)0, kspl_lit_ca05f8ff, (Sz)511))) == 47 && (U8)(*(kspl_Slice_U8_Const_at_ref(&path, (Sz)2, kspl_lit_ca05f8ff, (Sz)511))) == 58 && kspl_U8_is_alpha((*(kspl_Slice_U8_Const_at_ref(&path, (Sz)1, kspl_lit_ca05f8ff, (Sz)511))))) {
     return kspl_Slice_U8_Const_sub_from(path, (Sz)1);
   }
 
@@ -172594,17 +173165,17 @@ static KSPL_UNUSED Sz kspl_Slice_U8_Const_type_arg_end(Slice_U8 r, Sz from) {
       }
 
       else
-          if ((U8)(*(kspl_Slice_U8_Const_at_ref(&r, i, kspl_lit_9053a0fb, (Sz)311))) == 40) {
+          if ((U8)(*(kspl_Slice_U8_Const_at_ref(&r, i, kspl_lit_9053a0fb, (Sz)308))) == 40) {
         depth = (I32)((U32)(depth) + (U32)(1));
       }
 
       else
-          if ((U8)(*(kspl_Slice_U8_Const_at_ref(&r, i, kspl_lit_9053a0fb, (Sz)313))) == 41) {
+          if ((U8)(*(kspl_Slice_U8_Const_at_ref(&r, i, kspl_lit_9053a0fb, (Sz)310))) == 41) {
         depth = (I32)((U32)(depth) - (U32)(1));
       }
 
       else
-          if ((U8)(*(kspl_Slice_U8_Const_at_ref(&r, i, kspl_lit_9053a0fb, (Sz)315))) == 44 && depth == 0) {
+          if ((U8)(*(kspl_Slice_U8_Const_at_ref(&r, i, kspl_lit_9053a0fb, (Sz)312))) == 44 && depth == 0) {
         return i;
       }
     }
@@ -173403,7 +173974,7 @@ static KSPL_UNUSED Sz kspl_Slice_U8_Const_offset_of_utf16(Slice_U8 r, Sz line_id
   }
 
   Sz col = (Sz)0;
-  Sz i = kspl_std_list_List_Sz_get(starts, line_idx, kspl_lit_10d273a4, (Sz)92);
+  Sz i = kspl_std_list_List_Sz_get(starts, line_idx, kspl_lit_10d273a4, (Sz)89);
   for (; i < r.len && col < char_idx;) {
     {
       const U8 c = (*(r.ptr + i));
@@ -177125,16 +177696,6 @@ static KSPL_UNUSED std_list_List_Sz *kspl_std_list_List_Sz_create(std_mem_Arena 
   return kspl_std_mem_Arena_create_std_list_List_Sz(arena, kspl_std_list_List_Sz_new(arena));
 }
 
-static KSPL_UNUSED std_list_List_Sz kspl_std_list_List_Sz_new_with_cap(Sz initial_cap, std_mem_Arena *arena) {
-  Sz bytes = kspl_std_list_checked_cap_bytes(initial_cap, (Sz)sizeof(Sz));
-  if (initial_cap == (Sz)0) {
-    return kspl_std_list_List_Sz_new(arena);
-  }
-
-  Sz *ptr = (Sz *)kspl_std_list_alloc_zeroed(bytes, arena);
-  return (std_list_List_Sz){.ptr = ptr, .len = (Sz)0, .cap = initial_cap, .arena = arena};
-}
-
 static KSPL_UNUSED void kspl_std_list_List_Sz_moved(std_list_List_Sz *r) {
   if (r->arena == null && r->cap > (Sz)0) {
     Sz *__k_tmp1 = (Sz *)kspl_std_mem_moved((void *)r->ptr, (Sz)((size_t)(r->cap) * (size_t)((Sz)sizeof(Sz))));
@@ -177210,142 +177771,6 @@ static KSPL_UNUSED void kspl_std_list_List_Sz_set(std_list_List_Sz *r, Sz index,
 
   (*(r->ptr + index)) = item;
   return;
-}
-
-static KSPL_UNUSED std_list_List_Sz kspl_std_list_List_Sz_copy_range(const std_list_List_Sz *r, Sz from, Sz to, std_mem_Arena *arena) {
-  std_list_List_Sz __k_tmp1 = {0};
-  (void)__k_tmp1;
-  if (to > from) {
-    __k_tmp1 = kspl_std_list_List_Sz_new_with_cap((Sz)((size_t)(to) - (size_t)(from)), arena);
-  }
-
-  else {
-    __k_tmp1 = kspl_std_list_List_Sz_new(arena);
-  }
-  std_list_List_Sz out = __k_tmp1;
-  {
-    Sz i = from;
-    for (; i < to; i = (Sz)((size_t)(i) + (size_t)((Sz)1))) {
-      kspl_std_list_List_Sz_push(&out, (*(r->ptr + i)));
-    }
-  }
-  return out;
-}
-
-static KSPL_UNUSED std_list_List_Sz kspl_std_list_List_Sz_order_by(const std_list_List_Sz *r, Callable2_Sz_Const_Ptr_Sz_Const_Ptr_I32 cmp, std_mem_Arena *arena) {
-  std_list_List_Sz out = kspl_std_list_List_Sz_copy_range(r, (Sz)0, r->len, arena);
-  Sz n = out.len;
-  {
-    Sz lo = (Sz)0;
-    for (; lo < n; lo = (Sz)((size_t)(lo) + (size_t)(kspl_priv_std_list_SORT_RUN))) {
-      Sz __k_tmp3 = {0};
-      (void)__k_tmp3;
-      if ((Sz)((size_t)(lo) + (size_t)(kspl_priv_std_list_SORT_RUN)) < n) {
-        __k_tmp3 = (Sz)((size_t)(lo) + (size_t)(kspl_priv_std_list_SORT_RUN));
-      }
-
-      else {
-        __k_tmp3 = n;
-      }
-      Sz hi = __k_tmp3;
-      {
-        Sz i = (Sz)((size_t)(lo) + (size_t)((Sz)1));
-        for (; i < hi; i = (Sz)((size_t)(i) + (size_t)((Sz)1))) {
-          {
-            Sz j = i;
-            for (; j > lo && ((cmp).vtable->call((cmp).obj, out.ptr + j - 1, out.ptr + i)) > 0;) {
-              j = (Sz)((size_t)(j) - (size_t)((Sz)1));
-            }
-            if (j == i) {
-              goto _mir_label_4;
-            }
-
-            Sz item = kspl_std_list_List_Sz_get(&out, i, kspl_lit_dd9526ef, (Sz)392);
-            {
-              Sz k = i;
-              for (; k > j; k = (Sz)((size_t)(k) - (size_t)((Sz)1))) {
-                Sz __k_tmp10 = k;
-                (void)__k_tmp10;
-                kspl_std_list_List_Sz_set(&out, __k_tmp10, kspl_std_list_List_Sz_get(&out, (Sz)((size_t)(k) - (size_t)((Sz)1)), kspl_lit_dd9526ef, (Sz)394), kspl_lit_dd9526ef, (Sz)394);
-              }
-            }
-            kspl_std_list_List_Sz_set(&out, j, item, kspl_lit_dd9526ef, (Sz)395);
-          }
-        _mir_label_4:;
-        }
-      }
-    }
-  }
-  if (n <= kspl_priv_std_list_SORT_RUN) {
-    return out;
-  }
-
-  std_list_List_Sz spare = kspl_std_list_List_Sz_copy_range(&out, (Sz)0, n, arena);
-  std_list_List_Sz from = out;
-  std_list_List_Sz to = spare;
-  {
-    Sz width = kspl_priv_std_list_SORT_RUN;
-    for (; width < n; width = (Sz)((size_t)(width) * (size_t)((Sz)2))) {
-      {
-        Sz lo = (Sz)0;
-        for (; lo < n; lo = (Sz)((size_t)(lo) + (size_t)((Sz)((size_t)((Sz)2) * (size_t)(width))))) {
-          Sz __k_tmp15 = {0};
-          (void)__k_tmp15;
-          if ((Sz)((size_t)(lo) + (size_t)(width)) < n) {
-            __k_tmp15 = (Sz)((size_t)(lo) + (size_t)(width));
-          }
-
-          else {
-            __k_tmp15 = n;
-          }
-          Sz mid = __k_tmp15;
-          Sz __k_tmp16 = {0};
-          (void)__k_tmp16;
-          if ((Sz)((size_t)(lo) + (size_t)((Sz)((size_t)((Sz)2) * (size_t)(width)))) < n) {
-            __k_tmp16 = (Sz)((size_t)(lo) + (size_t)((Sz)((size_t)((Sz)2) * (size_t)(width))));
-          }
-
-          else {
-            __k_tmp16 = n;
-          }
-          Sz hi = __k_tmp16;
-          Sz a = lo;
-          Sz b = mid;
-          {
-            Sz k = lo;
-            for (; k < hi; k = (Sz)((size_t)(k) + (size_t)((Sz)1))) {
-              if (b < hi && (a >= mid || ((cmp).vtable->call((cmp).obj, from.ptr + b, from.ptr + a)) < 0)) {
-                Sz __k_tmp19 = k;
-                (void)__k_tmp19;
-                kspl_std_list_List_Sz_set(&to, __k_tmp19, kspl_std_list_List_Sz_get(&from, b, kspl_lit_dd9526ef, (Sz)411), kspl_lit_dd9526ef, (Sz)411);
-                b = (Sz)((size_t)(b) + (size_t)((Sz)1));
-              }
-
-              else {
-                Sz __k_tmp20 = k;
-                (void)__k_tmp20;
-                kspl_std_list_List_Sz_set(&to, __k_tmp20, kspl_std_list_List_Sz_get(&from, a, kspl_lit_dd9526ef, (Sz)414), kspl_lit_dd9526ef, (Sz)414);
-                a = (Sz)((size_t)(a) + (size_t)((Sz)1));
-              }
-            }
-          }
-        }
-      }
-      std_list_List_Sz held = from;
-      from = to;
-      to = held;
-    }
-  }
-  kspl_std_list_List_Sz_free(&to);
-  return from;
-}
-
-static KSPL_UNUSED Sz *kspl_std_list_List_Sz_at(std_list_List_Sz *r, Sz index, Slice_U8 file, Sz line) {
-  if ((U64)index >= (U64)r->len) {
-    kspl_std_lang_bounds_panic(kspl_lit_6e838545, index, r->len, file, line);
-  }
-
-  return r->ptr + index;
 }
 
 static KSPL_UNUSED const Sz *kspl_std_list_List_Sz_at_ref(const std_list_List_Sz *r, Sz index, Slice_U8 file, Sz line) {
@@ -179771,15 +180196,238 @@ static KSPL_UNUSED I32 kspl_std_math_min_I32(I32 left, I32 right) {
   return __k_tmp1;
 }
 
-static KSPL_UNUSED ksplc_fmt_import__anon_env_1_Sz_Const_Ptr_Sz_Const_Ptr_I32_Const_std_list_List_ksplc_fmt_import_Item_Ptr kspl_ksplc_fmt_import__anon_env_new_1_Sz_Const_Ptr_Sz_Const_Ptr_I32_Const_std_list_List_ksplc_fmt_import_Item_Ptr(const std_list_List_ksplc_fmt_import_Item *const *items) {
-  return (ksplc_fmt_import__anon_env_1_Sz_Const_Ptr_Sz_Const_Ptr_I32_Const_std_list_List_ksplc_fmt_import_Item_Ptr){.items = items};
+static KSPL_UNUSED std_list_List_ksplc_fmt_import_Line kspl_std_list_List_ksplc_fmt_import_Line_new(std_mem_Arena *arena) {
+  return (std_list_List_ksplc_fmt_import_Line){.ptr = null, .len = (Sz)0, .cap = (Sz)0, .arena = arena};
 }
 
-static KSPL_UNUSED I32 kspl_ksplc_fmt_import__anon_env_1_Sz_Const_Ptr_Sz_Const_Ptr_I32_Const_std_list_List_ksplc_fmt_import_Item_Ptr_call(KSPL_UNUSED const ksplc_fmt_import__anon_env_1_Sz_Const_Ptr_Sz_Const_Ptr_I32_Const_std_list_List_ksplc_fmt_import_Item_Ptr *__k_env, const Sz *left, const Sz *right) {
-  const std_list_List_ksplc_fmt_import_Item *const items = (*(__k_env->items));
-  Slice_U8 __k_tmp1 = kspl_std_list_List_ksplc_fmt_import_Item_get(items, (*(left)), kspl_lit_74b0c002, (Sz)129).key;
+static KSPL_UNUSED std_list_List_ksplc_fmt_import_Line kspl_std_list_List_ksplc_fmt_import_Line_new_with_cap(Sz initial_cap, std_mem_Arena *arena) {
+  Sz bytes = kspl_std_list_checked_cap_bytes(initial_cap, (Sz)sizeof(ksplc_fmt_import_Line));
+  if (initial_cap == (Sz)0) {
+    return kspl_std_list_List_ksplc_fmt_import_Line_new(arena);
+  }
+
+  ksplc_fmt_import_Line *ptr = (ksplc_fmt_import_Line *)kspl_std_list_alloc_zeroed(bytes, arena);
+  return (std_list_List_ksplc_fmt_import_Line){.ptr = ptr, .len = (Sz)0, .cap = initial_cap, .arena = arena};
+}
+
+static KSPL_UNUSED void kspl_std_list_List_ksplc_fmt_import_Line_moved(std_list_List_ksplc_fmt_import_Line *r) {
+  if (r->arena == null && r->cap > (Sz)0) {
+    ksplc_fmt_import_Line *__k_tmp1 = (ksplc_fmt_import_Line *)kspl_std_mem_moved((void *)r->ptr, (Sz)((size_t)(r->cap) * (size_t)((Sz)sizeof(ksplc_fmt_import_Line))));
+    (void)__k_tmp1;
+    r->ptr = __k_tmp1;
+  }
+
+  return;
+}
+
+static KSPL_UNUSED void kspl_std_list_List_ksplc_fmt_import_Line_ensure_cap(std_list_List_ksplc_fmt_import_Line *r) {
+  if (r->len >= r->cap) {
+    Option_Slice_U8 old = kspl_priv_std_list_grow_slot((void **)&r->ptr, &r->cap, r->len, (Sz)((size_t)(r->len) + (size_t)((Sz)1)), r->arena, (Sz)sizeof(ksplc_fmt_import_Line));
+    switch (old.tag) {
+    case kspl_Option_Slice_U8_some: {
+      Slice_U8 block = old.payload.some.value;
+      kspl_std_mem_Arena_retire(r->arena, (void *)block.ptr, block.len);
+      break;
+    }
+    case kspl_Option_Slice_U8_none: {
+      break;
+    }
+    default:
+      KSPL_UNREACHABLE();
+    }
+  }
+
+  return;
+}
+
+static KSPL_UNUSED void kspl_std_list_List_ksplc_fmt_import_Line_push(std_list_List_ksplc_fmt_import_Line *r, ksplc_fmt_import_Line item) {
+  kspl_std_list_List_ksplc_fmt_import_Line_ensure_cap(r);
+  kspl_std_mem_init_at_ksplc_fmt_import_Line(r->ptr + r->len, item);
+  r->len = (Sz)((size_t)(r->len) + (size_t)((Sz)1));
+  return;
+}
+
+static KSPL_UNUSED void kspl_std_list_List_ksplc_fmt_import_Line_clear(std_list_List_ksplc_fmt_import_Line *r) {
+  {
+    Sz i = r->len;
+    for (; i > (Sz)0; i = (Sz)((size_t)(i) - (size_t)((Sz)1))) {
+      kspl_std_mem_drop_at_ksplc_fmt_import_Line(r->ptr + i - 1);
+    }
+  }
+  r->len = (Sz)0;
+  kspl_std_list_List_ksplc_fmt_import_Line_moved(r);
+  return;
+}
+
+static KSPL_UNUSED ksplc_fmt_import_Line kspl_std_list_List_ksplc_fmt_import_Line_get(const std_list_List_ksplc_fmt_import_Line *r, Sz index, Slice_U8 file, Sz line) {
+  if ((U64)index >= (U64)r->len) {
+    kspl_std_lang_bounds_panic(kspl_lit_d5d4f4ba, index, r->len, file, line);
+  }
+
+  return (*(r->ptr + index));
+}
+
+static KSPL_UNUSED void kspl_std_list_List_ksplc_fmt_import_Line_set(std_list_List_ksplc_fmt_import_Line *r, Sz index, ksplc_fmt_import_Line item, Slice_U8 file, Sz line) {
+  if ((U64)index >= (U64)r->len) {
+    kspl_std_lang_bounds_panic(kspl_lit_0aaf3472, index, r->len, file, line);
+  }
+
+  (*(r->ptr + index)) = item;
+  return;
+}
+
+static KSPL_UNUSED std_list_List_ksplc_fmt_import_Line kspl_std_list_List_ksplc_fmt_import_Line_copy_range(const std_list_List_ksplc_fmt_import_Line *r, Sz from, Sz to, std_mem_Arena *arena) {
+  std_list_List_ksplc_fmt_import_Line __k_tmp1 = {0};
   (void)__k_tmp1;
-  return kspl_Slice_U8_Const_compare(__k_tmp1, kspl_std_list_List_ksplc_fmt_import_Item_get(items, (*(right)), kspl_lit_74b0c002, (Sz)129).key);
+  if (to > from) {
+    __k_tmp1 = kspl_std_list_List_ksplc_fmt_import_Line_new_with_cap((Sz)((size_t)(to) - (size_t)(from)), arena);
+  }
+
+  else {
+    __k_tmp1 = kspl_std_list_List_ksplc_fmt_import_Line_new(arena);
+  }
+  std_list_List_ksplc_fmt_import_Line out = __k_tmp1;
+  {
+    Sz i = from;
+    for (; i < to; i = (Sz)((size_t)(i) + (size_t)((Sz)1))) {
+      kspl_std_list_List_ksplc_fmt_import_Line_push(&out, (*(r->ptr + i)));
+    }
+  }
+  return out;
+}
+
+static KSPL_UNUSED std_list_List_ksplc_fmt_import_Line kspl_std_list_List_ksplc_fmt_import_Line_order_by(const std_list_List_ksplc_fmt_import_Line *r, Callable2_ksplc_fmt_import_Line_Const_Ptr_ksplc_fmt_import_Line_Const_Ptr_I32 cmp, std_mem_Arena *arena) {
+  std_list_List_ksplc_fmt_import_Line out = kspl_std_list_List_ksplc_fmt_import_Line_copy_range(r, (Sz)0, r->len, arena);
+  Sz n = out.len;
+  {
+    Sz lo = (Sz)0;
+    for (; lo < n; lo = (Sz)((size_t)(lo) + (size_t)(kspl_priv_std_list_SORT_RUN))) {
+      Sz __k_tmp3 = {0};
+      (void)__k_tmp3;
+      if ((Sz)((size_t)(lo) + (size_t)(kspl_priv_std_list_SORT_RUN)) < n) {
+        __k_tmp3 = (Sz)((size_t)(lo) + (size_t)(kspl_priv_std_list_SORT_RUN));
+      }
+
+      else {
+        __k_tmp3 = n;
+      }
+      Sz hi = __k_tmp3;
+      {
+        Sz i = (Sz)((size_t)(lo) + (size_t)((Sz)1));
+        for (; i < hi; i = (Sz)((size_t)(i) + (size_t)((Sz)1))) {
+          {
+            Sz j = i;
+            for (; j > lo && ((cmp).vtable->call((cmp).obj, out.ptr + j - 1, out.ptr + i)) > 0;) {
+              j = (Sz)((size_t)(j) - (size_t)((Sz)1));
+            }
+            if (j == i) {
+              goto _mir_label_4;
+            }
+
+            ksplc_fmt_import_Line item = kspl_std_list_List_ksplc_fmt_import_Line_get(&out, i, kspl_lit_dd9526ef, (Sz)392);
+            {
+              Sz k = i;
+              for (; k > j; k = (Sz)((size_t)(k) - (size_t)((Sz)1))) {
+                Sz __k_tmp10 = k;
+                (void)__k_tmp10;
+                kspl_std_list_List_ksplc_fmt_import_Line_set(&out, __k_tmp10, kspl_std_list_List_ksplc_fmt_import_Line_get(&out, (Sz)((size_t)(k) - (size_t)((Sz)1)), kspl_lit_dd9526ef, (Sz)394), kspl_lit_dd9526ef, (Sz)394);
+              }
+            }
+            kspl_std_list_List_ksplc_fmt_import_Line_set(&out, j, item, kspl_lit_dd9526ef, (Sz)395);
+          }
+        _mir_label_4:;
+        }
+      }
+    }
+  }
+  if (n <= kspl_priv_std_list_SORT_RUN) {
+    return out;
+  }
+
+  std_list_List_ksplc_fmt_import_Line spare = kspl_std_list_List_ksplc_fmt_import_Line_copy_range(&out, (Sz)0, n, arena);
+  std_list_List_ksplc_fmt_import_Line from = out;
+  std_list_List_ksplc_fmt_import_Line to = spare;
+  {
+    Sz width = kspl_priv_std_list_SORT_RUN;
+    for (; width < n; width = (Sz)((size_t)(width) * (size_t)((Sz)2))) {
+      {
+        Sz lo = (Sz)0;
+        for (; lo < n; lo = (Sz)((size_t)(lo) + (size_t)((Sz)((size_t)((Sz)2) * (size_t)(width))))) {
+          Sz __k_tmp15 = {0};
+          (void)__k_tmp15;
+          if ((Sz)((size_t)(lo) + (size_t)(width)) < n) {
+            __k_tmp15 = (Sz)((size_t)(lo) + (size_t)(width));
+          }
+
+          else {
+            __k_tmp15 = n;
+          }
+          Sz mid = __k_tmp15;
+          Sz __k_tmp16 = {0};
+          (void)__k_tmp16;
+          if ((Sz)((size_t)(lo) + (size_t)((Sz)((size_t)((Sz)2) * (size_t)(width)))) < n) {
+            __k_tmp16 = (Sz)((size_t)(lo) + (size_t)((Sz)((size_t)((Sz)2) * (size_t)(width))));
+          }
+
+          else {
+            __k_tmp16 = n;
+          }
+          Sz hi = __k_tmp16;
+          Sz a = lo;
+          Sz b = mid;
+          {
+            Sz k = lo;
+            for (; k < hi; k = (Sz)((size_t)(k) + (size_t)((Sz)1))) {
+              if (b < hi && (a >= mid || ((cmp).vtable->call((cmp).obj, from.ptr + b, from.ptr + a)) < 0)) {
+                Sz __k_tmp19 = k;
+                (void)__k_tmp19;
+                kspl_std_list_List_ksplc_fmt_import_Line_set(&to, __k_tmp19, kspl_std_list_List_ksplc_fmt_import_Line_get(&from, b, kspl_lit_dd9526ef, (Sz)411), kspl_lit_dd9526ef, (Sz)411);
+                b = (Sz)((size_t)(b) + (size_t)((Sz)1));
+              }
+
+              else {
+                Sz __k_tmp20 = k;
+                (void)__k_tmp20;
+                kspl_std_list_List_ksplc_fmt_import_Line_set(&to, __k_tmp20, kspl_std_list_List_ksplc_fmt_import_Line_get(&from, a, kspl_lit_dd9526ef, (Sz)414), kspl_lit_dd9526ef, (Sz)414);
+                a = (Sz)((size_t)(a) + (size_t)((Sz)1));
+              }
+            }
+          }
+        }
+      }
+      std_list_List_ksplc_fmt_import_Line held = from;
+      from = to;
+      to = held;
+    }
+  }
+  kspl_std_list_List_ksplc_fmt_import_Line_free(&to);
+  return from;
+}
+
+static KSPL_UNUSED void kspl_std_list_List_ksplc_fmt_import_Line_free(std_list_List_ksplc_fmt_import_Line *r) {
+  kspl_std_list_List_ksplc_fmt_import_Line_clear(r);
+  if (r->cap > (Sz)0) {
+    kspl_std_mem_Arena_retire(r->arena, (void *)r->ptr, (Sz)((size_t)(r->cap) * (size_t)((Sz)sizeof(ksplc_fmt_import_Line))));
+  }
+
+  r->cap = (Sz)0;
+  return;
+}
+
+static KSPL_UNUSED ksplc_fmt_import__anon_env_1_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32 kspl_ksplc_fmt_import__anon_env_new_1_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32(void) {
+  return (ksplc_fmt_import__anon_env_1_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32){._empty = 0};
+}
+
+static KSPL_UNUSED I32 kspl_ksplc_fmt_import__anon_env_1_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32_call(KSPL_UNUSED const ksplc_fmt_import__anon_env_1_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32 *__k_env, const Slice_U8 *left, const Slice_U8 *right) {
+  return kspl_Slice_U8_Const_compare((*(left)), (*(right)));
+}
+
+static KSPL_UNUSED ksplc_fmt_import__anon_env_2_ksplc_fmt_import_Line_Const_Ptr_ksplc_fmt_import_Line_Const_Ptr_I32 kspl_ksplc_fmt_import__anon_env_new_2_ksplc_fmt_import_Line_Const_Ptr_ksplc_fmt_import_Line_Const_Ptr_I32(void) {
+  return (ksplc_fmt_import__anon_env_2_ksplc_fmt_import_Line_Const_Ptr_ksplc_fmt_import_Line_Const_Ptr_I32){._empty = 0};
+}
+
+static KSPL_UNUSED I32 kspl_ksplc_fmt_import__anon_env_2_ksplc_fmt_import_Line_Const_Ptr_ksplc_fmt_import_Line_Const_Ptr_I32_call(KSPL_UNUSED const ksplc_fmt_import__anon_env_2_ksplc_fmt_import_Line_Const_Ptr_ksplc_fmt_import_Line_Const_Ptr_I32 *__k_env, const ksplc_fmt_import_Line *left, const ksplc_fmt_import_Line *right) {
+  return kspl_Slice_U8_Const_compare(left->key, right->key);
 }
 
 static KSPL_UNUSED ksplc_parse_ast_cache_Str_table *kspl_std_mem_Arena_create_ksplc_parse_ast_cache_Str_table(std_mem_Arena *r, ksplc_parse_ast_cache_Str_table init_val) {
@@ -193303,7 +193951,7 @@ static KSPL_UNUSED void kspl_std_list_List_Result_std_subproc_Run_result_std_sub
 static const KSPL_UNUSED Slice_U8 kspl_lit_359df241 = KSPL_STR_INIT("std/subproc");
 static KSPL_UNUSED void kspl_std_subproc__anon_env_1_Sz_Result_std_subproc_Run_result_std_subproc_Spawn_error_Void_std_list_List_Result_std_subproc_Run_result_std_subproc_Spawn_error_Ptr_call(KSPL_UNUSED const std_subproc__anon_env_1_Sz_Result_std_subproc_Run_result_std_subproc_Spawn_error_Void_std_list_List_Result_std_subproc_Run_result_std_subproc_Spawn_error_Ptr *__k_env, Sz index, Result_std_subproc_Run_result_std_subproc_Spawn_error got) {
   std_list_List_Result_std_subproc_Run_result_std_subproc_Spawn_error *const into = (*(__k_env->into));
-  kspl_std_list_List_Result_std_subproc_Run_result_std_subproc_Spawn_error_set(into, index, got, kspl_lit_359df241, (Sz)347);
+  kspl_std_list_List_Result_std_subproc_Run_result_std_subproc_Spawn_error_set(into, index, got, kspl_lit_359df241, (Sz)345);
   return;
 }
 
@@ -194446,6 +195094,12 @@ static KSPL_UNUSED void kspl_std_mem_init_at_ksplc_base_ast_spell_Sig_part(ksplc
 static KSPL_UNUSED void kspl_std_mem_init_at_ksplc_fmt_import_Item(ksplc_fmt_import_Item *dest, ksplc_fmt_import_Item value) {
   std_mem_Raw_value_ksplc_fmt_import_Item held = (std_mem_Raw_value_ksplc_fmt_import_Item){.value = value};
   kspl_std_mem_copy((void *)dest, (void *)&held.value, (Sz)sizeof(ksplc_fmt_import_Item));
+  return;
+}
+
+static KSPL_UNUSED void kspl_std_mem_init_at_ksplc_fmt_import_Line(ksplc_fmt_import_Line *dest, ksplc_fmt_import_Line value) {
+  std_mem_Raw_value_ksplc_fmt_import_Line held = (std_mem_Raw_value_ksplc_fmt_import_Line){.value = value};
+  kspl_std_mem_copy((void *)dest, (void *)&held.value, (Sz)sizeof(ksplc_fmt_import_Line));
   return;
 }
 
@@ -196112,6 +196766,12 @@ static KSPL_UNUSED void kspl_std_mem_drop_at_ksplc_base_ast_spell_Sig_part(ksplc
   return;
 }
 
+static KSPL_UNUSED void kspl_std_mem_drop_at_ksplc_fmt_import_Line(ksplc_fmt_import_Line *src) {
+  std_mem_Live_value_ksplc_fmt_import_Line _value = (std_mem_Live_value_ksplc_fmt_import_Line){.value = kspl_std_mem_take_at_ksplc_fmt_import_Line(src)};
+  (void)_value;
+  return;
+}
+
 static KSPL_UNUSED void kspl_std_mem_init_at_std_list_List_ksplc_parse_layout_Note_Ptr(std_list_List_ksplc_parse_layout_Note **dest, std_list_List_ksplc_parse_layout_Note *value) {
   std_mem_Raw_value_std_list_List_ksplc_parse_layout_Note_Ptr held = (std_mem_Raw_value_std_list_List_ksplc_parse_layout_Note_Ptr){.value = value};
   kspl_std_mem_copy((void *)dest, (void *)&held.value, (Sz)sizeof(std_list_List_ksplc_parse_layout_Note *));
@@ -196312,6 +196972,13 @@ static KSPL_UNUSED ksplc_base_ast_spell_Sig_part kspl_std_mem_take_at_ksplc_base
   std_mem_Raw_value_ksplc_base_ast_spell_Sig_part held = (std_mem_Raw_value_ksplc_base_ast_spell_Sig_part){{{0}}};
   kspl_std_mem_copy((void *)&held, (void *)src, (Sz)sizeof(ksplc_base_ast_spell_Sig_part));
   kspl_std_mem_zero((void *)src, (Sz)sizeof(ksplc_base_ast_spell_Sig_part));
+  return held.value;
+}
+
+static KSPL_UNUSED ksplc_fmt_import_Line kspl_std_mem_take_at_ksplc_fmt_import_Line(ksplc_fmt_import_Line *src) {
+  std_mem_Raw_value_ksplc_fmt_import_Line held = (std_mem_Raw_value_ksplc_fmt_import_Line){{{0}}};
+  kspl_std_mem_copy((void *)&held, (void *)src, (Sz)sizeof(ksplc_fmt_import_Line));
+  kspl_std_mem_zero((void *)src, (Sz)sizeof(ksplc_fmt_import_Line));
   return held.value;
 }
 
@@ -196591,8 +197258,12 @@ static KSPL_UNUSED I32 kspl_thunk_std_json__anon_env_1_std_json_Key_at_Const_Ptr
   return kspl_std_json__anon_env_1_std_json_Key_at_Const_Ptr_std_json_Key_at_Const_Ptr_I32_call((std_json__anon_env_1_std_json_Key_at_Const_Ptr_std_json_Key_at_Const_Ptr_I32 *)r, first, second);
 }
 
-static KSPL_UNUSED I32 kspl_thunk_ksplc_fmt_import__anon_env_1_Sz_Const_Ptr_Sz_Const_Ptr_I32_Const_std_list_List_ksplc_fmt_import_Item_Ptr_Callable2_Sz_Const_Ptr_Sz_Const_Ptr_I32_call(void *r, const Sz *first, const Sz *second) {
-  return kspl_ksplc_fmt_import__anon_env_1_Sz_Const_Ptr_Sz_Const_Ptr_I32_Const_std_list_List_ksplc_fmt_import_Item_Ptr_call((ksplc_fmt_import__anon_env_1_Sz_Const_Ptr_Sz_Const_Ptr_I32_Const_std_list_List_ksplc_fmt_import_Item_Ptr *)r, first, second);
+static KSPL_UNUSED I32 kspl_thunk_ksplc_fmt_import__anon_env_1_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32_Callable2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32_call(void *r, const Slice_U8 *first, const Slice_U8 *second) {
+  return kspl_ksplc_fmt_import__anon_env_1_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32_call((ksplc_fmt_import__anon_env_1_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32 *)r, first, second);
+}
+
+static KSPL_UNUSED I32 kspl_thunk_ksplc_fmt_import__anon_env_2_ksplc_fmt_import_Line_Const_Ptr_ksplc_fmt_import_Line_Const_Ptr_I32_Callable2_ksplc_fmt_import_Line_Const_Ptr_ksplc_fmt_import_Line_Const_Ptr_I32_call(void *r, const ksplc_fmt_import_Line *first, const ksplc_fmt_import_Line *second) {
+  return kspl_ksplc_fmt_import__anon_env_2_ksplc_fmt_import_Line_Const_Ptr_ksplc_fmt_import_Line_Const_Ptr_I32_call((ksplc_fmt_import__anon_env_2_ksplc_fmt_import_Line_Const_Ptr_ksplc_fmt_import_Line_Const_Ptr_I32 *)r, first, second);
 }
 
 static KSPL_UNUSED I32 kspl_thunk_ksplc_parse_load__anon_env_1_ksplc_parse_load_Kspeg_prof_entry_Ptr_Const_Ptr_ksplc_parse_load_Kspeg_prof_entry_Ptr_Const_Ptr_I32_Callable2_ksplc_parse_load_Kspeg_prof_entry_Ptr_Const_Ptr_ksplc_parse_load_Kspeg_prof_entry_Ptr_Const_Ptr_I32_call(void *r, ksplc_parse_load_Kspeg_prof_entry *const *first, ksplc_parse_load_Kspeg_prof_entry *const *second) {

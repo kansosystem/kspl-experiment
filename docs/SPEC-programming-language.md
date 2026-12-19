@@ -2554,7 +2554,7 @@ fn main(): I32
 | A parameter the suite has no field for, or a field of another type | `run` would have no value to hand |
 | A test that returns a value, or a generic test | Nothing reads the value; no type argument is given |
 | A `priv` test in a file other than the suite's | The suite's file cannot call it |
-| A file of tests imported by selected names only (`import "p" { x }`) | No alias reaches its tests. Import it whole, or add `+` |
+| A file of tests imported by selected names only (`import "p" { x }`) | No alias reaches its tests. Import it whole, or begin the braces with `.` |
 | An `impl` of `Suite` that writes `run` itself | That is the second list the suite removes |
 | A suite that is generic, or neither a struct nor an enum | `run` is written once, and the fields are what the tests take |
 
@@ -2623,6 +2623,21 @@ A KSPL program is made of files. To use something declared in another file, you 
 | `import "std/io"` | Yes |
 | `import "std/\{x\}"` (string interpolation), `import """std/io"""` (a raw string) | No, a compile error: nothing can be computed into a path |
 | `import "../lib/x"`, `import "switch"` | Yes: a path can hold `/`, `.` and `..`, and name a file spelt like a keyword (`switch.kspl`) |
+
+**A group imports several files of one folder on one line.** `import "std/{fs, io}"` is `import "std/fs"` and `import "std/io"`, in that order.
+
+| You write | Accepted? |
+| :-- | :-- |
+| `import "std/{fs, io, list}"` | Yes: each file's alias is its own name (`fs`, `io`, `list`) |
+| `import "std/{io}"` | No: a group names two files or more, so write `import "std/io"` |
+| `import "{a, b}"`, `import "std/{fs, io}/x"` | No: a group is the last part of a path that names its folder |
+| `import "std/{fs, net/http}"` | No: a file in a group is a name in its folder, without `/`, spaces or braces |
+| `import "std/{fs, , io}"` | No: each two `,` have a file between them |
+| `import "std/{fs, io}" as x`, `import "std/{fs, io}" { X }` | No: a group takes no `as` and no `{ }` |
+| `#cfg(debug)` above `import "std/{fs, io}"` | No: a group takes no attribute |
+
+* **A file of a group is checked as its own `import`.** A file not found, or an unused alias, is reported at that file's name inside the braces.
+* **`ksplc fmt` writes each folder's plain imports as one group**, so a file is imported one way.
 
 **Write `as` only to change the name.** Without `as`, the alias (the name you write before the dot) is the path's last segment.
 
@@ -2696,8 +2711,8 @@ After an import, you reach the file's names through its alias (`math.sin()`). Or
 | :-- | :-- | :-- |
 | `import "std/math"` | `math.sin()` | `sin()` |
 | `import "std/prng" { Prng }` | `Prng` | `prng.Prng` |
-| `import "std/mem" + { Arena, dealloc }` | `Arena`, `dealloc`, and `mem.` before any name | |
-| `import "std/mem" as m + { Arena }` | `Arena`, and `m.` before any name | |
+| `import "std/mem" { ., Arena, dealloc }` | `Arena`, `dealloc`, and `mem.` before any name | |
+| `import "std/mem" as m { ., Arena }` | `Arena`, and `m.` before any name | |
 | `import "std/mem" as m { Arena }` | (nothing: a compile error) | |
 
 **The alias always goes in front**: a whole file's names cannot be used without its alias.
@@ -2711,7 +2726,10 @@ After an import, you reach the file's names through its alias (`math.sin()`). Or
 * **A selected name keeps its name**: `import "p" { A as B }` is a syntax error. Its note names the other ways: import the file under a name (`import "p" as q`, then `q.A`), or `typedef B = A` for a type.
 * **A selected name colliding with another declaration in the same file is always a compile error**, another selective import included. No first-wins or last-wins precedence applies.
 
-**`+` brings in the qualified name as well** (`import "std/mem" + { Arena, dealloc }`), "in addition to the selected names". Without it, only the selected names enter, and `mem.` cannot be written. Combine it with `as` to rename (`import "std/mem" as m + { Arena }`). `as` without `+` is a compile error (`'as' names the file, so the selector list needs '+'`).
+**A `.` first in the braces brings in the file's name as well** (`import "std/mem" { ., Arena, dealloc }`). The `.` stands for the name you write before a dot. Without it, only the selected names enter, and `mem.` cannot be written.
+
+* **The `.` comes first**, before any name. Anywhere else, or alone (`{ . }`), it is a syntax error.
+* **Combine it with `as` to rename** (`import "std/mem" as m { ., Arena }`). `as` without the `.` is a compile error (`'as' names the file. A selector list with 'as' begins with '.'`).
 
 **`std/lang` is in every file without being written**, and writing `import "std/lang"` is a compile error. It enters every file as a selective import of everything it publishes, together with the alias `lang`.
 

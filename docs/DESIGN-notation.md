@@ -127,6 +127,18 @@ Write `io.out()` when `out` alone would be unclear, and plain `Arena` when the n
 
 **A name's spelling is fixed once per name, not per file.** `mod.Name` in one place and `Name` in another is one thing written two ways ("One notation per purpose" in [`DESIGN-principles.md`](DESIGN-principles.md)). The conditions apply to types and functions alike.
 
+### A folder's imports share one line
+
+**A file often imports eight files or more, and most come from one folder** (`std/`). So `import "std/{fs, io, list}"` imports a folder's files on one line.
+
+* **The group is one level, at the path's end.** Nested groups and a choice of how far to merge them are the shapes that divide other languages' users. So nothing nests, and the formatter decides the shape.
+* **The path stays one string.** A search for `"std/` still finds every import of `std`, and the braces are visible inside it.
+* **A file with something of its own keeps its line**: an `as`, a `{ }`, an attribute or a comment. In a group it would not show which file it is about.
+
+### A `.` in the braces brings in the file's name
+
+**`{ ., Arena }` brings in the file's name beside `Arena`.** Every name the line brings in then stands in one list. `.` is what you write after the file's name (`mem.`), so it stands for that name. It comes first, so that a lone `.` is never lost between names.
+
 ### The spelling of reserved words is taken from C
 
 **Where a keyword does C's job, it uses C's word (`switch`, `for`, `typedef`), even when it behaves a little differently.** `switch` does not fall through, and `for` covers C's `for` / `while` / `do-while` and sequence iteration in one word (`docs/SPEC-programming-language.md`, 7.1 and 7.2).

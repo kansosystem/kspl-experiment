@@ -346,7 +346,9 @@ Caution: **`base_locate.is_same_file` is not the pattern to copy.** It matches a
 
 ## The formatter reorders the `import`s as text, before the printer
 
-**The formatter sorts the `import` lines first, in a stage before the printer** (`ksplc/fmt/import.kspl`). **It sorts the original text rather than the tree, and only then lays out the file.**
+**The formatter sorts the `import` lines first, in a stage before the printer** (`ksplc/fmt/import.kspl`). **It sorts the original text rather than the tree, and only then lays out the file.** The same stage joins each folder's plain imports into one group.
+
+**It reads the tree the parser gives, before normalization.** There a group is still one `import`, so its text and its comments stay one item. Every later stage of the compiler sees one `import` per file instead (`import_group_entries` in `ksplc/parse/normalize_decl.kspl`).
 
 Caution: **Do not reorder nodes inside the printer.** `fmt_printer` advances monotonically through the original text's offsets, and `catch_up_trivia` does nothing when `target_offset <= last_offset`, so going backwards drops the comments. Rearrange the text first and analyse it again only where it changed.
 
