@@ -85,8 +85,8 @@ Caution: When adding an accessor, confirm that the kind really comes at that ind
 | `kind` | `children`, in order | notes |
 | :--- | :--- | :--- |
 | **`program`** | `[0...]`: the top-level elements (`decl_top` and the like) | the file's root |
-| **`decl_import`** | `[0]: Keyword("import")`<br>`[1]: String`<br>`[2]?: Identifier` or `decl_import_selector_list` | `[2]` is either an alias for the whole file (`Identifier`) or a selective import list, never both. The alias form's `as` is removed. Accessors: `get_import_path()` / `get_decl_import_selector_list()` and the like |
-| **`decl_import_selector_list`** | `[0...]: decl_import_selector` | the inside of the `{ }` in `import "path" { A, B }`; one or more |
+| **`decl_import`** | `[0]: Keyword("import")`<br>`[1]: String` (the bare path, in quotes: `settle_bare_import`)<br>`[2]?: Identifier` or `decl_import_selector_list` | `[2]` is either an alias for the whole file (`Identifier`) or a selective import list, never both. The alias form's `as` is removed. Accessors: `get_import_path()` / `get_decl_import_selector_list()` and the like |
+| **`decl_import_selector_list`** | `[0...]: decl_import_selector` | the inside of the `{ }` in `import path { A, B }`; one or more |
 | **`decl_import_selector`** | `[0]: Identifier` (the name in the imported file, used with no namespace) | Accessor: `get_selector_name()` |
 | **`decl_embed`** | `[0]: Keyword("embed")`<br>`[1]: String`<br>`[2]: Identifier` (the bound name) |  |
 | **`decl_group`** | none after normalization | a top-level `#cfg(flag)` group. Normalization splices a kept group's items into the file and empties a dropped one (`settle_top_level` in `parse/normalize_decl.kspl`), so no later stage meets it. **It stays, emptied, only when it carries an attribute other than `#cfg`**, so that sema refuses that attribute |

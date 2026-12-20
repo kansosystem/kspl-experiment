@@ -268,7 +268,7 @@ Note: **An unsigned wrap is not an overflow**: `U8::255 + U8::1` is 0, `mod 2^8`
 
 ### Name resolution with no namespace goes through one function
 
-**A name brought in by a selective import (`import "p" { A }`) becomes an FQN through one function, `Sema_ctx.imported_symbol_fqn`.** So imported types, functions and constants all work the same. Two readers resolve names, both in `sema/decl/name.kspl`:
+**A name brought in by a selective import (`import p { A }`) becomes an FQN through one function, `Sema_ctx.imported_symbol_fqn`.** So imported types, functions and constants all work the same. Two readers resolve names, both in `sema/decl/name.kspl`:
 * a written type's (`read_written_type`, "A written type's name is read once, from its tree");
 * a written value's or function's (`read_written_name`, "Value and function names are read once, from their tree").
 

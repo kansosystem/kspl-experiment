@@ -307,8 +307,8 @@
 
 ```kspl
 //< My functions
-import "std/mem" { Arena }
-import "std/str"
+import std/mem { Arena }
+import std/str
 
 pub fn tax(price: F64, rate: F64?): F64 //< the price with its tax; the rate is 10% when left out
     return price * (1.0 + rate.unwrap_or(0.1))
@@ -330,7 +330,7 @@ The clause in the document's file reads `:::functions path="mine.kspl"`, then `:
 | `T?`, last | As `T`, or none where the formula leaves it out | As `T` |
 | `Arena$@` | No argument: the memory a text result goes in | Nothing |
 
-A function returns `F64`, `I64`, `Bool`, `U8[]` or `Value`. It may throw a `Calc_error` (`!Calc_error`), which the cell shows as its mark. `Value` and `Calc_error` come from `import "ksmd/calc/value"`.
+A function returns `F64`, `I64`, `Bool`, `U8[]` or `Value`. It may throw a `Calc_error` (`!Calc_error`), which the cell shows as its mark. `Value` and `Calc_error` come from `import ksmd/calc/value`.
 
 | You see | It means |
 | :-- | :-- |

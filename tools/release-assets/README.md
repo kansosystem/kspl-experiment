@@ -22,7 +22,7 @@ Then:
 1. Make a `hello.kspl` inside the unpacked folder:
 
    ```kspl
-   import "std/io"
+   import std/io
 
    fn main()
        io.out().s("Hello, Kanso!\n")
@@ -42,11 +42,11 @@ Then:
 
 | how it is written | where it looks from |
 | :-- | :-- |
-| `import "std/io"` | from the `std/` that came with it |
-| `import "hw"` / `"./hw"` / `"../hw"` (no `/`, or starting with `.`) | from **beside the file containing the import** |
-| `import "src/hw"` (holds a `/` and does not start with `.`) | from **the folder `ksplc` was run in** |
+| `import std/io` | from the `std/` that came with it |
+| `import hw` / `"./hw"` / `"../hw"` (no `/`, or starting with `.`) | from **beside the file containing the import** |
+| `import src/hw` (holds a `/` and does not start with `.`) | from **the folder `ksplc` was run in** |
 
-So with `hw.kspl` beside `main.kspl`, `main.kspl` writes `import "hw"`. `import "src/hw"` looks in `src/` and fails if nothing is there; the error lists every folder it looked in.
+So with `hw.kspl` beside `main.kspl`, `main.kspl` writes `import hw`. `import src/hw` looks in `src/` and fails if nothing is there; the error lists every folder it looked in.
 
 A function used only inside its own folder needs no `pub`; only what another folder calls needs it.
 

@@ -189,7 +189,7 @@ What KSPL leaves out, and what to write instead, is "Appendix A: Features not ca
 | **Another language's word for a loop or a branch** | One word for each job, spelled as C spells it ("The spelling of reserved words is taken from C" in [`DESIGN-notation.md`](DESIGN-notation.md)) |
 | **`::` as a path separator** | A member would have two spellings, and `json::Value` would read like the cast `Sz::n` ("Why `::` stays the cast, and what it costs to parse" in [`DESIGN-programming-language.md`](DESIGN-programming-language.md)) |
 | **Range syntax (`a..b`)** | A call already writes it, and the argument names of `Range.from` and `Range.stepped` show whether a bound is exclusive |
-| **A rename inside an import's braces** | The name would have a spelling of its own in one file. The file's alias (`import "p" as q`) already renames, and keeps the origin visible |
+| **A rename inside an import's braces** | The name would have a spelling of its own in one file. The file's alias (`import p as q`) already renames, and keeps the origin visible |
 | **`a[i..j]` for cutting out a slice** | A method already cuts any element type |
 | **Tuples** | Each returned value gets a name, so the contents can be read |
 | **A named local function** | A closure's environment rides on the caller's frame, so it cannot be named and reused from several functions |
@@ -240,8 +240,8 @@ What KSPL leaves out, and what to write instead, is "Appendix A: Features not ca
 A value freed when its block ends is declared with `defer` in front: `defer $buf: = List<|I32|>(null)`. It means the declaration followed by `defer buf.free()`. Any other cleanup is a `defer` statement of its own, on the next line.
 
 ```kspl
-import "std/list" { List }
-import "std/thread"
+import std/list { List }
+import std/thread
 
 priv fn greet()
     defer $buf: = List<|I32|>(null)

@@ -252,7 +252,7 @@ Note: **Declarations inside `{ … }` are not a comma-separated list.** A struct
 | A block | `fn` / `struct` / `enum` / `trait` / `impl` / a top-level `#cfg` group / `if` / `else` / `for` / `switch`'s `case` and `default` / `defer` / a labelled block / `catch` and `fn(…)` inside an expression | Indentation |
 | A value | `T::{ … }`, `::{ … }`, `import … { … }`, string interpolation `"\{ … \}"` | **Unchanged** |
 | A terminator | The `;` of declarations and statements | A newline, or the `}` of a block written on one line |
-| A separator | The `;` of a C-style loop header (`for init; cond; step`), before a closure's captures (`fn(x: I32; n: I32)`), and between two statements or declarations on one line (`a(); b()`, `import "std/io"; fn main() { … }`) | **Unchanged** |
+| A separator | The `;` of a C-style loop header (`for init; cond; step`), before a closure's captures (`fn(x: I32; n: I32)`), and between two statements or declarations on one line (`a(); b()`, `import std/io; fn main() { … }`) | **Unchanged** |
 
 **Every declaration inside a block ends with `;`, the last one too**: a `struct`'s fields and an `enum`'s values alike (in `.kspl`, a newline). `,` separates only what is listed within one notation: a payload's fields, arguments, compound literals and generic arguments. A `,` between fields or values is a compile error, and so is an `enum` with no value.
 
@@ -300,7 +300,7 @@ a: = get(-1) catch e
 **A `;` outside every bracket ends a statement, and what follows it on the line is read as if it began a line of its own.** So one line can hold several statements or declarations, a whole program included:
 
 ```kspl
-import "std/io"; fn main() { $n: Sz = 0; for i in Range(5) { if i % 2 == 0 { n += i } } io.out().s("\{n\}\n") }
+import std/io; fn main() { $n: Sz = 0; for i in Range(5) { if i % 2 == 0 { n += i } } io.out().s("\{n\}\n") }
 ```
 
 * **The line's last statement owns the line's end and a deeper line below it.** In `n: = 0; for i in r` with the loop's body on the lines below, the body is the `for`'s.
@@ -604,8 +604,8 @@ The chain always begins with an `s(...)` on the destination, so a destination he
 **Interpolation pours into a Writer; it does not build a value.** It can be written only as an argument in a Writer chain (`io.out().s("...")` / `b.s("...")` / `w.s("...")`). In an assignment to a variable, or as an argument to a plain function, it is a compile error. For the string itself, keep it in an arena with `arena.text().s("...").take()` ([8.4](#84-memory-management)), or write into a `Str` / `Buf_writer` and chain `.slice()`.
 
 ```kspl
-import "std/io"
-import "std/str" { Str }
+import std/io
+import std/str { Str }
 
 priv fn take(s: U8[])
     io.out().s(s)
@@ -1071,7 +1071,7 @@ inner:
     x: = x.len // OK: shadowing in an inner scope is allowed
 ```
 
-**A local or a parameter named like a module the file imports hides that module the same way**, for the rest of its scope. Below `io: = 5`, `io.out()` reads the local, since a module's member and a value's are both reached with `.`. It stays legal. A read such as `io.out`, where the module also has `out`, gets a warning (`ksplc explain W0502`). A name the file does not bind as a module is free: `import "std/mem" { Arena }` binds `Arena` alone.
+**A local or a parameter named like a module the file imports hides that module the same way**, for the rest of its scope. Below `io: = 5`, `io.out()` reads the local, since a module's member and a value's are both reached with `.`. It stays legal. A read such as `io.out`, where the module also has `out`, gets a warning (`ksplc explain W0502`). A name the file does not bind as a module is free: `import std/mem { Arena }` binds `Arena` alone.
 
 ### 4.6 Embedding resources
 
@@ -1249,7 +1249,7 @@ On a generic trait (such as `Add<|Rhs, Output|>`), a type argument not yet fixed
 Some values must never be copied, such as a handle to a child process. The standard library's marker trait `Move_only` marks such a type. A binding of a conforming type passed elsewhere **as a value** is *moved*: the original binding cannot be used from then on.
 
 ```kspl
-import "std/subproc"
+import std/subproc
 
 $child: = subproc.spawn_redirect(U8[][]::{ "make" }, "", "out.log", "err.log") catch
     return
@@ -1774,7 +1774,7 @@ A generic's body meets such comparisons innocently: `x >= 0` is fixed only where
 For a formula, check each step and propagate its failure with `!`:
 
 ```kspl
-import "std/checked_int" { Checked_error }
+import std/checked_int { Checked_error }
 
 fn batch_bytes(count: Sz, width: Sz, header: Sz, copies: Sz): Sz!Checked_error
     body: = count.checked_mul(width)!
@@ -2070,9 +2070,9 @@ pub fn assert(cond: Bool, msg: U8$[], file: U8[] = caller_file, line: Sz = calle
 A function can be written without a name, right where it is used: `fn(arguments): return { body }` is an **expression**. Its type is the function-pointer type of the same shape (`fn(arguments): return`), so it can be passed wherever a function pointer is taken.
 
 ```kspl
-import "std/list" { List }
-import "std/fs"
-import "std/mem" { Arena }
+import std/list { List }
+import std/fs
+import std/mem { Arena }
 
 // `walk_files` takes an `fn(name: U8[]): Bool` (a function pointer), so it can be passed as it is
 priv fn source_files(arena: Arena$@): List<|U8[]|>!fs.Fs_error
@@ -2365,7 +2365,7 @@ sequenceDiagram
 **How conformance is written**: conform to the `Ref_counted` that `std/lang` declares. It is a `pub trait` with `priv` methods, so the type name can be written but `retain`/`release` cannot be called.
 
 ```kspl
-import "std/mem"
+import std/mem
 
 // make the conforming impl's methods priv too (otherwise a direct call on the concrete type would go through).
 impl My_handle: Ref_counted
@@ -2515,9 +2515,9 @@ Caution: **No row of this table stops a program at run time.** Keeping each view
 **A test is written once: a function whose name starts with `test_`.** No list names it again, and no mark stands on it. A suite finds it by its name and runs it.
 
 ```kspl
-import "std/mem" { Arena }
-import "std/suite"
-import "std/verdict"
+import std/mem { Arena }
+import std/suite
+import std/verdict
 
 priv struct Tests //< what the tests take, each by the name of its parameter
     arena: Arena$@
@@ -2554,7 +2554,7 @@ fn main(): I32
 | A parameter the suite has no field for, or a field of another type | `run` would have no value to hand |
 | A test that returns a value, or a generic test | Nothing reads the value; no type argument is given |
 | A `priv` test in a file other than the suite's | The suite's file cannot call it |
-| A file of tests imported by selected names only (`import "p" { x }`) | No alias reaches its tests. Import it whole, or begin the braces with `.` |
+| A file of tests imported by selected names only (`import p { x }`) | No alias reaches its tests. Import it whole, or begin the braces with `.` |
 | An `impl` of `Suite` that writes `run` itself | That is the second list the suite removes |
 | A suite that is generic, or neither a struct nor an enum | `run` is written once, and the fields are what the tests take |
 
@@ -2614,41 +2614,50 @@ A KSPL program is made of files. To use something declared in another file, you 
 
 ### 9.1 import syntax and path resolution
 
-**Syntax**: `import "path" (as identifier)?` imports the whole file at that path.
+**Syntax**: `import path (as identifier)?` imports the whole file at that path.
 
-**The path is a plain string literal** in one pair of double quotes: it names a file at compile time and is not a value.
+**The path is written bare**: parts of letters, digits, `_` and `.`, joined by `/`. It names a file at compile time and is not a value. A file whose name holds a space, a `-` or another mark cannot be imported.
 
 | The path written | Accepted? |
 | :-- | :-- |
-| `import "std/io"` | Yes |
-| `import "std/\{x\}"` (string interpolation), `import """std/io"""` (a raw string) | No, a compile error: nothing can be computed into a path |
-| `import "../lib/x"`, `import "switch"` | Yes: a path can hold `/`, `.` and `..`, and name a file spelt like a keyword (`switch.kspl`) |
+| `import std/io` | Yes |
+| `import ../lib/x`, `import switch`, `import my.app/a` | Yes: a part can be `.`, `..` or hold a `.`, and name a file spelt like a keyword (`switch.kspl`) |
+| `import "std/io"` | No, a compile error that names the line to write: `import std/io`. `ksplc fmt` writes it so |
+| `import "std/\{x\}"`, `import """std/io"""` | No, a compile error: nothing can be computed into a path |
 
-**A group imports several files of one folder on one line.** `import "std/{fs, io}"` is `import "std/fs"` and `import "std/io"`, in that order.
+**A group imports several files of one folder.** `import std/{fs, io}` is `import std/fs` and `import std/io`, in that order. The `{` follows the folder's `/` with no space: a space before it selects names instead ([9.2](#92-which-names-an-import-brings-in)). **Each file in a group can take `as`, and a comment after it:**
+
+```kspl
+import ksplc/base/{
+    ast_kinds as base_ast_kinds,
+    cache as base_cache, // the build cache
+    locate as base_locate,
+}
+```
 
 | You write | Accepted? |
 | :-- | :-- |
-| `import "std/{fs, io, list}"` | Yes: each file's alias is its own name (`fs`, `io`, `list`) |
-| `import "std/{io}"` | No: a group names two files or more, so write `import "std/io"` |
-| `import "{a, b}"`, `import "std/{fs, io}/x"` | No: a group is the last part of a path that names its folder |
-| `import "std/{fs, net/http}"` | No: a file in a group is a name in its folder, without `/`, spaces or braces |
-| `import "std/{fs, , io}"` | No: each two `,` have a file between them |
-| `import "std/{fs, io}" as x`, `import "std/{fs, io}" { X }` | No: a group takes no `as` and no `{ }` |
-| `#cfg(debug)` above `import "std/{fs, io}"` | No: a group takes no attribute |
+| `import std/{fs, io, list}` | Yes: each file's alias is its own name (`fs`, `io`, `list`) |
+| `import std/{fs, io as out}` | Yes: `as` renames that file alone |
+| `import std/{io}` | No: a group names two files or more, so write `import std/io` |
+| `import {a, b}`, `import std/{fs, io}/x`, `import std/{fs, , io}` | No, a syntax error: a group ends a path naming its folder, with a file between each two `,` |
+| `import std/{fs, net/http}` | No: a file in a group is a name in its folder, without `/` |
+| `import std/{fs, io} as x`, `import std/{fs, io} { X }` | No: a group takes no `as` and no `{ }` after it |
+| `#cfg(debug)` above `import std/{fs, io}` | No: a group takes no attribute |
 
 * **A file of a group is checked as its own `import`.** A file not found, or an unused alias, is reported at that file's name inside the braces.
-* **`ksplc fmt` writes each folder's plain imports as one group**, so a file is imported one way.
+* **`ksplc fmt` writes each folder's imports as one group**, so a file is imported one way. A file keeps its `as` and the comment after it. **A group that fits on its line and holds no comment stays on one line.** Else each file takes a line of its own, with a `,` after it.
 
 **Write `as` only to change the name.** Without `as`, the alias (the name you write before the dot) is the path's last segment.
 
 | You write | The alias | What it means |
 | :-- | :-- | :-- |
-| `import "std/io"` | `io` | Write `io.out()` |
-| `import "std/io" as io` | `io` | Exactly the unmarked form, so [I0310] reports that the `as` adds nothing |
-| `import "ksplc/base/ast" as base_ast` | `base_ast` | `as` renames |
-| `import "std/strfmt" as _strfmt` | `_strfmt` | An alias that starts with `_` lets the import go unused |
+| `import std/io` | `io` | Write `io.out()` |
+| `import std/io as io` | `io` | Exactly the unmarked form, so [I0310] reports that the `as` adds nothing |
+| `import ksplc/base/ast as base_ast` | `base_ast` | `as` renames |
+| `import std/strfmt as _strfmt` | `_strfmt` | An alias that starts with `_` lets the import go unused |
 
-**One alias cannot name two different files.** Two `import`s in one file that give the same alias are a compile error (`import alias 'ctx' already points at 'a/ctx'`), whether the alias comes from the last segment (`import "a/ctx"` and `import "b/ctx"`) or from `as`. Otherwise the formatter's sorting of import lines could change what `ctx.X` names. Rename with `as` (`import "ksplc/gen/c/ctx" as gen_c_ctx`). The same path on several lines is accepted, and so is an `import` under an inactive `#cfg` ([10.1](#101-dropping-in-bulk-with-cfg)).
+**One alias cannot name two different files.** Two `import`s in one file that give the same alias are a compile error (`import alias 'ctx' already points at 'a/ctx'`), whether the alias comes from the last segment (`import a/ctx` and `import b/ctx`) or from `as`. Otherwise the formatter's sorting of import lines could change what `ctx.X` names. Rename with `as` (`import ksplc/gen/c/ctx as gen_c_ctx`). The same path on several lines is accepted, and so is an `import` under an inactive `#cfg` ([10.1](#101-dropping-in-bulk-with-cfg)).
 
 **The three strict rules of path resolution**: an import path is never searched for implicitly; it resolves by exactly these three rules, tried in order.
 
@@ -2656,7 +2665,7 @@ The diagram shows which rule a path takes, and the list after it gives each rule
 
 ```mermaid
 flowchart TD
-    P["the path in quotes"] --> A{"starts with / or \ or a drive (C:)?"}
+    P["the path"] --> A{"starts with / or \ or a drive (C:)?"}
     A -->|yes| E["compile error<br/>(an absolute path)"]
     A -->|no| S{"starts with std/ ?"}
     S -->|yes| R1["1. the standard library"]
@@ -2665,22 +2674,22 @@ flowchart TD
     K -->|no| R3["3. relative to the importing file<br/>(no /, or . at the head)"]
 ```
 
-1. **The standard library**: a path beginning with `"std/"` resolves to the standard library the compiler offers.
+1. **The standard library**: a path beginning with `std/` resolves to the standard library the compiler offers.
    * **The standard library is closed.** An `import` or `embed` in one of its files names one of its own files, and a path beginning with `std/` holds no `..` segment. Either kind of reach out of it is a compile error at that line.
    * **A file standing in its place is one of its files.** A file opened inside the folder the standard library is read from, as the entry file or an editor's document, is named `std/…`.
    * **A file in another folder named `std` is refused.** Its name from the current folder would begin with `std/`, but it stands outside the folder the standard library is read from. Given as the entry file or opened in an editor, it is an error. The message names both folders, where the standard library in use was chosen, and how to choose another (`--std-dir`, `KSPLC_STD_DIR`). Given from a folder above that `std`, the file is an ordinary one of the program's own. The two folders are compared after links are resolved, so a standard library reached through a link still owns its files.
-2. **By the package it names**: a path that contains `/` and does not begin with `.` (`"ksplc/base/ast"`). The first segment names a package ([9.4](#94-circular-imports-and-visibility)).
+2. **By the package it names**: a path that contains `/` and does not begin with `.` (`ksplc/base/ast`). The first segment names a package ([9.4](#94-circular-imports-and-visibility)).
    * **A package that names itself** has `name = "<package>"` in a `[package]` table of the `ksplc.toml` (the compiler's settings file) at its top folder. It finds its own files in that folder, wherever it stands and whatever it is called. Its files are still named `<package>/…`.
    * **Any other package** is found in a folder of its name under the current directory, or where the compiler is told packages are.
    * **A package that names itself imports only itself, `std`, and what it lists under `uses`** in the same table (`uses = ["ksai", "ksdb"]`). Importing any other package is a compile error at that `import`.
    * **A `[folders]` table in the same file limits which of the package's own folders may import each folder.** Its `order` lists the folders, top layer first (`order = ["app", "screen", "base"]`). A row lists the folders that may import its folder (`base = ["screen"]`), and only those. A folder with no row is imported by every folder above it. An import that the table does not allow is a compile error at that `import`. A file belongs to the longest folder of `order` that holds it, and imports its own folder's files freely. A folder missing from `order` is an error. The three levels of visibility ([9.4](#94-circular-imports-and-visibility)) are unchanged by it.
-   * **A path never climbs out of a package read from a place of its own.** That is a package that names itself, or one found where packages are told to be. A `..` past its top folder is a compile error at that line, for an `import` and an `embed` alike: `"ksdb/../x"`, or `"../../x"` from its file one folder down. That place need not be at the package's name, so the folder above it holds none of its files.
+   * **A path never climbs out of a package read from a place of its own.** That is a package that names itself, or one found where packages are told to be. A `..` past its top folder is a compile error at that line, for an `import` and an `embed` alike: `ksdb/../x`, or `../../x` from its file one folder down. That place need not be at the package's name, so the folder above it holds none of its files.
    * **A path never passes through a link inside such a package, or inside the standard library.** A link can lead out of the package. So a link on any step below the top folder is a compile error at that line, for an `import` and an `embed` alike. The top folder itself can be a link, and so can the folders above it: a checkout linked into place still builds.
-3. **Relative to the importing file**: every other path, one with no `/` (`"context"`) or beginning with `.` (`"./x"`, `"../x"`, `".lib/x"`), resolves against the importing file's directory.
+3. **Relative to the importing file**: every other path, one with no `/` (`context`) or beginning with `.` (`./x`, `../x`, `.lib/x`), resolves against the importing file's directory.
 
-**An absolute path is none of the three, and a compile error** at that line, for an `import` and an `embed` alike. It begins with `/` or `\` (`"//host/share/x"` included) or with a drive (`"C:/x"`). It is refused before anything is opened, since on Windows opening another machine's path already offers it the user's credentials.
+**An absolute path is none of the three.** A bare import path cannot be written so, and an `embed` path written so is a compile error at that line. It begins with `/` or `\` (`"//host/share/x"` included) or with a drive (`"C:/x"`). It is refused before anything is opened, since on Windows opening another machine's path already offers it the user's credentials.
 
-**Each step a path writes must match the disk's letter case, on every OS**, for an `import` and an `embed` alike. `import "std/IO"` is a compile error at that line where the file is `std/io.kspl`, and the message names the spelling on disk. Windows and macOS would open the file anyway and Linux would find none, so a program would build on one OS and fail on another. Two spellings would also load one file twice, each with its own globals. Only the steps the path writes are compared, not the folders above them.
+**Each step a path writes must match the disk's letter case, on every OS**, for an `import` and an `embed` alike. `import std/IO` is a compile error at that line where the file is `std/io.kspl`, and the message names the spelling on disk. Windows and macOS would open the file anyway and Linux would find none, so a program would build on one OS and fail on another. Two spellings would also load one file twice, each with its own globals. Only the steps the path writes are compared, not the folders above them.
 
 **Every spelling of a file's path gives one logical name**, so one file never becomes two modules:
 
@@ -2699,7 +2708,7 @@ flowchart TD
 
 **The entry file's name follows the same rules**: `main.kspl`, `./main.kspl` and `.\main.kspl` are one logical name.
 
-**An import that writes no extension opens a `.kspl` file**: `import "lib"` opens `lib.kspl`. The extension is not part of a logical name, nor of the alias: `import "lib.kspl"` is `lib` too.
+**An import that writes no extension opens a `.kspl` file**: `import lib` opens `lib.kspl`. The extension is not part of a logical name, nor of the alias: `import lib.kspl` is `lib` too.
 
 **A file's name cannot hold `"` or a control character**, the entry file's included (a compile error). The compiled program records each file's name as text (`caller_file`, an error's trace, a bounds check's report). Such a character would end or break that text. Windows allows neither in a file name, so a portable project holds none.
 
@@ -2709,29 +2718,29 @@ After an import, you reach the file's names through its alias (`math.sin()`). Or
 
 | You write | You can then write | You cannot write |
 | :-- | :-- | :-- |
-| `import "std/math"` | `math.sin()` | `sin()` |
-| `import "std/prng" { Prng }` | `Prng` | `prng.Prng` |
-| `import "std/mem" { ., Arena, dealloc }` | `Arena`, `dealloc`, and `mem.` before any name | |
-| `import "std/mem" as m { ., Arena }` | `Arena`, and `m.` before any name | |
-| `import "std/mem" as m { Arena }` | (nothing: a compile error) | |
+| `import std/math` | `math.sin()` | `sin()` |
+| `import std/prng { Prng }` | `Prng` | `prng.Prng` |
+| `import std/mem { ., Arena, dealloc }` | `Arena`, `dealloc`, and `mem.` before any name | |
+| `import std/mem as m { ., Arena }` | `Arena`, and `m.` before any name | |
+| `import std/mem as m { Arena }` | (nothing: a compile error) | |
 
 **The alias always goes in front**: a whole file's names cannot be used without its alias.
 
-**Bringing in selected names (`{ }`)**: `import "path" { name, ... }` makes only the selected names usable, with nothing in front.
+**Bringing in selected names (`{ }`)**: `import path { name, ... }` makes only the selected names usable, with nothing in front.
 
 * **Anything the file publishes can be selected**: a type (`struct` / `enum` / `trait` / `typedef`), a function, or a constant. An enum's variants (`Checked_error.overflow`) can then be written with nothing in front too.
 * **Visibility does not change.** Selecting what is not visible is a compile error at that `import` line (`cannot access symbol`).
 * **Generics get the same type too**: `Map<|U8[], I32|>` and `map.Map<|U8[], I32|>` are one type.
 * **Selecting a name that does not exist makes that `import` line a compile error** (`file 'p' has no symbol named 'X'`), even if the name is never used.
-* **A selected name keeps its name**: `import "p" { A as B }` is a syntax error. Its note names the other ways: import the file under a name (`import "p" as q`, then `q.A`), or `typedef B = A` for a type.
+* **A selected name keeps its name**: `import p { A as B }` is a syntax error. Its note names the other ways: import the file under a name (`import p as q`, then `q.A`), or `typedef B = A` for a type.
 * **A selected name colliding with another declaration in the same file is always a compile error**, another selective import included. No first-wins or last-wins precedence applies.
 
-**A `.` first in the braces brings in the file's name as well** (`import "std/mem" { ., Arena, dealloc }`). The `.` stands for the name you write before a dot. Without it, only the selected names enter, and `mem.` cannot be written.
+**A `.` first in the braces brings in the file's name as well** (`import std/mem { ., Arena, dealloc }`). The `.` stands for the name you write before a dot. Without it, only the selected names enter, and `mem.` cannot be written.
 
 * **The `.` comes first**, before any name. Anywhere else, or alone (`{ . }`), it is a syntax error.
-* **Combine it with `as` to rename** (`import "std/mem" as m { ., Arena }`). `as` without the `.` is a compile error (`'as' names the file. A selector list with 'as' begins with '.'`).
+* **Combine it with `as` to rename** (`import std/mem as m { ., Arena }`). `as` without the `.` is a compile error (`'as' names the file. A selector list with 'as' begins with '.'`).
 
-**`std/lang` is in every file without being written**, and writing `import "std/lang"` is a compile error. It enters every file as a selective import of everything it publishes, together with the alias `lang`.
+**`std/lang` is in every file without being written**, and writing `import std/lang` is a compile error. It enters every file as a selective import of everything it publishes, together with the alias `lang`.
 
 * **An implicit name is the weakest.** The file's own declarations and the names a selective import lists come first. Declare `Manual_free` or `Ref_counted` in your own file, and the unqualified name refers to yours.
 * **A type's shorthand is not a name, so it always means `std/lang`'s type.** `T[]`, `T?` and `T!E` are `std/lang`'s `Slice`, `Option` and `Result`, even in a file that declares or selects one of those names. A name written out (`Slice<|U8|>`) follows the rule above.
@@ -2747,8 +2756,8 @@ An `impl` block can add methods to a type declared in another file ([5.2](#52-im
 **An extension method requires the import**: an extension method is one that an `impl` block adds to a type defined in another file. To call it, the calling file must `import` the file that defines it, so no dependency is implicit (no lookup through the arguments' types).
 
 ```kspl
-import "std/list" // `equals` on U8[] is added by std/list, so this import is needed
-import "std/io"
+import std/list // `equals` on U8[] is added by std/list, so this import is needed
+import std/io
 
 fn main()
     s: = "kanso"
@@ -2758,9 +2767,9 @@ fn main()
 
 * **A built-in type counts as `std/lang`'s.** A type no declaration names (a scalar, a slice, a fixed-length array, a `Result`) is taken as declared there. The methods `std/lang` adds to it need nothing; one that another file adds (`impl U8[]` in `std/str`, `impl I32` in `std/strfmt`) needs that file imported ([3.6.2](#362-format-specifiers)).
 * **It does not matter whether another file brought the definer into the program.** An import that makes such a call valid counts as used, so [I0401] names only an import nothing needs.
-* **Any form of import satisfies it**: the whole file (`import "m"` / `import "m" as _m`) or a selective import (`import "m" { X }`).
+* **Any form of import satisfies it**: the whole file (`import m` / `import m as _m`) or a selective import (`import m { X }`).
 * It applies to every `impl` on a type defined in another file, a generic method (`pub fn m<|T|>(...)`) and an `impl` on a generic type (`impl<|T|> m.Box<|T|>`) included.
-* **Not inside a generic's instantiation**: `put<|W, T: Formattable|>` reaches each type's `fmt` wherever its `impl` stands. A conformance (`impl I32: Formattable`) holds wherever its file is part of the program. A file imported only for its conformances takes a `_` alias (`import "std/strfmt" as _strfmt`).
+* **Not inside a generic's instantiation**: `put<|W, T: Formattable|>` reaches each type's `fmt` wherever its `impl` stands. A conformance (`impl I32: Formattable`) holds wherever its file is part of the program. A file imported only for its conformances takes a `_` alias (`import std/strfmt as _strfmt`).
 
 **Which types an `impl` can target** is set by the table. Generic code is monomorphized: one copy is built per concrete type it is used with.
 
@@ -2905,14 +2914,14 @@ fn print_debug_info()
 | --- | --- |
 | `#cfg(blas) impl T { ... }` | Every method in that block |
 | `#cfg(blas) { ... }` at the top level | Every declaration in that group: imports, `extern` declarations, `##link`, `##compile`, functions, constants, types and `impl`s alike |
-| `#cfg(rp2040) import "..." as m` | The whole import. **The file is not even read** (a nonexistent path is accepted while the flag is unset). The alias (`as m`) drops with it |
+| `#cfg(rp2040) import ... as m` | The whole import. **The file is not even read** (a nonexistent path is accepted while the flag is unset). The alias (`as m`) drops with it |
 | `#cfg(debug) name: { ... }` | Every statement in the labelled block: the way to gather statements inside a function body |
 
 **A group is `#cfg(flag)` with the declarations indented below it**, the indentation a block takes anywhere:
 
 ```kspl
 #cfg(blas)
-    import "ksai/blas_tune"
+    import ksai/blas_tune
     ##link("openblas")
     extern fn cblas_sgemm(order: I32, n: I32)
     pub fn gemm_ready(): Bool
@@ -3000,7 +3009,7 @@ pub extern frames_drawn: I64
 A KSPL function that C is to call has `extern` written before it, after its visibility. It keeps C's calling convention and its name as written. Without it, KSPL weaves the file's position into the symbol's name (name mangling), and C cannot name it.
 
 ```kspl
-import "std/io"
+import std/io
 
 // a callback passed to C as a function pointer; KSPL in this package calls it too
 extern fn on_ready(status: I32)
@@ -3252,7 +3261,7 @@ KSPL leaves these features out on purpose. The table names each one and what to 
 | **Another language's word for a loop or a branch** (`while`, Rust's `loop`, `match`) | `for x > 0` for `while`, a bare `for` for `loop`, and `switch x case ...` for `match` ([7.1](#71-branching), [7.2](#72-loops)). Each is a syntax error whose note writes the KSPL head. The three words stay usable as names. |
 | **`::` as a path separator** (`Arena::new(1024)`, `io::out()`, `Shade::dark`) | `.`, for an imported file's member, a type's own and a value's alike: `io.out()`, `Shade.dark`, and `Arena(1024)` for `new` ([6.3](#63-method-calls-and-namespaces)). Written as a path, `::` is an error naming the `.` spelling. |
 | **Range syntax (`a..b`)** | `for x in` over `std/lang`'s `Range` (`Range(n)` / `Range.from(start, stop)` / `Range.stepped(start, stop, step)` / `.rev()`; `stop` is exclusive). |
-| **A rename inside an import's braces** (Python's `from p import a as b`, JavaScript's `import { a as b }`) | The file under a name of its own (`import "p" as q`, then `q.a`), or `typedef B = A` for a type ([9.2](#92-which-names-an-import-brings-in)). `{ A as B }` is a syntax error whose note says so. |
+| **A rename inside an import's braces** (Python's `from p import a as b`, JavaScript's `import { a as b }`) | The file under a name of its own (`import p as q`, then `q.a`), or `typedef B = A` for a type ([9.2](#92-which-names-an-import-brings-in)). `{ A as B }` is a syntax error whose note says so. |
 | **`a[i..j]` for cutting out a slice** | `s.sub(start, len)` / `s.sub_from(start)` / `sub_mut` from `std/lang`: a view, not a copy, for any element type ([3.2](#32-derived-types)). `std/list`'s `take` / `skip` copy into a `List`. |
 | **Tuples** (unnamed groups of values, such as `(1, "a")`) | A struct (`struct`). |
 | **A named local function** | Bind a closure ([8.1](#81-definitions)), or write a non-public method or a top-level function. |

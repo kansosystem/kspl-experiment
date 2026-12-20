@@ -123,7 +123,7 @@
 
 **A menu bar, the dialogs and the clipboard are parts that stand in no box.** A window has one of each, made at the first call: `win.menu_bar()`, `win.dialog()`, `win.clipboard()`. They travel in frames and take events as every part does, so the window's loop has no second way in.
 
-**What it gives up**: a program names one import for each kind it uses. Write the import with its braces, `import "ksgui/table" { Table }`. The file's own name then stays free for a variable called `table`.
+**What it gives up**: a program names one import for each kind it uses. Write the import with its braces, `import ksgui/table { Table }`. The file's own name then stays free for a variable called `table`.
 
 ## A tint, not a colour
 

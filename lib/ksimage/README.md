@@ -7,9 +7,9 @@ The file's form is written in KSPL, and the compression is zlib's. A program lin
 ## Use it
 
 ```kspl
-import "ksimage/png"
-import "std/io"
-import "std/mem" { Arena }
+import ksimage/png
+import std/io
+import std/mem { Arena }
 
 fn main(): I32
     defer arena: = Arena(1 << 16)
@@ -28,9 +28,9 @@ fn main(): I32
 ## Read an image
 
 ```kspl
-import "ksimage/png_read"
-import "std/io"
-import "std/mem" { Arena }
+import ksimage/png_read
+import std/io
+import std/mem { Arena }
 
 fn main(): I32
     defer arena: = Arena(1 << 16)

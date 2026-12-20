@@ -287,7 +287,7 @@ Making and discarding things take one name **per role**, with no dialects such a
 | Rule | Example |
 | :-- | :-- |
 | 1. **Order**: by name. `ksplc fmt` sorts them ("The formatter reorders the `import`s as text, before the printer" in [`DESIGN-tools.md`](DESIGN-tools.md)), so nobody orders them by hand | — |
-| 2. **Full paths**: the standard library from `std/`, the compiler's own files from `ksplc/` | `import "std/io"` |
+| 2. **Full paths**: the standard library from `std/`, the compiler's own files from `ksplc/` | `import std/io` |
 
 **Which names come in without a namespace is "Prefix a name only when it cannot state its origin" in [`../../docs/DESIGN-notation.md`](../../docs/DESIGN-notation.md).** In `ksplc/`, its condition 3 asks whether the origin is information that belongs to the design:
 

@@ -40,7 +40,7 @@ Arguments after the script name go to the program:
 
 ## Working in another folder
 
-**To work in any folder, put the folder holding `ksplc` on the PATH, and keep `std/` beside `ksplc`.** `import "std/io"` reads that `std/` from whatever folder `ksplc` runs in. Set the PATH in the shell's configuration file (`~/.bashrc` or similar):
+**To work in any folder, put the folder holding `ksplc` on the PATH, and keep `std/` beside `ksplc`.** `import std/io` reads that `std/` from whatever folder `ksplc` runs in. Set the PATH in the shell's configuration file (`~/.bashrc` or similar):
 
 ```sh
 export PATH="/path/to/unpacked:$PATH"       # on Windows, add the folder to Path in the settings
@@ -74,13 +74,13 @@ Its steps, and how to take them apart, are in [`ksplc/docs/SPEC-tools.md`](../ks
 
 | Where the file is | Write |
 | :-- | :-- |
-| In the standard library | `import "std/io"` |
-| Beside the importing file (`hw.kspl` beside `main.kspl`) | `import "hw"` (`as` only to rename) |
-| At the top of a project that names itself | `import "myapp/hw"` (below) |
+| In the standard library | `import std/io` |
+| Beside the importing file (`hw.kspl` beside `main.kspl`) | `import hw` (`as` only to rename) |
+| At the top of a project that names itself | `import myapp/hw` (below) |
 
 **When an import is not found, the error lists every folder searched.**
 
-**A project that names itself is found from any folder.** Put a `ksplc.toml` holding `[package]` and `name = "myapp"` at its top, and `import "myapp/hw"` finds its `hw.kspl`. `ksplc info package` names the current folder's package ("A package that names itself (`[package]`)" in [`ksplc/docs/SPEC-tools.md`](../ksplc/docs/SPEC-tools.md)).
+**A project that names itself is found from any folder.** Put a `ksplc.toml` holding `[package]` and `name = "myapp"` at its top, and `import myapp/hw` finds its `hw.kspl`. `ksplc info package` names the current folder's package ("A package that names itself (`[package]`)" in [`ksplc/docs/SPEC-tools.md`](../ksplc/docs/SPEC-tools.md)).
 
 ## VS Code (syntax highlighting, the Language Server, debugging)
 

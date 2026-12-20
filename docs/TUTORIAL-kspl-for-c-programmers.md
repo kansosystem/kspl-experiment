@@ -2,7 +2,7 @@
 
 **This page teaches KSPL to a programmer who knows C well, by what C already does.** A step shows the C you would write, then the KSPL, then what differs and why. The C is there to compare; nothing compiles it. Each section shows one piece of the program and says what that piece teaches. At the end, `main` puts the pieces together, and the page shows what the program prints. Joined in order, the KSPL code blocks are the whole program, which the gates compile and run; it is also one file, [`../ksplc/tests/notation/tutorial_for_c.kspl`](../ksplc/tests/notation/tutorial_for_c.kspl).
 
-**To run it, or anything of your own, the quick start is in the root [`../README.md`](../README.md).** It fetches `ksplc`, writes a first file and runs it in three steps. Nothing on this page needs more than that. To try a line, `ksplc run -` reads a program from standard input, and `ksplc run --eval='import "std/io"; fn main() { io.out().s("hi\n") }'` takes one from the command line.
+**To run it, or anything of your own, the quick start is in the root [`../README.md`](../README.md).** It fetches `ksplc`, writes a first file and runs it in three steps. Nothing on this page needs more than that. To try a line, `ksplc run -` reads a program from standard input, and `ksplc run --eval='import std/io; fn main() { io.out().s("hi\n") }'` takes one from the command line.
 
 **A word the page uses without explaining it**, such as *arena* or *generic*, is in "Words used throughout" in [`SPEC-documents.md`](SPEC-documents.md).
 
@@ -50,14 +50,13 @@
 
 ## Bringing in what the program uses
 
-**An `import` names another file by its path, and the program reaches that file's names through the path's last part**: after `import "std/io"`, it writes `io.out()`. A name listed in braces (`{ List }`) is written bare instead.
+**An `import` names another file by its path, and the program reaches that file's names through the path's last part**: after `import std/io`, it writes `io.out()`. A name listed in braces (`{ List }`) is written bare instead.
 
 ```kspl
-import "std/chars" // `find_char` on a `U8[]`
-import "std/io"
-import "std/list" { List }
-import "std/mem" { Arena }
-import "std/str" { Str }
+import std/{chars, io}
+import std/list { List }
+import std/mem { Arena }
+import std/str { Str }
 ```
 
 ## Printing
@@ -436,7 +435,7 @@ fn version(): I32
     return 1
 ```
 
-**There is no header. `import "path"` reads the other file itself**, as the first lines of this program do. `pub` opens a name to every file. A name with no mark, as here, is open to its own package, and `priv` keeps it to its file. `ksplc doc <file>` lists what a file publishes.
+**There is no header. `import path` reads the other file itself**, as the first lines of this program do. `pub` opens a name to every file. A name with no mark, as here, is open to its own package, and `priv` keeps it to its file. `ksplc doc <file>` lists what a file publishes.
 
 **What you gain:** No header to keep in step with its source, and no include order to get right. `pub` marks exactly what other files may use.
 

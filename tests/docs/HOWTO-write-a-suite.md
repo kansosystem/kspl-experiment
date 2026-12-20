@@ -60,9 +60,9 @@ The smallest suite starts the compiler under test once and checks its exit code:
 
 ```kspl
 #!/usr/bin/env -S ksplc run
-import "ksplc/tests/support/harness" as ksplc_harness
-import "std/verdict"
-import "tests/support/harness"
+import ksplc/tests/support/harness as ksplc_harness
+import std/verdict
+import tests/support/harness
 
 fn main(): I32
     harness.begin(8 * 1024 * 1024)

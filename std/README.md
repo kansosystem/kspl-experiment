@@ -1,14 +1,14 @@
 # std
 
-**The KSPL standard library**: lists and maps, strings, files, the network, threads and more, for anyone writing KSPL. The compiler itself depends on it too. Apart from `std/lang`, each file is imported as `import "std/xxx"` and reached through its alias, the short name before the dot (`io.out()` after `import "std/io"`; ["9. Files and import" in `docs/SPEC-programming-language.md`](../docs/SPEC-programming-language.md#9-files-and-import)).
+**The KSPL standard library**: lists and maps, strings, files, the network, threads and more, for anyone writing KSPL. The compiler itself depends on it too. Apart from `std/lang`, each file is imported as `import std/xxx` and reached through its alias, the short name before the dot (`io.out()` after `import std/io`; ["9. Files and import" in `docs/SPEC-programming-language.md`](../docs/SPEC-programming-language.md#9-files-and-import)).
 
 ## Run it
 
 Save this as `first.kspl`, then run `ksplc run first.kspl`. It prints `first = 42`.
 
 ```kspl
-import "std/list" { List }
-import "std/io"
+import std/list { List }
+import std/io
 
 fn main()
     defer $nums: = List<|I32|>(null)

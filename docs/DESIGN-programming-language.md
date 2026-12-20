@@ -1122,7 +1122,7 @@ Caution: **Mixing them makes a correct program fail to build only when the numbe
 
 ### A name the file cannot see is refused where selected
 
-**Importing a name the file cannot see is a compile error at that `import` line**: `import "p" { Hidden }` with a `priv` `Hidden` gives `cannot access symbol 'Hidden'`. A missing name is refused there too. Asked at each use instead, every road to a name would have to ask again, and some would not. A call, a type, a constant and a struct literal each find a name their own way. Rust and Java refuse it at the import as well.
+**Importing a name the file cannot see is a compile error at that `import` line**: `import p { Hidden }` with a `priv` `Hidden` gives `cannot access symbol 'Hidden'`. A missing name is refused there too. Asked at each use instead, every road to a name would have to ask again, and some would not. A call, a type, a constant and a struct literal each find a name their own way. Rust and Java refuse it at the import as well.
 
 ## The boundary with C
 

@@ -58,10 +58,10 @@ Put the C compiler `clang` on your PATH before starting. `ksplc` passes its gene
 
 2. **Write your first program**
 
-  Save this program as `hello.kspl`, inside the unpacked folder if you downloaded `ksplc`. `import "std/io"` provides the standard library’s input and output functions. The program starts at `main`.
+  Save this program as `hello.kspl`, inside the unpacked folder if you downloaded `ksplc`. `import std/io` provides the standard library’s input and output functions. The program starts at `main`.
 
   ```kspl
-  import "std/io"
+  import std/io
 
   fn main()
       io.out().s("Hello, Kanso!\n")

@@ -7,9 +7,9 @@ The file's form is read and written in KSPL, and the deflate packing and unpacki
 ## Use it
 
 ```kspl
-import "kszip/zip"
-import "std/io"
-import "std/mem" { Arena }
+import kszip/zip
+import std/io
+import std/mem { Arena }
 
 fn main(): I32
     defer arena: = Arena(1 << 20)
@@ -39,11 +39,11 @@ fn main(): I32
 ### Change one part, and keep the rest
 
 ```kspl
-import "kszip/write"
-import "kszip/zip"
-import "std/io"
-import "std/list"
-import "std/mem" { Arena }
+import kszip/write
+import kszip/zip
+import std/io
+import std/list
+import std/mem { Arena }
 
 fn main(): I32
     defer arena: = Arena(1 << 20)

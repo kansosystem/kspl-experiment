@@ -19,29 +19,29 @@ Three differences meet a Python programmer on every line:
 
 | Python | KSPL | File | Import |
 | :-- | :-- | :-- | :-- |
-| `s.strip()`, `lstrip()`, `rstrip()` | `s.trim_spaces()`, `trim_start()`, `trim_end()`: views, no copy. **They drop only space, tab, CR and LF.** For Python's whole set (NBSP, U+3000), walk the ends with `codepoint_at` and `I32.is_unicode_space` | `std/chars` | `import "std/chars"` |
-| `s.split(",")` | `s.split(',', arena)`: one separator byte, gives a `List` of views | `std/str` | `import "std/str"` |
-| `s.splitlines()` | `s.lines(arena)` | `std/str` | `import "std/str"` |
-| `s.replace(a, b)` | `s.replace(a, b, arena)` | `std/str` | `import "std/str"` |
-| `", ".join(parts)` | `", ".join(parts, arena)`; a `List` passes `parts.view()` | `std/str` | `import "std/str"` |
-| `s.lower()` | `s.to_lower_ascii(arena)`: ASCII letters only | `std/str` | `import "std/str"` |
-| `s.startswith(p)`, `s.endswith(p)` | `s.starts_with(p)`, `s.ends_with(p)` | `std/chars` | `import "std/chars"` |
-| `s.find(t)` | `s.find_str(t)`: an `Sz?`, none where Python gives -1 | `std/chars` | `import "std/chars"` |
-| `t in s` | `s.find_str(t).is_some()` | `std/chars` | `import "std/chars"` |
-| `a == b` on text | `a.equals(b)` | `std/list` | `import "std/list"` |
-| `int(s)` | `s.to_i64()`, which fails with `Strnum_error` | `std/strnum` | `import "std/strnum"` |
-| `int(s, 16)` | `s.to_u64_hex()`: with or without `0x`, no sign | `std/strnum` | `import "std/strnum"` |
-| `f"{x} and {y}"` | `arena.text().s("\{x\} and \{y\}").take()` | `std/str` | `import "std/str"` |
-| `print(f"{x}")` | `io.out().s("\{x\}\n")`: a literal formats `\{x\}` itself | `std/io` | `import "std/io"` |
+| `s.strip()`, `lstrip()`, `rstrip()` | `s.trim_spaces()`, `trim_start()`, `trim_end()`: views, no copy. **They drop only space, tab, CR and LF.** For Python's whole set (NBSP, U+3000), walk the ends with `codepoint_at` and `I32.is_unicode_space` | `std/chars` | `import std/chars` |
+| `s.split(",")` | `s.split(',', arena)`: one separator byte, gives a `List` of views | `std/str` | `import std/str` |
+| `s.splitlines()` | `s.lines(arena)` | `std/str` | `import std/str` |
+| `s.replace(a, b)` | `s.replace(a, b, arena)` | `std/str` | `import std/str` |
+| `", ".join(parts)` | `", ".join(parts, arena)`; a `List` passes `parts.view()` | `std/str` | `import std/str` |
+| `s.lower()` | `s.to_lower_ascii(arena)`: ASCII letters only | `std/str` | `import std/str` |
+| `s.startswith(p)`, `s.endswith(p)` | `s.starts_with(p)`, `s.ends_with(p)` | `std/chars` | `import std/chars` |
+| `s.find(t)` | `s.find_str(t)`: an `Sz?`, none where Python gives -1 | `std/chars` | `import std/chars` |
+| `t in s` | `s.find_str(t).is_some()` | `std/chars` | `import std/chars` |
+| `a == b` on text | `a.equals(b)` | `std/list` | `import std/list` |
+| `int(s)` | `s.to_i64()`, which fails with `Strnum_error` | `std/strnum` | `import std/strnum` |
+| `int(s, 16)` | `s.to_u64_hex()`: with or without `0x`, no sign | `std/strnum` | `import std/strnum` |
+| `f"{x} and {y}"` | `arena.text().s("\{x\} and \{y\}").take()` | `std/str` | `import std/str` |
+| `print(f"{x}")` | `io.out().s("\{x\}\n")`: a literal formats `\{x\}` itself | `std/io` | `import std/io` |
 | `len(s)` | `s.len`, in bytes | None | None |
 
 ```kspl
-import "std/chars"
-import "std/io"
-import "std/list"
-import "std/mem" { Arena }
-import "std/str"
-import "std/strnum"
+import std/chars
+import std/io
+import std/list
+import std/mem { Arena }
+import std/str
+import std/strnum
 
 fn main()
     defer arena: = Arena(1 << 16)
@@ -70,30 +70,30 @@ A Python list becomes a `List` when it grows, and a slice (`T[]`) when it is fix
 
 | Python | KSPL | File | Import |
 | :-- | :-- | :-- | :-- |
-| `x in (a, b)`, `x in KEYWORDS` | `T[]::{ a, b }.contains(x)`, `KEYWORDS.contains(x)`: by the element's `equals` | `std/list` | `import "std/list"` |
-| `xs = []`, `xs.append(x)` | `$xs: = List<\|T\|>(arena)`, `xs.push(x)` | `std/list` | `import "std/list" { List }` |
-| `xs.extend(ys)` | `xs.push_all(ys)`, where `ys` is a slice | `std/list` | `import "std/list" { List }` |
-| `xs = [a, b]`, `xs = list(ys)` | `$xs: = List<\|T\|>.from(T[]::{ a, b }, arena)`: a copy of a slice | `std/list` | `import "std/list" { List }` |
-| `xs.extend(f(y) for y in ys)` | `xs.push_each(ys.select(f))`: what a chain yields | `std/list` | `import "std/list" { List }` |
-| `xs == ys` | `xs.equals(ys)`, on a `List` or a slice; another `List` passes `ys.view()` | `std/list` | `import "std/list"` |
-| `[f(x) for x in xs if p(x)]` | `xs.where(p).select(f).to_list(arena)`, on a `List` or a slice | `std/list` | `import "std/list"` |
-| `any(p(x) for x in xs)`, `all(...)` | `xs.any(p)`, `xs.all(p)`, on a `List` or a slice | `std/list` | `import "std/list"` |
-| `sorted(xs)`, `sorted(xs, key=...)` | `xs.order_by(compare, arena)`: stable, as Python's. Compare a key with its `compare` (`a.n.compare(b.n)`); `b.n.compare(a.n)` is `reverse=True`, and a second key is compared only where the first gives 0 | `std/list` | `import "std/list"` |
-| `{}`, `d[k] = v` | `$d: = Map<\|K, V\|>(arena)`, `d[k] = v` | `std/map` | `import "std/map" { Map }` |
-| `d.get(k, default)` | `d[k].unwrap_or(default)`: `d[k]` is a `V?` | `std/map` | `import "std/map" { Map }` |
-| `for k, v in d.items()` | `for e in d.items()`, then `e.key` and `e.value` | `std/map` | `import "std/map" { Map }` |
-| `d.setdefault(k, []).append(x)` | `d.at_or_add(k, List<\|T\|>(arena)).push(x)`: the value in place | `std/map` | `import "std/map" { Map }` |
-| `collections.Counter(xs)` | A `Map` from the element to an `I32`: `d.at_or_add(x, 0)$ += 1` in a `for` loop | `std/map` | `import "std/map" { Map }` |
+| `x in (a, b)`, `x in KEYWORDS` | `T[]::{ a, b }.contains(x)`, `KEYWORDS.contains(x)`: by the element's `equals` | `std/list` | `import std/list` |
+| `xs = []`, `xs.append(x)` | `$xs: = List<\|T\|>(arena)`, `xs.push(x)` | `std/list` | `import std/list { List }` |
+| `xs.extend(ys)` | `xs.push_all(ys)`, where `ys` is a slice | `std/list` | `import std/list { List }` |
+| `xs = [a, b]`, `xs = list(ys)` | `$xs: = List<\|T\|>.from(T[]::{ a, b }, arena)`: a copy of a slice | `std/list` | `import std/list { List }` |
+| `xs.extend(f(y) for y in ys)` | `xs.push_each(ys.select(f))`: what a chain yields | `std/list` | `import std/list { List }` |
+| `xs == ys` | `xs.equals(ys)`, on a `List` or a slice; another `List` passes `ys.view()` | `std/list` | `import std/list` |
+| `[f(x) for x in xs if p(x)]` | `xs.where(p).select(f).to_list(arena)`, on a `List` or a slice | `std/list` | `import std/list` |
+| `any(p(x) for x in xs)`, `all(...)` | `xs.any(p)`, `xs.all(p)`, on a `List` or a slice | `std/list` | `import std/list` |
+| `sorted(xs)`, `sorted(xs, key=...)` | `xs.order_by(compare, arena)`: stable, as Python's. Compare a key with its `compare` (`a.n.compare(b.n)`); `b.n.compare(a.n)` is `reverse=True`, and a second key is compared only where the first gives 0 | `std/list` | `import std/list` |
+| `{}`, `d[k] = v` | `$d: = Map<\|K, V\|>(arena)`, `d[k] = v` | `std/map` | `import std/map { Map }` |
+| `d.get(k, default)` | `d[k].unwrap_or(default)`: `d[k]` is a `V?` | `std/map` | `import std/map { Map }` |
+| `for k, v in d.items()` | `for e in d.items()`, then `e.key` and `e.value` | `std/map` | `import std/map { Map }` |
+| `d.setdefault(k, []).append(x)` | `d.at_or_add(k, List<\|T\|>(arena)).push(x)`: the value in place | `std/map` | `import std/map { Map }` |
+| `collections.Counter(xs)` | A `Map` from the element to an `I32`: `d.at_or_add(x, 0)$ += 1` in a `for` loop | `std/map` | `import std/map { Map }` |
 | `sum(xs)` | A `for` loop: `std/list` has no `sum` | None | None |
 
 A test passed to `where`, `any` or `all` receives a read-only pointer to the element (`T@`). `select` receives the element itself. Write the `;` in an anonymous function even where it captures nothing, as `fn(word: U8[]@; ): Bool`.
 
 ```kspl
-import "std/chars"
-import "std/io"
-import "std/list" { List }
-import "std/map" { Map }
-import "std/mem" { Arena }
+import std/chars
+import std/io
+import std/list { List }
+import std/map { Map }
+import std/mem { Arena }
 
 const KEYWORDS: U8[][] = ::{ "if", "for", "fn" }
 
@@ -130,46 +130,46 @@ fn main()
 
 | Python | KSPL | File | Import |
 | :-- | :-- | :-- | :-- |
-| `open(p).read()` | `io.read_file(p, arena)` | `std/io` | `import "std/io"` |
-| `open(p, "w").write(s)` | `io.write_file(p, s)` | `std/io` | `import "std/io"` |
-| `open(p, "a")` | `io.open(p, "a")`, a `File_stream` | `std/io` | `import "std/io"` |
-| Python's `sys.argv` | `sys.args()`, indexed as `args[i]` | `std/sys` | `import "std/sys"` |
-| `os.path.join(a, b)` | `filepath.join(a, b, arena)` | `std/filepath` | `import "std/filepath"` |
-| `os.path.basename(p)`, `dirname(p)` | `filepath.get_file_name(p)`, `filepath.get_dir_name(p)` | `std/filepath` | `import "std/filepath"` |
-| `os.path.splitext(p)` | `filepath.strip_last_ext(p)` and `filepath.last_ext(p)` | `std/filepath` | `import "std/filepath"` |
-| `os.path.exists(p)`, `isdir(p)` | `fs.exists(p)`, `fs.is_dir(p)` | `std/fs` | `import "std/fs"` |
-| `os.path.abspath(p)` | `filepath.absolute(p, arena)` | `std/filepath` | `import "std/filepath"` |
-| `os.listdir(d)` | `fs.read_dir(d, arena)` | `std/fs` | `import "std/fs"` |
-| `os.walk(d)` | `fs.walk_files(d, fs.skip_none, arena)`: every file under `d` | `std/fs` | `import "std/fs"` |
-| `os.makedirs(d, exist_ok=True)` | `fs.mkdir_all(d)` | `std/fs` | `import "std/fs"` |
-| `os.remove(p)`, `os.rename(a, b)` | `fs.remove_path(p)`, `fs.rename_path(a, b)` | `std/fs` | `import "std/fs"` |
-| `tempfile.mkdtemp()` | `fs.mkdir_unique(base, prefix, arena)` | `std/fs` | `import "std/fs"` |
-| `shutil.copy(a, b)` | `fs.copy_file(a, b)` | `std/fs` | `import "std/fs"` |
-| `shutil.copytree(a, b)` | `fs.copy_tree(a, b, fs.skip_none, arena)`; `b` must not exist yet | `std/fs` | `import "std/fs"` |
+| `open(p).read()` | `io.read_file(p, arena)` | `std/io` | `import std/io` |
+| `open(p, "w").write(s)` | `io.write_file(p, s)` | `std/io` | `import std/io` |
+| `open(p, "a")` | `io.open(p, "a")`, a `File_stream` | `std/io` | `import std/io` |
+| Python's `sys.argv` | `sys.args()`, indexed as `args[i]` | `std/sys` | `import std/sys` |
+| `os.path.join(a, b)` | `filepath.join(a, b, arena)` | `std/filepath` | `import std/filepath` |
+| `os.path.basename(p)`, `dirname(p)` | `filepath.get_file_name(p)`, `filepath.get_dir_name(p)` | `std/filepath` | `import std/filepath` |
+| `os.path.splitext(p)` | `filepath.strip_last_ext(p)` and `filepath.last_ext(p)` | `std/filepath` | `import std/filepath` |
+| `os.path.exists(p)`, `isdir(p)` | `fs.exists(p)`, `fs.is_dir(p)` | `std/fs` | `import std/fs` |
+| `os.path.abspath(p)` | `filepath.absolute(p, arena)` | `std/filepath` | `import std/filepath` |
+| `os.listdir(d)` | `fs.read_dir(d, arena)` | `std/fs` | `import std/fs` |
+| `os.walk(d)` | `fs.walk_files(d, fs.skip_none, arena)`: every file under `d` | `std/fs` | `import std/fs` |
+| `os.makedirs(d, exist_ok=True)` | `fs.mkdir_all(d)` | `std/fs` | `import std/fs` |
+| `os.remove(p)`, `os.rename(a, b)` | `fs.remove_path(p)`, `fs.rename_path(a, b)` | `std/fs` | `import std/fs` |
+| `tempfile.mkdtemp()` | `fs.mkdir_unique(base, prefix, arena)` | `std/fs` | `import std/fs` |
+| `shutil.copy(a, b)` | `fs.copy_file(a, b)` | `std/fs` | `import std/fs` |
+| `shutil.copytree(a, b)` | `fs.copy_tree(a, b, fs.skip_none, arena)`; `b` must not exist yet | `std/fs` | `import std/fs` |
 | `shutil.rmtree(d)` | Not offered: remove the files and folders your program made one by one | — | — |
-| `subprocess.check_output(argv)` | `subproc.run(argv, cwd, timeout_ms, output_cap, arena)`: fails on an exit code other than 0 | `std/subproc` | `import "std/subproc"` |
-| `subprocess.run(argv, capture_output=True)` | `subproc.run_capture(...)`, with the same parameters, and the exit code in its result | `std/subproc` | `import "std/subproc"` |
-| `subprocess.call(argv)` | `subproc.spawn_wait(argv, cwd)`: the child shares the terminal | `std/subproc` | `import "std/subproc"` |
-| `re.compile(p)` | `Regex.compile(p)`, freed with `free()` | `std/regex` | `import "std/regex" { Regex }` |
-| `re.search(p, s)`, `m.group(1)` | `r.find(s)`, a `Match?`; `m.group(1, s)` | `std/regex` | `import "std/regex" { Regex }` |
-| `re.finditer(p, s)` | `r.find_all(s, arena)` | `std/regex` | `import "std/regex" { Regex }` |
-| `re.sub(p, r, s)`, `re.sub(p, fn, s)`, `re.MULTILINE`, `re.I` | `rx.replace(s, r, arena)`; `rx.replace_by(s, make, arena)`, with a function per match; `Regex.compile_with(p, ::{ .multi_line = true, .ignore_case = true })`. The text `r` is copied as it is: `\1` is no group | `std/regex` | `import "std/regex" { Regex }` |
-| Python's `json.loads(s)`, `data["k"]` | `json.parse(s, arena)`, then `doc.val.get("k").as_str()` | `std/json` | `import "std/json"` |
-| Python's `data["srcs"]`, a list of strings | `doc.val.get("srcs").str_list(arena)`: a `List<\|U8[]\|>`, or `.none` unless every element is a string | `std/json` | `import "std/json"` |
-| Python's `json.dumps(data)` | `value.dump(out@)` into a `Str` | `std/json`, `std/str` | `import "std/json"` |
+| `subprocess.check_output(argv)` | `subproc.run(argv, cwd, timeout_ms, output_cap, arena)`: fails on an exit code other than 0 | `std/subproc` | `import std/subproc` |
+| `subprocess.run(argv, capture_output=True)` | `subproc.run_capture(...)`, with the same parameters, and the exit code in its result | `std/subproc` | `import std/subproc` |
+| `subprocess.call(argv)` | `subproc.spawn_wait(argv, cwd)`: the child shares the terminal | `std/subproc` | `import std/subproc` |
+| `re.compile(p)` | `Regex.compile(p)`, freed with `free()` | `std/regex` | `import std/regex { Regex }` |
+| `re.search(p, s)`, `m.group(1)` | `r.find(s)`, a `Match?`; `m.group(1, s)` | `std/regex` | `import std/regex { Regex }` |
+| `re.finditer(p, s)` | `r.find_all(s, arena)` | `std/regex` | `import std/regex { Regex }` |
+| `re.sub(p, r, s)`, `re.sub(p, fn, s)`, `re.MULTILINE`, `re.I` | `rx.replace(s, r, arena)`; `rx.replace_by(s, make, arena)`, with a function per match; `Regex.compile_with(p, ::{ .multi_line = true, .ignore_case = true })`. The text `r` is copied as it is: `\1` is no group | `std/regex` | `import std/regex { Regex }` |
+| Python's `json.loads(s)`, `data["k"]` | `json.parse(s, arena)`, then `doc.val.get("k").as_str()` | `std/json` | `import std/json` |
+| Python's `data["srcs"]`, a list of strings | `doc.val.get("srcs").str_list(arena)`: a `List<\|U8[]\|>`, or `.none` unless every element is a string | `std/json` | `import std/json` |
+| Python's `json.dumps(data)` | `value.dump(out@)` into a `Str` | `std/json`, `std/str` | `import std/json` |
 
 **A child process gets an argument list, never a shell line**, so no quoting is needed and none can go wrong. A time limit is required: past it, the child and all it started are stopped.
 
 ```kspl
-import "std/filepath"
-import "std/fs"
-import "std/io"
-import "std/json"
-import "std/mem" { Arena }
-import "std/regex" { Regex }
-import "std/str" { Str }
-import "std/subproc"
-import "std/sys"
+import std/filepath
+import std/fs
+import std/io
+import std/json
+import std/mem { Arena }
+import std/regex { Regex }
+import std/str { Str }
+import std/subproc
+import std/sys
 
 fn tidy(dir: U8[], arena: Arena$@): Void!fs.Fs_error
     path: = filepath.join(dir, "notes.txt", arena) // os.path.join(dir, "notes.txt")

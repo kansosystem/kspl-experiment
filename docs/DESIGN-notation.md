@@ -64,7 +64,7 @@ Note: **Japanese input most easily slips in the ideographic space** (U+3000). Th
 
 ### Statements sharing a line
 
-**A `;` outside every bracket ends a statement, so one line holds any number of statements and declarations, a whole program included** (`import "std/io"; fn main() { … }`). A program sometimes has to fit where no line break can go: a command-line argument, a JSON string, an HTML attribute, a chat message.
+**A `;` outside every bracket ends a statement, so one line holds any number of statements and declarations, a whole program included** (`import std/io; fn main() { … }`). A program sometimes has to fit where no line break can go: a command-line argument, a JSON string, an HTML attribute, a chat message.
 
 * **It is not a second notation.** The `;` is the separator the notation already had, and `ksplc fmt` puts each statement back on a line of its own.
 
@@ -117,7 +117,7 @@ Note: `make test-notation` watches that a CRLF file is the same program as with 
 
 Write `io.out()` when `out` alone would be unclear, and plain `Arena` when the name already says what it is. A prefix is **part of the name, showing at the use site**. Where the name alone says what the thing is, the prefix says it twice; where it does not, fix the name.
 
-**A name can enter the unprefixed space (selective import, `import "…" { Name }`; docs/SPEC-programming-language.md §9) only if all three hold:**
+**A name can enter the unprefixed space (selective import, `import … { Name }`; docs/SPEC-programming-language.md §9) only if all three hold:**
 
 | # | Condition | Passes | Fails |
 | :-- | :-- | :-- | :-- |
@@ -127,13 +127,27 @@ Write `io.out()` when `out` alone would be unclear, and plain `Arena` when the n
 
 **A name's spelling is fixed once per name, not per file.** `mod.Name` in one place and `Name` in another is one thing written two ways ("One notation per purpose" in [`DESIGN-principles.md`](DESIGN-principles.md)). The conditions apply to types and functions alike.
 
-### A folder's imports share one line
+### A folder's imports share one statement
 
-**A file often imports eight files or more, and most come from one folder** (`std/`). So `import "std/{fs, io, list}"` imports a folder's files on one line.
+**A file often imports eight files or more, and most come from one folder** (`std/`). So `import std/{fs, io, list}` imports a folder's files in one statement.
 
 * **The group is one level, at the path's end.** Nested groups and a choice of how far to merge them are the shapes that divide other languages' users. So nothing nests, and the formatter decides the shape.
-* **The path stays one string.** A search for `"std/` still finds every import of `std`, and the braces are visible inside it.
-* **A file with something of its own keeps its line**: an `as`, a `{ }`, an attribute or a comment. In a group it would not show which file it is about.
+* **The path is written bare, so each file can say something of its own.** Inside a string, a `//` is text and an `as` cannot be told from a file's name. Bare, a file in a group takes its `as` and a comment after it, and keeps them when the formatter joins it to its folder:
+
+  ```kspl
+  import ksplc/base/{
+      ast_kinds as base_ast_kinds,
+      cache as base_cache, // the build cache
+  }
+  ```
+
+  * The price: a file whose name holds a space, a `-` or another mark cannot be imported. A file imported by name is named as an identifier is, so the tree holds none.
+  * The price: a search for `"std/` no longer finds the imports of `std`. Search for `import std/` and `std/{`, or ask the language server, which answers from the tree.
+* **A comment after an import says why it stands there, never which names it brings.** The code shows what it uses, and the language server finds each use. A comment on one file puts its whole group one file to a line. So it says what the code cannot: a side effect (`##compile`), a build it serves.
+* **`embed` keeps its quotes.** It names any file (`.md`, `.docx`), whose name may hold any mark, and it brings in no names.
+* **The length decides a group's shape, not how it was typed.** A group stays on one line where it fits and holds no comment. Else each file takes a line of its own, with a `,` after it. A rule that read the source's trailing `,` would give the same imports two shapes, chosen by whoever typed them last. Collapsing a group would also mean deleting a mark by hand.
+* **A `{ }` of names fills its lines instead.** It holds many short names (`{ ., Arena, Str }`); one to a line would make a long column of them.
+* **An import with an attribute, a `{ }` or a comment line above it keeps its line.** In a group, each would no longer show which file it is about.
 
 ### A `.` in the braces brings in the file's name
 

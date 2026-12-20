@@ -13,9 +13,9 @@ Run `make test` from this folder with `ksplc` ([`lib/ksdb/Makefile`](Makefile)).
 This example appends one record, reads the records from oldest to newest, then asks for the newest record of one `kind`:
 
 ```kspl
-import "ksdb/log" as ksdblog
-import "ksdb/ram_store" as ram
-import "std/io"
+import ksdb/log as ksdblog
+import ksdb/ram_store as ram
+import std/io
 
 const KIND_SAMPLE: U16 = 1
 const KIND_POLICY: U16 = 2

@@ -145,7 +145,7 @@ Caution: **Call it after the functions have been dropped.** A type named only in
 | `type_id` | Sema resolves source types; Lower assigns types to synthesized nodes | Lower, both backends and editor queries; IDs belong to the command's semantic environment |
 | `def_node` | Sema links uses to declarations; Lower links synthesized references | Lower, pruning, LLVM local identity and editor navigation; valid while the command's AST arena lives |
 | `sym_ptr` | Sema attaches a declaration's symbol | Semantic resolution and later declaration queries; type-erased because base cannot import Sema; valid in the same command |
-| `ival` | Parse records parentheses. Normalization and Sema mark synthesized forms. Normalization gives a file of an import group the length of its name, as the place a note marks. Sema resolves member slots and the field each struct-literal initializer writes. Lower marks propagated throws, a field it fills in place, and the variant a `switch` label or a payload read names | Read according to node kind by lint, Lower or a backend; the parse cache preserves the parse-stage payload only |
+| `ival` | Parse records parentheses. Normalization and Sema mark synthesized forms. Normalization gives an import's path its written length, and a group's file the length of its name: the place a note marks. Sema resolves member slots and the field each struct-literal initializer writes. Lower marks propagated throws, a field it fills in place, and the variant a `switch` label or a payload read names | Read according to node kind by lint, Lower or a backend; the parse cache preserves the parse-stage payload only |
 | a declaration's identifier `text` | Lower's ABI pass writes the final C name | Both backends write it as it stands |
 
 **`ival` keeps kind-specific facts in one existing word**, so a fact only a few kinds need costs no node a field. A member slot and a struct-literal field index save LLVM a second lookup by name. A propagated throw tells both outputs to extend the error trace; that mark is named once in `base/ast_ext.kspl`.
@@ -159,7 +159,7 @@ Caution: **Call it after the functions have been dropped.** A type named only in
 *ARC* (automatic reference counting) counts a value's owners. The compiler inserts a `retain` (+1) where a value is copied and a `release` (−1) where an owner goes away; at 0 the value is freed.
 
 ```kspl
-import "std/refcount"
+import std/refcount
 
 fn main(): I32
     a: = refcount.Rc<|I32|>(7) // count 1

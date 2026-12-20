@@ -31,8 +31,8 @@ Run `ksplc doc lib/kscrypt/<file>` to list a file's published API.
 **Two programs agree on a secret with `kem`.** The receiver makes a key pair and sends its public key. The sender encapsulates to that key, and sends the ciphertext:
 
 ```kspl
-import "kscrypt/crypto"
-import "kscrypt/kem" { Kem_key, Kem_kind }
+import kscrypt/crypto
+import kscrypt/kem { Kem_key, Kem_kind }
 
 fn agree(): Void!crypto.Crypto_error
     kind: = Kem_kind.ml_kem_768

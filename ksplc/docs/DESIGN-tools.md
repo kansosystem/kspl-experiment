@@ -115,7 +115,7 @@ The walk reaches files that cannot be built, such as the fixtures in `tests/nega
 
 Caution: **Match on the definition, not the spelling**: the same spelling appears in comments, strings and other names.
 
-**A name in a selective import's braces is a place of what it names.** In `import "lib" { helper }`, the `helper` is a use of `lib`'s `helper` (the analysis binds it, `check_import_symbols` in `ksplc/sema/decl/access.kspl`). Skipped, a rename would leave the import line naming a function `lib` no longer declares.
+**A name in a selective import's braces is a place of what it names.** In `import lib { helper }`, the `helper` is a use of `lib`'s `helper` (the analysis binds it, `check_import_symbols` in `ksplc/sema/decl/access.kspl`). Skipped, a rename would leave the import line naming a function `lib` no longer declares.
 
 **A closure's capture is a place of the outer local it names.** In `fn(x: I32; limit: I32)`, the capture `limit` and every `limit` in the body belong to the outer `limit`, from whichever of them the request starts. The body reads a rebinding the desugaring makes (`n: = env.n$`), so the walk links that rebinding to the outer local through the capture's place (`capture_source` and `linked_defs` in `ksplc/lsp/uses.kspl`). Skipped, a rename leaves the closure reading a name that is gone.
 
@@ -346,7 +346,9 @@ Caution: **`base_locate.is_same_file` is not the pattern to copy.** It matches a
 
 ## The formatter reorders the `import`s as text, before the printer
 
-**The formatter sorts the `import` lines first, in a stage before the printer** (`ksplc/fmt/import.kspl`). **It sorts the original text rather than the tree, and only then lays out the file.** The same stage joins each folder's plain imports into one group.
+**The formatter sorts the `import` lines first, in a stage before the printer** (`ksplc/fmt/import.kspl`). **It sorts the original text rather than the tree, and only then lays out the file.** The same stage joins each folder's imports into one group, with each file's `as` and comment, and writes a path in quotes bare.
+
+**That stage alone lays an import out; the printer writes each as it stands** (`format_import`). An import's shape follows its own rules ("A folder's imports share one statement" in [`../../docs/DESIGN-notation.md`](../../docs/DESIGN-notation.md)). A group goes one file to a line by its length and comments; a `{ }` of names fills its lines. The printer's rules for other braces would fold a group holding comments, and once broke a `{ }` holding one, dropping its `}`.
 
 **It reads the tree the parser gives, before normalization.** There a group is still one `import`, so its text and its comments stay one item. Every later stage of the compiler sees one `import` per file instead (`import_group_entries` in `ksplc/parse/normalize_decl.kspl`).
 

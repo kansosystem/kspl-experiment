@@ -20,8 +20,8 @@ It is for whoever writes a grammar for a format or a language, and for whoever c
 **Read the grammar once, then make one `Target` for each input text.** A `Target` is one input being parsed, borrowing the rules and the memo table from the grammar you read. Calling `parse_grammar` per input would rebuild both every time.
 
 ```kspl
-import "kspeg/engine" as kspeg
-import "kspeg/notation" as kspeg_notation
+import kspeg/engine as kspeg
+import kspeg/notation as kspeg_notation
 
 $meta: = kspeg_notation.Meta(grammar_text, arena)
 parser: = meta.parse_grammar()!

@@ -2,7 +2,7 @@
 
 **This page teaches KSPL by walking through one small program, one declaration at a time.** It is for programmers who know another language, such as Python, JavaScript or C. If you know C well, [`TUTORIAL-kspl-for-c-programmers.md`](TUTORIAL-kspl-for-c-programmers.md) teaches the same language by what C already does. Each section shows one piece of the program and says what that piece teaches. At the end, `main` puts the pieces together, and the page shows what the program prints. Joined in order, the KSPL code blocks are the whole program, which the gates compile and run; it is also one file, [`../ksplc/tests/notation/tutorial.kspl`](../ksplc/tests/notation/tutorial.kspl).
 
-**To run it, or anything of your own, the quick start is in the root [`../README.md`](../README.md).** It fetches `ksplc`, writes a first file and runs it in three steps. Nothing on this page needs more than that. To try a line, `ksplc run -` reads a program from standard input, and `ksplc run --eval='import "std/io"; fn main() { io.out().s("hi\n") }'` takes one from the command line.
+**To run it, or anything of your own, the quick start is in the root [`../README.md`](../README.md).** It fetches `ksplc`, writes a first file and runs it in three steps. Nothing on this page needs more than that. To try a line, `ksplc run -` reads a program from standard input, and `ksplc run --eval='import std/io; fn main() { io.out().s("hi\n") }'` takes one from the command line.
 
 **A word the page uses without explaining it**, such as *arena* or *generic*, is in "Words used throughout" in [`SPEC-documents.md`](SPEC-documents.md).
 
@@ -48,13 +48,13 @@
 
 ## Bringing in what the program uses
 
-**An `import` names another file by its path, and the program reaches that file's names through the path's last part**: after `import "std/io"`, it writes `io.out()`. A name listed in braces (`{ List }`) is written bare instead.
+**An `import` names another file by its path, and the program reaches that file's names through the path's last part**: after `import std/io`, it writes `io.out()`. A name listed in braces (`{ List }`) is written bare instead.
 
 ```kspl
-import "std/io"
-import "std/list" { List }
-import "std/mem" { Arena }
-import "std/str" { Str }
+import std/io
+import std/list { List }
+import std/mem { Arena }
+import std/str { Str }
 ```
 
 ## Naming a value, and why the type is written

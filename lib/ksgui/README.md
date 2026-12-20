@@ -7,8 +7,8 @@ ksgui gives a native KSPL program a window. The window is a page in a browser th
 ## Run it
 
 ```kspl
-import "ksgui/gui" { ., Label, Window }
-import "std/strfmt" as _strfmt
+import ksgui/gui { ., Label, Window }
+import std/strfmt as _strfmt
 
 struct Counter //< the program's state: what its handlers read and change
     win: Window$@ //< the window, whose `text` builds a text with a number in it
@@ -66,7 +66,7 @@ Run `make test` from this folder with `ksplc` and a C compiler ([`lib/ksgui/Make
 | A question, a file | `"ksgui/dialog" as _dialog` | `win.dialog().ask(…)`, `save_file(…)`, `open_file(…)` | Nothing: the answer comes to a function |
 | A copy | `"ksgui/clipboard" as _clipboard` | `win.clipboard().copy_text("…")`, `copy_image(image)`, `copy_image_at(image, 1)` | Nothing: `on_done` hears how it went |
 
-**A program that never names a file's type itself imports the file under a `_` name**: `import "ksgui/tint" as _tint`. `label.set_tint(.green)` needs the import, and names no type. A table's `set_tint` needs none: `ksgui/table` brings it.
+**A program that never names a file's type itself imports the file under a `_` name**: `import ksgui/tint as _tint`. `label.set_tint(.green)` needs the import, and names no type. A table's `set_tint` needs none: `ksgui/table` brings it.
 
 **Layout has three boxes and one word.** A column puts its parts top to bottom, each as wide as the column. A row puts them left to right, on one text line. A grid fills its cells row by row. `stretch()` lets a part take the free room of its row or column. A grid gives a column the free width with `stretch_column(1)`. A field puts its label first, so a grid of two columns lines up a form. A button keeps its text on one line, and a text beside it wraps instead.
 
@@ -232,7 +232,7 @@ Run `ksplc doc lib/ksgui/gui.kspl` to list the published API of one file. Each o
 * **Two parts with one text have one name.** The test page then stops and says so. Name each with `named()`.
 * **A row's place changes when a row above it is removed.** Keep what a row stands for in the program's state, and find the row from it.
 * **A tint alone tells some people nothing.** Change the text with it, as `●` and `○`.
-* **A variable named `table` or `log` hides a file imported under that name.** Import with braces, `import "ksgui/table" { Table }`, and the name stays free.
+* **A variable named `table` or `log` hides a file imported under that name.** Import with braces, `import ksgui/table { Table }`, and the name stays free.
 * **A copy that follows no press is refused by the browser.** A timer's function cannot copy. `on_done` then hears false.
 * **In a grid, the cells after a hidden part move up into its place.** Hide a whole field, or a whole row of the grid.
 * **A group's name is its title, and a tab's is its title.** Where a table inside has the same label, give one of them another name with `named()`.

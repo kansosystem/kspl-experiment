@@ -7,10 +7,10 @@ ksxml is plain KSPL, with no C library. It reads no DTD, so no entity can grow a
 ## Use it
 
 ```kspl
-import "ksxml/xml"
-import "std/io"
-import "std/mem" { Arena }
-import "std/strfmt" as _strfmt
+import ksxml/xml
+import std/io
+import std/mem { Arena }
+import std/strfmt as _strfmt
 
 priv const W: U8[] = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 
@@ -58,10 +58,10 @@ fn main(): I32
 A tree suits a document already in memory, such as a Word part. The program then asks for an element by its place, as Python's ElementTree does. This prints each paragraph's style and its text, leaving out deleted text:
 
 ```kspl
-import "ksxml/tree"
-import "std/io"
-import "std/mem" { Arena }
-import "std/strfmt" as _strfmt
+import ksxml/tree
+import std/io
+import std/mem { Arena }
+import std/strfmt as _strfmt
 
 priv const W: U8[] = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 
@@ -105,10 +105,10 @@ fn main(): I32
 Give `read_next` an arena of its own. It clears that arena before each row, so memory holds one row's tree, however many rows the sheet has:
 
 ```kspl
-import "ksxml/tree"
-import "ksxml/xml"
-import "std/io"
-import "std/mem" { Arena }
+import ksxml/tree
+import ksxml/xml
+import std/io
+import std/mem { Arena }
 
 priv const S: U8[] = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 

@@ -1,23 +1,30 @@
-//< Sorts the run of `import`s by name, and joins the plain ones of a folder into a group (a stage
-//< before the formatter)
+//< Sorts the run of `import`s by name, joins each folder's files into a group, and lays each import
+//< out (a stage before the formatter)
 //< It rebuilds the original text in the new order and parses it again, rather than reordering the
-//< tree. The rewritten region starts at the first import, and a blank line separates runs.
-//< **Each folder's plain imports in a run become one group** (`import "std/{fs, io}"`), so a file
-//< is imported one way ("Files and import" in `../../docs/SPEC-programming-language.md`). An import
-//< with an `as`, a `{ … }`, an attribute or a comment of its own stays on its line.
-//< Caution: **Do not reorder by looking at lines**: a test fixture (`"""…"""`) can hold an
-//< `import` line.
-import "ksplc/base/ast" { Ast_node }
-import "ksplc/base/ast_ext" as base_ast_ext
-import "ksplc/base/ast_spell" as base_ast_spell
-import "ksplc/base/lines" { line_end, line_start, skip_blanks }
-import "ksplc/base/literal" { literal_end }
-import "ksplc/parse/normalize_decl" as _parse_normalize_decl // `import_group_files`
-import "std/chars" // the one-character checks
-import "std/list" { List }
-import "std/math"
-import "std/mem" { Arena }
-import "std/str" { Str }
+//< tree. A blank line separates runs. **Each folder's files in a run become one group**
+//< (`import std/{fs, io}`), so a file is imported one way ("Files and import" in
+//< `../../docs/SPEC-programming-language.md`); a file keeps its `as` and the comment after it. An
+//< import with a `{ … }`, an attribute or a comment line above it stays on its line.
+//< **This stage alone lays an import out**, its path bare; the printer writes each as it stands
+//< (`format_import` below). Caution: **Do not reorder by looking at lines**: a test fixture
+//< (`"""…"""`) can hold an `import` line.
+import ksplc/base/ast { Ast_node }
+import ksplc/base/{ast_ext as base_ast_ext, ast_spell as base_ast_spell, locate as base_locate}
+import ksplc/base/lines { line_end, line_start, skip_blanks }
+import ksplc/base/literal { literal_end }
+import ksplc/fmt/comment as fmt_comment
+import ksplc/fmt/printer { Formatter }
+import std/{chars, math}
+import std/list { List }
+import std/mem { Arena }
+import std/str { Str }
+
+priv const GROUP_INDENT: U8[] = "    " //< how far a group's files stand in, one to a line
+
+priv struct Entry //< one file an import names, as a group writes it
+    file: U8[] //< its path, folder included
+    alias: U8[] //< the `as` written after it, or empty
+    comment: U8[] //< the comment after it on its line (`// …`), or empty
 
 priv struct Item //< the unit of reordering
     //< Positions are offsets into the original; `end` excludes the newline.
@@ -32,16 +39,19 @@ priv struct Item //< the unit of reordering
     stmt_end: Sz //< the end of the `import` itself, before a comment on its line
     end: Sz
     new_group: Bool //< a blank line sits before this item (a new group starts here)
-    files: List<|U8[]|> //< the path of each file it names; empty where it names none to group
-    plain: Bool //< it is a bare path or group with nothing of its own, so it can join a group
+    entries: List<|Entry|> //< the files it names, to join a group; empty where it joins none
+    text: U8[] //< the `import` laid out alone, for an item that joins no group
 
 priv fn stmt_end_from(src: U8[], from: Sz): Sz //< it returns just after the `import`'s `;`
-    //< A `;` inside a string literal is not counted.
+    //< A `;` inside a string literal or a comment is not counted: a group's files take comments.
     $i: = from
     for i < src.len
         c: = (src.ptr + i)$
         if c == '"' || c == '\''
             i = literal_end(src, i)
+            continue
+        if src.starts_with("//", i)
+            i = line_end(src, i)
             continue
         if c == ';'
             return i + 1
@@ -99,18 +109,200 @@ priv fn has_blank_line(src: U8[], from: Sz, to: Sz): Bool //<
         i += 1
     return false
 
-priv fn collect_items(src: U8[], root: Ast_node@, arena: Arena$@): List<|Item|> //<
+priv fn count_comments(src: U8[], from: Sz, to: Sz): Sz //< how many `//` comments [from, to) holds
+    $n: Sz = 0
+    $i: = from
+    for i < to
+        if src.starts_with("//", i)
+            n += 1
+            i = line_end(src, i)
+            continue
+        i += 1
+    return n
+
+priv fn is_bare_part(part: U8[]): Bool //< a run of letters, digits, `_` and `.` (`..`, `my.app`)
+    if part.len == 0
+        return false
+    for c in part
+        if !c.is_alnum() && c != '_' && c != '.'
+            return false
+    return true
+
+priv fn is_bare_path(path: U8[]): Bool //<
+    //< Whether `path` can be written without quotes: its parts are `is_bare_part`, between `/`
+    //< It follows `Import_path` in `../kspl.kspeg`. A path that cannot keeps its quotes, and the
+    //< parser then says why.
+    $from: Sz = 0
+    for i in Range(path.len + 1)
+        if i == path.len || path[i] == '/'
+            if !is_bare_part(path.sub(from, i - from))
+                return false
+            from = i + 1
+    return true
+
+priv fn written_path(path: U8[], arena: Arena$@): U8[] //< `path` as an import writes it
+    return (path if is_bare_path(path)
+        else arena.text().c('"').s(path).c('"').take())
+
+priv fn entry_comment(src: U8[], from: Sz, to: Sz): U8[] //<
+    //< The comment after a group's file that starts at `from`, before the group's end `to`
+    //< It is the `// …` after the file's `as` and its `,`, on the same line; empty where none is.
+    $i: = from
+    for i < to && src[i] != ',' && src[i] != '}' && src[i] != '\n' &&
+        !src.starts_with("//", i)
+        i += 1
+    if i < to && src[i] == ','
+        i += 1
+    i = skip_blanks(src, i)
+    if src.starts_with("//", i)
+        return src.sub(i, line_end(src, i) - i).trim_end()
+    return ""
+
+priv fn bare_entries(src: U8[], decl: Ast_node$@, arena: Arena$@): List<|Entry|>? //<
+    //< The files of an import whose path is written bare, with their `as` and comments
+    //< `.none` where a comment inside its group belongs to no file: the group is kept as written.
+    bare: = decl.find_child(.k_decl_import_path)
+    $out: = List<|Entry|>(arena)
+    group: = bare.find_child(.k_import_group)
+    if group == null
+        path: = bare.find_child(.k_import_path)
+        out
+            .push(Entry::{ .file = path.text, .alias = decl.get_import_alias(), .comment = "" })
+        return .some(out)
+    folder: = bare.find_child(.k_import_folder).text
+    close: = group.last_child()
+    group_end: = close.loc.offset + 1
+    $attached: Sz = 0
+    for e in group.children
+        if e.kind_id != .k_import_group_entry
+            continue
+        alias: = e.find_child(.k_identifier)
+        comment: = entry_comment(src, e.loc.offset, group_end)
+        if comment.len > 0
+            attached += 1
+        out
+            .push(Entry::{ .file = arena.text().s(folder)
+            .s(e.find_child(.k_import_path).text).take(),
+            .alias = "" if alias == null else alias.text, .comment = comment })
+    if count_comments(src, group.loc.offset, group_end) != attached
+        return .none
+    return .some(out)
+
+priv fn quoted_entries(decl: Ast_node$@, arena: Arena$@): List<|Entry|>? //<
+    //< The files of an import whose path is a quoted string, with the `as` of a single file
+    path: = decl.get_import_path_text() catch
+        return .none
+    $out: = List<|Entry|>(arena)
+    files: = base_locate.import_files(path, arena)
+    alias: = decl.get_import_alias() if files.len == 1 else ""
+    for f in files
+        out.push(Entry::{ .file = f, .alias = alias, .comment = "" })
+    return .some(out)
+
+priv fn entry_text(entry: Entry, name: U8[], arena: Arena$@): U8[] //<
+    //< a file as a line or group writes it
+    return (name if entry.alias.len == 0
+        else arena.text().s(name).s(" as ").s(entry.alias).take())
+
+priv fn names_line(names: List<|U8[]|>@, comments: List<|U8[]|>@, head: U8[], open: U8[],
+    close: U8[], column_limit: Sz, arena: Arena$@): U8[] //<
+        //< `head` and the names between `open` and `close`: on one line, or one name to a line
+        //< **One line where it fits and no name has a comment**; else each name on its own line,
+        //< with a `,` after each and its comment after that.
+    $width: = head.len + open.len + close.len
+    $commented: = false
+    for k in Range(names.len)
+        width += names.get(k).len + (2 if k > 0 else 0)
+        commented = commented || comments.get(k).len > 0
+    out: = arena.text().s(head)
+    if !commented && width <= column_limit
+        out.s(open)
+        for k in Range(names.len)
+            out.s(", " if k > 0 else "").s(names.get(k))
+        return out.s(close).take()
+    out.s(open.trim_end())
+    for k in Range(names.len)
+        out.c('\n').s(GROUP_INDENT).s(names.get(k)).c(',')
+        if comments.get(k).len > 0
+            out.c(' ').s(comments.get(k))
+    return out.c('\n').s(close.trim_start()).take()
+
+priv fn filled_names(names: List<|U8[]|>@, head: U8[], column_limit: Sz, arena: Arena$@): U8[] //<
+    //< `head` and its `{ … }` of names, as many to a line as fit, the next lines four columns in
+    //< **A `{ … }` of names keeps the filled layout**: one name to a line, as a group's files go,
+    //< would make a long list of short names a long column.
+    out: = arena.text().s(head).s(" {")
+    $col: = head.len + 2
+    for k in Range(names.len)
+        last: = k + 1 == names.len
+        word: = arena.text().s(names.get(k)).s(" }" if last else ",").take()
+        if col + 1 + word.len > column_limit && col > GROUP_INDENT.len
+            out.c('\n').s(GROUP_INDENT)
+            col = GROUP_INDENT.len
+        else
+            out.c(' ')
+            col += 1
+        out.s(word)
+        col += word.len
+    return out.take()
+
+priv fn alone_text(src: U8[], decl: Ast_node$@, column_limit: Sz, arena: Arena$@): U8[] //<
+    //< An import that joins no group, laid out: its path bare, its `{ … }` by the group's rule
+    //< **A `{ … }` holding a comment is kept as written**, as its comments belong to its names.
+    stmt_end: = stmt_end_from(src, decl.loc.offset)
+    $written: = src.sub(decl.loc.offset, stmt_end - decl.loc.offset)
+    $path: U8[] = ""
+    if quoted: = decl.get_import_path_text()
+        if quoted.find_char('{').is_some()
+            return written // a quoted group that cannot join one: the loader says why
+        path = written_path(quoted, arena)
+        // **A line kept as written still takes its path bare.**
+        string: = decl.get_import_path()
+        at: = string.loc.offset - decl.loc.offset
+        written = arena.text().s(written.sub(0, at)).s(path)
+            .s(written.sub_from(at + string.text.len)).take()
+    else
+        bare: = decl.find_child(.k_decl_import_path)
+        if bare == null || bare.find_child(.k_import_group) != null
+            return written // a group with a comment of no file's: kept as written
+        path = bare.find_child(.k_import_path).text
+    head: = arena.text().s("import ").s(path)
+    alias: = decl.get_import_alias()
+    if alias.len > 0
+        head.s(" as ").s(alias)
+    list: = decl.get_decl_import_selector_list()
+    if list == null
+        return head.c(';').take()
+    close: = list.last_child()
+    if count_comments(src, list.loc.offset, close.loc.offset) > 0
+        return written
+    $names: = List<|U8[]|>(arena)
+    for c in list.children
+        if c.kind_id == .k_decl_import_plus
+            names.push(".")
+        else if c.kind_id == .k_decl_import_selector
+            names.push(c.get_selector_name().text)
+    return arena.text().s(filled_names(names@, head.take(), column_limit, arena)).c(';').take()
+
+priv fn collect_items(src: U8[], root: Ast_node@, column_limit: Sz, arena: Arena$@): List<|Item|> //<
     //< It collects the import items at the head of the file
     //< It stops at the first declaration that is not an import.
     $items: = List<|Item|>(arena)
     $prev_end: Sz = 0
     for top in root.children
         inner: = top.unwrap_top_level()
+        // **A directive above the first import stays above it** (`##lint(…)` for the file).
+        if inner != null && inner.kind_id == .k_decl_directive && items.len == 0
+            continue
         if inner == null || inner.kind_id != .k_decl_import
             break
-        path_opt: = inner.get_import_path_text()
-        if path_opt.is_none()
-            break // not a plain string path: sema rejects it
+        $entries_opt: List<|Entry|>? = .none
+        if inner.find_child(.k_decl_import_path) != null
+            entries_opt = bare_entries(src, inner, arena)
+        else
+            entries_opt = quoted_entries(inner, arena)
+            if entries_opt.is_none()
+                break // not a plain string path: sema rejects it
         body_start: = inner.loc.offset
         if body_start >= src.len
             break
@@ -123,20 +315,29 @@ priv fn collect_items(src: U8[], root: Ast_node@, arena: Arena$@): List<|Item|> 
         floor: = prev_end if items.len > 0 else decl_start
         start: = lead_start(src, body_start, floor)
         own: = first_attribute(src, start, body_start)
-        files: = top.import_group_files(arena)
-        list: = inner.get_decl_import_selector_list()
         // **A comment above it is its own, unless it heads the run** (the first item's lead).
         new_group: = has_blank_line(src, prev_end, start) if items.len > 0 else false
         heads: = items.len == 0 || new_group
-        bare: =
-            list == null && inner.get_import_alias().len == 0 && own == body_start &&
-            (heads || start == body_start) && end == stmt_end
-        path: = path_opt.unwrap_or("")
+        $entries: = entries_opt catch List<|Entry|>(arena)
+        // **A comment after the `import` belongs to its one file**; after a group, to none.
+        tail: = src.sub(stmt_end, end - stmt_end).trim_spaces()
+        if tail.len > 0 && entries.len == 1 && entries.get(0).comment.len == 0
+            $one: = entries.get(0)
+            one.comment = tail
+            entries.set(0, one)
+        $all_bare: = entries.len > 0
+        for e in entries
+            all_bare = all_bare && is_bare_path(e.file)
+        joins: =
+            entries_opt.is_some() && inner.get_decl_import_selector_list() == null &&
+            own == body_start && (heads || start == body_start) &&
+            (tail.len == 0 || entries.len == 1) && all_bare &&
+            entries.get(0).file.find_char('/').is_some()
         items
-            .push(Item::{ .key = files.get(0) if files.len > 0 else path, .lead = start, .own = own,
-            .body = body_start, .stmt_end = stmt_end, .end = end, .new_group = new_group,
-            .files = files,
-            .plain = bare && files.len > 0 && path.find_char('/').is_some() })
+            .push(Item::{ .key = entries.get(0).file if entries.len > 0 else "", .lead = start,
+            .own = own, .body = body_start, .stmt_end = stmt_end, .end = end,
+            .new_group = new_group, .entries = entries if joins else List<|Entry|>(arena),
+            .text = "" if joins else alone_text(src, inner, column_limit, arena) })
         prev_end = end
     return items
 
@@ -144,72 +345,68 @@ priv struct Line //< one line the rewritten run holds, with the key it is sorted
     key: U8[]
     text: U8[]
 
-priv fn group_lines(files: List<|U8[]|>@, column_limit: Sz, out: List<|Line|>$@, arena: Arena$@) //<
-    //< The plain imports of one folder (`files` in name order): one line, or a group per line
-    //< **A group longer than the line is cut into groups that fit**, as a path cannot be split.
-    $at: Sz = 0
-    for at < files.len
-        dir: = files.get(at).sub(0, files.get(at).rfind_char('/').unwrap_or(0) + 1)
-        line: = arena.text()
-        // `import "` + the folder + `{` + the names + `}"`; the `;` is not in the line written
-        $width: = "import \"".len + dir.len + 3
-        $n: Sz = 0
-        for at + n < files.len
-            name: = files.get(at + n).sub_from(dir.len)
-            more: = name.len + (2 if n > 0 else 0)
-            if n > 0 && width + more > column_limit
-                break
-            if n > 0
-                line.s(", ")
-            line.s(name)
-            width += more
-            n += 1
-        names: = line.take()
-        text: =
-            (arena.text().s("import \"").s(files.get(at)).s("\";").take() if n == 1
-            else arena.text().s("import \"").s(dir).c('{').s(names).s("}\";").take())
-        out.push(Line::{ .key = files.get(at), .text = text })
-        at += n
+priv fn folder_lines(entries: List<|Entry|>@, column_limit: Sz, out: List<|Line|>$@,
+    arena: Arena$@) //<
+        //< The files of one folder (`entries` in name order): a line of its own, or one group
+        //< **A group too long for its line, or holding a comment, puts each file on a line**
+        //< (`names_line`).
+    first: = entries.get(0)
+    if entries.len == 1
+        line: = arena.text().s("import ").s(entry_text(first, first.file, arena)).c(';')
+        if first.comment.len > 0
+            line.c(' ').s(first.comment)
+        out.push(Line::{ .key = first.file, .text = line.take() })
+        return
+    folder: = first.file.sub(0, first.file.rfind_char('/').unwrap_or(0) + 1)
+    $names: = List<|U8[]|>(arena)
+    $comments: = List<|U8[]|>(arena)
+    for e in entries
+        names.push(entry_text(e, e.file.sub_from(folder.len), arena))
+        comments.push(e.comment)
+    head: = arena.text().s("import ").s(folder).take()
+    out
+        .push(Line::{ .key = first.file,
+        .text = arena.text()
+        .s(names_line(names@, comments@, head, "{", "}", column_limit, arena)).c(';').take() })
 
 priv fn run_lines(src: U8[], items: List<|Item|>@, lo: Sz, hi: Sz, column_limit: Sz,
     arena: Arena$@): List<|Line|> //<
-        //< The lines of one run [lo, hi) in name order, its plain imports joined per folder
+        //< The lines of one run [lo, hi) in name order, each folder's files joined
         //< The run's heading (the first item's lead) is not among them.
     $lines: = List<|Line|>(arena)
-    $plain: = List<|U8[]|>(arena)
+    $joining: = List<|Entry|>(arena)
     for idx in Range.from(lo, hi)
         $it: = items.get(idx)
-        if it.plain
-            plain.push_all(it.files.slice())
+        if it.entries.len > 0
+            joining.push_all(it.entries.slice())
             continue
         from: = it.own if idx == lo else it.lead
         lines
             .push(Line::{ .key = it.key,
-            .text = arena.text().s(src.sub(from, it.body - from))
-            .s(src.sub(it.body, it.stmt_end - it.body))
+            .text = arena.text().s(src.sub(from, it.body - from)).s(it.text)
             .s(src.sub(it.stmt_end, it.end - it.stmt_end)).take() })
-    sorted: = plain.order_by(fn(left, right; ) { return left.compare(right$) }, arena)
+    sorted: = joining.order_by(fn(left, right; ) { return left.file.compare(right.file) }, arena)
     $at: Sz = 0
     for at < sorted.len
-        dir: = sorted.get(at)
-            .sub(0, sorted.get(at).rfind_char('/').unwrap_or(0) + 1)
-        $same: = List<|U8[]|>(arena)
-        for at < sorted.len && sorted.get(at).starts_with(dir) &&
-            sorted.get(at).sub_from(dir.len).find_char('/').is_none()
+        folder: = sorted.get(at).file
+            .sub(0, sorted.get(at).file.rfind_char('/').unwrap_or(0) + 1)
+        $same: = List<|Entry|>(arena)
+        for at < sorted.len && sorted.get(at).file.starts_with(folder) &&
+            sorted.get(at).file.sub_from(folder.len).find_char('/').is_none()
             same.push(sorted.get(at))
             at += 1
-        group_lines(same@, column_limit, lines@, arena)
+        folder_lines(same@, column_limit, lines@, arena)
     return lines.order_by(fn(left, right; ) { return left.key.compare(right.key) }, arena)
 
 fn reorder(src: U8[], root: Ast_node$@, column_limit: Sz, arena: Arena$@): U8[] //<
-    //< It returns the original with the run of imports in name order, each folder's plain ones
-    //< joined into a group
+    //< It returns the original with the run of imports in name order, each folder's files joined
+    //< into a group, and each import laid out
     //< Where nothing changes it returns `src` unchanged.
     //< Caution: **Where it returns something other than `src`, the caller must parse again.** The
     //< positions move, and the old tree would attach the comments to other lines.
     if root == null
         return src
-    items: = collect_items(src, root, arena)
+    items: = collect_items(src, root, column_limit, arena)
     if items.len == 0
         return src
     // The region [items[0].lead, items[len-1].end) is rebuilt; the text around it is copied as is.
@@ -235,3 +432,35 @@ fn reorder(src: U8[], root: Ast_node$@, column_limit: Sz, arena: Arena$@): U8[] 
     out.s(src.sub_from(region_to))
     got: = out.take()
     return src if got.equals(src) else got
+
+impl Formatter
+    fn format_import(r: Self$@, node: Ast_node$@) //<
+        //< It writes an `import` as `reorder` laid it out: its lines as they stand
+        //< **That stage alone lays an import out** (a group one file to a line, a comment after
+        //< each), so the rules for other braces do not fold it. The keyword is written as a token,
+        //< which starts the line and writes the comments above it.
+        //< Caution: **Write the lines after the first at column 0, as they stand.** An import is
+        //< top-level, and the printer's continuation indent would move a group's files.
+        r.stmt_start = true
+        keyword: = node.get_child(0)
+        r.write_token(keyword, false)
+        semi: = node.last_child()
+        from: = keyword.loc.offset + keyword.text.len
+        rest: = r.src.sub(from, semi.loc.offset - from).trim_end()
+        $at: Sz = 0
+        for at <= rest.len
+            $nl: = at
+            for nl < rest.len && rest[nl] != '\n'
+                nl += 1
+            line: = rest.sub(at, nl - at).trim_end()
+            if at == 0
+                r.write_space()
+                r.write_raw(line.trim_start())
+            else
+                r.out.c('\n').s(line)
+                r.current_col = fmt_comment.disp_width(line)
+                r.last_char = '\n' if line.len == 0 else line[line.len - 1]
+            at = nl + 1
+        r.seek_to(semi.loc.offset)
+        r.skip_token(semi)
+        r.flags.force_next_nl = true

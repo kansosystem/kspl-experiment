@@ -18,8 +18,8 @@ const read = (file) => {
   }
 };
 const MINE = `//< Functions for the test
-import "std/mem" { Arena }
-import "std/str"
+import std/mem { Arena }
+import std/str
 
 pub fn tax(price: F64, rate: F64?): F64 //< the price with its tax
     return price * (1.0 + rate.unwrap_or(0.1))
@@ -213,7 +213,7 @@ export function own(helpers) {
         ["embed", 'embed "../secret.txt" as secret //< a file outside the build\n\n' +
           "pub fn leak(n: F64): F64 //< the secret's length\n    return n + F64::(secret.len)\n",
         "climbs out of the package", "an embed of a file outside the build"],
-        ["import", 'import "kssrv/api"\n\npub fn other(n: F64): F64 //< uses another package\n    return n\n',
+        ["import", 'import kssrv/api\n\npub fn other(n: F64): F64 //< uses another package\n    return n\n',
           "does not say it uses 'kssrv'", "an import of another package"],
         // **The assembler's `.include` reads any file**, and its error quotes the file's lines.
         ["asm", "pub fn peek(n: F64): F64 //< asks the assembler for a file outside the build\n" +

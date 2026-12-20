@@ -68,7 +68,7 @@ Caution: **Nothing checks these four.** A state that ends early is read after it
 
 **A part's name is its text unless `named()` gives another.** That text is a button's or a checkbox's, or the label of a field, an image, a table, a log, tabs or a splitter. A group's name is its title, and a tab's is its title. Any other box has no name unless `named()` gives one.
 
-**A part of `tint`, `toggle`, `image`, `table`, `log`, `tabs`, `split`, `menu`, `dialog` or `clipboard` needs that file imported**, as `import "ksgui/table" { Table }`. `lib/ksgui/gui.kspl` holds the window, the boxes and the other controls.
+**A part of `tint`, `toggle`, `image`, `table`, `log`, `tabs`, `split`, `menu`, `dialog` or `clipboard` needs that file imported**, as `import ksgui/table { Table }`. `lib/ksgui/gui.kspl` holds the window, the boxes and the other controls.
 
 **The methods that several kinds share come from traits**, and a program names none of them. `ksplc doc` lists such a method under its trait, and the trait under each kind that conforms:
 
@@ -205,8 +205,8 @@ Caution: **A tint must not be the only sign of a state.** Change the text too, a
 A program sets the three switches from its own toggle buttons, and says so where a pattern does not read:
 
 ```kspl
-import "ksgui/gui" { ., Window }
-import "ksgui/log" { ., Filter }
+import ksgui/gui { ., Window }
+import ksgui/log { ., Filter }
 
 fn main(): Void!gui.Run_error
     defer win: = Window("Traffic")
@@ -319,8 +319,8 @@ win.dialog()
 **`set_words(words)` sets every word and line of the window's file dialogs**, in the program's language. `english()` gives them all. A program changes the ones it needs:
 
 ```kspl
-import "ksgui/dialog"
-import "ksgui/gui" { ., Window }
+import ksgui/dialog
+import ksgui/gui { ., Window }
 
 fn main(): Void!gui.Run_error
     defer win: = Window("Logger")

@@ -251,7 +251,7 @@ This table lists every option of a compile. Most have a section of their own, li
 | `--machine=<triple>` | the machine the output is for, whose widths every size is laid out by; the default is the machine ksplc runs on ([§2.2.1](#221-naming-the-machine-the-output-is-for---machine)). |
 | `--sanitize=<names>` | builds with the sanitizers named: it marks LLVM IR for them, or hands an executable's C compiler `-fsanitize=`. Refused where the output is C ([§2.2.2](#222-watching-a-program-with-a-sanitizer---sanitize)). |
 | `--define=<flag>` | defines a flag for `#cfg()` conditional compilation, which keeps or drops code by flag (`ksplc --define=debug main.kspl main.c`); it can be repeated. |
-| `--std-dir=<DIR>` | where to look for the standard library (`import "std/..."`) ([§2.9.1](#291-locating-the-standard-library---std-dir)). |
+| `--std-dir=<DIR>` | where to look for the standard library (`import std/...`) ([§2.9.1](#291-locating-the-standard-library---std-dir)). |
 | `--pkg-src-dir=<DIR>` | where to look for the **source** of a package other than `std` ([§2.9.2](#292-the-source-of-a-package-other-than-std---pkg-src-dir)). |
 | `--split=<N>` | splits the generated C into N translation units to compile in parallel (the default 1 is no split) ([§2.6](#26-splitting-the-generated-c-into-several-translation-units---split)). |
 | `--program` | says the output becomes a program, so an input with no `main` is refused with a diagnostic rather than left to the linker. `ksplc run` and a compile to an executable pass it to the compile they start. It cannot be combined with `--library`. |
@@ -322,7 +322,7 @@ What it rebuilds depends on what changed:
 **A program with no file**: in place of the script's path, `-` reads the program from standard input, and `--eval=<source>` takes it from the command line.
 
 ```sh
-ksplc run --eval='import "std/io"; fn main() { io.out().s("hi\n") }'
+ksplc run --eval='import std/io; fn main() { io.out().s("hi\n") }'
 ```
 
 * **It is read as a file named `-` in the current folder.** A relative import resolves from there, and a diagnostic names it `-` (`-:1:22: error: …`). `sys.script_path()` returns `-`.
@@ -334,7 +334,7 @@ ksplc run --eval='import "std/io"; fn main() { io.out().s("hi\n") }'
 
 ```kspl
 #!/usr/bin/env -S ksplc run
-import "std/io"
+import std/io
 
 fn main()
     io.out().s("hello\n")
@@ -431,7 +431,7 @@ Note: `ksplc emit-runtime` stands apart from both: it writes the runtime that LL
 
 #### 2.9.1 Locating the standard library (`--std-dir=`)
 
-**An import beginning with `std/` (`import "std/io"`) is read from the one folder that holds the standard library. ksplc never searches several**, so a project's own `std/` folder cannot hide the real one with no message, or the reverse. That folder is the first of these, strongest first:
+**An import beginning with `std/` (`import std/io`) is read from the one folder that holds the standard library. ksplc never searches several**, so a project's own `std/` folder cannot hide the real one with no message, or the reverse. That folder is the first of these, strongest first:
 
 | # | Where it comes from | The use assumed |
 | :-- | :-- | :-- |
@@ -453,7 +453,7 @@ ksplc info std-dir                     # => /usr/local/lib/kspl/std
 
 #### 2.9.2 The source of a package other than `std` (`--pkg-src-dir=`)
 
-Any other import (`import "mylib/thing"`) names a package by its first segment. **The package is read from the first of these places that holds a folder of its name**:
+Any other import (`import mylib/thing`) names a package by its first segment. **The package is read from the first of these places that holds a folder of its name**:
 
 | # | The place | The use assumed |
 | :-- | :-- | :-- |
@@ -602,7 +602,7 @@ Here a vendor, `greet`, ships a library built from KSPL, and a C program and a K
 
 ```kspl
 // greet.kspl (the vendor's; not shipped)
-import "std/str" { Str }
+import std/str { Str }
 pub struct Greet_point
     pub x: I32
     pub y: I32
@@ -631,8 +631,8 @@ The KSPL customer imports the interface file as if it were the library's source:
 
 ```kspl
 // app.kspl (the KSPL customer; greet_api.kspl is beside it)
-import "greet_api"
-import "std/io"
+import greet_api
+import std/io
 fn main()
     io.out().s("\{greet_api.greet_hello(3)\}\n")
 ```
@@ -809,14 +809,16 @@ A summary is its run's first line, so it runs past the width instead of being cu
 
 **The `import`s are sorted by name**, with no `--style` switch:
 
-* **Only the `import`s at the file's head** are sorted, up to the first other declaration. A `#cfg` group is another declaration, and the `import`s inside it stay as written.
+* **Only the `import`s at the file's head** are sorted, up to the first other declaration. A directive above them (`##lint(…)`) stays above them. A `#cfg` group is another declaration, and the `import`s inside it stay as written.
 * **A blank line separates groups**, and nothing moves across one; a comment at a group's head stays, as its heading.
 * Each `import` moves **with the comments and attributes (`#cfg` and so on) directly above it and the comment ending its line**.
 * Two lines importing the same path (an `as` and a `{ }` written together) stay adjacent in their written order (the sort is stable).
-* **A folder's plain imports in a group join one line** (`import "std/{fs, io}"`), its files in name order. A plain import has no `as`, no `{ }`, no attribute, and no comment of its own.
-  * A group that would pass the column limit is cut into groups that fit, since a path cannot be split.
-  * An import of a file beside this one (`import "ctx"`) names no folder, so it keeps its line.
+* **A path is written bare**: one written in quotes, as before this rule, is written without them.
+* **A folder's imports in a group join one statement** (`import std/{fs, io}`), its files in name order. A file keeps its `as` and the comment ending its line, inside the group. An import with a `{ }`, an attribute or a comment line above it keeps its line.
+  * **A group that fits within the column limit, and holds no comment, is one line.** Else each file takes a line of its own, four columns in, with a `,` after it and its comment after that. The source's trailing `,` decides nothing.
+  * An import of a file beside this one (`import ctx`) names no folder, so it keeps its line.
   * The group sorts by its first file.
+* **A `{ }` of names fills its lines**: as many names as fit, the next line four columns in. One holding a comment stays as written.
 * **A file's heading does not move**: sorting starts at the first `import`, so nothing before it (the shebang, the heading's comments) is touched.
 
 ### 3.3 Skipping what is already formatted
@@ -879,9 +881,9 @@ flowchart LR
 * **Jump to definition**: from a use to its declaration, including a typedef or an enum variant in another file.
   * **Where the server finds nothing, nothing happens**; the VS Code extension does not search the text instead.
   * On a name where it is declared, it jumps to the definition of the variable's type.
-  * **On an import's path it opens the file the compiler reads for it** (`import "std/io"` opens `std/io.kspl`), found as the compiler finds it.
+  * **On an import's path it opens the file the compiler reads for it** (`import std/io` opens `std/io.kspl`), found as the compiler finds it.
 * **Finding references**: every place in the project that uses the name. It matches on the declaration a name points at, not on its spelling. The results are ordered by file name, line, then column. `context.includeDeclaration` is followed exactly as asked, and the declaration counts where the option is absent.
-* **Renaming**: renames a function or a variable across the project, without confusing it with a same-named declaration hidden further in. It changes the same places finding references returns. **A name a selective import brings in is renamed on the import line too** (`import "lib" { helper }`). An enum's variant is renamed where it is written after the enum's name (`Color.red`) too.
+* **Renaming**: renames a function or a variable across the project, without confusing it with a same-named declaration hidden further in. It changes the same places finding references returns. **A name a selective import brings in is renamed on the import line too** (`import lib { helper }`). An enum's variant is renamed where it is written after the enum's name (`Color.red`) too.
   * **The files searched are those that spell the declaration's name**, wherever the cursor stands. Started on `Self`, the type is renamed in every file that uses it.
   * **It refuses, with a message, rather than write a program that no longer compiles or means something else.** It refuses:
     * a new name the grammar does not read as one identifier (`1bad name`), or a keyword (`return`, `I32`, `true`);
@@ -889,7 +891,7 @@ flowchart LR
     * a new name already declared in a scope around a place the name is written bare. The scope is the same block, an enclosing block, the function's parameters, or the file's own declarations and imports. A field, a variant or a method is compared with the other members of its type instead;
     * a function that a type call selects (`Vector(1, 2)` selects `Vector.new`): the calls name the type, not the function, so a rename would break them;
     * a method a trait declares, or one that implements a trait (`Shape.area`, or the `add` behind `+`). The trait and its implementations are matched by name, so renaming one alone breaks the program.
-    * a name the source does not spell where it is declared, since only its uses would change. An import's name where no `as` is written (`lib` of `import "lib"`) is one: the message says to write `as <name>` on the import line. A closure's `call` is another: the compiler declares it.
+    * a name the source does not spell where it is declared, since only its uses would change. An import's name where no `as` is written (`lib` of `import lib`) is one: the message says to write `as <name>` on the import line. A closure's `call` is another: the compiler declares it.
 * **The call hierarchy**: a function's callers and callees across files, as a tree. It follows the operators, the type calls and the methods to the plain calls the compiler rewrites them to. Passing a function as a function pointer is an edge too, marked `(as fn pointer)` in `detail`. **Where an error stops the analysis before the function, the answer is an error**, not an empty list that reads as "no callers".
 * **Formatting**: "Format Document" and format-on-save give the text `ksplc fmt` writes, from the same code ([§3](#3-the-formatter-ksplc-fmt)). The editor's tab size is not read: the layout has one form. **Text that does not parse gets no edit**, and no error pop-up; its diagnostic says why.
 * **The outline**: it answers `textDocument/documentSymbol` with what the file declares, nested as written. It lists functions, types with their fields and variants, an `impl` and a trait with their functions, constants and global variables. An `impl` is named by its header as written (`impl Editor`, `impl Align: Formattable`). It is read from the syntax tree already kept for the document, so it parses nothing again and resolves no import. Nothing inside a body is listed. A document that does not parse lists the declarations parsed around the error.
@@ -1262,7 +1264,7 @@ media
 ```
 
 * **The mark is a hint, not a diagnostic.** Only the whole package shows that no file imports a folder, and a compile or a lint reads one file and what it imports. `info folders` reads every source file of the package.
-* **It reads only the lines that start with `import "` or `embed "`**, outside a `"""` string, and parses nothing. A file with a syntax error still counts, and no error is printed.
+* **It reads only the lines that start with `import ` or `embed "`**, outside a `"""` string, and a group on to its `}`. It parses nothing: a file with a syntax error still counts, and no error is printed.
 
 ### 7.2 ksplc clean: removing what was built
 

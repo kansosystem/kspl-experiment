@@ -40,9 +40,9 @@ The port and the root are **positional**; no environment variable fills either i
 **A program serves through three calls of [`kssrv/server.kspl`](server.kspl)**: `offer` adds the shared options to its command line, `check` reads them, and `run` serves.
 
 ```kspl
-import "kssrv/server"
-import "std/argparse"
-import "std/mem" { Arena }
+import kssrv/server
+import std/argparse
+import std/mem { Arena }
 
 fn main(): I32
     $lg: = server.log_new()

@@ -41,10 +41,10 @@ uses = ["ksos"]
 The program below runs a control loop as one task, which sleeps with `Task.delay_until` and sends each step through a `Queue` to a second task. On a PC, `ksplc run main.kspl` builds and runs it:
 
 ```kspl
-import "ksos/kernel/sync"
-import "ksos/kernel/task" { ., Task }
-import "ksos/port/posix/port" as _port // runs the tasks on a POSIX host
-import "std/io"
+import ksos/kernel/sync
+import ksos/kernel/task { ., Task }
+import ksos/port/posix/port as _port // runs the tasks on a POSIX host
+import std/io
 
 $g_steps: sync.Queue<|I32|>
 $g_steps_buf: I32[4]

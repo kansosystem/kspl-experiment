@@ -251,8 +251,8 @@ The `X` of `impl <type>: X` names a different declaration with the same name as 
 * **Fix**: to conform to the real trait, qualify it with `lang.`, as in `impl <type>: lang.Ref_counted` (the `std/lang` item in ["9. Files and import" in `../../docs/SPEC-programming-language.md`](../../docs/SPEC-programming-language.md#9-files-and-import)). Where the name serves an unrelated purpose, rename it, or write `##lint(W0501 = off)` in that one file.
 
 ### [W0502] A read through a name that hides a module
-A local or parameter has the name an import line binds to a module (`import "std/io"` binds `io`, and `import "std/json" { ., Value }` binds `json`). In its scope, `io.out` reads the local. It is reported at such a read where the module also has the member read (`out`), since the reader cannot tell which was meant. Where the local's type has no such member, an error follows at the same place, far from the declaration that caused it. Shadowing stays legal ("4.5 Scope and shadowing" in [`../../docs/SPEC-programming-language.md`](../../docs/SPEC-programming-language.md)).
-* **Fix**: rename the local or parameter. Where the file uses the module only for names a selective import could bring (`json.Value`), import those names instead (`import "std/json" { Value }`).
+A local or parameter has the name an import line binds to a module (`import std/io` binds `io`, and `import std/json { ., Value }` binds `json`). In its scope, `io.out` reads the local. It is reported at such a read where the module also has the member read (`out`), since the reader cannot tell which was meant. Where the local's type has no such member, an error follows at the same place, far from the declaration that caused it. Shadowing stays legal ("4.5 Scope and shadowing" in [`../../docs/SPEC-programming-language.md`](../../docs/SPEC-programming-language.md)).
+* **Fix**: rename the local or parameter. Where the file uses the module only for names a selective import could bring (`json.Value`), import those names instead (`import std/json { Value }`).
 * **Not reported**:
   * the declaration itself, and a read of a member the module does not have (a parameter `desk: Desk@` read as `desk.width` beside a module `desk` with no `width`);
   * a name no import line binds (a selective import without `+` binds only the names it lists);
@@ -356,8 +356,8 @@ A branch that could return a boolean directly, as in `if cond { return true } el
 * **Fix**: delete the `$` (`p.field`).
 
 ### [I0310] An import's `as` that changes no name
-The `as io` of `import "std/io" as io` adds nothing: the bare `import "std/io"` derives the same alias from the path's last part.
-* **Fix**: drop the `as`. It stays for imports that change the name (`import "ksplc/base/ast" as base_ast`, or `import "std/strfmt" as _strfmt`), so each import has one spelling.
+The `as io` of `import std/io as io` adds nothing: the bare `import std/io` derives the same alias from the path's last part.
+* **Fix**: drop the `as`. It stays for imports that change the name (`import ksplc/base/ast as base_ast`, or `import std/strfmt as _strfmt`), so each import has one spelling.
 
 ### [I0312] A `lang.` that changes no name
 A name is written after `lang.`, but the file can write it alone and mean the same declaration. `std/lang` enters every file: its alias `lang`, and each name it publishes with `pub` ("9.2 Which names an import brings in" in [`../../docs/SPEC-programming-language.md`](../../docs/SPEC-programming-language.md)).
@@ -393,18 +393,18 @@ A C-style loop only counts (`for $i: = 0; i < xs.len; i += 1`): a constant start
   * an index typed other than `Sz` (`$i: I32 = 0`), or a bound that does not widen to `Sz` by itself (a `U32`, an `I64`).
 
 ### [I0401] An unused import
-Something an `import` brought in is never used in that file: a whole file's alias (`import "path" as name`), or one symbol of a selective import (`import "path" { A, B }`, `docs/SPEC-programming-language.md` §9).
+Something an `import` brought in is never used in that file: a whole file's alias (`import path as name`), or one symbol of a selective import (`import path { A, B }`, `docs/SPEC-programming-language.md` §9).
 * **The verdict covers that one file alone**: whether the file writes the name. A use inside a generic template never instantiated counts.
 * An alias counts only at the head of a qualified name (`io.out()`, `list.List`), not as a field (`p.io`) or a function (`io()`) spelled the same.
-* An import an extension method's call needs ("An extension method requires the import" in [§9](../../docs/SPEC-programming-language.md)) counts as used. This holds for a built-in type's method (`import "std/list"` for `s.equals(...)`) and a format specifier (`import "std/strfmt"` for `\{n:x\}`).
-* **Fix**: delete the import, or the symbol from its braces. Where loading it is deliberate, mark it ignored with a `_` on the alias (`import "p" as _p`). A symbol in braces takes no `_`: its name must match the file's declaration.
-  * **A file of a group is reported at its name inside the braces** (`import "std/{fs, io}"`). Delete it from the group. A group takes no `as`, so a file kept deliberately goes on an import line of its own, with the `_`.
-  * A file can be imported only so that its conformances hold (`import "std/strfmt" as _strfmt` for the `fmt` each type's `\{x\}` reaches). The call is made inside `put`'s instantiation, so give it the `_`.
+* An import an extension method's call needs ("An extension method requires the import" in [§9](../../docs/SPEC-programming-language.md)) counts as used. This holds for a built-in type's method (`import std/list` for `s.equals(...)`) and a format specifier (`import std/strfmt` for `\{n:x\}`).
+* **Fix**: delete the import, or the symbol from its braces. Where loading it is deliberate, mark it ignored with a `_` on the alias (`import p as _p`). A symbol in braces takes no `_`: its name must match the file's declaration.
+  * **A file of a group is reported at its name inside the braces** (`import std/{fs, io}`). Delete it from the group, or give it its `as` there with the `_` (`import std/{fs, io as _io}`).
+  * A file can be imported only so that its conformances hold (`import std/strfmt as _strfmt` for the `fmt` each type's `\{x\}` reaches). The call is made inside `put`'s instantiation, so give it the `_`.
   * A name inside a declaration `#cfg` dropped is not counted. For a symbol used in one build only, put the same `#cfg` on the import, **on the line directly before it** (`ksplc fmt` moves it there anyway).
 
 ```kspl
 #cfg(!freestanding)
-import "std/sys" { get_env }
+import std/sys { get_env }
 ```
 
 ### [I0402] A `pub` used only from inside its package
