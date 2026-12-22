@@ -1,26 +1,56 @@
 # Why a ksgui window is a browser page
 
-## The program is native, and a page is its screen
+## The program and its window
+
+### The program is native, and a page is its screen
 
 **A ksgui program is one native executable that holds its state, its threads and its network connections.** Its window is a page in a browser that the program starts. The page shows what the program sends and reports what the person does. It decides nothing.
 
 | What this buys | Why |
 | :-- | :-- |
 | One source on Windows and Linux | The program draws nothing itself. The browser draws, on both |
-| Nothing to ship beside the executable | The page's three files are carried inside it with `embed` |
+| Nothing to ship beside the executable | The page's files are carried inside it with `embed` |
 | Japanese text, an input method, a sharp high-DPI screen, a screen reader | The controls are the browser's own form controls, which already have them |
 | A test with no display | The parts live in the program, so a stand-in for the page drives them |
 
 **What it gives up**: the window is a browser's. Its menu bar stands inside the page, under the browser's own title bar. It has no tray icon. A machine needs Chrome, Edge, or any browser for a tab. A toolkit of native controls has each of these, and costs a backend per operating system.
 
-## The window keeps every part and every value
+### How the page and the program speak
+
+**What the person does travels as requests, and what the program changes travels as one stream.** Three words are used below:
+
+* A *turn* is one round of the window's loop: it runs the handlers of what has arrived.
+* A *frame* is one message to the page: the changes of one turn.
+* The *stream* is the one answer that carries the frames and never ends.
+
+```mermaid
+flowchart LR
+    Person[the person] --> Page[the page]
+    Page -->|"POST /api/event,<br/>answered 202"| Queue["the window's queue"]
+    Worker[a worker thread] -->|Window.post| Queue
+    Timer[timers] --> Turn
+    Queue --> Turn["one turn<br/>on the window's thread"]
+    Turn -->|"one frame<br/>on GET /api/stream"| Page
+```
+
+**The page reports with HTTP requests, and the program answers with one stream that never ends.** Both are in `std/http`. The page reads the stream with `fetch`.
+
+* **`fetch`, not `EventSource`.** An `EventSource` cannot send a header, so the token would have to travel in the URL's query. A query is written to logs and histories, and the token never goes there ("How the token gets across" in [`../../../docs/SPEC-local-server.md`](../../../docs/SPEC-local-server.md)). `fetch` sends `Authorization` and reads the same stream. The frames keep the server-sent events' format, so any tool for that format reads them.
+* **Changes are gathered and sent once per turn.** A handler that changes ten parts sends one frame.
+* **Frames are numbered.** A page that sees a gap asks for the stream again, and starts from the whole window.
+* **A part made while a page shows the window travels alone.** The page adds it at its holder's end, and builds no other part again. So a table keeps its place, a log its view, and a field its focus. A part is never moved or removed, so adding is all that a page does to its parts.
+* **A new place or name for a part the page has sends the whole window again.** It is rare: a part is placed and named where it is made. The page keeps the person's focus and the text they were writing.
+
+**An event is answered 202 before any part sees it.** Only the window's thread reads the parts, so the connection's thread cannot say whether a part takes the change. The window's thread drops an event from an older page, for a part switched off, or of the wrong kind.
+
+### The window keeps every part and every value
 
 **The window is retained: the program makes its parts once, and each part keeps its value in the program.** A handle is a pointer to the window and a number, so it is copied freely and kept in the program's state.
 
 * **A read needs no round trip.** `Line_edit.text` answers from what the window holds, on the window's thread, at once.
 * **A page that opens again starts from the whole window.** A reload, a browser that crashed, or a second page all get the same frame. Nothing the person left is lost.
 
-## One thread owns the parts
+### One thread owns the parts
 
 **Only the thread that made the window touches a part, and every call on a part checks it.** A call from another thread stops the program. The message names the call and says to use `Window.post`.
 
@@ -30,7 +60,7 @@
 
 **`post` after the window's end answers false.** A worker that posts in a loop then ends by itself. The queue is closed, not freed, when `run` returns; the window is freed after the worker is joined. **A full queue makes a poster wait.** So a worker that produces faster than the window shows cannot grow memory. The window's own thread cannot wait for itself: a post from it into a full queue stops the program and says why.
 
-## A handler is a function and a pointer to state
+### A handler is a function and a pointer to state
 
 **A handler is `on_click(state@, fn(state) { … })`: a function, and a typed pointer it is called with.** KSPL cannot keep a closure past the function that built it. So a handler captures nothing ("Why capture is made explicit and escape is forbidden" in [`../../../docs/DESIGN-programming-language.md`](../../../docs/DESIGN-programming-language.md)).
 
@@ -44,7 +74,7 @@
 
 **Only the person's change calls a handler.** `set_text` and its like do not. Where the program's own change also called the handler, a handler that sets a value would call itself.
 
-## The window builds a text with a number in it
+### The window builds a text with a number in it
 
 **`win.text()` is a writer that the window owns: `label.set_text(win.text().s("\{n\} rows").take())`.** In KSPL an interpolated string pours into a writer and is not a value, so `set_text("\{n\} rows")` does not compile. A program that shows counts on every timer tick would otherwise make, fill and free a `Str` around each call.
 
@@ -53,7 +83,9 @@
 
 **What it gives up**: a text kept past its turn is read after it is gone, and nothing checks it. The documents say so, and say to keep such a text in a `Str` of the program's own. The writer needs the window, so a handler's state holds the window where its handlers build texts.
 
-## Three boxes that are CSS's own
+## The parts
+
+### Three boxes that are CSS's own
 
 **The page is laid out by CSS, so the layout is CSS's flex and grid under three names.**
 
@@ -77,17 +109,17 @@
 
 **A button keeps its text on one line.** A browser breaks a button's text where a line may break, and between any two Japanese characters it may. A full row then showed a button as a column of letters. Unbroken, the button keeps the width of its text, and a label beside it wraps instead. A window too narrow for a row's buttons scrolls. A button whose text is cut or stacked cannot be read, and a scroll keeps it whole.
 
-**A spin box is as wide as its bounds' digits**, as the longer of `low` and `high` is written, with room for its arrows. A number field as wide as its column puts a short number far from its arrows, and a fixed width cuts a long one. The bounds say how long the number can be, so no call sets the width. It keeps that width in a column, in a grid's cell and in a full row; `stretch()` still gives it the free room.
+**Why a spin box's width follows its bounds**: a field as wide as its column puts a short number far from the arrows. A fixed width cuts a long one. The bounds say how long the number can be, so no call sets the width.
 
 **A group is a column in a frame with a title**: `box.group("Connection")`. The page draws it as a `<fieldset>` with its `<legend>`, so a screen reader says the title for the parts in it. A group with no title is a column, so an empty title stops the program.
 
-## A part's name is its text
+### A part's name is its text
 
 **A test finds a part by its name, and so does a check in a browser.** The name is the part's text: a button's, a checkbox's, or a field's label. `named()` gives another.
 
 * **Two parts that share a name are not silently told apart.** The test's page stops and says to name them. Picking the first would let a test press the wrong button and pass.
 
-## The page owns a field while the person writes
+### The page owns a field while the person writes
 
 **A line edit's text belongs to the page from the first key to the moment the person leaves the field.** The classic fault of this shape is an answer from the program that arrives late and writes over what the person typed since.
 
@@ -101,7 +133,7 @@
 
 **A spin box follows the same rules**, and sends only a whole number inside its bounds. On leaving the field, a number the program cannot take goes back to the last one it has.
 
-## Each larger kind of part has its own file
+### Each larger kind of part has its own file
 
 **`lib/ksgui/gui.kspl` holds the window, the boxes and the six plain controls. Each other kind has its own file, which a program imports.**
 
@@ -125,11 +157,11 @@
 
 **What it gives up**: a program names one import for each kind it uses. Write the import with its braces, `import ksgui/table { Table }`. The file's own name then stays free for a variable called `table`.
 
-## A tint, not a colour
+### A tint, not a colour
 
 **A program colours a text by naming a tint: `plain`, `muted`, `red`, `yellow`, `green` or `blue`.** The page holds two shades of each tint, one for a light screen and one for a dark screen.
 
-* **Each shade stands at 4.5:1 or more against the page's background.** The browser gate measures it with axe-core, on a light and on a dark screen.
+* **The contrast that [`SPEC-api.md`](SPEC-api.md) promises is measured.** The browser gate measures each shade with axe-core, on a light and on a dark screen.
 * **A button with a tint is drawn as an outline on the page's background.** The system's button colour on a dark screen would leave a tint too faint to read.
 
 **A label's text can be bold (`set_strong`), and has no other weight or size.** A heading beside its value is told apart that way, as `Ver.:` before `1.2`. A size of a program's own would push the parts around it out of line.
@@ -138,7 +170,7 @@ Caution: **A tint must not carry a meaning alone.** Some people cannot tell red 
 
 **An image takes colours as numbers**, since a picture is not text on the page's background: the program draws both the ink and the paper.
 
-### A lamp blinks by the program's timer
+#### A lamp blinks by the program's timer
 
 **The page has no blink of its own. A program changes a lamp's text and tint from a timer.**
 
@@ -146,7 +178,14 @@ Caution: **A tint must not carry a meaning alone.** Some people cannot tell red 
 
 **What it gives up**: the page cannot stop the blinking for a person who asked their system for less motion. A late timer makes one blink longer. A program whose lamp blinks for more than five seconds gives the person a way to stop it, such as acknowledging the fault.
 
-## An image travels inside its frame
+### A long press holds a button
+
+**A button can serve a machine's key both ways: a short press is a press, and a long one holds it down** (`on_hold` in `lib/ksgui/hold.kspl`). A press of `HOLD_MS` or more holds the button: it stays pressed in once let go. The next press lets it go.
+
+* **The page reports when each press starts and ends, with the time of each**, by its own clock. The window takes the difference. So a turn of the loop that comes late does not make a long press short.
+* **Only the person's press calls `on_hold`**, as every handler. `set_held` holds the button with no call.
+
+### An image travels inside its frame
 
 **A program hands over bytes in one of three formats, and the window keeps a copy.** The copy is what a page that opens again shows.
 
@@ -166,7 +205,7 @@ Caution: **A tint must not carry a meaning alone.** Some people cannot tell red 
 
 * **A press on an image is not reported.** A press at a pixel has no keyboard form, so a part built on it would shut out a person without a mouse. The device's keys are buttons.
 
-## A table is the page's own table
+### A table is the page's own table
 
 **A table is a `<table>` with a header cell for each column**, so a screen reader says the column and the row for each cell. The first cell of a row, where it is a text, is that row's header.
 
@@ -207,7 +246,7 @@ Caution: **A tint must not carry a meaning alone.** Some people cannot tell red 
 
 **What it gives up**: no sorting, no cell the person writes in, no column the person resizes, and no choice of several rows. A text is one line. A table of many thousands of rows builds slowly, since nothing is left out of the page.
 
-## A log keeps its lines in the program
+### A log keeps its lines in the program
 
 **The window keeps a log's lines, up to a bound the program sets.** Once the log is full, each new line takes the oldest one's place.
 
@@ -222,18 +261,17 @@ Caution: **A tint must not carry a meaning alone.** Some people cannot tell red 
 
 **`set_filter_with` adds an editor's three switches**: the case (`Aa`), whole words (`ab`) and a pattern (`.*`). A program shows them as toggle buttons beside the field.
 
-* **A whole word has no letter, digit or `_` right before or after it**, as `grep -w` reads it. A pattern is held to the same edges, so the two switches agree.
 * **A pattern is `std/regex`'s**, whose time grows with the line, never past it. A person's pattern on a device's lines cannot stop the window.
 * **A pattern that does not compile changes nothing, and the program gets the reason.** It can then say so beside the field. A filter that showed nothing would read as a log with no matching line.
 
-### Lines travel in pieces the page asks for
+#### Lines travel in pieces the page asks for
 
 **Lines appended in one turn travel in one frame.** A full log is different: a page that opens on 100,000 lines would get one frame of several megabytes.
 
 * **A frame carries a bounded piece of a log's lines.** Where more wait, the frame says so.
 * **The page asks for the next piece when it has shown the last.** So a slow page is never sent ahead of what it can show, and the frames kept for it stay small.
 
-### The page lays out only the lines in sight
+#### The page lays out only the lines in sight
 
 **The page puts the lines in blocks of 256, each block one text.** A block out of sight is not laid out or painted (`content-visibility`). Its height is set from its count of lines, so the scroll bar is right from the first moment.
 
@@ -245,7 +283,7 @@ Caution: **A tint must not carry a meaning alone.** Some people cannot tell red 
 
 **What it gives up**: no colour for one line, and no wrapped lines. A program that needs a kind of line marked puts a word at the line's start, which the filter then finds.
 
-## Tabs keep every tab's parts in the window
+### Tabs keep every tab's parts in the window
 
 **Tabs show one of several boxes, each under its title. Every tab's parts stay in the window and in the page.** A tab that does not show is only out of sight.
 
@@ -261,7 +299,7 @@ Caution: **A tint must not carry a meaning alone.** Some people cannot tell red 
 
 **What it gives up**: a tab cannot be closed, moved or switched off, and its title does not change. The browser lays out every tab's box, also those out of sight.
 
-## A splitter keeps its position in the program
+### A splitter keeps its position in the program
 
 **A splitter holds two panes, side by side or one above the other, and a divider that the person moves.** The window keeps the first pane's share of the length, in whole percent.
 
@@ -274,7 +312,29 @@ Caution: **A tint must not carry a meaning alone.** Some people cannot tell red 
 
 **The divider is a `separator` that says its share**, as the accessible pattern for a window splitter sets. Its label is the splitter's, which the page does not show.
 
-## Menus are lists of commands
+### A part that hides takes no room
+
+**`set_shown(false, fit)` hides any part, which then takes no room; `set_shown(true, fit)` shows it again.** A tab that does not show is another thing: it keeps its room ("Tabs keep every tab's parts in the window" above).
+
+| Decision | Why |
+| :-- | :-- |
+| The page hides the part with `display: none` | A part that only went out of sight would leave a hole. A log folded away is to give its room to the rest |
+| A hidden part keeps its values, and takes every call | As on a tab that does not show: the program's state does not depend on what the person sees |
+| A hidden pane of a splitter takes the divider with it, and the share stays | A divider with nothing beyond it moves nothing. Shown again, the pane comes back where the person left it |
+| The window drops an event for a hidden part | A press that left the page as the part hid must not act unseen |
+| Each call says what the window does: `.window_stays` or `.window_follows` | A window that changes its size on its own surprises the person, so it is never the default. A default value would need a literal, and an enum's value is none |
+| The page measures the part's room, as it hides | The program does not know the room the page gave the part. A number from the program would be stale once the person resized anything |
+| A tab's box stops the program | Its title would stay over an empty box. Hide the tabs, or the parts on the tab |
+
+**The two methods are written once, in a trait with default bodies** (`Handle` in `lib/ksgui/handle.kspl`). Each kind of part only says where its handle points, and gets both methods. A program calls them with no import of that file. **Other methods that several kinds share are written the same way**: `set_enabled` (`Control`), `set_text` (`Texted`) and `context_menu` (`Menu_owner` in `lib/ksgui/menu.kspl`). A kind conforms with an empty block, and the body reaches the part through `Handle`. So a fix to one of them reaches every kind.
+
+**`Window.resize` and `Window.size` serve a program that sets the size while the window shows.** The page takes the size in its next frame, and reports the size it got. A desktop may refuse or change a size; Wayland can. So `size` is what the page reported last, never what was asked.
+
+**What it gives up**: in a grid, a hidden part moves the cells after it into its place. A tab cannot change the browser's size, so there `.window_follows` acts as `.window_stays`. **Shown again, the window goes back to the size it had, not up by the room.** Grown by the room, a shrink the system cut short, or a point lost to rounding, stayed behind. The window then grew lower with each fold. A change the person made meanwhile is kept.
+
+## Menus, dialogs and the clipboard
+
+### Menus are lists of commands
 
 **A menu is a list of items, and each item has one function.** The menu bar stands at the window's top. A part's own menu opens on a right click, and on the keyboard's menu key or Shift+F10.
 
@@ -295,7 +355,7 @@ Caution: **A tint must not carry a meaning alone.** Some people cannot tell red 
 
 * **No menu inside a menu, no key written beside an item, and no letter that opens a menu.**
 
-## A dialog's answer comes to a handler
+### A dialog's answer comes to a handler
 
 **`ask` returns at once, and the pressed button reaches a function in a later turn.** `run` is the loop, so nothing waits inside a call.
 
@@ -307,9 +367,9 @@ Caution: **A tint must not carry a meaning alone.** Some people cannot tell red 
 
 **The dialog is the browser's own modal dialog** (`<dialog>`). The browser keeps the focus inside it, makes the page under it unusable, and gives the focus back when it closes.
 
-**What it gives up**: Enter does not confirm a risky act at once, as the first button of a Windows message box does. A dialog holds no field to write in, and no picture.
+**What it gives up**: a dialog holds no field to write in, and no picture.
 
-## The file dialog is drawn by the page
+### The file dialog is drawn by the page
 
 **The file dialog is ksgui's own: the program reads the folders, the page shows their names, and the answer is a path.** The program is native and runs as the person, so it lists a folder and opens a file itself.
 
@@ -347,7 +407,7 @@ Caution: **A tint must not carry a meaning alone.** Some people cannot tell red 
 * **It is not the system's dialog.** It has no recent places, no network places and no preview.
 * **It has no filter by a file's ending, and makes no folder.**
 
-## The page writes the clipboard
+### The page writes the clipboard
 
 **A program names what to copy, and the page writes it to the system's clipboard.** A program has no clipboard call that is the same on every system. The browser has one.
 
@@ -364,44 +424,36 @@ Caution: **A tint must not carry a meaning alone.** Some people cannot tell red 
 
 * **A browser that allows a write only inside the press's own turn refuses.** The program's answer comes a moment after the press. The program then hears false.
 
-## The window's icon is the program's picture
+## The window in the browser
+
+### The window's icon is the program's picture
 
 **`Window.set_icon` takes a PNG's or an SVG's bytes, and the page names them as its icon.** Chrome and Edge show a page's icon on a window of its own and on its taskbar button. So several tools open side by side are told apart.
 
 * **The picture travels in the stream, and the page makes it a blob.** No path of the server hands it out, and the page's policy allows a picture from a blob alone.
 * **Other kinds of bytes stop the program.** A browser shows nothing for them, with no word why.
 
-## A window opens where it was left
+### A window opens where it was left
 
 **`set_size` and `remember_bounds` give the window a size and a place, which the browser takes as it starts, and the pages set again.** kssrv holds the page's script, the file and the system's folder for state; the reasons are "A window opens where it was left" in [`lib/kssrv/docs/DESIGN-local.md`](../../kssrv/docs/DESIGN-local.md).
 
 * **The file is the program's.** The program decides where its settings live; kssrv's `state_dir` names the system's usual folder.
 * **The page reports the place as an event on its stream**: as it loads, and each time the window settles. `remember_bounds` writes it to the file, and `Window.size` reads its size.
 
-**The page reports with HTTP requests, and the program answers with one stream that never ends.** Both are in `std/http`. The page reads the stream with `fetch`.
-
-* **`fetch`, not `EventSource`.** An `EventSource` cannot send a header, so the token would have to travel in the URL's query. A query is written to logs and histories, and the token never goes there ("How the token gets across" in [`../../../docs/SPEC-local-server.md`](../../../docs/SPEC-local-server.md)). `fetch` sends `Authorization` and reads the same stream. The frames keep the server-sent events' format, so any tool for that format reads them.
-* **Changes are gathered and sent once per turn of the loop.** A handler that changes ten parts sends one frame.
-* **Frames are numbered.** A page that sees a gap asks for the stream again, and starts from the whole window.
-* **A part made while a page shows the window travels alone.** The page adds it at its holder's end, and builds no other part again. So a table keeps its place, a log its view, and a field its focus. A part is never moved or removed, so adding is all that a page does to its parts.
-* **A new place or name for a part the page has sends the whole window again.** It is rare: a part is placed and named where it is made. The page keeps the person's focus and the text they were writing.
-
-**An event is answered 202 before any part sees it.** Only the window's thread reads the parts, so the connection's thread cannot say whether a part takes the change. The window's thread drops an event from an older page, for a part switched off, or of the wrong kind.
-
-## The newest page shows the window
+### The newest page shows the window
 
 **One page shows the window at a time: the one that opened last.** An older page is told that the window moved, and offers a button to take it back.
 
 **Why the newest wins**: a reload opens the new page before the server has noticed the old one's end. Were the first page to keep the window, the reloaded page would be refused in that moment. The window is not mirrored to several pages: a field written in two pages at once would need an owner among the pages.
 
-## When `run` returns
+### When `run` returns
 
 **`run` returns once the last page has been gone for `GRACE_MS`, or after `Window.close`.** A reload closes the page and opens it again, so the end waits a short time. A page that comes back within it finds every value as it was.
 
 * **The server notices a closed page at its stream**, within a tenth of a second. A page sends nothing on its stream, so a read that ends is the page going.
 * **A program that dies is noticed by the page**, whose stream ends. The page says that the program has stopped, and its parts cannot be used.
 
-## Opening the browser
+### Opening the browser
 
 **`run` hands the browser a page's path, never the URL.** The URL holds the token, and a command line is open to every user on the machine. The handed page moves on to the URL. kssrv's window writes its text and starts the browser, as it does for the launchers ([`lib/kssrv/docs/DESIGN-local.md`](../../kssrv/docs/DESIGN-local.md)).
 
@@ -409,7 +461,7 @@ Caution: **A tint must not carry a meaning alone.** Some people cannot tell red 
 
 **`KSGUI_SHOW` in the environment prints the URL and starts no browser.** It is an environment variable because the arguments are the program's own. A library that read them would take an option's name away from every program.
 
-## What the server shares with the local server's rules
+### What the server shares with the local server's rules
 
 **The server follows [`../../../docs/SPEC-local-server.md`](../../../docs/SPEC-local-server.md) for where it listens, the host it answers to, the token and the guard headers**, through kssrv's guard. It differs in what it serves, which [`SPEC-page.md`](SPEC-page.md) sets:
 
@@ -424,26 +476,6 @@ Caution: **A tint must not carry a meaning alone.** Some people cannot tell red 
 
 **The page puts a program's text into the page as text only.** A label, a table's cell or a log's line can hold a device's answer, which the program does not control. A folder's names in a file dialog are text of that kind too.
 
-## A part that hides takes no room
-
-**`set_shown(false, fit)` hides any part, which then takes no room; `set_shown(true, fit)` shows it again.** A tab that does not show is another thing: it keeps its room ("Tabs keep every tab's parts in the window" above).
-
-| Decision | Why |
-| :-- | :-- |
-| The page hides the part with `display: none` | A part that only went out of sight would leave a hole. A log folded away is to give its room to the rest |
-| A hidden part keeps its values, and takes every call | As on a tab that does not show: the program's state does not depend on what the person sees |
-| A hidden pane of a splitter takes the divider with it, and the share stays | A divider with nothing beyond it moves nothing. Shown again, the pane comes back where the person left it |
-| The window drops an event for a hidden part | A press that left the page as the part hid must not act unseen |
-| Each call says what the window does: `.window_stays` or `.window_follows` | A window that changes its size on its own surprises the person, so it is never the default. A default value would need a literal, and an enum's value is none |
-| The page measures the part's room, as it hides | The program does not know the room the page gave the part. A number from the program would be stale once the person resized anything |
-| A tab's box stops the program | Its title would stay over an empty box. Hide the tabs, or the parts on the tab |
-
-**The two methods are written once, in a trait with default bodies** (`Handle` in `lib/ksgui/handle.kspl`). Each kind of part only says where its handle points, and gets both methods. A program calls them with no import of that file. **Other methods that several kinds share are written the same way**: `set_enabled` (`Control`), `set_text` (`Texted`) and `context_menu` (`Menu_owner` in `lib/ksgui/menu.kspl`). A kind conforms with an empty block, and the body reaches the part through `Handle`. So a fix to one of them reaches every kind.
-
-**`Window.resize` and `Window.size` serve a program that sets the size while the window shows.** The page takes the size in its next frame, and reports the size it got. A desktop may refuse or change a size; Wayland can. So `size` is what the page reported last, never what was asked.
-
-**What it gives up**: in a grid, a hidden part moves the cells after it into its place. A tab cannot change the browser's size, so there `.window_follows` acts as `.window_stays`. **Shown again, the window goes back to the size it had, not up by the room.** Grown by the room, a shrink the system cut short, or a point lost to rounding, stayed behind. The window then grew lower with each fold. A change the person made meanwhile is kept.
-
 ## What is left out
 
 Each row is absent by decision. ksgui has no plan left; a row comes back as a plan once a program needs it.
@@ -456,10 +488,3 @@ Each row is absent by decision. ksgui has no plan left; a row comes back as a pl
 | A handler for Enter in a line edit | `on_change`, which Enter calls at once | One event per field covers a form |
 | A field with no label shown | Give it a label | A hidden label needs its own rule for what a screen reader says |
 | The page's own notices in another language | They are English | Three notices only. The file dialog's words are the program's (`Dialog.set_words`) |
-
-## A long press holds a button
-
-**A button can serve a machine's key both ways: a short press is a press, and a long one holds it down** (`on_hold` in `lib/ksgui/hold.kspl`). A press of `HOLD_MS` or more holds the button: it stays pressed in once let go. The next press lets it go.
-
-* **The page reports when each press starts and ends, with the time of each**, by its own clock. The window takes the difference. So a turn of the loop that comes late does not make a long press short.
-* **Only the person's press calls `on_hold`**, as every handler. `set_held` holds the button with no call.

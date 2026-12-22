@@ -69,8 +69,11 @@ static void kspl_keep_write_errno(void) {
  * **A library leaves the signal to the program that links it** (KSPL_LIBRARY). Its handling is
  * process-wide, and that program has chosen it for its own writes. */
 #if !defined(KSPL_LIBRARY)
-__attribute__((constructor)) static void kspl_sigpipe_init(void) {
+__attribute__((constructor)) static void kspl_signals_init(void) {
     signal(SIGPIPE, SIG_IGN);
+    /* **An ignored SIGCHLD passes from the parent through exec.** The kernel then drops each
+     * child's exit code, and a failed child would have none to give. */
+    if (kspl_signal_is(SIGCHLD, SIG_IGN)) signal(SIGCHLD, SIG_DFL);
 }
 #endif
 

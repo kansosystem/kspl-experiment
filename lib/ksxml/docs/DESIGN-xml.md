@@ -31,12 +31,12 @@
 * **`read_from` takes the arena the tree is built in**, apart from the reader's. A program clears that arena before each row, so memory holds one row's tree, not every row's.
 * **The root is read on to the document's end**, so a tree is never built from a document the reader would refuse.
 
-**Why read only**: Office readers only take data out. A tree that cannot change needs no parent links or free lists. Its elements stand in one list in document order, and each element's inside is the run of elements after it. So `iter` walks a list, and `children` steps over each child's inside.
+**Why read only**: a program that changes a part writes new bytes at the places the tree reports. It copies the rest as it was. A tree that cannot change needs no parent links or free lists. Its elements stand in one list in document order, and each element's inside is the run of elements after it. So `iter` walks a list, and `children` steps over each child's inside.
 
 * **An `Element` is a handle**: the element's name, and its place in that list. A program copies it freely, and a copy stays valid while the tree's arena does.
 * **Text stays as the reader gives it**: a view into the document, or a value in the reader's arena. Only `text` and `all_text` over several runs, and `joined_text`, copy, joining the runs in the tree's arena.
 
-**What it costs**: about 100 bytes an element, 80 an attribute and 24 a run of text, besides the document. The lists grow by doubling in the arena, so the peak can reach twice that.
+**What it costs**: about 130 bytes an element, 96 an attribute and 24 a run of text, besides the document. The lists grow by doubling in the arena, so the peak can reach twice that.
 
 **What a tree points to, and what outlives its arena**:
 
@@ -55,6 +55,19 @@
 **`not_inside` leaves out the inside of elements of a given name**, and can be called again for more names. Word repeats content that a reader must not count twice: a text box stands in both `mc:Choice` and `mc:Fallback`, and deleted text stands in `w:del`. A program that removed those elements first would need a tree that can change.
 
 **`find`, `attr` and `text` work on an `Element?` as well**, giving none where there is no element. KSPL has no operator that passes through a missing value, so without them each step of a path would need its own `if`. The path ends in one `unwrap_or` or `if`.
+
+## Changing a document: places in its bytes, not a writer
+
+**A program that changes one cell of a sheet must keep everything else.** Office files hold elements from later versions and from other programs. A tree written out again loses what it does not model: the prefixes a writer chose, the order of `xmlns` declarations, the comments. Word then reports the file as damaged, or drops a part of it.
+
+**So each thing read says where its bytes stand** (`Span`), and the program copies what lies between its changes. The reader has these places already, as it needs them to read on.
+
+* **What has a span**: an event, an attribute's value, and an element of a tree. An element gives the whole of it, its start tag, and the place between its tags.
+* **An attribute value's span leaves out the quotes**, so a new value fits between the ones that stand there. `escape_attr` escapes both kinds.
+* **An element that closes itself has no place inside.** `inner_span` gives none there, not an empty place: text put into `<v/>` would stand outside every element.
+* **What it costs**: 32 bytes an element and 16 an attribute in a tree. In the reader it is a sum per attribute.
+
+**Escaping throws rather than leaves a character out.** XML has no way to write a NUL, or most other control characters. A program that got its text back without them would not know that something was lost.
 
 ## What the reader gives, and how long it lasts
 
@@ -76,8 +89,8 @@
 | `namespaces`: declarations in scope at once | 256 | A Word part declares a few dozen at its root. Each prefix is looked up through those in scope |
 | `name_bytes`: one name | 1,024 | Office names are short. A long name costs a compare at each end tag |
 | `value_bytes`: one text or attribute value, as written | 16 MiB | One cell or paragraph is far smaller. It bounds what one event copies |
-| `elements`: the elements of one tree | 1,048,576 | A long Word part holds a few hundred thousand. It bounds the tree's memory at about 100 MiB |
-| `tree_attributes`: the attributes of one tree, all elements together | 1,048,576 | Office elements hold a few each. It bounds their memory at about 80 MiB |
+| `elements`: the elements of one tree | 1,048,576 | A long Word part holds a few hundred thousand. It bounds the tree's memory at about 130 MiB |
+| `tree_attributes`: the attributes of one tree, all elements together | 1,048,576 | Office elements hold a few each. It bounds their memory at about 96 MiB |
 
 * **The work of one start tag is bounded by its caps**: at most 256 attributes, each compared with the others and looked up through 256 declarations.
 * **`value_bytes` counts the bytes the value takes in the document**, references and CDATA markers included. The decoded value is never longer.

@@ -30,7 +30,7 @@ make ksagent                                   # -> out/ksagent.exe
 | [`ksagent/main.kspl`](main.kspl) | The command line |
 | [`ksagent/agent.kspl`](agent.kspl) | The loop for one question, the system prompt and the tools' descriptions |
 | [`ksagent/files.kspl`](files.kspl) | The tools `list`, `search` and `read`, and the guards on every path |
-| [`ksagent/office/`](office/) | Word and Excel files as lines of text: the parts found by name in [kszip](../lib/kszip/README.md)'s zip, read by [ksxml](../lib/ksxml/README.md), and a file for each format |
+| [`ksagent/office/`](office/) | Word and Excel files as lines of text: the parts found by [ksoffice](../lib/ksoffice/README.md), read by [ksxml](../lib/ksxml/README.md), and a file for each format |
 | [`ksagent/sorted_names.kspl`](sorted_names.kspl) | Names read from a file, sorted once and found by halving: the Office readers' and the chat file's |
 | [`ksagent/answer.kspl`](answer.kspl) | An answer, the citation check, and the lines ksagent adds in English or Japanese |
 | [`ksagent/model.kspl`](model.kspl) | One request to the model server, over http or https, and its reply as it arrives |
@@ -39,6 +39,7 @@ make ksagent                                   # -> out/ksagent.exe
 | [`ksagent/progress.kspl`](progress.kspl) | What the console and the live file show while an answer is written |
 | [`ksagent/chat.kspl`](chat.kspl) | Reading an ask file and a chat file, and recording a question with its answer |
 | [`ksagent/watch.kspl`](watch.kspl) | Following the ask files under the folder |
+| [`ksagent/server.kspl`](server.kspl) | The chat page's server: kssrv's local server on the folder. It knows nothing of `watch` or the model |
 | [`ksagent/page/chat.html`](page/chat.html) | The chat page: asking, stopping, and showing each answer |
 | [`ksagent/page/chat.css`](page/chat.css) | The chat page's look: each colour a role, each pair of them 4.5:1 or more; the build puts it inside the page |
 | [`ksagent/page/markdown.js`](page/markdown.js) | The chat page's reader of the model's Markdown, which shows it safely; the build puts it inside the page |
@@ -59,4 +60,5 @@ make ksagent                                   # -> out/ksagent.exe
 | [`docs/SPEC-local-server.md`](../docs/SPEC-local-server.md) | The rules of the local server a page uses to read and write files | Whoever wants to know why ksagent does not talk to the page |
 | [std](../std/README.md) | The `net`, `http`, `json` and `fs` it is built on; `ksplc doc std` lists every file std publishes | Whoever changes ksagent |
 | [kscrypt](../lib/kscrypt/README.md) | The TLS client an `https://` model URL goes through, and the test certificates | Whoever changes ksagent |
+| [ksoffice](../lib/ksoffice/README.md) | How the parts of Word and Excel files are found, and their relationships | Whoever changes ksagent |
 | [kszip](../lib/kszip/README.md) | The zip reader Word and Excel files go through, and the tests' zip writer | Whoever changes ksagent |

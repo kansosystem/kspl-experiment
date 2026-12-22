@@ -292,6 +292,13 @@ async function floodLog(t) {
   "a line that looks like markup shows as its text, and makes no element");
   check(await t.d.js(`${part("Lines shown")}.querySelectorAll(".log-block").length`) === 2,
     "the lines stand in blocks of 256");
+  // The person reads at the very top as the log starts over: it stands at its bottom then.
+  await t.d.js(`${part("Lines shown")}.scrollTop = 0`);
+  await t.d.quiet();
+  await t.write("Lines", "310");
+  await t.press(part("Fill"));
+  check(await t.d.until(`${lineCount("Lines shown")} === 310`) && await t.d.until(atEnd("Lines shown")),
+    "a log cleared while its top was in sight follows its newest line again");
 
   verdict.part = "log: pieces";
   await t.write("Lines", "6000");

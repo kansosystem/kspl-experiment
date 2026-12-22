@@ -297,18 +297,16 @@ Caution: **Count against the current shape, not against the record.** A declarat
 
 ### Every item in a declaration block ends with `;`
 
-**Inside `{ … }`, every field and every enum value ends with `;`, the last one too. A `,` there is an error.** So a block has exactly one mark that says "end". The rule is "2.5 Blocks and statement ends" in [`SPEC-programming-language.md`](SPEC-programming-language.md).
+**A newline ends every field and every enum value, and inside braces a `;` does. A `,` there is an error.** So `struct Point { x: I32; y: I32 }` is accepted, and `struct Point { x: I32, y: I32 }` is not. Each form has exactly one mark that says "end". The rule is "2.5 Blocks and statement ends" in [`SPEC-programming-language.md`](SPEC-programming-language.md).
 
-```ksplb
-enum Color {
-    red;
-    green;
-}
+```kspl
+enum Color
+    red
+    green
 
-struct Point {
-    x: I32;
-    y: I32;
-}
+struct Point
+    x: I32
+    y: I32
 ```
 
 **The C family's shape is not taken.** There, `,` separates names inside an `enum` that is one declaration closed by `;`. KSPL's `enum` sits at the level of `struct`, with no closing `;`. The formatter never keeps two items on one line, so a `,` has no job there either.

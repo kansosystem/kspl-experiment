@@ -6,11 +6,11 @@ It is one chapter of the compiler's internal design; [`DESIGN-compiler.md`](DESI
 
 ## The Parse layer: from text to an AST (Desugar included)
 
-### What it answers for
+## What it answers for
 
 It reads the source text and builds a general-purpose abstract syntax tree (AST). Then it *normalizes* the tree: it reshapes it into one fixed shape per kind of node. **It ignores types and meaning.** Its one aim is an AST that is regular everywhere, so every later layer can read it through safe accessors alone. That is the first rule of the chapter "The rules for handling an AST, shared by every layer" in [`DESIGN-compiler.md`](DESIGN-compiler.md).
 
-### The internal flow: KSPEG tree, AST conversion, normalizing, verification
+## The internal flow: KSPEG tree, AST conversion, normalizing, verification
 
 `load_and_parse_file` in `parse/load.kspl` is the one orchestrator. The diagram shows what it does with one file.
 
@@ -40,7 +40,7 @@ For each file it runs, **in this order**:
 | `import_stack` | the chain of files being loaded, each importing the next | a path already on it from a different directory throws `circular_import`. From the same directory it counts as resolved, because a cycle within one folder is allowed |
 | `loaded_files` | a memo of every file already loaded | keeps a file reached by two paths from being analysed twice |
 
-### The normalized AST's invariants: no crash, no differing output
+## The normalized AST's invariants: no crash, no differing output
 
 Later layers rely on these without checking. Breaking one causes SEGVs or differences between Stage1's and Stage2's output.
 
@@ -58,7 +58,7 @@ Caution: **Normalizing must not strip the marker and move it up to the head.** `
 
 **A cfg drop empties the wrapper too.** `#cfg(...)` can sit on a declaration's direct child (in `decl_var` / `decl_const`, on the child `decl_var_item`; see "The top-level declarations"). Emptying that child via `should_drop_by_cfg` does not drop the parent. So `elide_node` also empties any `decl_var` / `decl_const` left with no children after `flatten_inline_nodes`. Otherwise the wrapper becomes a nameless declaration named `"unknown"` by `push_or_default`, and wrongly fires W0206. Check for the same gap when adding a node kind whose attributes are nested.
 
-### The normalized AST's nodes: the shape Parse hands downstream
+## The normalized AST's nodes: the shape Parse hands downstream
 
 The tables below say, for each kind of node, which child sits at which index. Only `base/ast_ext`'s O(1) accessors read this layout (an *accessor* returns one named child, such as `get_import_path()`). **Spelling a type or a name from the tree is `base/ast_spell`'s job**, with its own limit on depth.
 
@@ -80,7 +80,7 @@ Caution: When adding an accessor, confirm that the kind really comes at that ind
 
 `expr`, `expr_ternary` and `expr_catch_chain` vanish only when they hold a single child, so they are in "The expressions and the types"'s table.
 
-#### The top-level declarations
+### The top-level declarations
 
 | `kind` | `children`, in order | notes |
 | :--- | :--- | :--- |
@@ -105,7 +105,7 @@ Caution: When adding an accessor, confirm that the kind really comes at that ind
 | **`decl_impl`** | `[0]: Keyword("impl")`<br>`[1]?: type_gen_params`<br>`[2]: type_expr` (the target)<br>`[3]?: type_path` (the trait named)<br>`[4...]: decl_fn` | with a trait named (`: TraitName`), its `type_path` comes right after the target `type_expr` |
 | **`decl_typedef`** | `[0]?: visibility`<br>`[1]: Keyword("typedef")`<br>`[2]: Identifier` (the new type name)<br>`[3]: type_expr` (the type it names) | becomes a typedef in Genc. Where `[3]` holds a `type_fn_sig`, C's own syntax has to resolve it, so the structure must not be broken |
 
-#### The control flow and the statements
+### The control flow and the statements
 
 | `kind` | `children`, in order | notes |
 | :--- | :--- | :--- |
@@ -119,11 +119,11 @@ Caution: When adding an accessor, confirm that the kind really comes at that ind
 | **`stmt_defer`** | `[0]`: `Keyword("defer")`<br>`[1]: stmt_block`, or a `decl_var` before the desugaring | `normalize_defer_stmt` in `parse/normalize_stmt.kspl` gives a one-statement `defer` (`defer buf.free()`) a `stmt_block`. A declaration (`defer $b: = X`) stays one `decl_var` child until the desugaring splits it. It holds no capture list (`docs/SPEC-programming-language.md` §8.4.1; the grounds are docs/DESIGN-programming-language.md "Why `defer` has no capture list") |
 | **`stmt_expr`** | `[0]`: `expr` (the left-hand side)<br>`[1]?: assign_op` (the assignment operator)<br>`[2]?: expr` (the right-hand side) | |
 
-#### The expressions and the types
+### The expressions and the types
 
 | `kind` | `children`, in order | notes |
 | :--- | :--- | :--- |
-| **`expr`** | `[0]`: `expr` (the left-hand side)<br>`[1]`: `Literal` (the operator)<br>`[2]`: `expr` (the right-hand side) | the grammar's five precedence rules always end as this three-element general-purpose `expr` |
+| **`expr`** | `[0]`: `expr` (the left-hand side)<br>`[1]`: `Literal` (the operator)<br>`[2]`: `expr` (the right-hand side) | the grammar's binary precedence rules always end as this three-element general-purpose `expr` |
 | **`expr_unary`** | `[0]`: `Literal` (`!`, `-`, `~` and so on)<br>`[1]`: `expr` (the target expression) | |
 | **`expr_offsetof`** | `[0]`: `Keyword("offsetof")`<br>`[1]`: `type_expr`<br>`[2]`: `Identifier` (the field's name) | renamed from `expr_unary` by `set_kind` (`parse/normalize.kspl`). The `k_expr_unary` branch in `parse/normalize_stmt.kspl` drops its symbols and round brackets, so `expr_sizeof` can read `[1]` as its target |
 | **`expr_ternary`** | `[0]`: `expr` (the condition)<br>`[1]`: `expr` (the value where true)<br>`[2]`: `expr` (the value where false) | the `value if condition else value` syntax. Without a condition it normalizes into the value itself |
@@ -135,11 +135,11 @@ Caution: When adding an accessor, confirm that the kind really comes at that ind
 | **`expr_field_init`** | `[0]?: Identifier / . / [` (the prefix)<br>`[1]: Identifier / expr` (the key's name / the index)<br>`[2]?: Literal("=")`<br>`[3]: expr` (the initializing expression) | |
 | **`type_expr`** | `[0]: type_atom`<br>`[1...]: type_postfix` | normalizing also joins every child's text into `self.text` (`U8$[]@`); Sema reads the postfixes from the children |
 
-### Desugar: expanding the syntactic sugar that needs no types
+## Desugar: expanding the syntactic sugar that needs no types
 
 *Syntactic sugar* is a shorter way to write something the language could also say in plain syntax. Desugar walks the normalized AST in one post-order recursion through `desugar_node`. It rewrites the sugar that the tree's shape alone can rewrite, and later layers check the result like any code. ["Which sugar belongs to which layer (the list)"](#which-sugar-belongs-to-which-layer-the-list) lists what it rewrites.
 
-**Why it is called at a separate timing rather than from `parse_file`**: it runs once over the whole of `root_file`, at the head of `Compiler.run_semantic_analysis` (`compile/pipeline.kspl`). **There are two reasons.** The editor's workspace walk calls `parse_file` once per file (`build_workspace_state` in `lsp/worker.kspl`), while Desugar runs once over the whole tree. The other is the diagnostics: Desugar reports a mis-written format specifier or a failed closure synthesis. Run per file, the report would sit inside the disk cache (`parse/ast_cache.kspl`), and a cache hit would print nothing. (The `loaded_files` guard already runs each file once, and a lifted closure is `priv`, made unique per file by `write_priv_prefix_to` in `lower/abi.kspl`.)
+**Why it is called at a separate timing rather than from `parse_file`**: it runs once over the whole of `root_file`, at the head of `Compiler.run_semantic_analysis` (`compile/pipeline.kspl`). The reason is the diagnostics: Desugar reports a mis-written format specifier or a failed closure synthesis. Run per file, the report would sit inside the disk cache (`parse/ast_cache.kspl`), and a cache hit would print nothing.
 
 Caution: **To move it, first make sure that a file which emitted a diagnostic is not cached.** Otherwise a mistake shows red on the first run alone.
 
@@ -150,7 +150,7 @@ Caution: **To move it, first make sure that a file which emitted a diagnostic is
 | Desugar | declares a temporary for the collection expression, so an expression with a side effect is not evaluated on every iteration | only this layer can insert that declaration into the enclosing block |
 | Sema | expands the `for` itself, and decides whether the temporary copies the collection or points at it (["`for x in` is expanded in Sema, since its shape needs types"](DESIGN-sema.md#for-x-in-is-expanded-in-sema-since-its-shape-needs-types)) | the subject's type decides both |
 
-#### A closure is synthesized as source for the same parser
+### A closure is synthesized as source for the same parser
 
 A *closure* is a function value that keeps the local variables it uses (its *captures*). C has no closures, so each becomes three things the language has: an environment struct holding the captures, its constructor, and the impls for `Callable`.
 
@@ -168,7 +168,7 @@ A *closure* is a function value that keeps the local variables it uses (its *cap
 
 Caution: **Do not move half of it.** Parse and Sema would each have an entry point that synthesizes, and one thing would have two sources.
 
-#### Which sugar belongs to which layer (the list)
+### Which sugar belongs to which layer (the list)
 
 **When adding a sugar, first decide its row in this table**, on three questions:
 
@@ -217,7 +217,7 @@ Read their reasons at `desugar_node` in `parse/desugar.kspl` before adding a Des
 | | a method call → a function call (the receiver becomes the first argument), the mangling of `priv` | `run` in `lower/abi.kspl` |
 | **Genc / Genllvm** | none (output alone) | — |
 
-#### Moving type-dependent sugar to Lower: the costs and the conclusion
+### Moving type-dependent sugar to Lower: the costs and the conclusion
 
 A sugar that needs types could move to Lower, which knows them. ["A closure is synthesized as source for the same parser"](#a-closure-is-synthesized-as-source-for-the-same-parser) weighs moving it to Sema instead. For **Lower**:
 
@@ -229,7 +229,7 @@ A sugar that needs types could move to Lower, which knows them. ["A closure is s
 
 **The conclusion: do not move them all at once.** Decide each sugar on "Which sugar belongs to which layer (the list)"'s three questions.
 
-#### Measuring where the desugaring goes
+### Measuring where the desugaring goes
 
 **Speed does not decide where Desugar lives, since it costs about 1% of a compile** (`make perf-log` re-takes it). What matters is that it stays in one place, and that a sugar split across two layers joins at one agreed name.
 
@@ -267,7 +267,7 @@ Caution: **When adding a seam, put its name in `base/`, in exactly one place** (
 
 **Gathering the desugaring into one stage would cost in the diagnostics**, which then show synthesized names. KSPL keeps them out with `is_anon_fn_name` and `append_anon_fn_capture_note` (`sema/session/ctx.kspl`) and "do not put a synthesized name out" in `sema/body/stmt_escape.kspl`.
 
-### Synthesizing an `enum`'s members
+## Synthesizing an `enum`'s members
 
 **The compiler adds a method `variant_name()` to every `enum`, returning the variant's name as a string.** Only the compiler knows that name as a string (ksplc's own `report_and_exit` in `main.kspl` is the main user). Once a file has been read, `append_enum_members` in `parse/load.kspl` adds this for each `enum`:
 
@@ -325,7 +325,7 @@ Caution: **Infer only the new argument.** The writer is a chain already inferred
 
 **It must not decide on the name `put` alone either.** A user's own `put` would have its body ignored. It matches only a `put` whose body is `std/lang`'s.
 
-### What each rule takes (`--stats`'s `[KSPEG Rule]`)
+## What each rule takes (`--stats`'s `[KSPEG Rule]`)
 
 KSPEG is a *PEG* parser: for each rule it tries the alternatives in order and takes the first that matches. It also *memoizes* (a *packrat* parser): a second try of a rule at the same position is a lookup, a *memo hit*.
 
@@ -340,7 +340,7 @@ The report as a whole is "Measuring the compiler: `--stats` and the performance 
 
 Caution: **Do not avoid it by moving `expr_cast` behind `expr_postfix`.** The reason is written above that rule in `ksplc/kspl.kspeg`.
 
-### The normalized AST's disk cache (`ksplc/parse/ast_cache.kspl`)
+## The normalized AST's disk cache (`ksplc/parse/ast_cache.kspl`)
 
 **Parsing is most of each start's time, so ksplc keeps each file's normalized tree on disk.** If the file and ksplc have not changed, the tree is read back and the parse skipped.
 
@@ -366,7 +366,7 @@ Caution: **Always mix ksplc's own identity into the key** (`base/cache.append_se
 * Keep enough alive for self-hosting's ksplcs (seed / stage1 / stage2, and the LLVM version), or they erase each other unnoticed.
 * A generation in use is not spared the sweep, unlike `ksplc run`'s slots (`RUN_SLOT_SPARE_SECS` in `tools/run.kspl`). Every write into a generation is a rename that is allowed to fail, so a swept run only misses.
 
-### What a syntax error names
+## What a syntax error names
 
 This section covers the compiler's one diagnostic for a syntax error. "Only the editor's parse recovers from a syntax error" in [`DESIGN-tools.md`](DESIGN-tools.md) covers how the editor's parse continues past one.
 
@@ -415,7 +415,7 @@ The list of expectations (`expected …`) holds **only words the user can type, 
 
 * **A Note fires only where the failure stands at or after the habit.** A line that fails before it fails for another reason.
 
-### Every place a source enters reads it the same way
+## Every place a source enters reads it the same way
 
 **Source text reaches ksplc from the disk and from the editor. Each place runs the reader of the indentation notation exactly once, so the compiler and the editor see the same program.** The places are `parse/load.kspl` for the disk and `lsp/worker.kspl` for the editor. A second pass would count the `{` the first inserted as a bracket.
 
@@ -434,7 +434,7 @@ Fixed at one place only, the others answer about a different program. A language
 
 **A comment notation is removed from two places**: the grammar, and `kanso_space_skipper` in `parse/load.kspl`. That hook skips whitespace and comments in place of the grammar's `_Space`. Removed from one alone, a refused form passes silently. `make test-negative` holds both notations the grammar refuses: block comments, and `T!` with its error type left out.
 
-### A literal's escapes are decided in one place
+## A literal's escapes are decided in one place
 
 **What each backslash escape in a string means (`\n`, `\uXXXX`) is decided in one place, and every other place asks it**: `is_known_escape` in `base/literal.kspl` rejects an unknown one. Beside it, `literal_escape_byte` decides the byte, and `literal_fault` gives `\uXXXX`'s three rejections one answer (too few digits, a surrogate, too wide for a character literal).
 

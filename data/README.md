@@ -46,10 +46,15 @@ curl -L -o data/Qwen3.5-9B-Q3_K_M.gguf https://huggingface.co/unsloth/Qwen3.5-9B
 
 These GGUF files are Unsloth's conversions of the weights Qwen publishes. Both models are under the Apache 2.0 licence, which allows use at work.
 
-## Using a model
+## Run it
 
 **`make chat DIR=<folder>` starts the first model, and `MODEL=<file>` picks another file in `data/`.** The command starts llama.cpp's `llama-server` on the file, and stops it when you stop the command. The steps are [`ksagent/docs/TUTORIAL-ask-about-your-files.md`](../ksagent/docs/TUTORIAL-ask-about-your-files.md).
 
 ## Choosing another model
 
 Any GGUF model that llama.cpp runs with tool calls can stand in. Test it first with `ksagent eval` on questions about your own documents ("Testing models on your own documents" in [`ksagent/docs/SPEC-commands.md`](../ksagent/docs/SPEC-commands.md#testing-models-on-your-own-documents)). Keep the model that passes more questions at a speed you accept.
+
+## Further reading
+
+* [`ksagent/docs/TUTORIAL-ask-about-your-files.md`](../ksagent/docs/TUTORIAL-ask-about-your-files.md) — the steps from nothing to a first answer.
+* [`lib/ksai/README.md`](../lib/ksai/README.md) — the engine that also runs these models, on the CPU.

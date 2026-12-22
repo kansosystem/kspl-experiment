@@ -21,7 +21,7 @@ Every KSPL development tool is a subcommand of one executable, `ksplc`: you type
 | `ksplc clean` | empties the disk cache ksplc made | [7. Querying and tidying up](#7-querying-and-tidying-up-ksplc-info--ksplc-clean) |
 | `ksplc emit-runtime <output.c>` | writes only the C runtime's source, as one translation unit, for LLVM IR to link | [2.10.5 Writing the runtime for LLVM IR](#2105-writing-the-runtime-for-llvm-ir-ksplc-emit-runtime) |
 | `ksplc explain [<code>]` | prints that code's section of the diagnostics specification: what it means and what to do. With no code it lists every code and its title. Any other word is refused | [`SPEC-diagnostics.md`](SPEC-diagnostics.md) |
-| `ksplc doc <file>[.<name>]` | prints what a file, one entry or a folder publishes, rendered from the source | [7.4 ksplc doc](#74-ksplc-doc-what-a-file-publishes-as-a-reference) |
+| `ksplc doc <file>[.<name>]` | prints what a file, one entry or a folder publishes, rendered from the source; with `--imported-by`, where the file is imported | [7.4 ksplc doc](#74-ksplc-doc-what-a-file-publishes-as-a-reference) |
 
 The words in the table: *semantic analysis* works out every type and name, and *Lower* prepares the code for output. A *diagnostic* is a message about your code: an error, a warning, an information or a hint ([§5.2](#52-the-diagnostics-four-weights)). A *translation unit* is one `.c` file as the C compiler reads it.
 
@@ -247,7 +247,7 @@ This table lists every option of a compile. Most have a section of their own, li
 | `--to=<c\|llvm>` | the language of the output where its name does not say it, as for a device; elsewhere it must agree with the name ([§2.2](#22-choosing-the-language-of-the-output---to)). |
 | `--cflags=<words>` | flags for the C compiler, where the output is an executable ([§2.12](#212-building-one-executable-an-output-named-neither-c-nor-ll)). |
 | `--stats` | prints a report on standard error: grammar-rule attempts (`[KSPEG Rule]`), analysis costs per declaration (`[Sema Body]`), stage costs (`[Layer]`), cache hits and misses (`[AST Cache]`), and totals (`[Overall]`). `[Short Fn]` gives what the function literals that leave out types cost. A detail table whose phase took under 5% of the compile time is replaced by one line that says so. |
-| `--freestanding` | generates code for bare metal (a chip with no operating system), depending on neither an OS nor a standard library, and sets the `#cfg()` flag `freestanding`. |
+| `--freestanding` | generates code for bare metal (a chip with no operating system), depending on neither an OS nor the C library, and sets the `#cfg()` flag `freestanding`. |
 | `--machine=<triple>` | the machine the output is for, whose widths every size is laid out by; the default is the machine ksplc runs on ([§2.2.1](#221-naming-the-machine-the-output-is-for---machine)). |
 | `--sanitize=<names>` | builds with the sanitizers named: it marks LLVM IR for them, or hands an executable's C compiler `-fsanitize=`. Refused where the output is C ([§2.2.2](#222-watching-a-program-with-a-sanitizer---sanitize)). |
 | `--define=<flag>` | defines a flag for `#cfg()` conditional compilation, which keeps or drops code by flag (`ksplc --define=debug main.kspl main.c`); it can be repeated. |
@@ -267,7 +267,7 @@ This table lists every option of a compile. Most have a section of their own, li
 
 **Standard output holds only what was asked for, and every line about the run goes to standard error.** What is asked for is a program's own output under `ksplc run`, `info`'s answer, `fmt`'s text, `doc`'s Markdown, `explain`'s text and `--help`'s usage. Everything else is about the run:
 
-* a refused command line: the reason, then the usage, and exit code 1. A subcommand left out or misspelled gets one line instead, naming the likely command (`ksplc hello.kspl` names `ksplc run hello.kspl`) and `--help`;
+* a refused command line: the reason, and exit code 1. The usage follows where the option is unknown or the number of operands is wrong. A subcommand left out or misspelled gets one line instead, naming the likely command (`ksplc hello.kspl` names `ksplc run hello.kspl`) and `--help`;
 * a compile's diagnostics, its summary (`Finished with 1 error(s), 0 warning(s).`) and the line closing a compile that printed its diagnostics (`Compilation stopped. Fix the errors above, then run the command again.`). **Every compile that fails on a diagnostic ends with both**, a syntax error's included. The summary counts the diagnostics written above it;
 * an error with no diagnostic before it (a file that cannot be read);
 * `--stats`'s report, and the folder `ksplc clean` emptied.
@@ -366,7 +366,7 @@ Windows's native shell does not read a shebang; call `ksplc run <script.kspl>` t
 | 3 | `%LOCALAPPDATA%/ksplc/cache` (Windows) |
 | 4 | `$HOME/.cache/ksplc` |
 
-`ksplc info cache-dir` prints it and `ksplc clean` removes it.
+`ksplc info cache-dir` prints it and `ksplc clean` empties it.
 
 **A cache folder another user (or group) could write is refused** on POSIX, since whoever could plant a file there could run code as you. `ksplc run` and `ksplc clean` stop and name the fix (`chmod go-w <folder>`, or `KSPLC_CACHE_DIR` set to a folder of your own). A compile says `not using the cache` once and goes on without it. A folder ksplc made itself never trips this. **The folders inside it are judged the same way**: each kind's folder (`run`, `ast`, `fmt`), each generation and each script's slot. One of these may already hold a planted file, so the fix named is to remove it, not `chmod`.
 
@@ -409,8 +409,8 @@ ksplc **stores each file's parse result on disk and skips parsing it next time**
 | :-- | :-- |
 | Where it lives | where `ksplc run`'s cache does ([§2.5](#25-running-as-a-script-ksplc-run)) |
 | The unit | one file, so `std/io`'s entry, once made, serves other programs too |
-| The key | the file's contents and `ksplc`'s identity, so rebuilding `ksplc` remakes it automatically |
-| The size | the files read, per generation of `ksplc`. `--define` is in the key, so each new combination of flags adds to the generation. Making a new generation keeps the 8 newest by modification time and removes the rest |
+| The key | the file's contents, the `--define` flags and `ksplc`'s identity, so rebuilding `ksplc` remakes it automatically |
+| The size | the files read, per generation of `ksplc`. Each new combination of flags adds to the generation. Making a new generation keeps the 8 newest by modification time and removes the rest |
 | What is not cached | an editor's unsaved buffer, since the language server analyses it after each edit. Files read from disk (`std/` and the like) are, so the language server answers faster too |
 
 `--stats`'s `[AST Cache] N hit / M miss / K stored` line shows whether the cache is working.
@@ -1284,6 +1284,7 @@ It empties the disk cache and reports the location it emptied on standard error.
 ksplc doc <file>[.<name>] [--surface-scope=pub|all] [--std-dir=DIR] [--pkg-src-dir=DIR]
 ksplc doc <folder>
 ksplc doc --emit-surface=<FILE> <file> [--surface-scope=pub|all]
+ksplc doc --imported-by <file>
 ```
 
 It prints, as Markdown on standard output, each declaration that a file, an entry or a folder publishes. It reads them straight from the source. With it comes what its `//<` says of it, of its parameters and of what it returns. **The reference is never written to disk**: the description in the source is the one copy. `--emit-surface=` writes the file's record instead, for comparing versions ([§2.9.4](#294-writing-out-the-published-api---emit-surface)).
@@ -1293,6 +1294,7 @@ It prints, as Markdown on standard output, each declaration that a file, an entr
 | a file's logical name, as an `import` writes it (`std/io`) | the file's own description, a list of its entries, and every entry |
 | a file, a `.`, and an entry's key (`std/mem.Arena.alloc`) | that entry alone; asked for a type (`std/mem.Arena`), the type and its members |
 | a folder (`std`, `ksai`) | every file under it that publishes something, one line each with how many entries it holds and its summary; `tests/` and build output are not read |
+| `--imported-by` and a file (`std/io`) | each place that imports the file, as `path:line: the import's first line`, in name order |
 
 * **A name resolves as an `import` resolves it**: a `std/` name against `--std-dir` / `KSPLC_STD_DIR`, any other against `--pkg-src-dir` / `KSPLC_PKG_SRC_DIR` or the current folder ([§2.9](#29-source-crossing-the-boundary-its-place-and-what-is-recorded)).
 * **A name is made logical first**, as a compile makes its input's name: a `./` in front, a `/` at the end and each `.` part are dropped. So `lib/kspeg/`, `./lib/kspeg` and `lib/kspeg` list one folder, and its files are named `kspeg/engine` in each.
@@ -1302,4 +1304,5 @@ It prints, as Markdown on standard output, each declaration that a file, an entr
 * **A name that resolves to nothing is an error** (exit 1), naming what was looked for, and so is an entry the file does not publish. A file in a folder that cannot be read is named in the listing, not dropped.
 * **What is declared without `pub` names `--surface-scope=all`**: a file that publishes nothing, an entry declared without `pub`, and a folder where no file publishes. An application's files publish nothing, so an empty answer would leave its reader nowhere to go. An entry declared nowhere does not name it.
 * **An enum lists the members the compiler adds to it**, each with a one-line description ending `(made by the compiler)`. Every enum has `variant_name()`. One with no type parameters and no payload also has `variants()`, `from_variant_name()` and `from_tag()`. A member the file writes itself is shown as written. The record holds the same rows.
+* **`--imported-by` resolves each import as the compiler does**, from its own file. So it finds a file inside a group (`import std/{fs, io}`) and one a relative path names, which a text search for `import std/io` misses. It reads every `.kspl` under the current folder, `tests/` included, and std's folder where that stands elsewhere. A name that is not one file is an error (exit 1).
 * **A link in a description resolves from the source's folder**, as it does in the source. A dotted name of an entry of the same file becomes a link to it; another file's stays text, and `ksplc doc` on that file shows it.

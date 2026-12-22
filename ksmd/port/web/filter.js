@@ -60,7 +60,8 @@ function ksmdFilter(ks) {
   // counted as a filter: Show all rows left "2 of 2 rows shown" in the status bar.
   function condsOf(wrap) {
     if (ks.readOnly && viewed.has(wrap.dataset.name)) {
-      const own = viewed.get(wrap.dataset.name);
+      // The file read again may have lost a column the viewer filtered.
+      const own = new Map([...viewed.get(wrap.dataset.name)].filter(([c]) => c < wrap.names.length));
       return own.size > 0 ? own : null;
     }
     const conds = new Map();
@@ -510,7 +511,12 @@ function ksmdFilter(ks) {
       return !!wrap && !!condsOf(wrap);
     },
     // Another document opened: no row of it is new.
-    forget: () => seen.clear(),
+    // The document was loaded: `late` where it is the same file read again, whose viewer's filter
+    // stays. Another document's table may have the same name.
+    forget: (late) => {
+      seen.clear();
+      if (!late) viewed.clear();
+    },
     // Read-only turned on or off: the viewer's filters go, and every table shows the file's.
     readOnly: () => {
       viewed.clear();

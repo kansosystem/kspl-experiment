@@ -334,6 +334,17 @@ export function keyboard({ js, until, press, type, click, menu, load, saves, ope
       check(await focus() === "-1:1", "and so does Shift+Enter in an open name", await focus());
     },
 
+    // Find that ends on a cell chooses it, so what is typed next goes into it.
+    async findToCell() {
+      await load(table);
+      await press("f", CTRL);
+      await type("pear");
+      await press("Escape");
+      await type("fig");
+      await press("Enter");
+      await saves("a cell Find ends on takes what is typed", table.replace('"pear"', '"fig"'));
+    },
+
     // A picture by keys alone: Tab reaches it and chooses it, Shift+F10 opens its Picture menu,
     // Edit chart… there opens the panel, and Esc on the picture goes back to the text.
     async pictureKeys() {

@@ -50,7 +50,7 @@ A page whose document names a file of functions in KSPL asks the server to build
 
 * **Both endpoints pass every check of the local server first**: the token, the host, the path under the root ("How it refuses" in [`docs/SPEC-local-server.md`](../../docs/SPEC-local-server.md)). Any other method is a 405.
 * **An allow holds for one file and its exact bytes.** A file whose bytes changed since is not allowed, so the page asks again.
-* **Only the person's own act on the page sends a POST.** The token keeps every other program out. Nothing a document holds makes the page send one.
+* **Only the person's press on Allow sends `POST /api/allow`.** The token keeps every other program out, and nothing a document holds makes the page send it. The page sends `POST /api/build` by itself where a document names a file, and the server builds only bytes already allowed.
 * **The record of allows stands outside the root**, in the file `--allowed` names. It holds the SHA-256 of each file's path and of its allowed bytes. A page, or a document's folder, cannot write it through the file endpoints.
 * **The server does not start with a record under the root.** Both paths are made absolute and compared step by step, with ASCII case ignored. A link is not followed, so whoever starts the server names no record that a link leads into the root.
 * **A record that cannot be read allows nothing.**

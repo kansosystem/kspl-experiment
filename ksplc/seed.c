@@ -564,6 +564,7 @@ typedef struct kspl_vtable_Writer kspl_vtable_Writer;
 typedef struct Writer Writer;
 typedef struct kspl_vtable_Formattable kspl_vtable_Formattable;
 typedef struct Formattable Formattable;
+typedef struct std_chars_Cut std_chars_Cut;
 typedef struct std_mem_Arena_chunk std_mem_Arena_chunk;
 typedef struct std_mem_Arena std_mem_Arena;
 typedef struct std_mem_Arena_headroom std_mem_Arena_headroom;
@@ -789,6 +790,7 @@ typedef struct std_argparse_Argument_error std_argparse_Argument_error;
 typedef struct std_argparse_Kind std_argparse_Kind;
 typedef struct std_argparse_Opt std_argparse_Opt;
 typedef struct std_argparse_Opt_hit std_argparse_Opt_hit;
+typedef struct std_argparse_Count std_argparse_Count;
 typedef struct std_argparse_Cmd std_argparse_Cmd;
 typedef struct std_argparse_Parser std_argparse_Parser;
 typedef I32 ksplc_usage_Info_topic;
@@ -799,6 +801,7 @@ typedef struct ksplc_cli_Mode ksplc_cli_Mode;
 typedef struct ksplc_cli_Cli ksplc_cli_Cli;
 typedef I32 ksplc_cli_Output_kind;
 typedef struct ksplc_cli_Unmade_output ksplc_cli_Unmade_output;
+typedef struct ksplc_base_import_text_Import_text ksplc_base_import_text_Import_text;
 typedef struct ksplc_sema_session_pointer_Pointed ksplc_sema_session_pointer_Pointed;
 typedef struct ksplc_sema_session_pointer_Pointer ksplc_sema_session_pointer_Pointer;
 typedef struct ksplc_sema_session_pointer_Linked ksplc_sema_session_pointer_Linked;
@@ -973,7 +976,6 @@ typedef struct ksplc_lsp_server_Held ksplc_lsp_server_Held;
 typedef struct ksplc_lsp_server_Waiting ksplc_lsp_server_Waiting;
 typedef struct ksplc_tools_surface_Line ksplc_tools_surface_Line;
 typedef struct ksplc_tools_surface_Held ksplc_tools_surface_Held;
-typedef struct ksplc_base_import_text_Import_text ksplc_base_import_text_Import_text;
 typedef struct ksplc_tools_folders_Edge ksplc_tools_folders_Edge;
 typedef struct ksplc_tools_run_Target_kind ksplc_tools_run_Target_kind;
 typedef struct ksplc_tools_run_Unit ksplc_tools_run_Unit;
@@ -1213,6 +1215,7 @@ typedef struct Slice_ksplc_cli_Declared Slice_ksplc_cli_Declared;
 typedef struct Option_ksplc_cli_Declared Option_ksplc_cli_Declared;
 typedef struct Slice_ksplc_cli_Output_kind Slice_ksplc_cli_Output_kind;
 typedef struct Option_ksplc_cli_Output_kind Option_ksplc_cli_Output_kind;
+typedef struct std_list_List_ksplc_base_import_text_Import_text std_list_List_ksplc_base_import_text_Import_text;
 typedef struct Slice_ksplc_sema_session_pointer_Step Slice_ksplc_sema_session_pointer_Step;
 typedef struct Option_ksplc_sema_session_pointer_Step Option_ksplc_sema_session_pointer_Step;
 typedef struct std_list_List_ksplc_compile_source_checks_Read_file std_list_List_ksplc_compile_source_checks_Read_file;
@@ -1338,7 +1341,6 @@ typedef struct Slice_ksplc_lsp_server_Worker_end Slice_ksplc_lsp_server_Worker_e
 typedef struct Option_ksplc_lsp_server_Worker_end Option_ksplc_lsp_server_Worker_end;
 typedef struct std_list_List_ksplc_tools_surface_Line std_list_List_ksplc_tools_surface_Line;
 typedef struct Option_std_list_List_ksplc_tools_surface_Line Option_std_list_List_ksplc_tools_surface_Line;
-typedef struct std_list_List_ksplc_base_import_text_Import_text std_list_List_ksplc_base_import_text_Import_text;
 typedef struct std_list_List_ksplc_tools_folders_Edge std_list_List_ksplc_tools_folders_Edge;
 typedef struct Option_ksplc_tools_run_Target_kind Option_ksplc_tools_run_Target_kind;
 typedef struct Result_U8_Const_Array_64_std_io_Io_error Result_U8_Const_Array_64_std_io_Io_error;
@@ -1582,6 +1584,10 @@ typedef struct kspl_vtable_Index_place_Sz_ksplc_cli_Output_kind kspl_vtable_Inde
 typedef struct Index_place_Sz_ksplc_cli_Output_kind Index_place_Sz_ksplc_cli_Output_kind;
 typedef struct kspl_vtable_Index_ref_Sz_ksplc_cli_Output_kind kspl_vtable_Index_ref_Sz_ksplc_cli_Output_kind;
 typedef struct Index_ref_Sz_ksplc_cli_Output_kind Index_ref_Sz_ksplc_cli_Output_kind;
+typedef struct kspl_vtable_Index_place_Sz_ksplc_base_import_text_Import_text kspl_vtable_Index_place_Sz_ksplc_base_import_text_Import_text;
+typedef struct Index_place_Sz_ksplc_base_import_text_Import_text Index_place_Sz_ksplc_base_import_text_Import_text;
+typedef struct kspl_vtable_Index_ref_Sz_ksplc_base_import_text_Import_text kspl_vtable_Index_ref_Sz_ksplc_base_import_text_Import_text;
+typedef struct Index_ref_Sz_ksplc_base_import_text_Import_text Index_ref_Sz_ksplc_base_import_text_Import_text;
 typedef struct kspl_vtable_Index_place_Sz_ksplc_sema_session_pointer_Step kspl_vtable_Index_place_Sz_ksplc_sema_session_pointer_Step;
 typedef struct Index_place_Sz_ksplc_sema_session_pointer_Step Index_place_Sz_ksplc_sema_session_pointer_Step;
 typedef struct kspl_vtable_Index_ref_Sz_ksplc_sema_session_pointer_Step kspl_vtable_Index_ref_Sz_ksplc_sema_session_pointer_Step;
@@ -1747,10 +1753,6 @@ typedef struct kspl_vtable_Index_place_Sz_ksplc_tools_surface_Line kspl_vtable_I
 typedef struct Index_place_Sz_ksplc_tools_surface_Line Index_place_Sz_ksplc_tools_surface_Line;
 typedef struct kspl_vtable_Index_ref_Sz_ksplc_tools_surface_Line kspl_vtable_Index_ref_Sz_ksplc_tools_surface_Line;
 typedef struct Index_ref_Sz_ksplc_tools_surface_Line Index_ref_Sz_ksplc_tools_surface_Line;
-typedef struct kspl_vtable_Index_place_Sz_ksplc_base_import_text_Import_text kspl_vtable_Index_place_Sz_ksplc_base_import_text_Import_text;
-typedef struct Index_place_Sz_ksplc_base_import_text_Import_text Index_place_Sz_ksplc_base_import_text_Import_text;
-typedef struct kspl_vtable_Index_ref_Sz_ksplc_base_import_text_Import_text kspl_vtable_Index_ref_Sz_ksplc_base_import_text_Import_text;
-typedef struct Index_ref_Sz_ksplc_base_import_text_Import_text Index_ref_Sz_ksplc_base_import_text_Import_text;
 typedef struct kspl_vtable_Index_place_Sz_ksplc_tools_folders_Edge kspl_vtable_Index_place_Sz_ksplc_tools_folders_Edge;
 typedef struct Index_place_Sz_ksplc_tools_folders_Edge Index_place_Sz_ksplc_tools_folders_Edge;
 typedef struct kspl_vtable_Index_ref_Sz_ksplc_tools_folders_Edge kspl_vtable_Index_ref_Sz_ksplc_tools_folders_Edge;
@@ -2157,6 +2159,7 @@ typedef struct kspl_vtable_Index_place_Sz_ksplc_lsp_server_Held kspl_vtable_Inde
 typedef struct Index_place_Sz_ksplc_lsp_server_Held Index_place_Sz_ksplc_lsp_server_Held;
 typedef struct kspl_vtable_Index_ref_Sz_ksplc_lsp_server_Held kspl_vtable_Index_ref_Sz_ksplc_lsp_server_Held;
 typedef struct Index_ref_Sz_ksplc_lsp_server_Held Index_ref_Sz_ksplc_lsp_server_Held;
+typedef struct Option_std_chars_Cut Option_std_chars_Cut;
 typedef struct kspl_vtable_Callable1_U8_Const_Ptr_Bool kspl_vtable_Callable1_U8_Const_Ptr_Bool;
 typedef struct Callable1_U8_Const_Ptr_Bool Callable1_U8_Const_Ptr_Bool;
 typedef struct Result_Slice_U8_Const_std_str_Str_error Result_Slice_U8_Const_std_str_Str_error;
@@ -2955,6 +2958,15 @@ typedef struct kspl_vtable_Callable1_ksplc_cli_Output_kind_Const_Ptr_Bool kspl_v
 typedef struct Callable1_ksplc_cli_Output_kind_Const_Ptr_Bool Callable1_ksplc_cli_Output_kind_Const_Ptr_Bool;
 typedef struct kspl_vtable_Iter_ksplc_cli_Output_kind kspl_vtable_Iter_ksplc_cli_Output_kind;
 typedef struct Iter_ksplc_cli_Output_kind Iter_ksplc_cli_Output_kind;
+typedef struct Option_ksplc_base_import_text_Import_text Option_ksplc_base_import_text_Import_text;
+typedef struct kspl_vtable_Callable1_ksplc_base_import_text_Import_text_Const_Ptr_Bool kspl_vtable_Callable1_ksplc_base_import_text_Import_text_Const_Ptr_Bool;
+typedef struct Callable1_ksplc_base_import_text_Import_text_Const_Ptr_Bool Callable1_ksplc_base_import_text_Import_text_Const_Ptr_Bool;
+typedef struct kspl_vtable_Callable2_ksplc_base_import_text_Import_text_Const_Ptr_ksplc_base_import_text_Import_text_Const_Ptr_Bool kspl_vtable_Callable2_ksplc_base_import_text_Import_text_Const_Ptr_ksplc_base_import_text_Import_text_Const_Ptr_Bool;
+typedef struct Callable2_ksplc_base_import_text_Import_text_Const_Ptr_ksplc_base_import_text_Import_text_Const_Ptr_Bool Callable2_ksplc_base_import_text_Import_text_Const_Ptr_ksplc_base_import_text_Import_text_Const_Ptr_Bool;
+typedef struct kspl_vtable_Callable2_ksplc_base_import_text_Import_text_Const_Ptr_ksplc_base_import_text_Import_text_Const_Ptr_I32 kspl_vtable_Callable2_ksplc_base_import_text_Import_text_Const_Ptr_ksplc_base_import_text_Import_text_Const_Ptr_I32;
+typedef struct Callable2_ksplc_base_import_text_Import_text_Const_Ptr_ksplc_base_import_text_Import_text_Const_Ptr_I32 Callable2_ksplc_base_import_text_Import_text_Const_Ptr_ksplc_base_import_text_Import_text_Const_Ptr_I32;
+typedef struct kspl_vtable_Iter_ksplc_base_import_text_Import_text kspl_vtable_Iter_ksplc_base_import_text_Import_text;
+typedef struct Iter_ksplc_base_import_text_Import_text Iter_ksplc_base_import_text_Import_text;
 typedef struct kspl_vtable_Callable1_Slice_U8_Const_Slice_U8_Const kspl_vtable_Callable1_Slice_U8_Const_Slice_U8_Const;
 typedef struct Callable1_Slice_U8_Const_Slice_U8_Const Callable1_Slice_U8_Const_Slice_U8_Const;
 typedef struct kspl_vtable_Callable1_ksplc_sema_session_pointer_Step_Const_Ptr_Bool kspl_vtable_Callable1_ksplc_sema_session_pointer_Step_Const_Ptr_Bool;
@@ -3428,15 +3440,7 @@ typedef struct kspl_vtable_Iter_ksplc_tools_surface_Line kspl_vtable_Iter_ksplc_
 typedef struct Iter_ksplc_tools_surface_Line Iter_ksplc_tools_surface_Line;
 typedef struct ksplc_tools_surface__anon_env_1_ksplc_tools_surface_Line_Const_Ptr_ksplc_tools_surface_Line_Const_Ptr_I32 ksplc_tools_surface__anon_env_1_ksplc_tools_surface_Line_Const_Ptr_ksplc_tools_surface_Line_Const_Ptr_I32;
 typedef struct ksplc_tools_doc__anon_env_1_Slice_U8_Const_Slice_U8_Const_Const_std_list_List_ksplc_tools_surface_Line_Ptr_Const_std_list_List_Slice_U8_Const_Ptr_Slice_U8_Const ksplc_tools_doc__anon_env_1_Slice_U8_Const_Slice_U8_Const_Const_std_list_List_ksplc_tools_surface_Line_Ptr_Const_std_list_List_Slice_U8_Const_Ptr_Slice_U8_Const;
-typedef struct Option_ksplc_base_import_text_Import_text Option_ksplc_base_import_text_Import_text;
-typedef struct kspl_vtable_Callable1_ksplc_base_import_text_Import_text_Const_Ptr_Bool kspl_vtable_Callable1_ksplc_base_import_text_Import_text_Const_Ptr_Bool;
-typedef struct Callable1_ksplc_base_import_text_Import_text_Const_Ptr_Bool Callable1_ksplc_base_import_text_Import_text_Const_Ptr_Bool;
-typedef struct kspl_vtable_Callable2_ksplc_base_import_text_Import_text_Const_Ptr_ksplc_base_import_text_Import_text_Const_Ptr_Bool kspl_vtable_Callable2_ksplc_base_import_text_Import_text_Const_Ptr_ksplc_base_import_text_Import_text_Const_Ptr_Bool;
-typedef struct Callable2_ksplc_base_import_text_Import_text_Const_Ptr_ksplc_base_import_text_Import_text_Const_Ptr_Bool Callable2_ksplc_base_import_text_Import_text_Const_Ptr_ksplc_base_import_text_Import_text_Const_Ptr_Bool;
-typedef struct kspl_vtable_Callable2_ksplc_base_import_text_Import_text_Const_Ptr_ksplc_base_import_text_Import_text_Const_Ptr_I32 kspl_vtable_Callable2_ksplc_base_import_text_Import_text_Const_Ptr_ksplc_base_import_text_Import_text_Const_Ptr_I32;
-typedef struct Callable2_ksplc_base_import_text_Import_text_Const_Ptr_ksplc_base_import_text_Import_text_Const_Ptr_I32 Callable2_ksplc_base_import_text_Import_text_Const_Ptr_ksplc_base_import_text_Import_text_Const_Ptr_I32;
-typedef struct kspl_vtable_Iter_ksplc_base_import_text_Import_text kspl_vtable_Iter_ksplc_base_import_text_Import_text;
-typedef struct Iter_ksplc_base_import_text_Import_text Iter_ksplc_base_import_text_Import_text;
+typedef struct ksplc_tools_doc__anon_env_2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32 ksplc_tools_doc__anon_env_2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32;
 typedef struct Option_ksplc_tools_folders_Edge Option_ksplc_tools_folders_Edge;
 typedef struct kspl_vtable_Callable1_ksplc_tools_folders_Edge_Const_Ptr_Bool kspl_vtable_Callable1_ksplc_tools_folders_Edge_Const_Ptr_Bool;
 typedef struct Callable1_ksplc_tools_folders_Edge_Const_Ptr_Bool Callable1_ksplc_tools_folders_Edge_Const_Ptr_Bool;
@@ -3604,6 +3608,7 @@ typedef struct std_mem_Raw_value_ksplc_tools_interface_Export std_mem_Raw_value_
 typedef struct std_mem_Raw_value_std_argparse_Opt std_mem_Raw_value_std_argparse_Opt;
 typedef struct std_mem_Raw_value_std_argparse_Cmd std_mem_Raw_value_std_argparse_Cmd;
 typedef struct std_mem_Raw_value_std_argparse_Parser std_mem_Raw_value_std_argparse_Parser;
+typedef struct std_mem_Raw_value_ksplc_base_import_text_Import_text std_mem_Raw_value_ksplc_base_import_text_Import_text;
 typedef struct std_mem_Raw_value_ksplc_compile_source_checks_Read_file std_mem_Raw_value_ksplc_compile_source_checks_Read_file;
 typedef struct std_mem_Raw_value_ksplc_compile_source_checks_Run_line std_mem_Raw_value_ksplc_compile_source_checks_Run_line;
 typedef struct std_mem_Raw_value_ksplc_gen_runtime_Helper std_mem_Raw_value_ksplc_gen_runtime_Helper;
@@ -3657,7 +3662,6 @@ typedef struct std_mem_Live_value_std_str_Str std_mem_Live_value_std_str_Str;
 typedef struct std_mem_Raw_value_ksplc_lsp_server_Editor_reader std_mem_Raw_value_ksplc_lsp_server_Editor_reader;
 typedef struct std_mem_Raw_value_ksplc_lsp_server_Held std_mem_Raw_value_ksplc_lsp_server_Held;
 typedef struct std_mem_Raw_value_ksplc_tools_surface_Line std_mem_Raw_value_ksplc_tools_surface_Line;
-typedef struct std_mem_Raw_value_ksplc_base_import_text_Import_text std_mem_Raw_value_ksplc_base_import_text_Import_text;
 typedef struct std_mem_Raw_value_ksplc_tools_folders_Edge std_mem_Raw_value_ksplc_tools_folders_Edge;
 typedef struct std_mem_Raw_value_ksplc_tools_run_Unit std_mem_Raw_value_ksplc_tools_run_Unit;
 typedef struct std_mem_Raw_value_std_list_List_Sz std_mem_Raw_value_std_list_List_Sz;
@@ -5177,6 +5181,11 @@ struct std_argparse_Kind {
   } payload;
 };
 
+struct std_argparse_Count {
+  Sz least;
+  Sz most;
+};
+
 enum {
   kspl_ksplc_usage_Info_topic_std_dir = 0,
   kspl_ksplc_usage_Info_topic_link_libs = 1,
@@ -6565,6 +6574,13 @@ struct Slice_ksplc_cli_Output_kind {
   Sz len;
 };
 
+struct std_list_List_ksplc_base_import_text_Import_text {
+  ksplc_base_import_text_Import_text *ptr;
+  Sz len;
+  Sz cap;
+  std_mem_Arena *arena;
+};
+
 struct Slice_ksplc_sema_session_pointer_Step {
   ksplc_sema_session_pointer_Step *ptr;
   Sz len;
@@ -6859,13 +6875,6 @@ struct Slice_ksplc_lsp_server_Worker_end {
 
 struct std_list_List_ksplc_tools_surface_Line {
   ksplc_tools_surface_Line *ptr;
-  Sz len;
-  Sz cap;
-  std_mem_Arena *arena;
-};
-
-struct std_list_List_ksplc_base_import_text_Import_text {
-  ksplc_base_import_text_Import_text *ptr;
   Sz len;
   Sz cap;
   std_mem_Arena *arena;
@@ -8866,6 +8875,10 @@ struct ksplc_tools_doc__anon_env_1_Slice_U8_Const_Slice_U8_Const_Const_std_list_
   const std_list_List_ksplc_tools_surface_Line *const *rows;
   const std_list_List_Slice_U8_Const *const *links;
   const Slice_U8 *tail;
+};
+
+struct ksplc_tools_doc__anon_env_2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32 {
+  U8 _empty;
 };
 
 struct std_list_List_ksplc_tools_run_Unit {
@@ -11810,6 +11823,7 @@ struct ksplc_base_core_Compiler_config {
   std_list_List_Slice_U8_Const *interface_paths;
   Slice_U8 surface_path;
   Bool surface_all;
+  Bool doc_imported_by;
   Bool enable_stats;
   Bool diag_json;
   std_list_List_Slice_U8_Const *defines;
@@ -13227,24 +13241,6 @@ struct kspl_vtable_Index_place_Sz_ksplc_tools_folders_Edge {
   ksplc_tools_folders_Edge *(*at)(void *r, Sz index, Slice_U8 file, Sz line);
 };
 
-struct Index_ref_Sz_ksplc_base_import_text_Import_text {
-  void *obj;
-  const struct kspl_vtable_Index_ref_Sz_ksplc_base_import_text_Import_text *vtable;
-};
-
-struct kspl_vtable_Index_ref_Sz_ksplc_base_import_text_Import_text {
-  const ksplc_base_import_text_Import_text *(*at_ref)(void *r, Sz index, Slice_U8 file, Sz line);
-};
-
-struct Index_place_Sz_ksplc_base_import_text_Import_text {
-  void *obj;
-  const struct kspl_vtable_Index_place_Sz_ksplc_base_import_text_Import_text *vtable;
-};
-
-struct kspl_vtable_Index_place_Sz_ksplc_base_import_text_Import_text {
-  ksplc_base_import_text_Import_text *(*at)(void *r, Sz index, Slice_U8 file, Sz line);
-};
-
 struct Index_ref_Sz_ksplc_tools_surface_Line {
   void *obj;
   const struct kspl_vtable_Index_ref_Sz_ksplc_tools_surface_Line *vtable;
@@ -13963,6 +13959,24 @@ struct Index_place_Sz_ksplc_sema_session_pointer_Step {
 
 struct kspl_vtable_Index_place_Sz_ksplc_sema_session_pointer_Step {
   ksplc_sema_session_pointer_Step *(*at)(void *r, Sz index, Slice_U8 file, Sz line);
+};
+
+struct Index_ref_Sz_ksplc_base_import_text_Import_text {
+  void *obj;
+  const struct kspl_vtable_Index_ref_Sz_ksplc_base_import_text_Import_text *vtable;
+};
+
+struct kspl_vtable_Index_ref_Sz_ksplc_base_import_text_Import_text {
+  const ksplc_base_import_text_Import_text *(*at_ref)(void *r, Sz index, Slice_U8 file, Sz line);
+};
+
+struct Index_place_Sz_ksplc_base_import_text_Import_text {
+  void *obj;
+  const struct kspl_vtable_Index_place_Sz_ksplc_base_import_text_Import_text *vtable;
+};
+
+struct kspl_vtable_Index_place_Sz_ksplc_base_import_text_Import_text {
+  ksplc_base_import_text_Import_text *(*at)(void *r, Sz index, Slice_U8 file, Sz line);
 };
 
 struct Index_ref_Sz_ksplc_cli_Output_kind {
@@ -15526,6 +15540,7 @@ struct std_argparse_Cmd {
   Bool is_default;
   Slice_U8 form;
   Bool takes_positional;
+  std_argparse_Count count;
 };
 
 struct std_argparse_Opt_hit {
@@ -15555,10 +15570,11 @@ typedef enum {
   kspl_std_argparse_Argument_error_unexpected_value = 6,
   kspl_std_argparse_Argument_error_multiple_commands = 7,
   kspl_std_argparse_Argument_error_unexpected_arg = 8,
-  kspl_std_argparse_Argument_error_unknown_command = 9,
-  kspl_std_argparse_Argument_error_before_command = 10,
-  kspl_std_argparse_Argument_error_repeated = 11,
-  kspl_std_argparse_Argument_error_not_for_command = 12,
+  kspl_std_argparse_Argument_error_wrong_count = 9,
+  kspl_std_argparse_Argument_error_unknown_command = 10,
+  kspl_std_argparse_Argument_error_before_command = 11,
+  kspl_std_argparse_Argument_error_repeated = 12,
+  kspl_std_argparse_Argument_error_not_for_command = 13,
 } kspl_std_argparse_Argument_error_Tag;
 
 struct std_argparse_Argument_error {
@@ -15589,6 +15605,11 @@ struct std_argparse_Argument_error {
     struct {
       Slice_U8 name;
     } unexpected_arg;
+    struct {
+      Sz given;
+      Sz least;
+      Sz most;
+    } wrong_count;
     struct {
       Slice_U8 name;
     } unknown_command;
@@ -16149,6 +16170,11 @@ struct std_mem_Arena {
   std_mem_Arena *older;
 };
 
+struct std_chars_Cut {
+  Slice_U8 before;
+  Slice_U8 after;
+};
+
 struct Writer {
   void *obj;
   const struct kspl_vtable_Writer *vtable;
@@ -16240,14 +16266,15 @@ struct kspl_vtable_Callable1_Const_Slice_U8_Const_Ptr_Bool {
   Bool (*call)(void *r, const Slice_U8 *argument);
 };
 
-struct ksplc_base_import_text_Import_text {
-  Sz line;
-  std_list_List_Slice_U8_Const files;
-};
-
 struct ksplc_compile_pipeline_Staged_outputs {
   std_list_List_Slice_U8_Const tmps;
   std_list_List_Slice_U8_Const paths;
+};
+
+struct ksplc_base_import_text_Import_text {
+  Sz line;
+  Sz last;
+  std_list_List_Slice_U8_Const files;
 };
 
 struct ksplc_sema_session_pointer_Linked {
@@ -17449,6 +17476,33 @@ struct kspl_vtable_Callable1_ksplc_cli_Output_kind_Const_Ptr_Bool {
   Bool (*call)(void *r, const ksplc_cli_Output_kind *argument);
 };
 
+struct Callable2_ksplc_base_import_text_Import_text_Const_Ptr_ksplc_base_import_text_Import_text_Const_Ptr_I32 {
+  void *obj;
+  const struct kspl_vtable_Callable2_ksplc_base_import_text_Import_text_Const_Ptr_ksplc_base_import_text_Import_text_Const_Ptr_I32 *vtable;
+};
+
+struct kspl_vtable_Callable2_ksplc_base_import_text_Import_text_Const_Ptr_ksplc_base_import_text_Import_text_Const_Ptr_I32 {
+  I32 (*call)(void *r, const ksplc_base_import_text_Import_text *first, const ksplc_base_import_text_Import_text *second);
+};
+
+struct Callable2_ksplc_base_import_text_Import_text_Const_Ptr_ksplc_base_import_text_Import_text_Const_Ptr_Bool {
+  void *obj;
+  const struct kspl_vtable_Callable2_ksplc_base_import_text_Import_text_Const_Ptr_ksplc_base_import_text_Import_text_Const_Ptr_Bool *vtable;
+};
+
+struct kspl_vtable_Callable2_ksplc_base_import_text_Import_text_Const_Ptr_ksplc_base_import_text_Import_text_Const_Ptr_Bool {
+  Bool (*call)(void *r, const ksplc_base_import_text_Import_text *first, const ksplc_base_import_text_Import_text *second);
+};
+
+struct Callable1_ksplc_base_import_text_Import_text_Const_Ptr_Bool {
+  void *obj;
+  const struct kspl_vtable_Callable1_ksplc_base_import_text_Import_text_Const_Ptr_Bool *vtable;
+};
+
+struct kspl_vtable_Callable1_ksplc_base_import_text_Import_text_Const_Ptr_Bool {
+  Bool (*call)(void *r, const ksplc_base_import_text_Import_text *argument);
+};
+
 struct Callable1_ksplc_sema_session_pointer_Step_Const_Ptr_Bool {
   void *obj;
   const struct kspl_vtable_Callable1_ksplc_sema_session_pointer_Step_Const_Ptr_Bool *vtable;
@@ -17993,33 +18047,6 @@ struct Option_std_list_List_ksplc_tools_surface_Line {
       std_list_List_ksplc_tools_surface_Line value;
     } some;
   } payload;
-};
-
-struct Callable2_ksplc_base_import_text_Import_text_Const_Ptr_ksplc_base_import_text_Import_text_Const_Ptr_I32 {
-  void *obj;
-  const struct kspl_vtable_Callable2_ksplc_base_import_text_Import_text_Const_Ptr_ksplc_base_import_text_Import_text_Const_Ptr_I32 *vtable;
-};
-
-struct kspl_vtable_Callable2_ksplc_base_import_text_Import_text_Const_Ptr_ksplc_base_import_text_Import_text_Const_Ptr_I32 {
-  I32 (*call)(void *r, const ksplc_base_import_text_Import_text *first, const ksplc_base_import_text_Import_text *second);
-};
-
-struct Callable2_ksplc_base_import_text_Import_text_Const_Ptr_ksplc_base_import_text_Import_text_Const_Ptr_Bool {
-  void *obj;
-  const struct kspl_vtable_Callable2_ksplc_base_import_text_Import_text_Const_Ptr_ksplc_base_import_text_Import_text_Const_Ptr_Bool *vtable;
-};
-
-struct kspl_vtable_Callable2_ksplc_base_import_text_Import_text_Const_Ptr_ksplc_base_import_text_Import_text_Const_Ptr_Bool {
-  Bool (*call)(void *r, const ksplc_base_import_text_Import_text *first, const ksplc_base_import_text_Import_text *second);
-};
-
-struct Callable1_ksplc_base_import_text_Import_text_Const_Ptr_Bool {
-  void *obj;
-  const struct kspl_vtable_Callable1_ksplc_base_import_text_Import_text_Const_Ptr_Bool *vtable;
-};
-
-struct kspl_vtable_Callable1_ksplc_base_import_text_Import_text_Const_Ptr_Bool {
-  Bool (*call)(void *r, const ksplc_base_import_text_Import_text *argument);
 };
 
 struct Callable2_ksplc_tools_folders_Edge_Const_Ptr_ksplc_tools_folders_Edge_Const_Ptr_I32 {
@@ -21392,6 +21419,7 @@ struct std_argparse_Parser {
   std_list_List_Slice_U8_Const *rest;
   Slice_U8 positional_help;
   Bool takes_positional;
+  std_argparse_Count count;
   Option_Slice_U8_Const command;
   Option_Slice_U8_Const help_for;
   std_mem_Own_arena own;
@@ -23016,6 +23044,20 @@ struct Result_kspeg_engine_Node_Ptr_kspeg_rule_Kspeg_signal {
 
 struct std_mem_Raw_value_std_mem_Arena {
   std_mem_Arena value;
+};
+
+typedef enum {
+  kspl_Option_std_chars_Cut_none = 0,
+  kspl_Option_std_chars_Cut_some = 1,
+} kspl_Option_std_chars_Cut_Tag;
+
+struct Option_std_chars_Cut {
+  I32 tag;
+  union {
+    struct {
+      std_chars_Cut value;
+    } some;
+  } payload;
 };
 
 struct ksplc_gen_llvm_ctx_Genllvm_ctx {
@@ -24798,6 +24840,8 @@ extern const Const_ksplc_base_ast_kinds_Ast_kind_Array_130 kspl_priv_ksplc_base_
 extern const F64 kspl_std_math_PI;
 extern const F64 kspl_std_math_E;
 extern const F64 kspl_priv_std_math_LN2;
+extern const F64 kspl_priv_std_math_LN2_HI;
+extern const F64 kspl_priv_std_math_LN2_LO;
 extern const F64 kspl_priv_std_math_TWO_POW_52;
 extern const F64 kspl_priv_std_math_TWO_POW_53;
 extern const Sz kspl_std_filepath_MAX_PATH_LEN;
@@ -24959,6 +25003,7 @@ extern const I32 kspl_ksplc_base_ast_ext_PROPAGATED_ERROR;
 extern const I32 kspl_ksplc_base_ast_ext_BUILDS_IN_PLACE;
 extern const I32 kspl_priv_ksplc_base_ast_ext_COMPILER_MADE;
 extern const I32 kspl_priv_ksplc_base_ast_ext_DEFER_DECLARED;
+extern const I32 kspl_priv_ksplc_base_ast_ext_ELSE_IF_BLOCK;
 extern const I32 kspl_priv_ksplc_base_ast_ext_FOR_IN_SUBJECT;
 extern const I32 kspl_priv_ksplc_base_ast_ext_SUGAR_MADE;
 extern const I32 kspl_priv_ksplc_base_ast_ext_LEFT_BY_BREAK;
@@ -24990,6 +25035,7 @@ extern const I32 kspl_priv_ksplc_fmt_kinds_F_FLAG_BLOCK_KIND;
 extern const I32 kspl_priv_ksplc_fmt_kinds_F_FLAG_BRACE_CONTAINER;
 extern const I32 kspl_priv_ksplc_fmt_kinds_F_FLAG_LIST_KIND;
 extern const I32 kspl_priv_ksplc_fmt_kinds_F_FLAG_STMT_OR_DECL;
+extern const I32 kspl_priv_ksplc_fmt_kinds_F_FLAG_BINARY;
 extern ksplc_fmt_kinds_Fmt_rules kspl_ksplc_fmt_kinds_rules;
 extern const Slice_U8_Const_Array_3 kspl_priv_ksplc_parse_line_cont_CONT_WORDS;
 extern const Slice_U8_Const_Array_1 kspl_priv_ksplc_parse_line_cont_LEAD_CONT_WORDS;
@@ -25321,6 +25367,7 @@ extern const kspl_vtable_Callable2_ksplc_lsp_uses_Spot_Const_Ptr_ksplc_lsp_uses_
 extern const kspl_vtable_Callable2_Sz_Result_std_subproc_Run_result_std_subproc_Spawn_error_Void kspl_vtable_impl_std_subproc__anon_env_1_Sz_Result_std_subproc_Run_result_std_subproc_Spawn_error_Void_std_list_List_Result_std_subproc_Run_result_std_subproc_Spawn_error_Ptr_Callable2_Sz_Result_std_subproc_Run_result_std_subproc_Spawn_error_Void;
 extern const kspl_vtable_Callable2_ksplc_tools_surface_Line_Const_Ptr_ksplc_tools_surface_Line_Const_Ptr_I32 kspl_vtable_impl_ksplc_tools_surface__anon_env_1_ksplc_tools_surface_Line_Const_Ptr_ksplc_tools_surface_Line_Const_Ptr_I32_Callable2_ksplc_tools_surface_Line_Const_Ptr_ksplc_tools_surface_Line_Const_Ptr_I32;
 extern const kspl_vtable_Callable1_Slice_U8_Const_Slice_U8_Const kspl_vtable_impl_ksplc_tools_doc__anon_env_1_Slice_U8_Const_Slice_U8_Const_Const_std_list_List_ksplc_tools_surface_Line_Ptr_Const_std_list_List_Slice_U8_Const_Ptr_Slice_U8_Const_Callable1_Slice_U8_Const_Slice_U8_Const;
+extern const kspl_vtable_Callable2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32 kspl_vtable_impl_ksplc_tools_doc__anon_env_2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32_Callable2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32;
 extern const kspl_vtable_Callable2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_Bool kspl_vtable_impl_ksplc_main__anon_env_1_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_Bool_Callable2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_Bool;
 extern const kspl_vtable_Callable2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32 kspl_vtable_impl_ksplc_main__anon_env_2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32_Callable2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32;
 static KSPL_NORETURN void kspl_std_lang_panic(Slice_U8 msg, Slice_U8 file, Sz line);
@@ -26118,6 +26165,8 @@ static void kspl_ksplc_base_ast_Ast_node_mark_sugar_made(ksplc_base_ast_Ast_node
 static Bool kspl_ksplc_base_ast_Ast_node_is_sugar_made(ksplc_base_ast_Ast_node *r);
 static void kspl_ksplc_base_ast_Ast_node_mark_left_by_break(ksplc_base_ast_Ast_node *r);
 static Bool kspl_ksplc_base_ast_Ast_node_is_left_by_break(ksplc_base_ast_Ast_node *r);
+static void kspl_ksplc_base_ast_Ast_node_mark_else_if_block(ksplc_base_ast_Ast_node *r);
+static Bool kspl_ksplc_base_ast_Ast_node_is_else_if_block(const ksplc_base_ast_Ast_node *r);
 static ksplc_base_ast_Ast_node *kspl_ksplc_base_ast_Ast_node_build_option_switch(ksplc_base_ast_Ast_node *subject, ksplc_base_ast_Ast_node *bind, ksplc_base_ast_Ast_node *some_block, ksplc_base_ast_Ast_node *none_block, ksplc_base_ast_Ast_node *label_slot, Slice_U8 mark, ksplc_base_ast_Loc loc);
 static Slice_U8 kspl_ksplc_base_ast_Ast_node_synthesized_option_spelling(const ksplc_base_ast_Ast_node *r);
 static Slice_U8 kspl_ksplc_base_ast_Ast_node_attribute_name(ksplc_base_ast_Ast_node *r);
@@ -26334,6 +26383,7 @@ static Bool kspl_ksplc_fmt_kinds_Fmt_rules_is_block(const ksplc_fmt_kinds_Fmt_ru
 static Bool kspl_ksplc_fmt_kinds_Fmt_rules_is_brace_container(const ksplc_fmt_kinds_Fmt_rules *r, I32 kind_id);
 static Bool kspl_ksplc_fmt_kinds_Fmt_rules_is_list(const ksplc_fmt_kinds_Fmt_rules *r, I32 kind_id);
 static Bool kspl_ksplc_fmt_kinds_Fmt_rules_is_stmt_or_decl(const ksplc_fmt_kinds_Fmt_rules *r, I32 kind_id);
+static Bool kspl_ksplc_fmt_kinds_Fmt_rules_is_binary(const ksplc_fmt_kinds_Fmt_rules *r, I32 kind_id);
 static Sz kspl_priv_ksplc_fmt_source_line_indent_at(Slice_U8 src, Sz at);
 static Bool kspl_priv_ksplc_fmt_source_is_comment_line(Slice_U8 src, Sz at);
 static Bool kspl_priv_ksplc_fmt_source_is_blank_line(Slice_U8 src, Sz at);
@@ -26440,8 +26490,7 @@ static Slice_U8 kspl_ksplc_fmt_printer_with_parens(Slice_U8 src, const std_list_
 static void kspl_ksplc_fmt_printer_Formatter_free(ksplc_fmt_printer_Formatter *r);
 static Sz kspl_priv_ksplc_fmt_import_stmt_end_from(Slice_U8 src, Sz from);
 static Sz kspl_priv_ksplc_fmt_import_with_trailing_comment(Slice_U8 src, Sz end);
-static Sz kspl_priv_ksplc_fmt_import_lead_start(Slice_U8 src, Sz body_start, Sz floor);
-static Sz kspl_priv_ksplc_fmt_import_first_attribute(Slice_U8 src, Sz from, Sz to);
+static Sz kspl_priv_ksplc_fmt_import_lead_start(Slice_U8 src, Sz decl_start, Sz floor);
 static Bool kspl_priv_ksplc_fmt_import_has_blank_line(Slice_U8 src, Sz from, Sz to);
 static Sz kspl_priv_ksplc_fmt_import_count_comments(Slice_U8 src, Sz from, Sz to);
 static Bool kspl_priv_ksplc_fmt_import_is_bare_part(Slice_U8 part);
@@ -26998,6 +27047,7 @@ static void kspl_priv_ksplc_tools_interface_visit_body(ksplc_tools_interface_Wal
 static void kspl_priv_ksplc_tools_interface_render_c_enum(ksplc_tools_interface_Walk *walk, Slice_U8 name, const ksplc_sema_type_def_Enum_def *def, std_str_Str *out);
 static Slice_U8 kspl_priv_ksplc_tools_interface_render_kspl(ksplc_tools_interface_Walk *walk, const std_list_List_ksplc_tools_interface_Export *exports, ksplc_base_ast_Ast_node *root, Slice_U8 out_path, kspeg_engine_Target *parser);
 static Slice_U8 kspl_priv_ksplc_tools_interface_kspl_doc(Slice_U8 doc);
+static std_argparse_Count kspl_priv_std_argparse_count_of(Sz least, Sz most, Slice_U8 asked, Slice_U8 usage, Slice_U8 file, Sz line);
 static Result_Void_std_argparse_Argument_error kspl_priv_std_argparse_store_value(const std_argparse_Opt *opt, Slice_U8 val, Bool again);
 static void kspl_priv_std_argparse_stop(Slice_U8 asked, Slice_U8 name, Slice_U8 why, Slice_U8 file, Sz line);
 static Sz kspl_priv_std_argparse_word_end(Slice_U8 words, Sz start);
@@ -27006,7 +27056,7 @@ static Slice_U8 kspl_priv_std_argparse_suffix_of(const std_argparse_Opt *option)
 static void kspl_priv_std_argparse_help_name(Writer out, Slice_U8 name, Slice_U8 suffix);
 static std_argparse_Parser kspl_std_argparse_Parser_new(Slice_U8 prog, Slice_U8 about, std_mem_Arena *arena);
 static std_argparse_Parser *kspl_std_argparse_Parser_create(Slice_U8 prog, Slice_U8 about, std_mem_Arena *arena);
-static void kspl_std_argparse_Parser_positional(std_argparse_Parser *r, Slice_U8 usage);
+static void kspl_std_argparse_Parser_positional(std_argparse_Parser *r, Slice_U8 usage, Sz least, Sz most, Slice_U8 file, Sz line);
 static void kspl_std_argparse_Parser_add(std_argparse_Parser *r, Slice_U8 name, Slice_U8 help, std_argparse_Kind kind, Bool required);
 static void kspl_std_argparse_Parser_subcommand(std_argparse_Parser *r, Slice_U8 name, Slice_U8 help);
 static void kspl_std_argparse_Parser_subcommand_hidden(std_argparse_Parser *r, Slice_U8 name);
@@ -27033,6 +27083,7 @@ static Bool kspl_std_argparse_Parser_lists_commands(std_argparse_Parser *r);
 static Result_Void_std_argparse_Argument_error kspl_std_argparse_Parser_set_command(std_argparse_Parser *r, Slice_U8 name);
 static Result_Void_std_argparse_Argument_error kspl_std_argparse_Parser_parse(std_argparse_Parser *r);
 static Result_Void_std_argparse_Argument_error kspl_std_argparse_Parser_parse_list(std_argparse_Parser *r, KSPL_UNUSED const std_list_List_Slice_U8_Const *__k_shadow0_argv);
+static Result_Void_std_argparse_Argument_error kspl_std_argparse_Parser_check_count(std_argparse_Parser *r, Slice_U8 chosen);
 static void kspl_std_argparse_Parser_print_usage(std_argparse_Parser *r, Writer out);
 static Bool kspl_std_argparse_Parser_lists_forms(std_argparse_Parser *r);
 static void kspl_std_argparse_Parser_print_forms(std_argparse_Parser *r, Writer out);
@@ -27086,6 +27137,9 @@ static void kspl_priv_ksplc_cli_check_interface_paths(void);
 static Option_ksplc_base_diag_Diagnostic_severity kspl_priv_ksplc_cli_read_fail_on(Slice_U8 word);
 static void kspl_priv_ksplc_cli_apply_lint_setting(Slice_U8 spec);
 static Slice_U8 kspl_ksplc_cli_Face_variant_name(ksplc_cli_Face r);
+static std_list_List_ksplc_base_import_text_Import_text kspl_ksplc_base_import_text_import_texts(Slice_U8 text, std_mem_Arena *arena);
+static std_list_List_Slice_U8_Const kspl_ksplc_base_import_text_import_files_in(Slice_U8 text, std_mem_Arena *arena);
+static void kspl_priv_ksplc_base_import_text_push_statement_files(Slice_U8 rest, std_list_List_Slice_U8_Const *out, std_mem_Arena *arena);
 static Sz kspl_priv_ksplc_sema_session_pointer_read_name(Slice_U8 text, Sz from, Sz close);
 static Bool kspl_priv_ksplc_sema_session_pointer_is_foreign(Slice_U8 text, Sz open);
 static Bool kspl_priv_ksplc_sema_session_pointer_tied_to_file(Slice_U8 text, Sz after);
@@ -27125,6 +27179,7 @@ static void kspl_priv_ksplc_compile_source_checks_report_comments(const std_list
 static Sz kspl_priv_ksplc_compile_source_checks_as_written_at(ksplc_sema_session_ctx_Sema_ctx *ctx, Slice_U8 file, Slice_U8 src, Sz pos, Sz line_end);
 static void kspl_priv_ksplc_compile_source_checks_report_unread_mark(ksplc_sema_session_ctx_Sema_ctx *ctx, Slice_U8 file, Slice_U8 src, Sz at, Sz line_end);
 static void kspl_priv_ksplc_compile_source_checks_report_pointer(ksplc_sema_session_ctx_Sema_ctx *ctx, Slice_U8 file, Slice_U8 src, Sz pos, Sz line_end, Slice_U8 name, Sz part);
+static Bool kspl_priv_ksplc_compile_source_checks_in_an_import(const std_list_List_ksplc_base_import_text_Import_text *texts, Sz line_no);
 static void kspl_priv_ksplc_compile_source_checks_report_comment_caps(ksplc_compile_source_checks_Read_file file, ksplc_sema_session_ctx_Sema_ctx *ctx);
 static void kspl_ksplc_compile_source_checks_Cap_run_add(ksplc_compile_source_checks_Cap_run *r, Sz at);
 static Bool kspl_priv_ksplc_compile_source_checks_close_cap_run(Slice_U8 file, Slice_U8 src, ksplc_compile_source_checks_Cap_run *run, Bool seen_decl, ksplc_sema_session_ctx_Sema_ctx *ctx);
@@ -27963,7 +28018,9 @@ static Result_I32_ksplc_sema_session_ctx_Sema_error kspl_ksplc_sema_body_resolve
 static void kspl_ksplc_sema_body_resolve_path_refuse_method_of_bare_generic(ksplc_sema_session_ctx_Sema_ctx *ctx, ksplc_base_ast_Ast_node *node, ksplc_base_ast_Ast_node *owner, const ksplc_base_ast_Ast_node *member, ksplc_base_ast_Ast_node *owner_tmpl, Bool is_call);
 static Result_I32_ksplc_sema_session_ctx_Sema_error kspl_ksplc_sema_body_resolve_path_infer_path_expr(ksplc_base_ast_Ast_node *node, ksplc_sema_session_ctx_Sema_ctx *ctx, I32 expected_id);
 static void kspl_priv_ksplc_sema_body_resolve_path_report_unread_name(ksplc_sema_session_ctx_Sema_ctx *ctx, ksplc_base_ast_Ast_node *node, ksplc_sema_decl_name_Written_name named);
-static Bool kspl_ksplc_sema_body_resolve_path_refuse_type_name(ksplc_sema_session_ctx_Sema_ctx *ctx, ksplc_base_ast_Ast_node *node);
+static Bool kspl_ksplc_sema_body_resolve_path_refuse_non_value(ksplc_sema_session_ctx_Sema_ctx *ctx, ksplc_base_ast_Ast_node *node);
+static void kspl_priv_ksplc_sema_body_resolve_path_refuse_type_named(ksplc_sema_session_ctx_Sema_ctx *ctx, ksplc_base_ast_Ast_node *node);
+static Bool kspl_priv_ksplc_sema_body_resolve_path_refuse_held_name(ksplc_sema_session_ctx_Sema_ctx *ctx, ksplc_base_ast_Ast_node *node);
 static void kspl_priv_ksplc_sema_body_resolve_path_report_type_call_without_new(ksplc_sema_session_ctx_Sema_ctx *ctx, ksplc_base_ast_Ast_node *node, Slice_U8 fqn_slice);
 static void kspl_priv_ksplc_sema_body_resolve_path_report_undefined_path(ksplc_sema_session_ctx_Sema_ctx *ctx, ksplc_base_ast_Ast_node *node, Slice_U8 fqn_slice, Bool is_file_access, Slice_U8 prefix, Slice_U8 target_name, Bool certain);
 static void kspl_priv_ksplc_sema_body_resolve_path_append_name_hint(ksplc_sema_session_ctx_Sema_ctx *ctx, Slice_U8 name);
@@ -28005,6 +28062,7 @@ static I32 kspl_priv_ksplc_sema_body_binary_promote_operands(ksplc_sema_session_
 static Bool kspl_priv_ksplc_sema_body_binary_refuses_fixed_comparison(ksplc_sema_session_ctx_Sema_ctx *ctx, ksplc_sema_body_binary_Operands operands, I32 calc_id);
 static I32 kspl_priv_ksplc_sema_body_binary_pointer_difference_type(ksplc_sema_session_ctx_Sema_ctx *ctx, ksplc_base_ast_Ast_node *node, I32 left_type_id, I32 right_type_id);
 static Bool kspl_priv_ksplc_sema_body_binary_refuses_target_operator(ksplc_sema_session_ctx_Sema_ctx *ctx, ksplc_base_ast_Ast_node *node, Slice_U8 trait_name, I32 left_id, I32 right_id);
+static Bool kspl_priv_ksplc_sema_body_binary_refuses_pointer_compare(ksplc_sema_session_ctx_Sema_ctx *ctx, ksplc_sema_body_binary_Operands pair);
 static Bool kspl_ksplc_sema_body_binary_refuses_fn_operator(ksplc_sema_session_ctx_Sema_ctx *ctx, ksplc_base_ast_Ast_node *node, Slice_U8 op_text, I32 type_id);
 static Result_I32_ksplc_sema_session_ctx_Sema_error kspl_priv_ksplc_sema_body_binary_infer_after_fn_name(ksplc_base_ast_Ast_node *node, ksplc_sema_session_ctx_Sema_ctx *ctx, ksplc_base_ast_Ast_node *left_node, ksplc_base_ast_Ast_node *right_node);
 static void kspl_priv_ksplc_sema_body_binary_write_fn_name(ksplc_sema_session_ctx_Sema_ctx *ctx, ksplc_base_ast_Ast_node *name_node);
@@ -28053,6 +28111,7 @@ static Bool kspl_priv_ksplc_sema_decl_type_check_refuse_sizeof_of_value_name(ksp
 static Bool kspl_priv_ksplc_sema_decl_type_check_sizeof_may_name_value(ksplc_sema_session_ctx_Sema_ctx *ctx, ksplc_base_ast_Ast_node *target, std_list_List_Slice_U8_Const *bound);
 static void kspl_ksplc_base_ast_Ast_node_collect_bound_names(ksplc_base_ast_Ast_node *r, std_list_List_Slice_U8_Const *out);
 static void kspl_ksplc_base_ast_Ast_node_report_untyped_fn_ptr_params(ksplc_base_ast_Ast_node *r, ksplc_sema_session_ctx_Sema_ctx *ctx);
+static void kspl_ksplc_base_ast_Ast_node_report_repeated_params(ksplc_base_ast_Ast_node *r, ksplc_sema_session_ctx_Sema_ctx *ctx);
 static void kspl_ksplc_base_ast_Ast_node_report_bad_param_defaults(ksplc_base_ast_Ast_node *r, ksplc_sema_session_ctx_Sema_ctx *ctx, std_list_List_ksplc_base_ast_Ast_node_Ptr *gen_params, Bool is_closure);
 static void kspl_ksplc_base_ast_Ast_node_check_spelled_out_sugar(ksplc_base_ast_Ast_node *r, ksplc_sema_session_ctx_Sema_ctx *ctx);
 static Bool kspl_ksplc_base_ast_Ast_node_names_optional(ksplc_base_ast_Ast_node *r, ksplc_sema_session_ctx_Sema_ctx *ctx);
@@ -28232,6 +28291,7 @@ static void kspl_priv_ksplc_sema_body_struct_literal_mark_written(ksplc_sema_ses
 static Result_I32_ksplc_sema_session_ctx_Sema_error kspl_ksplc_sema_body_struct_literal_infer_struct_literal_expr(ksplc_base_ast_Ast_node *node, ksplc_sema_session_ctx_Sema_ctx *ctx, I32 expected_id);
 static Result_Void_ksplc_sema_session_ctx_Sema_error kspl_ksplc_base_ast_Ast_node_infer_enum_payload_args(const ksplc_base_ast_Ast_node *r, ksplc_sema_session_ctx_Sema_ctx *ctx, const ksplc_sema_type_def_Enum_variant *variant_def);
 static Result_I32_ksplc_sema_session_ctx_Sema_error kspl_ksplc_base_ast_Ast_node_infer_expr(ksplc_base_ast_Ast_node *r, ksplc_sema_session_ctx_Sema_ctx *ctx, I32 expected_id);
+static Result_I32_ksplc_sema_session_ctx_Sema_error kspl_ksplc_base_ast_Ast_node_infer_value(ksplc_base_ast_Ast_node *r, ksplc_sema_session_ctx_Sema_ctx *ctx);
 static Result_I32_ksplc_sema_session_ctx_Sema_error kspl_ksplc_base_ast_Ast_node_settle_expected(ksplc_base_ast_Ast_node *r, ksplc_sema_session_ctx_Sema_ctx *ctx, I32 type_id, I32 expected_id);
 static Result_I32_ksplc_sema_session_ctx_Sema_error kspl_priv_ksplc_sema_body_expr_infer_primitive_type(ksplc_base_ast_Ast_node *node, ksplc_sema_session_ctx_Sema_ctx *ctx, KSPL_UNUSED I32 _expected_id);
 static void kspl_priv_ksplc_sema_body_expr_check_literal_escapes(ksplc_base_ast_Ast_node *node, ksplc_sema_session_ctx_Sema_ctx *ctx, Bool one_byte);
@@ -29507,11 +29567,10 @@ static Slice_U8 kspl_priv_ksplc_tools_doc_without_type_args(Slice_U8 key);
 static Sz kspl_priv_ksplc_tools_doc_write_one(Slice_U8 file, const std_list_List_ksplc_tools_surface_Line *rows, Slice_U8 name, std_str_Str *out);
 static Bool kspl_priv_ksplc_tools_doc_skip_dir(Slice_U8 name);
 static Bool kspl_priv_ksplc_tools_doc_write_folder(Slice_U8 name, Slice_U8 dir, kspeg_engine_Target *parser, std_str_Str *out);
+static std_list_List_Slice_U8_Const kspl_priv_ksplc_tools_doc_importer_roots(void);
+static void kspl_priv_ksplc_tools_doc_write_importers(Slice_U8 name, std_str_Str *out);
 static Bool kspl_priv_ksplc_tools_doc_unpublished(Slice_U8 path, Slice_U8 name, Slice_U8 key, kspeg_engine_Target *parser);
 static Bool kspl_ksplc_tools_doc_print_doc(Slice_U8 target, kspeg_engine_Target *parser);
-static std_list_List_ksplc_base_import_text_Import_text kspl_ksplc_base_import_text_import_texts(Slice_U8 text, std_mem_Arena *arena);
-static std_list_List_Slice_U8_Const kspl_ksplc_base_import_text_import_files_in(Slice_U8 text, std_mem_Arena *arena);
-static void kspl_priv_ksplc_base_import_text_push_statement_files(Slice_U8 rest, std_list_List_Slice_U8_Const *out, std_mem_Arena *arena);
 static void kspl_ksplc_tools_folders_print_folders(void);
 static Bool kspl_priv_ksplc_tools_folders_imports(const std_list_List_ksplc_tools_folders_Edge *edges, Slice_U8 from, Slice_U8 to);
 static Bool kspl_priv_ksplc_tools_folders_skips(Slice_U8 name);
@@ -29608,6 +29667,7 @@ static Slice_U8 kspl_Slice_U8_Const_strip_suffix(Slice_U8 r, Slice_U8 suffix);
 static Option_Sz kspl_Slice_U8_Const_find_char(Slice_U8 r, U8 ch);
 static Option_Sz kspl_Slice_U8_Const_rfind_char(Slice_U8 r, U8 ch);
 static Option_Sz kspl_Slice_U8_Const_find_str(Slice_U8 r, Slice_U8 target);
+static Option_std_chars_Cut kspl_Slice_U8_Const_cut(Slice_U8 r, Slice_U8 mark);
 static Sz kspl_Slice_U8_Const_count_str(Slice_U8 r, Slice_U8 target);
 static Slice_U8 kspl_Slice_U8_Const_trim_start(Slice_U8 r);
 static Slice_U8 kspl_Slice_U8_Const_trim_end(Slice_U8 r);
@@ -30598,6 +30658,11 @@ static std_argparse_Cmd *kspl_Option_std_argparse_Cmd_Ptr_unwrap_or(Option_std_a
 static Writer kspl_put_Writer_std_argparse_Argument_error(Writer out, std_argparse_Argument_error value);
 static std_str_Arena_str *kspl_put_std_str_Arena_str_Ptr_std_argparse_Argument_error(std_str_Arena_str *out, std_argparse_Argument_error value);
 static ksplc_cli_Output_kind kspl_Option_ksplc_cli_Output_kind_unwrap_or(Option_ksplc_cli_Output_kind r, ksplc_cli_Output_kind alt);
+static std_list_List_ksplc_base_import_text_Import_text kspl_std_list_List_ksplc_base_import_text_Import_text_new(std_mem_Arena *arena);
+static void kspl_std_list_List_ksplc_base_import_text_Import_text_ensure_cap(std_list_List_ksplc_base_import_text_Import_text *r);
+static void kspl_std_list_List_ksplc_base_import_text_Import_text_push(std_list_List_ksplc_base_import_text_Import_text *r, ksplc_base_import_text_Import_text item);
+static ksplc_base_import_text_Import_text *kspl_std_list_List_ksplc_base_import_text_Import_text_at(std_list_List_ksplc_base_import_text_Import_text *r, Sz index, Slice_U8 file, Sz line);
+static const ksplc_base_import_text_Import_text *kspl_std_list_List_ksplc_base_import_text_Import_text_at_ref(const std_list_List_ksplc_base_import_text_Import_text *r, Sz index, Slice_U8 file, Sz line);
 static std_list_List_ksplc_compile_source_checks_Read_file kspl_std_list_List_ksplc_compile_source_checks_Read_file_new(std_mem_Arena *arena);
 static void kspl_std_list_List_ksplc_compile_source_checks_Read_file_ensure_cap(std_list_List_ksplc_compile_source_checks_Read_file *r);
 static void kspl_std_list_List_ksplc_compile_source_checks_Read_file_push(std_list_List_ksplc_compile_source_checks_Read_file *r, ksplc_compile_source_checks_Read_file item);
@@ -30975,10 +31040,8 @@ static ksplc_tools_surface__anon_env_1_ksplc_tools_surface_Line_Const_Ptr_ksplc_
 static I32 kspl_ksplc_tools_surface__anon_env_1_ksplc_tools_surface_Line_Const_Ptr_ksplc_tools_surface_Line_Const_Ptr_I32_call(KSPL_UNUSED const ksplc_tools_surface__anon_env_1_ksplc_tools_surface_Line_Const_Ptr_ksplc_tools_surface_Line_Const_Ptr_I32 *__k_env, const ksplc_tools_surface_Line *left, const ksplc_tools_surface_Line *right);
 static ksplc_tools_doc__anon_env_1_Slice_U8_Const_Slice_U8_Const_Const_std_list_List_ksplc_tools_surface_Line_Ptr_Const_std_list_List_Slice_U8_Const_Ptr_Slice_U8_Const kspl_ksplc_tools_doc__anon_env_new_1_Slice_U8_Const_Slice_U8_Const_Const_std_list_List_ksplc_tools_surface_Line_Ptr_Const_std_list_List_Slice_U8_Const_Ptr_Slice_U8_Const(const std_list_List_ksplc_tools_surface_Line *const *rows, const std_list_List_Slice_U8_Const *const *links, const Slice_U8 *tail);
 static Slice_U8 kspl_ksplc_tools_doc__anon_env_1_Slice_U8_Const_Slice_U8_Const_Const_std_list_List_ksplc_tools_surface_Line_Ptr_Const_std_list_List_Slice_U8_Const_Ptr_Slice_U8_Const_call(KSPL_UNUSED const ksplc_tools_doc__anon_env_1_Slice_U8_Const_Slice_U8_Const_Const_std_list_List_ksplc_tools_surface_Line_Ptr_Const_std_list_List_Slice_U8_Const_Ptr_Slice_U8_Const *__k_env, Slice_U8 name);
-static std_list_List_ksplc_base_import_text_Import_text kspl_std_list_List_ksplc_base_import_text_Import_text_new(std_mem_Arena *arena);
-static void kspl_std_list_List_ksplc_base_import_text_Import_text_ensure_cap(std_list_List_ksplc_base_import_text_Import_text *r);
-static void kspl_std_list_List_ksplc_base_import_text_Import_text_push(std_list_List_ksplc_base_import_text_Import_text *r, ksplc_base_import_text_Import_text item);
-static ksplc_base_import_text_Import_text *kspl_std_list_List_ksplc_base_import_text_Import_text_at(std_list_List_ksplc_base_import_text_Import_text *r, Sz index, Slice_U8 file, Sz line);
+static ksplc_tools_doc__anon_env_2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32 kspl_ksplc_tools_doc__anon_env_new_2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32(void);
+static I32 kspl_ksplc_tools_doc__anon_env_2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32_call(KSPL_UNUSED const ksplc_tools_doc__anon_env_2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32 *__k_env, const Slice_U8 *left, const Slice_U8 *right);
 static std_list_List_ksplc_tools_folders_Edge kspl_std_list_List_ksplc_tools_folders_Edge_new(std_mem_Arena *arena);
 static void kspl_std_list_List_ksplc_tools_folders_Edge_ensure_cap(std_list_List_ksplc_tools_folders_Edge *r);
 static void kspl_std_list_List_ksplc_tools_folders_Edge_push(std_list_List_ksplc_tools_folders_Edge *r, ksplc_tools_folders_Edge item);
@@ -31187,6 +31250,7 @@ static void kspl_std_mem_init_at_std_argparse_Opt(std_argparse_Opt *dest, std_ar
 static std_list_List_std_argparse_Cmd *kspl_std_mem_Arena_create_std_list_List_std_argparse_Cmd(std_mem_Arena *r, std_list_List_std_argparse_Cmd init_val);
 static void kspl_std_mem_init_at_std_argparse_Cmd(std_argparse_Cmd *dest, std_argparse_Cmd value);
 static void kspl_std_mem_init_at_std_argparse_Parser(std_argparse_Parser *dest, std_argparse_Parser value);
+static void kspl_std_mem_init_at_ksplc_base_import_text_Import_text(ksplc_base_import_text_Import_text *dest, ksplc_base_import_text_Import_text value);
 static void kspl_std_mem_init_at_ksplc_compile_source_checks_Read_file(ksplc_compile_source_checks_Read_file *dest, ksplc_compile_source_checks_Read_file value);
 static void kspl_std_mem_init_at_ksplc_compile_source_checks_Run_line(ksplc_compile_source_checks_Run_line *dest, ksplc_compile_source_checks_Run_line value);
 static void kspl_std_mem_init_at_ksplc_gen_runtime_Helper(ksplc_gen_runtime_Helper *dest, ksplc_gen_runtime_Helper value);
@@ -31265,7 +31329,6 @@ static void kspl_std_mem_drop_at_std_str_Str(std_str_Str *src);
 static void kspl_std_mem_init_at_ksplc_lsp_server_Editor_reader(ksplc_lsp_server_Editor_reader *dest, ksplc_lsp_server_Editor_reader value);
 static void kspl_std_mem_init_at_ksplc_lsp_server_Held(ksplc_lsp_server_Held *dest, ksplc_lsp_server_Held value);
 static void kspl_std_mem_init_at_ksplc_tools_surface_Line(ksplc_tools_surface_Line *dest, ksplc_tools_surface_Line value);
-static void kspl_std_mem_init_at_ksplc_base_import_text_Import_text(ksplc_base_import_text_Import_text *dest, ksplc_base_import_text_Import_text value);
 static void kspl_std_mem_init_at_ksplc_tools_folders_Edge(ksplc_tools_folders_Edge *dest, ksplc_tools_folders_Edge value);
 static void kspl_std_mem_init_at_ksplc_tools_run_Unit(ksplc_tools_run_Unit *dest, ksplc_tools_run_Unit value);
 static void kspl_std_mem_init_at_std_list_List_Sz(std_list_List_Sz *dest, std_list_List_Sz value);
@@ -31451,6 +31514,7 @@ static I32 kspl_thunk_ksplc_lsp_uses__anon_env_1_ksplc_lsp_uses_Spot_Const_Ptr_k
 static void kspl_thunk_std_subproc__anon_env_1_Sz_Result_std_subproc_Run_result_std_subproc_Spawn_error_Void_std_list_List_Result_std_subproc_Run_result_std_subproc_Spawn_error_Ptr_Callable2_Sz_Result_std_subproc_Run_result_std_subproc_Spawn_error_Void_call(void *r, Sz first, Result_std_subproc_Run_result_std_subproc_Spawn_error second);
 static I32 kspl_thunk_ksplc_tools_surface__anon_env_1_ksplc_tools_surface_Line_Const_Ptr_ksplc_tools_surface_Line_Const_Ptr_I32_Callable2_ksplc_tools_surface_Line_Const_Ptr_ksplc_tools_surface_Line_Const_Ptr_I32_call(void *r, const ksplc_tools_surface_Line *first, const ksplc_tools_surface_Line *second);
 static Slice_U8 kspl_thunk_ksplc_tools_doc__anon_env_1_Slice_U8_Const_Slice_U8_Const_Const_std_list_List_ksplc_tools_surface_Line_Ptr_Const_std_list_List_Slice_U8_Const_Ptr_Slice_U8_Const_Callable1_Slice_U8_Const_Slice_U8_Const_call(void *r, Slice_U8 argument);
+static I32 kspl_thunk_ksplc_tools_doc__anon_env_2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32_Callable2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32_call(void *r, const Slice_U8 *first, const Slice_U8 *second);
 static Bool kspl_thunk_ksplc_main__anon_env_1_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_Bool_Callable2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_Bool_call(void *r, const Slice_U8 *first, const Slice_U8 *second);
 static I32 kspl_thunk_ksplc_main__anon_env_2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32_Callable2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32_call(void *r, const Slice_U8 *first, const Slice_U8 *second);
 Panic_hook kspl_std_lang_panic_hook = (Panic_hook)null;
@@ -31504,6 +31568,8 @@ const Const_ksplc_base_ast_kinds_Ast_kind_Array_130 kspl_priv_ksplc_base_ast_kin
 const F64 kspl_std_math_PI = 3.141592653589793;
 const F64 kspl_std_math_E = 2.718281828459045;
 const F64 kspl_priv_std_math_LN2 = 0.6931471805599453;
+const F64 kspl_priv_std_math_LN2_HI = 0.6931471803691238;
+const F64 kspl_priv_std_math_LN2_LO = 1.9082149292705877e-10;
 const F64 kspl_priv_std_math_TWO_POW_52 = 4503599627370496.0;
 const F64 kspl_priv_std_math_TWO_POW_53 = 9007199254740992.0;
 const Sz kspl_std_filepath_MAX_PATH_LEN = (Sz)4095;
@@ -31873,9 +31939,8 @@ static const uint8_t kspl_embed_data_kspl_ksplc_tools_explain_diagnostics_spec[]
     "lock.\n"
     "* **A container in a local of the same block or a deeper one is not reported.** It dies no later"
     " than the value. For a trait value, returning it, or storing it where it outlives the frame, is "
-    "a compile error instead (\"8.4.5 Tracking a free with `Manual_free`\" in [`../../docs/SPEC-progr"
-    "amming-language.md`](../../docs/SPEC-programming-language.md#845-tracking-a-free-with-manual_fre"
-    "e)).\n"
+    "a compile error instead (\"8.4.7 Pointers into a frame\" in [`../../docs/SPEC-programming-langua"
+    "ge.md`](../../docs/SPEC-programming-language.md#847-pointers-into-a-frame)).\n"
     "* **It is a warning, not an error**: the signature does not say whether the method keeps what it"
     " is handed. **Every compile prints it**, `ksplc run` and a compile to an executable included, no"
     "t `ksplc lint` alone: what it warns of reads freed memory at run time.\n"
@@ -32656,8 +32721,8 @@ static const uint8_t kspl_embed_data_kspl_ksplc_tools_explain_diagnostics_spec[]
     "### [H0805] A function nests blocks past 8 levels\n"
     "A function's blocks nest deeper than 8 levels. The limit is defined in \"Principle 3 - what is c"
     "ounted, and how\" in [`../../docs/SPEC-gates.md`](../../docs/SPEC-gates.md). The body is level 0"
-    ", and each `if`, `for`, `switch` case or bare block opens one more. It is reported once per func"
-    "tion, with the depth reached.\n"
+    ", and each `if`, `for`, `switch` case or bare block opens one more. An `else if` stays at its `i"
+    "f`'s level. It is reported once per function, with the depth reached.\n"
     "* **Fix**: move the innermost part into a helper, or reject first and leave ([H0801]).\n"
     "\n"
     "### [H0806] A comment past its cap\n"
@@ -32708,6 +32773,7 @@ const I32 kspl_ksplc_base_ast_ext_PROPAGATED_ERROR = 1;
 const I32 kspl_ksplc_base_ast_ext_BUILDS_IN_PLACE = 1;
 const I32 kspl_priv_ksplc_base_ast_ext_COMPILER_MADE = 1;
 const I32 kspl_priv_ksplc_base_ast_ext_DEFER_DECLARED = 1;
+const I32 kspl_priv_ksplc_base_ast_ext_ELSE_IF_BLOCK = 3;
 const I32 kspl_priv_ksplc_base_ast_ext_FOR_IN_SUBJECT = 2;
 const I32 kspl_priv_ksplc_base_ast_ext_SUGAR_MADE = 1;
 const I32 kspl_priv_ksplc_base_ast_ext_LEFT_BY_BREAK = 1;
@@ -32739,6 +32805,7 @@ const I32 kspl_priv_ksplc_fmt_kinds_F_FLAG_BLOCK_KIND = 1;
 const I32 kspl_priv_ksplc_fmt_kinds_F_FLAG_BRACE_CONTAINER = 2;
 const I32 kspl_priv_ksplc_fmt_kinds_F_FLAG_LIST_KIND = 4;
 const I32 kspl_priv_ksplc_fmt_kinds_F_FLAG_STMT_OR_DECL = 8;
+const I32 kspl_priv_ksplc_fmt_kinds_F_FLAG_BINARY = 16;
 ksplc_fmt_kinds_Fmt_rules kspl_ksplc_fmt_kinds_rules;
 const Slice_U8_Const_Array_3 kspl_priv_ksplc_parse_line_cont_CONT_WORDS = {.data = {KSPL_STR_INIT("as"), KSPL_STR_INIT("in"), KSPL_STR_INIT("catch")}};
 const Slice_U8_Const_Array_1 kspl_priv_ksplc_parse_line_cont_LEAD_CONT_WORDS = {.data = {KSPL_STR_INIT("catch")}};
@@ -34600,7 +34667,7 @@ static const uint8_t kspl_embed_data_kspl_ksplc_gen_runtime_rt_hosted_impl[] =
     "t\n"
     " * stands above this frame (the arguments, the environment) moves the guess by far less than the"
     "\n"
-    " * window kspl_crash_what allows. Before `main`, for the reason at kspl_sigpipe_init. */\n"
+    " * window kspl_crash_what allows. Before `main`, for the reason at kspl_signals_init. */\n"
     "__attribute__((constructor)) static void kspl_crash_init(void) {\n"
     "    struct rlimit limit;\n"
     "    char here = 0;\n"
@@ -34835,8 +34902,11 @@ static const uint8_t kspl_embed_data_kspl_ksplc_gen_runtime_rt_hosted_io[] =
     " * **A library leaves the signal to the program that links it** (KSPL_LIBRARY). Its handling is\n"
     " * process-wide, and that program has chosen it for its own writes. */\n"
     "#if !defined(KSPL_LIBRARY)\n"
-    "__attribute__((constructor)) static void kspl_sigpipe_init(void) {\n"
+    "__attribute__((constructor)) static void kspl_signals_init(void) {\n"
     "    signal(SIGPIPE, SIG_IGN);\n"
+    "    /* **An ignored SIGCHLD passes from the parent through exec.** The kernel then drops each\n"
+    "     * child's exit code, and a failed child would have none to give. */\n"
+    "    if (kspl_signal_is(SIGCHLD, SIG_IGN)) signal(SIGCHLD, SIG_DFL);\n"
     "}\n"
     "#endif\n"
     "\n"
@@ -35456,8 +35526,11 @@ static const uint8_t kspl_embed_data_kspl_ksplc_gen_runtime_rt_hosted_proc[] =
     "    kspl_proc_t *h = (kspl_proc_t *)(intptr_t)handle;\n"
     "    if (!h->reaped) {\n"
     "        int st = 0;\n"
-    "        while (waitpid(h->pid, &st, 0) < 0 && errno == EINTR) {}\n"
-    "        kspl_proc_reaped(h, st, 1);\n"
+    "        pid_t r;\n"
+    "        while ((r = waitpid(h->pid, &st, 0)) < 0 && errno == EINTR) {}\n"
+    "        /* A program that ignores SIGCHLD itself has the kernel drop the number: never answer 0."
+    " */\n"
+    "        kspl_proc_reaped(h, st, r > 0);\n"
     "    }\n"
     "    I32 code = (I32)h->code;\n"
     "    kspl_proc_free(h);\n"
@@ -36757,8 +36830,12 @@ static const uint8_t kspl_embed_data_kspl_ksplc_gen_runtime_rt_hosted_fs[] =
     "    }\n"
     "}\n"
     "\n"
-    "/* Lets the lock go with the file. */\n"
+    "/* Lets the lock go, then the file.\n"
+    " * Caution: **close() alone can leave it held.** A child another thread has just forked holds th"
+    "e\n"
+    " * same open file until its exec. */\n"
     "KSPL_LINK void kspl_lock_close(I64 handle) {\n"
+    "    while (flock((int)(handle - 1), LOCK_UN) != 0 && errno == EINTR) {}\n"
     "    close((int)(handle - 1));\n"
     "}\n"
     "\n"
@@ -36966,7 +37043,20 @@ static const uint8_t kspl_embed_data_kspl_ksplc_gen_runtime_rt_hosted_fs_win[] =
     "    free(d);\n"
     "}\n"
     "\n"
-    "/* The POSIX side's meanings; a device (`NUL`, `CON`) is the \"anything else\". */\n"
+    "/* A file's time as 100 ns steps from 1970; 116444736000000000 is 1970-01-01 from 1601-01-01. */"
+    "\n"
+    "static I64 kspl_win_unix_100ns(FILETIME at) {\n"
+    "    ULARGE_INTEGER ticks;\n"
+    "    ticks.LowPart = at.dwLowDateTime;\n"
+    "    ticks.HighPart = at.dwHighDateTime;\n"
+    "    return (I64)ticks.QuadPart - (I64)116444736000000000LL;\n"
+    "}\n"
+    "\n"
+    "/* The POSIX side's meanings; a device (`NUL`, `CON`) is the \"anything else\".\n"
+    " * Caution: **Take the time from the file itself, not from _wstat64.** The CRT turns it into loc"
+    "al\n"
+    " * time and back, by two zones: with `TZ` set to another zone it is hours off, and in the hour\n"
+    " * repeated as summer time ends, one hour. The handle follows a link, as _wstat64 does. */\n"
     "KSPL_LINK Bool kspl_path_info(const U8 *path_ptr, Sz path_len, I64 *size_out, I32 *kind_out,\n"
     "    I64 *mtime_out) {\n"
     "    wchar_t path[KSPL_WPATH_CAP];\n"
@@ -36977,6 +37067,14 @@ static const uint8_t kspl_embed_data_kspl_ksplc_gen_runtime_rt_hosted_fs_win[] =
     "    *kind_out = (st.st_mode & _S_IFMT) == _S_IFREG \? 0 : (st.st_mode & _S_IFMT) == _S_IFDIR \? "
     "1 : 2;\n"
     "    *mtime_out = (I64)st.st_mtime;\n"
+    "    HANDLE h = CreateFileW(path, FILE_READ_ATTRIBUTES,\n"
+    "        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,\n"
+    "        FILE_FLAG_BACKUP_SEMANTICS, NULL);\n"
+    "    if (h != INVALID_HANDLE_VALUE) {\n"
+    "        FILETIME at;\n"
+    "        if (GetFileTime(h, NULL, NULL, &at)) *mtime_out = kspl_win_unix_100ns(at) / 10000000;\n"
+    "        CloseHandle(h);\n"
+    "    }\n"
     "    return true;\n"
     "}\n"
     "\n"
@@ -36986,13 +37084,9 @@ static const uint8_t kspl_embed_data_kspl_ksplc_gen_runtime_rt_hosted_fs_win[] =
     "KSPL_LINK Bool kspl_path_mtime_ns(const U8 *path_ptr, Sz path_len, I64 *ns_out) {\n"
     "    wchar_t path[KSPL_WPATH_CAP];\n"
     "    WIN32_FILE_ATTRIBUTE_DATA data;\n"
-    "    ULARGE_INTEGER ticks;\n"
     "    if (!kspl_path_to_wide(path_ptr, path_len, path, KSPL_WPATH_CAP)) return false;\n"
     "    if (!GetFileAttributesExW(path, GetFileExInfoStandard, &data)) return false;\n"
-    "    ticks.LowPart = data.ftLastWriteTime.dwLowDateTime;\n"
-    "    ticks.HighPart = data.ftLastWriteTime.dwHighDateTime;\n"
-    "    /* 116444736000000000 is 1970-01-01 in 100 ns steps from 1601-01-01. */\n"
-    "    *ns_out = ((I64)ticks.QuadPart - (I64)116444736000000000LL) * 100;\n"
+    "    *ns_out = kspl_win_unix_100ns(data.ftLastWriteTime) * 100;\n"
     "    return true;\n"
     "}\n"
     "\n"
@@ -37245,7 +37339,7 @@ static const uint8_t kspl_embed_data_kspl_ksplc_gen_runtime_rt_hosted_fs_win[] =
     "    return attr;\n"
     "}\n"
     "\n"
-    "/* Puts back what kspl_win_writable cleared, where the operation then failed. */\n"
+    "/* Puts back what kspl_win_writable cleared, where the file it was cleared on still stands. */\n"
     "static void kspl_win_restore_attr(const wchar_t *path, DWORD attr) {\n"
     "    if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_READONLY) != 0) {\n"
     "        SetFileAttributesW(path, attr);\n"
@@ -37388,8 +37482,13 @@ static const uint8_t kspl_embed_data_kspl_ksplc_gen_runtime_rt_hosted_fs_win[] =
     "{\n"
     "        return -1;\n"
     "    }\n"
+    "    /* Renamed to its own name in another case, the file replaced is the source itself. */\n"
+    "    DWORD own = GetFileAttributesW(oldp);\n"
     "    DWORD attr = kspl_win_writable(newp);\n"
-    "    if (kspl_win_move(oldp, newp, MOVEFILE_REPLACE_EXISTING)) return 0;\n"
+    "    if (kspl_win_move(oldp, newp, MOVEFILE_REPLACE_EXISTING)) {\n"
+    "        kspl_win_restore_attr(newp, own);\n"
+    "        return 0;\n"
+    "    }\n"
     "    kspl_win_restore_attr(newp, attr);\n"
     "    return -1;\n"
     "}\n"
@@ -39561,6 +39660,14 @@ static const uint8_t kspl_embed_data_kspl_ksplc_gen_runtime_rt_hosted_net[] =
     "    return kspl_net_set_blk(kspl_socket_of(handle)->fd) \? true : false;\n"
     "}\n"
     "\n"
+    "/* Lets a datagram socket send to a broadcast address. The OS refuses it otherwise (EACCES). */\n"
+    "KSPL_LINK Bool kspl_net_allow_broadcast(I64 handle) {\n"
+    "    int yes = 1;\n"
+    "    if (handle == 0) return false;\n"
+    "    return setsockopt(kspl_socket_of(handle)->fd, SOL_SOCKET, SO_BROADCAST, (const char *)&yes,\n"
+    "        sizeof(yes)) == 0;\n"
+    "}\n"
+    "\n"
     "/* Whether the last send/recv/accept/connect failed merely because \"it is not ready yet\".\n"
     " * Caution: Call it right after the failed call, with no other system call in between. */\n"
     "KSPL_LINK Bool kspl_net_would_block(void) {\n"
@@ -40329,6 +40436,7 @@ const kspl_vtable_Callable2_ksplc_lsp_uses_Spot_Const_Ptr_ksplc_lsp_uses_Spot_Co
 const kspl_vtable_Callable2_Sz_Result_std_subproc_Run_result_std_subproc_Spawn_error_Void kspl_vtable_impl_std_subproc__anon_env_1_Sz_Result_std_subproc_Run_result_std_subproc_Spawn_error_Void_std_list_List_Result_std_subproc_Run_result_std_subproc_Spawn_error_Ptr_Callable2_Sz_Result_std_subproc_Run_result_std_subproc_Spawn_error_Void = {.call = kspl_thunk_std_subproc__anon_env_1_Sz_Result_std_subproc_Run_result_std_subproc_Spawn_error_Void_std_list_List_Result_std_subproc_Run_result_std_subproc_Spawn_error_Ptr_Callable2_Sz_Result_std_subproc_Run_result_std_subproc_Spawn_error_Void_call};
 const kspl_vtable_Callable2_ksplc_tools_surface_Line_Const_Ptr_ksplc_tools_surface_Line_Const_Ptr_I32 kspl_vtable_impl_ksplc_tools_surface__anon_env_1_ksplc_tools_surface_Line_Const_Ptr_ksplc_tools_surface_Line_Const_Ptr_I32_Callable2_ksplc_tools_surface_Line_Const_Ptr_ksplc_tools_surface_Line_Const_Ptr_I32 = {.call = kspl_thunk_ksplc_tools_surface__anon_env_1_ksplc_tools_surface_Line_Const_Ptr_ksplc_tools_surface_Line_Const_Ptr_I32_Callable2_ksplc_tools_surface_Line_Const_Ptr_ksplc_tools_surface_Line_Const_Ptr_I32_call};
 const kspl_vtable_Callable1_Slice_U8_Const_Slice_U8_Const kspl_vtable_impl_ksplc_tools_doc__anon_env_1_Slice_U8_Const_Slice_U8_Const_Const_std_list_List_ksplc_tools_surface_Line_Ptr_Const_std_list_List_Slice_U8_Const_Ptr_Slice_U8_Const_Callable1_Slice_U8_Const_Slice_U8_Const = {.call = kspl_thunk_ksplc_tools_doc__anon_env_1_Slice_U8_Const_Slice_U8_Const_Const_std_list_List_ksplc_tools_surface_Line_Ptr_Const_std_list_List_Slice_U8_Const_Ptr_Slice_U8_Const_Callable1_Slice_U8_Const_Slice_U8_Const_call};
+const kspl_vtable_Callable2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32 kspl_vtable_impl_ksplc_tools_doc__anon_env_2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32_Callable2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32 = {.call = kspl_thunk_ksplc_tools_doc__anon_env_2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32_Callable2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32_call};
 const kspl_vtable_Callable2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_Bool kspl_vtable_impl_ksplc_main__anon_env_1_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_Bool_Callable2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_Bool = {.call = kspl_thunk_ksplc_main__anon_env_1_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_Bool_Callable2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_Bool_call};
 const kspl_vtable_Callable2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32 kspl_vtable_impl_ksplc_main__anon_env_2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32_Callable2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32 = {.call = kspl_thunk_ksplc_main__anon_env_2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32_Callable2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32_call};
 const Sz kspl_priv_std_mem_ARENA_CHUNK_HEADER_SIZE = ((Sz)24LL);
@@ -40914,11 +41022,11 @@ static KSPL_UNUSED U8 kspl_std_chars_codepoint_byte(I32 cp, Sz i) {
     U8 __k_tmp6 = {0};
     (void)__k_tmp6;
     if (k == (Sz)0) {
-      __k_tmp6 = (U8)((I32)((U32)(lead) + (U32)(cp >> kspl_shift_check((Sz)((size_t)((Sz)((size_t)(n) - (size_t)((Sz)1))) * (size_t)((Sz)6)), 32, 0, "std/chars", 346))));
+      __k_tmp6 = (U8)((I32)((U32)(lead) + (U32)(cp >> kspl_shift_check((Sz)((size_t)((Sz)((size_t)(n) - (size_t)((Sz)1))) * (size_t)((Sz)6)), 32, 0, "std/chars", 363))));
     }
 
     else {
-      __k_tmp6 = (U8)((I32)((U32)(0x80) + (U32)(cp >> kspl_shift_check((Sz)((size_t)((Sz)((size_t)((Sz)((size_t)(n) - (size_t)((Sz)1))) - (size_t)(k))) * (size_t)((Sz)6)), 32, 0, "std/chars", 346) & 0x3f)));
+      __k_tmp6 = (U8)((I32)((U32)(0x80) + (U32)(cp >> kspl_shift_check((Sz)((size_t)((Sz)((size_t)((Sz)((size_t)(n) - (size_t)((Sz)1))) - (size_t)(k))) * (size_t)((Sz)6)), 32, 0, "std/chars", 363) & 0x3f)));
     }
     __k_tmp5 = __k_tmp6;
   }
@@ -48459,7 +48567,7 @@ static const KSPL_UNUSED Slice_U8 kspl_lit_f627c86a = KSPL_STR_INIT("ksplc/base/
 static KSPL_UNUSED Slice_U8 kspl_ksplc_base_core_Global_pools_name_text(ksplc_base_core_Global_pools *r, Slice_U8 name) {
   std_list_List_Slice_U8 *__k_tmp1 = &r->symbol_names->list;
   (void)__k_tmp1;
-  return kspl_std_list_List_Slice_U8_get(&(*(__k_tmp1)), (Sz)kspl_ksplc_base_core_String_pool_intern(r->symbol_names, name), kspl_lit_f627c86a, (Sz)307);
+  return kspl_std_list_List_Slice_U8_get(&(*(__k_tmp1)), (Sz)kspl_ksplc_base_core_String_pool_intern(r->symbol_names, name), kspl_lit_f627c86a, (Sz)310);
 }
 
 static KSPL_UNUSED I32 kspl_ksplc_base_core_Global_pools_intern_file(ksplc_base_core_Global_pools *r, Slice_U8 file) {
@@ -48468,7 +48576,7 @@ static KSPL_UNUSED I32 kspl_ksplc_base_core_Global_pools_intern_file(ksplc_base_
 
 static KSPL_UNUSED Slice_U8 kspl_ksplc_base_core_Global_pools_get_file_str(ksplc_base_core_Global_pools *r, I32 file_id) {
   if (r->source_files != null && file_id >= 0 && file_id < (I32)r->source_files->list.len) {
-    return kspl_std_list_List_Slice_U8_get(&r->source_files->list, (Sz)file_id, kspl_lit_f627c86a, (Sz)316);
+    return kspl_std_list_List_Slice_U8_get(&r->source_files->list, (Sz)file_id, kspl_lit_f627c86a, (Sz)319);
   }
 
   return kspl_lit_21a7a1f5;
@@ -48476,7 +48584,7 @@ static KSPL_UNUSED Slice_U8 kspl_ksplc_base_core_Global_pools_get_file_str(ksplc
 
 static KSPL_UNUSED Slice_U8 kspl_ksplc_base_core_Global_pools_get_kind_str(ksplc_base_core_Global_pools *r, I32 kind_id, Slice_U8 fallback_str) {
   if (r->ast_kinds != null && kind_id >= 0 && kind_id < (I32)r->ast_kinds->list.len) {
-    return kspl_std_list_List_Slice_U8_get(&r->ast_kinds->list, (Sz)kind_id, kspl_lit_f627c86a, (Sz)321);
+    return kspl_std_list_List_Slice_U8_get(&r->ast_kinds->list, (Sz)kind_id, kspl_lit_f627c86a, (Sz)324);
   }
 
   return kspl_std_mem_Arena_dup_str(kspl_ksplc_base_core_arena, fallback_str);
@@ -48554,7 +48662,7 @@ static KSPL_UNUSED void kspl_ksplc_base_core_String_pool_free(ksplc_base_core_St
       Sz __k_tmp3 = kspl_Range_get(&__k_for_coll1, __k_for_idx1);
       (void)__k_tmp3;
       Sz i = __k_tmp3;
-      Slice_U8 s = kspl_std_list_List_Slice_U8_get(&r->list, i, kspl_lit_f627c86a, (Sz)408);
+      Slice_U8 s = kspl_std_list_List_Slice_U8_get(&r->list, i, kspl_lit_f627c86a, (Sz)411);
       kspl_std_mem_dealloc((void *)s.ptr);
     }
   }
@@ -58550,7 +58658,7 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_tools_explain_print_explanation(Slice_U8
 
 static const KSPL_UNUSED Slice_U8 kspl_lit_01a969b8 = KSPL_STR_INIT("ksplc/base/ast_ext");
 static KSPL_UNUSED Bool kspl_priv_ksplc_base_ast_ext_is_library_name(Slice_U8 text) {
-  if (text.len == (Sz)0 || !kspl_U8_is_alnum((*(kspl_Slice_U8_Const_at_ref(&text, (Sz)0, kspl_lit_01a969b8, (Sz)64))))) {
+  if (text.len == (Sz)0 || !kspl_U8_is_alnum((*(kspl_Slice_U8_Const_at_ref(&text, (Sz)0, kspl_lit_01a969b8, (Sz)65))))) {
     return false;
   }
 
@@ -58654,7 +58762,7 @@ static KSPL_UNUSED ksplc_base_ast_ext_Type_arg_cursor kspl_ksplc_base_ast_ext_Ty
 
 static KSPL_UNUSED Option_ksplc_base_ast_Ast_node_Ptr kspl_ksplc_base_ast_ext_Type_arg_cursor_next(ksplc_base_ast_ext_Type_arg_cursor *r) {
   for (; r->args != null && r->at < r->args->children->len;) {
-    ksplc_base_ast_Ast_node *arg = kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_get(r->args->children, r->at, kspl_lit_01a969b8, (Sz)129);
+    ksplc_base_ast_Ast_node *arg = kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_get(r->args->children, r->at, kspl_lit_01a969b8, (Sz)130);
     r->at = (Sz)((size_t)(r->at) + (size_t)((Sz)1));
     if (arg->kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_literal && arg->kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_keyword && arg->kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_empty) {
       return (Option_ksplc_base_ast_Ast_node_Ptr){.tag = kspl_Option_ksplc_base_ast_Ast_node_Ptr_some, .payload.some = {arg}};
@@ -58694,7 +58802,7 @@ static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_place_as_made(ksplc_base_as
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_01a969b8, (Sz)167)));
+      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_01a969b8, (Sz)168)));
       kspl_ksplc_base_ast_Ast_node_place_as_made(child, origin);
     }
   }
@@ -58752,6 +58860,17 @@ static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_mark_left_by_break(ksplc_ba
 
 static KSPL_UNUSED Bool kspl_ksplc_base_ast_Ast_node_is_left_by_break(ksplc_base_ast_Ast_node *r) {
   return r != null && r->ival == kspl_priv_ksplc_base_ast_ext_LEFT_BY_BREAK && (r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_for || r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_if || r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_switch || r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_labeled_block);
+}
+
+static const KSPL_UNUSED Slice_U8 kspl_lit_5a057ddf = KSPL_STR_INIT("only a block can hold an `else if`");
+static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_mark_else_if_block(ksplc_base_ast_Ast_node *r) {
+  kspl_ksplc_base_ast_Ast_node_ice_assert(r, r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_block, kspl_lit_5a057ddf);
+  r->ival = kspl_priv_ksplc_base_ast_ext_ELSE_IF_BLOCK;
+  return;
+}
+
+static KSPL_UNUSED Bool kspl_ksplc_base_ast_Ast_node_is_else_if_block(const ksplc_base_ast_Ast_node *r) {
+  return r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_block && r->ival == kspl_priv_ksplc_base_ast_ext_ELSE_IF_BLOCK;
 }
 
 static const KSPL_UNUSED Slice_U8 kspl_lit_0fecc358 = KSPL_STR_INIT("case_pattern");
@@ -58841,7 +58960,7 @@ static KSPL_UNUSED Option_ksplc_base_ast_Ast_node_Ptr kspl_ksplc_base_ast_Ast_no
       Sz __k_for_idx1 = (Sz)0;
       (void)__k_for_idx1;
       for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-        ksplc_base_ast_Ast_node *const attr = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_01a969b8, (Sz)285)));
+        ksplc_base_ast_Ast_node *const attr = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_01a969b8, (Sz)295)));
         if (kspl_ksplc_base_ast_Ast_node_is_attribute_named(attr, attr_name)) {
           return (Option_ksplc_base_ast_Ast_node_Ptr){.tag = kspl_Option_ksplc_base_ast_Ast_node_Ptr_some, .payload.some = {attr}};
         }
@@ -58866,7 +58985,7 @@ static KSPL_UNUSED Bool kspl_ksplc_base_ast_Ast_node_has_mut_binding_marker(cons
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_01a969b8, (Sz)295)));
+      ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_01a969b8, (Sz)305)));
       if (c->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_identifier) {
         return false;
       }
@@ -58891,7 +59010,7 @@ static KSPL_UNUSED ksplc_base_ast_Ast_node *kspl_ksplc_base_ast_Ast_node_get_par
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const ch = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_01a969b8, (Sz)311)));
+      ksplc_base_ast_Ast_node *const ch = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_01a969b8, (Sz)321)));
       if (after_eq) {
         return ch;
       }
@@ -59039,7 +59158,7 @@ static KSPL_UNUSED Slice_U8 kspl_ksplc_base_ast_Ast_node_sole_string_argument(ks
 }
 
 static KSPL_UNUSED Slice_U8 kspl_ksplc_base_ast_Ast_node_string_value(ksplc_base_ast_Ast_node *r) {
-  if (r == null || r->kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_string || r->text.len < (Sz)2 || (U8)(*(kspl_Slice_U8_Const_at_ref(&r->text, (Sz)0, kspl_lit_01a969b8, (Sz)404))) != 34) {
+  if (r == null || r->kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_string || r->text.len < (Sz)2 || (U8)(*(kspl_Slice_U8_Const_at_ref(&r->text, (Sz)0, kspl_lit_01a969b8, (Sz)414))) != 34) {
     return kspl_lit_21a7a1f5;
   }
 
@@ -59250,7 +59369,7 @@ static KSPL_UNUSED ksplc_base_ast_Ast_node *kspl_ksplc_base_ast_Ast_node_get_enu
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const ch = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_01a969b8, (Sz)506)));
+      ksplc_base_ast_Ast_node *const ch = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_01a969b8, (Sz)516)));
       if (!past_name) {
         past_name = ch->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_identifier;
       }
@@ -59346,7 +59465,7 @@ static KSPL_UNUSED Option_ksplc_base_ast_Ast_node_Ptr kspl_ksplc_base_ast_Ast_no
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_01a969b8, (Sz)552)));
+      ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_01a969b8, (Sz)562)));
       if (c->kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_keyword) {
         return (Option_ksplc_base_ast_Ast_node_Ptr){.tag = kspl_Option_ksplc_base_ast_Ast_node_Ptr_some, .payload.some = {c}};
       }
@@ -59379,7 +59498,7 @@ static KSPL_UNUSED Option_ksplc_base_ast_Ast_node_Ptr kspl_ksplc_base_ast_Ast_no
       Sz __k_for_idx1 = (Sz)0;
       (void)__k_for_idx1;
       for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-        ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_01a969b8, (Sz)569)));
+        ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_01a969b8, (Sz)579)));
         if (kspl_ksplc_base_ast_Ast_node_is_literal(c, kspl_lit_07ce01c5)) {
           has_eq = true;
           goto _mir_label_2;
@@ -59427,7 +59546,7 @@ static KSPL_UNUSED ksplc_base_ast_Ast_node *kspl_ksplc_base_ast_Ast_node_unwrap_
           Sz __k_for_idx1 = (Sz)0;
           (void)__k_for_idx1;
           for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-            ksplc_base_ast_Ast_node *const tc = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_01a969b8, (Sz)588)));
+            ksplc_base_ast_Ast_node *const tc = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_01a969b8, (Sz)598)));
             if (tc->kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_keyword && tc->kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_literal && tc->kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_attribute && tc->kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_attribute_list) {
               current = tc;
               found = true;
@@ -59493,7 +59612,7 @@ static KSPL_UNUSED ksplc_base_ast_Ast_node *kspl_ksplc_base_ast_Ast_node_gen_par
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const p = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_01a969b8, (Sz)627)));
+      ksplc_base_ast_Ast_node *const p = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_01a969b8, (Sz)637)));
       Option_ksplc_base_ast_Ast_node_Ptr __k_tmp3 = kspl_ksplc_base_ast_Ast_node_gen_param_id_node(p);
       (void)__k_tmp3;
       switch (__k_tmp3.tag) {
@@ -59597,7 +59716,7 @@ static KSPL_UNUSED Option_ksplc_base_ast_Ast_node_Ptr kspl_ksplc_base_ast_Ast_no
       Sz __k_for_idx1 = (Sz)0;
       (void)__k_for_idx1;
       for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-        ksplc_base_ast_Ast_node *const c_node = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_01a969b8, (Sz)677)));
+        ksplc_base_ast_Ast_node *const c_node = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_01a969b8, (Sz)687)));
         if (c_node == target_node) {
           found_target = true;
         }
@@ -59704,7 +59823,7 @@ static KSPL_UNUSED Option_ksplc_base_ast_Ast_node_Ptr kspl_ksplc_base_ast_Ast_no
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const ch = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_01a969b8, (Sz)734)));
+      ksplc_base_ast_Ast_node *const ch = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_01a969b8, (Sz)744)));
       if (!kspl_ksplc_base_ast_Ast_node_is_literal(ch, kspl_lit_541722d5)) {
         if (count == index) {
           return (Option_ksplc_base_ast_Ast_node_Ptr){.tag = kspl_Option_ksplc_base_ast_Ast_node_Ptr_some, .payload.some = {ch}};
@@ -59737,7 +59856,7 @@ static KSPL_UNUSED I32 kspl_ksplc_base_ast_Ast_node_gen_param_variance_mask(kspl
       (void)__k_for_idx1;
       for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
         {
-          ksplc_base_ast_Ast_node *const p = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_01a969b8, (Sz)752)));
+          ksplc_base_ast_Ast_node *const p = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_01a969b8, (Sz)762)));
           if (p->kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_type_gen_param) {
             goto _mir_label_1;
           }
@@ -59749,7 +59868,7 @@ static KSPL_UNUSED I32 kspl_ksplc_base_ast_Ast_node_gen_param_variance_mask(kspl
           if (kspl_ksplc_base_ast_Ast_node_has_mut_binding_marker(p)) {
             I32 __k_tmp3 = mask;
             (void)__k_tmp3;
-            mask = __k_tmp3 | (I32)((U32)(1) << kspl_shift_check(pos, 32, 0, "ksplc/base/ast_ext", 758));
+            mask = __k_tmp3 | (I32)((U32)(1) << kspl_shift_check(pos, 32, 0, "ksplc/base/ast_ext", 768));
           }
 
           pos = (I32)((U32)(pos) + (U32)(1));
@@ -61914,9 +62033,9 @@ static KSPL_UNUSED Sz kspl_ksplc_fmt_comment_cut_at(Slice_U8 text, Sz room) {
 
 static KSPL_UNUSED void kspl_ksplc_fmt_kinds_Fmt_rules_set_flag(ksplc_fmt_kinds_Fmt_rules *r, ksplc_base_ast_kinds_Ast_kind kind_id, I32 flag) {
   if ((Sz)kind_id < (Sz)512) {
-    I32 __k_tmp1 = r->flags.data[kspl_bounds_check((Sz)kind_id, 512, "ksplc/fmt/kinds", 22)] | flag;
+    I32 __k_tmp1 = r->flags.data[kspl_bounds_check((Sz)kind_id, 512, "ksplc/fmt/kinds", 23)] | flag;
     (void)__k_tmp1;
-    r->flags.data[kspl_bounds_check((Sz)kind_id, 512, "ksplc/fmt/kinds", 22)] = __k_tmp1;
+    r->flags.data[kspl_bounds_check((Sz)kind_id, 512, "ksplc/fmt/kinds", 23)] = __k_tmp1;
   }
 
   return;
@@ -61951,6 +62070,15 @@ static KSPL_UNUSED void kspl_ksplc_fmt_kinds_Fmt_rules_init(ksplc_fmt_kinds_Fmt_
   kspl_ksplc_fmt_kinds_Fmt_rules_set_flag(r, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_identifier_list, kspl_priv_ksplc_fmt_kinds_F_FLAG_LIST_KIND);
   kspl_ksplc_fmt_kinds_Fmt_rules_set_flag(r, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_enum_payload, kspl_priv_ksplc_fmt_kinds_F_FLAG_LIST_KIND);
   kspl_ksplc_fmt_kinds_Fmt_rules_set_flag(r, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_enum_field, kspl_priv_ksplc_fmt_kinds_F_FLAG_LIST_KIND);
+  kspl_ksplc_fmt_kinds_Fmt_rules_set_flag(r, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_or, kspl_priv_ksplc_fmt_kinds_F_FLAG_BINARY);
+  kspl_ksplc_fmt_kinds_Fmt_rules_set_flag(r, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_and, kspl_priv_ksplc_fmt_kinds_F_FLAG_BINARY);
+  kspl_ksplc_fmt_kinds_Fmt_rules_set_flag(r, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_cmp, kspl_priv_ksplc_fmt_kinds_F_FLAG_BINARY);
+  kspl_ksplc_fmt_kinds_Fmt_rules_set_flag(r, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_bor, kspl_priv_ksplc_fmt_kinds_F_FLAG_BINARY);
+  kspl_ksplc_fmt_kinds_Fmt_rules_set_flag(r, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_bxor, kspl_priv_ksplc_fmt_kinds_F_FLAG_BINARY);
+  kspl_ksplc_fmt_kinds_Fmt_rules_set_flag(r, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_band, kspl_priv_ksplc_fmt_kinds_F_FLAG_BINARY);
+  kspl_ksplc_fmt_kinds_Fmt_rules_set_flag(r, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_shift, kspl_priv_ksplc_fmt_kinds_F_FLAG_BINARY);
+  kspl_ksplc_fmt_kinds_Fmt_rules_set_flag(r, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_add, kspl_priv_ksplc_fmt_kinds_F_FLAG_BINARY);
+  kspl_ksplc_fmt_kinds_Fmt_rules_set_flag(r, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_mul, kspl_priv_ksplc_fmt_kinds_F_FLAG_BINARY);
   kspl_ksplc_fmt_kinds_Fmt_rules_set_flag(r, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt, kspl_priv_ksplc_fmt_kinds_F_FLAG_STMT_OR_DECL);
   kspl_ksplc_fmt_kinds_Fmt_rules_set_flag(r, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_top_level_item, kspl_priv_ksplc_fmt_kinds_F_FLAG_STMT_OR_DECL);
   kspl_ksplc_fmt_kinds_Fmt_rules_set_flag(r, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_top, kspl_priv_ksplc_fmt_kinds_F_FLAG_STMT_OR_DECL);
@@ -61964,7 +62092,7 @@ static KSPL_UNUSED void kspl_ksplc_fmt_kinds_Fmt_rules_init(ksplc_fmt_kinds_Fmt_
 }
 
 static KSPL_UNUSED Bool kspl_ksplc_fmt_kinds_Fmt_rules_has_flag(const ksplc_fmt_kinds_Fmt_rules *r, I32 kind_id, I32 flag) {
-  return kind_id >= 0 && (Sz)kind_id < (Sz)512 && (r->flags.data[kspl_bounds_check((Sz)kind_id, 512, "ksplc/fmt/kinds", 68)] & flag) != 0;
+  return kind_id >= 0 && (Sz)kind_id < (Sz)512 && (r->flags.data[kspl_bounds_check((Sz)kind_id, 512, "ksplc/fmt/kinds", 79)] & flag) != 0;
 }
 
 static KSPL_UNUSED Bool kspl_ksplc_fmt_kinds_Fmt_rules_is_block(const ksplc_fmt_kinds_Fmt_rules *r, I32 kind_id) {
@@ -61981,6 +62109,10 @@ static KSPL_UNUSED Bool kspl_ksplc_fmt_kinds_Fmt_rules_is_list(const ksplc_fmt_k
 
 static KSPL_UNUSED Bool kspl_ksplc_fmt_kinds_Fmt_rules_is_stmt_or_decl(const ksplc_fmt_kinds_Fmt_rules *r, I32 kind_id) {
   return kspl_ksplc_fmt_kinds_Fmt_rules_has_flag(r, kind_id, kspl_priv_ksplc_fmt_kinds_F_FLAG_STMT_OR_DECL);
+}
+
+static KSPL_UNUSED Bool kspl_ksplc_fmt_kinds_Fmt_rules_is_binary(const ksplc_fmt_kinds_Fmt_rules *r, I32 kind_id) {
+  return kspl_ksplc_fmt_kinds_Fmt_rules_has_flag(r, kind_id, kspl_priv_ksplc_fmt_kinds_F_FLAG_BINARY);
 }
 
 static KSPL_UNUSED Sz kspl_priv_ksplc_fmt_source_line_indent_at(Slice_U8 src, Sz at) {
@@ -63792,14 +63924,14 @@ static KSPL_UNUSED void kspl_ksplc_fmt_printer_Formatter_write_token(ksplc_fmt_p
   if (kind == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_assign_op || (kind == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_literal && kspl_Slice_U8_Const_equals(node->text, kspl_lit_8b68cfd9))) {
     Sz op_len = kspl_ksplc_base_ast_Ast_node_get_assign_op_len(node, r->src);
     Sz offset = kspl_ksplc_fmt_source_skip_space_from(r->src, (Sz)node->loc.offset);
-    text = (Slice_U8){.ptr = (U8 *)(r->src.ptr + offset), .len = op_len};
+    text = kspl_Slice_U8_Const_sub(r->src, offset, op_len);
     advance_len = (Sz)((size_t)((Sz)((size_t)(offset) - (size_t)((Sz)node->loc.offset))) + (size_t)(op_len));
   }
 
   else
       if (kind == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_char) {
     Sz span = kspl_ksplc_base_ast_Ast_node_get_string_span(node, r->src);
-    text = (Slice_U8){.ptr = (U8 *)(r->src.ptr + node->loc.offset), .len = span};
+    text = kspl_Slice_U8_Const_sub(r->src, (Sz)node->loc.offset, span);
     advance_len = span;
   }
 
@@ -64209,9 +64341,8 @@ static KSPL_UNUSED void kspl_ksplc_fmt_printer_Formatter_format_children(ksplc_f
           first_arm = false;
         }
 
-        Slice_U8 c_text = child->text;
-        Bool is_close_brace = kspl_Slice_U8_Const_is_closing_bracket(c_text);
-        Bool is_open_brace = kspl_Slice_U8_Const_is_opening_bracket(c_text);
+        Bool is_close_brace = kspl_Slice_U8_Const_is_closing_bracket(child->text);
+        Bool is_open_brace = kspl_Slice_U8_Const_is_opening_bracket(child->text);
         Bool is_block_close = kspl_ksplc_base_ast_Ast_node_is_literal(child, kspl_lit_f7b74ec0);
         Bool is_block_open = kspl_ksplc_base_ast_Ast_node_is_literal(child, kspl_lit_a1ede946);
         Bool is_semi = kspl_ksplc_base_ast_Ast_node_is_literal(child, kspl_lit_5194a643);
@@ -64232,6 +64363,7 @@ static KSPL_UNUSED void kspl_ksplc_fmt_printer_Formatter_format_children(ksplc_f
           goto _mir_label_1;
         }
 
+        kspl_ksplc_fmt_printer_Formatter_measure_segment(r, node, i, child);
         if (is_comma || is_assign || is_logical || is_ret_colon) {
           kspl_ksplc_fmt_printer_Formatter_format_internal(r, child, my_no_space, (Sz)((size_t)(depth) + (size_t)((Sz)1)));
           if (is_comma && force_multiline && kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_switch) {
@@ -64246,7 +64378,6 @@ static KSPL_UNUSED void kspl_ksplc_fmt_printer_Formatter_format_children(ksplc_f
           goto _mir_label_1;
         }
 
-        kspl_ksplc_fmt_printer_Formatter_measure_segment(r, node, i, child);
         if (kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_attribute_list && i > (Sz)0 && child->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_attribute && r->suppress_nl_depth == (Sz)0) {
           r->flags.force_next_nl = true;
         }
@@ -64404,6 +64535,10 @@ static KSPL_UNUSED void kspl_ksplc_fmt_printer_Formatter_measure_segment(ksplc_f
     r->link_next = true;
   }
 
+  if (kspl_ksplc_fmt_kinds_Fmt_rules_is_binary(&kspl_ksplc_fmt_kinds_rules, (I32)kind_id) && child->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_literal) {
+    r->link_next = true;
+  }
+
   if (kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_catch && kspl_ksplc_base_ast_Ast_node_is_keyword(child, kspl_lit_55576d9b) && kspl_ksplc_base_ast_Ast_node_find_child(node, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_block) == null) {
     Sz __k_tmp3 = kspl_ksplc_base_ast_Ast_node_printed_width(node, r->src);
     (void)__k_tmp3;
@@ -64447,8 +64582,8 @@ static KSPL_UNUSED Slice_U8 kspl_ksplc_fmt_printer_with_parens(Slice_U8 src, con
   {
     Sz k = (Sz)0;
     for (; (Sz)((size_t)(k) + (size_t)((Sz)1)) < spans->len; k = (Sz)((size_t)(k) + (size_t)((Sz)2))) {
-      Sz from = kspl_std_list_List_Sz_get(spans, k, kspl_lit_80f7088e, (Sz)986);
-      Sz to = kspl_std_list_List_Sz_get(spans, (Sz)((size_t)(k) + (size_t)((Sz)1)), kspl_lit_80f7088e, (Sz)987);
+      Sz from = kspl_std_list_List_Sz_get(spans, k, kspl_lit_80f7088e, (Sz)987);
+      Sz to = kspl_std_list_List_Sz_get(spans, (Sz)((size_t)(k) + (size_t)((Sz)1)), kspl_lit_80f7088e, (Sz)988);
       std_str_Arena_str *__k_tmp3 = kspl_std_str_Arena_str_s(kspl_std_str_Arena_str_s(out, kspl_Slice_U8_Const_sub(src, at, (Sz)((size_t)(from) - (size_t)(at)))), kspl_lit_307be7d1);
       (void)__k_tmp3;
       (void)(kspl_std_str_Arena_str_s(kspl_std_str_Arena_str_s(__k_tmp3, kspl_Slice_U8_Const_sub(src, from, (Sz)((size_t)(to) - (size_t)(from)))), kspl_lit_2960d690));
@@ -64501,8 +64636,8 @@ static KSPL_UNUSED Sz kspl_priv_ksplc_fmt_import_with_trailing_comment(Slice_U8 
   return end;
 }
 
-static KSPL_UNUSED Sz kspl_priv_ksplc_fmt_import_lead_start(Slice_U8 src, Sz body_start, Sz floor) {
-  Sz at = body_start;
+static KSPL_UNUSED Sz kspl_priv_ksplc_fmt_import_lead_start(Slice_U8 src, Sz decl_start, Sz floor) {
+  Sz at = decl_start;
   {
     for (; at > floor;) {
       Sz le = (Sz)((size_t)(at) - (size_t)((Sz)1));
@@ -64517,7 +64652,7 @@ static KSPL_UNUSED Sz kspl_priv_ksplc_fmt_import_lead_start(Slice_U8 src, Sz bod
         goto _mir_label_2;
       }
 
-      if (!kspl_Slice_U8_Const_starts_with(trimmed, kspl_lit_46675f04, (Sz)0) && !kspl_Slice_U8_Const_starts_with(trimmed, kspl_lit_d38f3e1a, (Sz)0)) {
+      if (!kspl_Slice_U8_Const_starts_with(trimmed, kspl_lit_46675f04, (Sz)0)) {
         goto _mir_label_2;
       }
 
@@ -64526,19 +64661,6 @@ static KSPL_UNUSED Sz kspl_priv_ksplc_fmt_import_lead_start(Slice_U8 src, Sz bod
   _mir_label_2:;
   }
   return at;
-}
-
-static KSPL_UNUSED Sz kspl_priv_ksplc_fmt_import_first_attribute(Slice_U8 src, Sz from, Sz to) {
-  Sz at = from;
-  for (; at < to;) {
-    Sz le = kspl_ksplc_base_lines_line_end(src, at);
-    if (kspl_Slice_U8_Const_starts_with(kspl_Slice_U8_Const_trim_spaces((Slice_U8){.ptr = (U8 *)(src.ptr + at), .len = (Sz)((size_t)(le) - (size_t)(at))}), kspl_lit_d38f3e1a, (Sz)0)) {
-      return at;
-    }
-
-    at = (Sz)((size_t)(le) + (size_t)((Sz)1));
-  }
-  return to;
 }
 
 static KSPL_UNUSED Bool kspl_priv_ksplc_fmt_import_has_blank_line(Slice_U8 src, Sz from, Sz to) {
@@ -64614,7 +64736,7 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_fmt_import_is_bare_path(Slice_U8 path) {
       Sz __k_tmp3 = kspl_Range_get(&__k_for_coll1, __k_for_idx1);
       (void)__k_tmp3;
       Sz i = __k_tmp3;
-      if (i == path.len || (U8)(*(kspl_Slice_U8_Const_at_ref(&path, i, kspl_lit_74b0c002, (Sz)137))) == 47) {
+      if (i == path.len || (U8)(*(kspl_Slice_U8_Const_at_ref(&path, i, kspl_lit_74b0c002, (Sz)127))) == 47) {
         if (!kspl_priv_ksplc_fmt_import_is_bare_part(kspl_Slice_U8_Const_sub(path, from, (Sz)((size_t)(i) - (size_t)(from))))) {
           return false;
         }
@@ -64641,10 +64763,10 @@ static KSPL_UNUSED Slice_U8 kspl_priv_ksplc_fmt_import_written_path(Slice_U8 pat
 
 static KSPL_UNUSED Slice_U8 kspl_priv_ksplc_fmt_import_entry_comment(Slice_U8 src, Sz from, Sz to) {
   Sz i = from;
-  for (; i < to && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, i, kspl_lit_74b0c002, (Sz)151))) != 44 && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, i, kspl_lit_74b0c002, (Sz)151))) != 125 && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, i, kspl_lit_74b0c002, (Sz)151))) != 10 && !kspl_Slice_U8_Const_starts_with(src, kspl_lit_46675f04, i);) {
+  for (; i < to && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, i, kspl_lit_74b0c002, (Sz)141))) != 44 && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, i, kspl_lit_74b0c002, (Sz)141))) != 125 && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, i, kspl_lit_74b0c002, (Sz)141))) != 10 && !kspl_Slice_U8_Const_starts_with(src, kspl_lit_46675f04, i);) {
     i = (Sz)((size_t)(i) + (size_t)((Sz)1));
   }
-  if (i < to && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, i, kspl_lit_74b0c002, (Sz)154))) == 44) {
+  if (i < to && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, i, kspl_lit_74b0c002, (Sz)144))) == 44) {
     i = (Sz)((size_t)(i) + (size_t)((Sz)1));
   }
 
@@ -64683,7 +64805,7 @@ static KSPL_UNUSED Option_std_list_List_ksplc_fmt_import_Entry kspl_priv_ksplc_f
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
       {
-        ksplc_base_ast_Ast_node *const e = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_74b0c002, (Sz)176)));
+        ksplc_base_ast_Ast_node *const e = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_74b0c002, (Sz)166)));
         if (e->kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_import_group_entry) {
           goto _mir_label_2;
         }
@@ -64752,7 +64874,7 @@ static KSPL_UNUSED Option_std_list_List_ksplc_fmt_import_Entry kspl_priv_ksplc_f
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < __k_for_coll1->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      const Slice_U8 f = (*(kspl_std_list_List_Slice_U8_Const_at_ref(__k_for_coll1, __k_for_idx1, kspl_lit_74b0c002, (Sz)198)));
+      const Slice_U8 f = (*(kspl_std_list_List_Slice_U8_Const_at_ref(__k_for_coll1, __k_for_idx1, kspl_lit_74b0c002, (Sz)188)));
       kspl_std_list_List_ksplc_fmt_import_Entry_push(&out, (ksplc_fmt_import_Entry){.file = f, .alias = alias, .comment = kspl_lit_21a7a1f5});
     }
   }
@@ -64785,7 +64907,7 @@ static KSPL_UNUSED Slice_U8 kspl_priv_ksplc_fmt_import_names_line(const std_list
       Sz __k_tmp3 = kspl_Range_get(&__k_for_coll1, __k_for_idx1);
       (void)__k_tmp3;
       Sz k = __k_tmp3;
-      Sz __k_tmp5 = kspl_std_list_List_Slice_U8_Const_get(names, k, kspl_lit_74b0c002, (Sz)215).len;
+      Sz __k_tmp5 = kspl_std_list_List_Slice_U8_Const_get(names, k, kspl_lit_74b0c002, (Sz)205).len;
       (void)__k_tmp5;
       I32 __k_tmp6 = {0};
       (void)__k_tmp6;
@@ -64799,7 +64921,7 @@ static KSPL_UNUSED Slice_U8 kspl_priv_ksplc_fmt_import_names_line(const std_list
       Sz __k_tmp4 = (Sz)((size_t)(__k_tmp5) + (size_t)((Sz)__k_tmp6));
       (void)__k_tmp4;
       width = (Sz)((size_t)(width) + (size_t)(__k_tmp4));
-      commented = commented || kspl_std_list_List_Slice_U8_Const_get(comments, k, kspl_lit_74b0c002, (Sz)216).len > (Sz)0;
+      commented = commented || kspl_std_list_List_Slice_U8_Const_get(comments, k, kspl_lit_74b0c002, (Sz)206).len > (Sz)0;
     }
   }
   std_str_Arena_str *out = kspl_std_str_Arena_str_s(kspl_std_mem_Arena_text(arena), head);
@@ -64825,7 +64947,7 @@ static KSPL_UNUSED Slice_U8 kspl_priv_ksplc_fmt_import_names_line(const std_list
         }
         std_str_Arena_str *__k_tmp10 = kspl_std_str_Arena_str_s(out, __k_tmp11);
         (void)__k_tmp10;
-        (void)(kspl_std_str_Arena_str_s(__k_tmp10, kspl_std_list_List_Slice_U8_Const_get(names, k, kspl_lit_74b0c002, (Sz)221)));
+        (void)(kspl_std_str_Arena_str_s(__k_tmp10, kspl_std_list_List_Slice_U8_Const_get(names, k, kspl_lit_74b0c002, (Sz)211)));
       }
     }
     return kspl_std_str_Arena_str_take(kspl_std_str_Arena_str_s(out, close));
@@ -64843,11 +64965,11 @@ static KSPL_UNUSED Slice_U8 kspl_priv_ksplc_fmt_import_names_line(const std_list
       Sz k = __k_tmp14;
       std_str_Arena_str *__k_tmp15 = kspl_std_str_Arena_str_s(kspl_std_str_Arena_str_c(out, 10), kspl_priv_ksplc_fmt_import_GROUP_INDENT);
       (void)__k_tmp15;
-      (void)(kspl_std_str_Arena_str_c(kspl_std_str_Arena_str_s(__k_tmp15, kspl_std_list_List_Slice_U8_Const_get(names, k, kspl_lit_74b0c002, (Sz)225)), 44));
-      if (kspl_std_list_List_Slice_U8_Const_get(comments, k, kspl_lit_74b0c002, (Sz)226).len > (Sz)0) {
+      (void)(kspl_std_str_Arena_str_c(kspl_std_str_Arena_str_s(__k_tmp15, kspl_std_list_List_Slice_U8_Const_get(names, k, kspl_lit_74b0c002, (Sz)215)), 44));
+      if (kspl_std_list_List_Slice_U8_Const_get(comments, k, kspl_lit_74b0c002, (Sz)216).len > (Sz)0) {
         std_str_Arena_str *__k_tmp16 = kspl_std_str_Arena_str_c(out, 32);
         (void)__k_tmp16;
-        (void)(kspl_std_str_Arena_str_s(__k_tmp16, kspl_std_list_List_Slice_U8_Const_get(comments, k, kspl_lit_74b0c002, (Sz)227)));
+        (void)(kspl_std_str_Arena_str_s(__k_tmp16, kspl_std_list_List_Slice_U8_Const_get(comments, k, kspl_lit_74b0c002, (Sz)217)));
       }
     }
   }
@@ -64873,7 +64995,7 @@ static KSPL_UNUSED Slice_U8 kspl_priv_ksplc_fmt_import_filled_names(const std_li
       Bool last = (Sz)((size_t)(k) + (size_t)((Sz)1)) == names->len;
       std_str_Arena_str *__k_tmp5 = kspl_std_mem_Arena_text(arena);
       (void)__k_tmp5;
-      std_str_Arena_str *__k_tmp4 = kspl_std_str_Arena_str_s(__k_tmp5, kspl_std_list_List_Slice_U8_Const_get(names, k, kspl_lit_74b0c002, (Sz)238));
+      std_str_Arena_str *__k_tmp4 = kspl_std_str_Arena_str_s(__k_tmp5, kspl_std_list_List_Slice_U8_Const_get(names, k, kspl_lit_74b0c002, (Sz)228));
       (void)__k_tmp4;
       Slice_U8 __k_tmp6 = {0};
       (void)__k_tmp6;
@@ -64966,7 +65088,7 @@ static KSPL_UNUSED Slice_U8 kspl_priv_ksplc_fmt_import_alone_text(Slice_U8 src, 
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_74b0c002, (Sz)280)));
+      ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_74b0c002, (Sz)270)));
       if (c->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_import_plus) {
         kspl_std_list_List_Slice_U8_Const_push(&names, kspl_lit_66214057);
       }
@@ -64993,7 +65115,7 @@ static KSPL_UNUSED std_list_List_ksplc_fmt_import_Item kspl_priv_ksplc_fmt_impor
       (void)__k_for_idx1;
       for (; __k_for_idx1 < (*__k_for_coll2)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
         {
-          ksplc_base_ast_Ast_node *const top = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx1, kspl_lit_74b0c002, (Sz)292)));
+          ksplc_base_ast_Ast_node *const top = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx1, kspl_lit_74b0c002, (Sz)282)));
           ksplc_base_ast_Ast_node *inner = kspl_ksplc_base_ast_Ast_node_unwrap_top_level(top);
           if (inner != null && inner->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_directive && items.len == (Sz)0) {
             goto _mir_label_1;
@@ -65021,7 +65143,7 @@ static KSPL_UNUSED std_list_List_ksplc_fmt_import_Item kspl_priv_ksplc_fmt_impor
 
           Sz stmt_end = kspl_priv_ksplc_fmt_import_stmt_end_from(src, (Sz)body_start);
           Sz end = kspl_priv_ksplc_fmt_import_with_trailing_comment(src, stmt_end);
-          I32 decl_start = kspl_std_math_min_I32(top->loc.offset, body_start);
+          I32 own = kspl_std_math_min_I32(top->loc.offset, body_start);
           Sz __k_tmp3 = {0};
           (void)__k_tmp3;
           if (items.len > (Sz)0) {
@@ -65029,11 +65151,10 @@ static KSPL_UNUSED std_list_List_ksplc_fmt_import_Item kspl_priv_ksplc_fmt_impor
           }
 
           else {
-            __k_tmp3 = (Sz)decl_start;
+            __k_tmp3 = (Sz)own;
           }
           Sz floor = __k_tmp3;
-          Sz start = kspl_priv_ksplc_fmt_import_lead_start(src, (Sz)body_start, floor);
-          Sz own = kspl_priv_ksplc_fmt_import_first_attribute(src, start, (Sz)body_start);
+          Sz start = kspl_priv_ksplc_fmt_import_lead_start(src, (Sz)own, floor);
           Bool __k_tmp4 = {0};
           (void)__k_tmp4;
           if (items.len > (Sz)0) {
@@ -65058,10 +65179,10 @@ static KSPL_UNUSED std_list_List_ksplc_fmt_import_Item kspl_priv_ksplc_fmt_impor
           }
           std_list_List_ksplc_fmt_import_Entry entries = __k_tmp6;
           Slice_U8 tail = kspl_Slice_U8_Const_trim_spaces(kspl_Slice_U8_Const_sub(src, stmt_end, (Sz)((size_t)(end) - (size_t)(stmt_end))));
-          if (tail.len > (Sz)0 && entries.len == (Sz)1 && kspl_std_list_List_ksplc_fmt_import_Entry_get(&entries, (Sz)0, kspl_lit_74b0c002, (Sz)324).comment.len == (Sz)0) {
-            ksplc_fmt_import_Entry one = kspl_std_list_List_ksplc_fmt_import_Entry_get(&entries, (Sz)0, kspl_lit_74b0c002, (Sz)325);
+          if (tail.len > (Sz)0 && entries.len == (Sz)1 && kspl_std_list_List_ksplc_fmt_import_Entry_get(&entries, (Sz)0, kspl_lit_74b0c002, (Sz)313).comment.len == (Sz)0) {
+            ksplc_fmt_import_Entry one = kspl_std_list_List_ksplc_fmt_import_Entry_get(&entries, (Sz)0, kspl_lit_74b0c002, (Sz)314);
             one.comment = tail;
-            kspl_std_list_List_ksplc_fmt_import_Entry_set(&entries, (Sz)0, one, kspl_lit_74b0c002, (Sz)327);
+            kspl_std_list_List_ksplc_fmt_import_Entry_set(&entries, (Sz)0, one, kspl_lit_74b0c002, (Sz)316);
           }
 
           Bool all_bare = entries.len > (Sz)0;
@@ -65071,14 +65192,14 @@ static KSPL_UNUSED std_list_List_ksplc_fmt_import_Item kspl_priv_ksplc_fmt_impor
             Sz __k_for_idx2 = (Sz)0;
             (void)__k_for_idx2;
             for (; __k_for_idx2 < __k_for_coll1->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
-              const ksplc_fmt_import_Entry e = (*(kspl_std_list_List_ksplc_fmt_import_Entry_at_ref(__k_for_coll1, __k_for_idx2, kspl_lit_74b0c002, (Sz)329)));
+              const ksplc_fmt_import_Entry e = (*(kspl_std_list_List_ksplc_fmt_import_Entry_at_ref(__k_for_coll1, __k_for_idx2, kspl_lit_74b0c002, (Sz)318)));
               all_bare = all_bare && kspl_priv_ksplc_fmt_import_is_bare_path(e.file);
             }
           }
-          Bool __k_tmp11 = kspl_Option_std_list_List_ksplc_fmt_import_Entry_is_some(&entries_opt) && kspl_ksplc_base_ast_Ast_node_get_decl_import_selector_list(inner) == null && own == (Sz)body_start && (heads || start == (Sz)body_start) && (tail.len == (Sz)0 || entries.len == (Sz)1) && all_bare;
+          Bool __k_tmp11 = kspl_Option_std_list_List_ksplc_fmt_import_Entry_is_some(&entries_opt) && kspl_ksplc_base_ast_Ast_node_get_decl_import_selector_list(inner) == null && own == body_start && (heads || start == (Sz)body_start) && (tail.len == (Sz)0 || entries.len == (Sz)1) && all_bare;
           (void)__k_tmp11;
           if (__k_tmp11) {
-            Option_Sz __k_tmp10 = kspl_Slice_U8_Const_find_char(kspl_std_list_List_ksplc_fmt_import_Entry_get(&entries, (Sz)0, kspl_lit_74b0c002, (Sz)335).file, 47);
+            Option_Sz __k_tmp10 = kspl_Slice_U8_Const_find_char(kspl_std_list_List_ksplc_fmt_import_Entry_get(&entries, (Sz)0, kspl_lit_74b0c002, (Sz)324).file, 47);
             (void)__k_tmp10;
             __k_tmp11 = kspl_Option_Sz_is_some(&__k_tmp10);
           }
@@ -65087,7 +65208,7 @@ static KSPL_UNUSED std_list_List_ksplc_fmt_import_Item kspl_priv_ksplc_fmt_impor
           Slice_U8 __k_tmp13 = {0};
           (void)__k_tmp13;
           if (entries.len > (Sz)0) {
-            __k_tmp13 = kspl_std_list_List_ksplc_fmt_import_Entry_get(&entries, (Sz)0, kspl_lit_74b0c002, (Sz)337).file;
+            __k_tmp13 = kspl_std_list_List_ksplc_fmt_import_Entry_get(&entries, (Sz)0, kspl_lit_74b0c002, (Sz)326).file;
           }
 
           else {
@@ -65115,7 +65236,7 @@ static KSPL_UNUSED std_list_List_ksplc_fmt_import_Item kspl_priv_ksplc_fmt_impor
           else {
             __k_tmp16 = kspl_priv_ksplc_fmt_import_alone_text(src, inner, column_limit, arena);
           }
-          kspl_std_list_List_ksplc_fmt_import_Item_push(&items, (ksplc_fmt_import_Item){.key = __k_tmp12, .lead = start, .own = own, .body = (Sz)body_start, .stmt_end = stmt_end, .end = end, .new_group = new_group, .entries = __k_tmp14, .text = __k_tmp16});
+          kspl_std_list_List_ksplc_fmt_import_Item_push(&items, (ksplc_fmt_import_Item){.key = __k_tmp12, .lead = start, .own = (Sz)own, .body = (Sz)body_start, .stmt_end = stmt_end, .end = end, .new_group = new_group, .entries = __k_tmp14, .text = __k_tmp16});
           prev_end = end;
         }
       _mir_label_1:;
@@ -65127,7 +65248,7 @@ static KSPL_UNUSED std_list_List_ksplc_fmt_import_Item kspl_priv_ksplc_fmt_impor
 }
 
 static KSPL_UNUSED void kspl_priv_ksplc_fmt_import_folder_lines(const std_list_List_ksplc_fmt_import_Entry *entries, Sz column_limit, std_list_List_ksplc_fmt_import_Line *out, std_mem_Arena *arena) {
-  ksplc_fmt_import_Entry first = kspl_std_list_List_ksplc_fmt_import_Entry_get(entries, (Sz)0, kspl_lit_74b0c002, (Sz)353);
+  ksplc_fmt_import_Entry first = kspl_std_list_List_ksplc_fmt_import_Entry_get(entries, (Sz)0, kspl_lit_74b0c002, (Sz)342);
   if (entries->len == (Sz)1) {
     std_str_Arena_str *__k_tmp1 = kspl_std_str_Arena_str_s(kspl_std_mem_Arena_text(arena), kspl_lit_ff1f5088);
     (void)__k_tmp1;
@@ -65149,7 +65270,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_fmt_import_folder_lines(const std_list_L
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      const ksplc_fmt_import_Entry e = (*(kspl_std_list_List_ksplc_fmt_import_Entry_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_74b0c002, (Sz)363)));
+      const ksplc_fmt_import_Entry e = (*(kspl_std_list_List_ksplc_fmt_import_Entry_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_74b0c002, (Sz)352)));
       kspl_std_list_List_Slice_U8_Const_push(&names, kspl_priv_ksplc_fmt_import_entry_text(e, kspl_Slice_U8_Const_sub_from(e.file, folder.len), arena));
       kspl_std_list_List_Slice_U8_Const_push(&comments, e.comment);
     }
@@ -65174,7 +65295,7 @@ static KSPL_UNUSED std_list_List_ksplc_fmt_import_Line kspl_priv_ksplc_fmt_impor
         Sz __k_tmp3 = kspl_Range_get(&__k_for_coll1, __k_for_idx1);
         (void)__k_tmp3;
         Sz idx = __k_tmp3;
-        ksplc_fmt_import_Item it = kspl_std_list_List_ksplc_fmt_import_Item_get(items, idx, kspl_lit_74b0c002, (Sz)379);
+        ksplc_fmt_import_Item it = kspl_std_list_List_ksplc_fmt_import_Item_get(items, idx, kspl_lit_74b0c002, (Sz)368);
         if (it.entries.len > (Sz)0) {
           kspl_std_list_List_ksplc_fmt_import_Entry_push_all(&joining, kspl_std_list_List_ksplc_fmt_import_Entry_slice(&it.entries));
           goto _mir_label_1;
@@ -65208,16 +65329,16 @@ static KSPL_UNUSED std_list_List_ksplc_fmt_import_Line kspl_priv_ksplc_fmt_impor
   std_list_List_ksplc_fmt_import_Entry sorted = kspl_std_list_List_ksplc_fmt_import_Entry_order_by(&joining, (Callable2_ksplc_fmt_import_Entry_Const_Ptr_ksplc_fmt_import_Entry_Const_Ptr_I32){.obj = (void *)&__k_anon_env_v_1, .vtable = &kspl_vtable_impl_ksplc_fmt_import__anon_env_1_ksplc_fmt_import_Entry_Const_Ptr_ksplc_fmt_import_Entry_Const_Ptr_I32_Callable2_ksplc_fmt_import_Entry_Const_Ptr_ksplc_fmt_import_Entry_Const_Ptr_I32}, arena);
   Sz at = (Sz)0;
   for (; at < sorted.len;) {
-    Slice_U8 __k_tmp11 = kspl_std_list_List_ksplc_fmt_import_Entry_get(&sorted, at, kspl_lit_74b0c002, (Sz)391).file;
+    Slice_U8 __k_tmp11 = kspl_std_list_List_ksplc_fmt_import_Entry_get(&sorted, at, kspl_lit_74b0c002, (Sz)380).file;
     (void)__k_tmp11;
-    Slice_U8 folder = kspl_Slice_U8_Const_sub(__k_tmp11, (Sz)0, (Sz)((size_t)(kspl_Option_Sz_unwrap_or(kspl_Slice_U8_Const_rfind_char(kspl_std_list_List_ksplc_fmt_import_Entry_get(&sorted, at, kspl_lit_74b0c002, (Sz)392).file, 47), (Sz)0)) + (size_t)((Sz)1)));
+    Slice_U8 folder = kspl_Slice_U8_Const_sub(__k_tmp11, (Sz)0, (Sz)((size_t)(kspl_Option_Sz_unwrap_or(kspl_Slice_U8_Const_rfind_char(kspl_std_list_List_ksplc_fmt_import_Entry_get(&sorted, at, kspl_lit_74b0c002, (Sz)381).file, 47), (Sz)0)) + (size_t)((Sz)1)));
     std_list_List_ksplc_fmt_import_Entry same = kspl_std_list_List_ksplc_fmt_import_Entry_new(arena);
     {
       for (;;) {
-        Bool __k_tmp13 = at < sorted.len && kspl_Slice_U8_Const_starts_with(kspl_std_list_List_ksplc_fmt_import_Entry_get(&sorted, at, kspl_lit_74b0c002, (Sz)394).file, folder, (Sz)0);
+        Bool __k_tmp13 = at < sorted.len && kspl_Slice_U8_Const_starts_with(kspl_std_list_List_ksplc_fmt_import_Entry_get(&sorted, at, kspl_lit_74b0c002, (Sz)383).file, folder, (Sz)0);
         (void)__k_tmp13;
         if (__k_tmp13) {
-          Option_Sz __k_tmp12 = kspl_Slice_U8_Const_find_char(kspl_Slice_U8_Const_sub_from(kspl_std_list_List_ksplc_fmt_import_Entry_get(&sorted, at, kspl_lit_74b0c002, (Sz)395).file, folder.len), 47);
+          Option_Sz __k_tmp12 = kspl_Slice_U8_Const_find_char(kspl_Slice_U8_Const_sub_from(kspl_std_list_List_ksplc_fmt_import_Entry_get(&sorted, at, kspl_lit_74b0c002, (Sz)384).file, folder.len), 47);
           (void)__k_tmp12;
           __k_tmp13 = kspl_Option_Sz_is_none(&__k_tmp12);
         }
@@ -65226,7 +65347,7 @@ static KSPL_UNUSED std_list_List_ksplc_fmt_import_Line kspl_priv_ksplc_fmt_impor
           goto _mir_label_15;
         }
 
-        kspl_std_list_List_ksplc_fmt_import_Entry_push(&same, kspl_std_list_List_ksplc_fmt_import_Entry_get(&sorted, at, kspl_lit_74b0c002, (Sz)396));
+        kspl_std_list_List_ksplc_fmt_import_Entry_push(&same, kspl_std_list_List_ksplc_fmt_import_Entry_get(&sorted, at, kspl_lit_74b0c002, (Sz)385));
         at = (Sz)((size_t)(at) + (size_t)((Sz)1));
       }
     _mir_label_15:;
@@ -65248,8 +65369,8 @@ static KSPL_UNUSED Slice_U8 kspl_ksplc_fmt_import_reorder(Slice_U8 src, ksplc_ba
     return src;
   }
 
-  Sz region_from = kspl_std_list_List_ksplc_fmt_import_Item_get(&items, (Sz)0, kspl_lit_74b0c002, (Sz)413).lead;
-  Sz region_to = kspl_std_list_List_ksplc_fmt_import_Item_get(&items, (Sz)((size_t)(items.len) - (size_t)((Sz)1)), kspl_lit_74b0c002, (Sz)414).end;
+  Sz region_from = kspl_std_list_List_ksplc_fmt_import_Item_get(&items, (Sz)0, kspl_lit_74b0c002, (Sz)402).lead;
+  Sz region_to = kspl_std_list_List_ksplc_fmt_import_Item_get(&items, (Sz)((size_t)(items.len) - (size_t)((Sz)1)), kspl_lit_74b0c002, (Sz)403).end;
   std_str_Arena_str *out = kspl_std_mem_Arena_text(arena);
   (void)(kspl_std_str_Arena_str_s(out, kspl_Slice_U8_Const_sub(src, (Sz)0, region_from)));
   Sz lo = (Sz)0;
@@ -65263,16 +65384,22 @@ static KSPL_UNUSED Slice_U8 kspl_ksplc_fmt_import_reorder(Slice_U8 src, ksplc_ba
         Sz __k_tmp3 = kspl_Range_get(&__k_for_coll2, __k_for_idx1);
         (void)__k_tmp3;
         Sz i = __k_tmp3;
-        if (i < items.len && !kspl_std_list_List_ksplc_fmt_import_Item_get(&items, i, kspl_lit_74b0c002, (Sz)419).new_group) {
+        if (i < items.len && !kspl_std_list_List_ksplc_fmt_import_Item_get(&items, i, kspl_lit_74b0c002, (Sz)408).new_group) {
           goto _mir_label_1;
         }
 
+        ksplc_fmt_import_Item first = kspl_std_list_List_ksplc_fmt_import_Item_get(&items, lo, kspl_lit_74b0c002, (Sz)412);
+        Sz __k_tmp4 = {0};
+        (void)__k_tmp4;
         if (lo > (Sz)0) {
-          (void)(kspl_std_str_Arena_str_s(out, kspl_lit_33ca3a29));
+          __k_tmp4 = kspl_std_list_List_ksplc_fmt_import_Item_get(&items, (Sz)((size_t)(lo) - (size_t)((Sz)1)), kspl_lit_74b0c002, (Sz)413).end;
         }
 
-        ksplc_fmt_import_Item first = kspl_std_list_List_ksplc_fmt_import_Item_get(&items, lo, kspl_lit_74b0c002, (Sz)424);
-        (void)(kspl_std_str_Arena_str_s(out, kspl_Slice_U8_Const_sub(src, first.lead, (Sz)((size_t)(first.own) - (size_t)(first.lead)))));
+        else {
+          __k_tmp4 = first.lead;
+        }
+        Sz from = __k_tmp4;
+        (void)(kspl_std_str_Arena_str_s(out, kspl_Slice_U8_Const_sub(src, from, (Sz)((size_t)(first.own) - (size_t)(from)))));
         std_list_List_ksplc_fmt_import_Line lines = kspl_priv_ksplc_fmt_import_run_lines(src, &items, lo, i, column_limit, arena);
         Range __k_for_coll1 = kspl_Range_new(lines.len);
         (void)__k_for_coll1;
@@ -65280,14 +65407,14 @@ static KSPL_UNUSED Slice_U8 kspl_ksplc_fmt_import_reorder(Slice_U8 src, ksplc_ba
           Sz __k_for_idx2 = (Sz)0;
           (void)__k_for_idx2;
           for (; __k_for_idx2 < __k_for_coll1.len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
-            Sz __k_tmp6 = kspl_Range_get(&__k_for_coll1, __k_for_idx2);
-            (void)__k_tmp6;
-            Sz k = __k_tmp6;
+            Sz __k_tmp7 = kspl_Range_get(&__k_for_coll1, __k_for_idx2);
+            (void)__k_tmp7;
+            Sz k = __k_tmp7;
             if (k > (Sz)0) {
               (void)(kspl_std_str_Arena_str_c(out, 10));
             }
 
-            (void)(kspl_std_str_Arena_str_s(out, kspl_std_list_List_ksplc_fmt_import_Line_get(&lines, k, kspl_lit_74b0c002, (Sz)430).text));
+            (void)(kspl_std_str_Arena_str_s(out, kspl_std_list_List_ksplc_fmt_import_Line_get(&lines, k, kspl_lit_74b0c002, (Sz)419).text));
           }
         }
         lo = i;
@@ -65297,16 +65424,16 @@ static KSPL_UNUSED Slice_U8 kspl_ksplc_fmt_import_reorder(Slice_U8 src, ksplc_ba
   }
   (void)(kspl_std_str_Arena_str_s(out, kspl_Slice_U8_Const_sub_from(src, region_to)));
   Slice_U8 got = kspl_std_str_Arena_str_take(out);
-  Slice_U8 __k_tmp7 = {0};
-  (void)__k_tmp7;
+  Slice_U8 __k_tmp8 = {0};
+  (void)__k_tmp8;
   if (kspl_Slice_U8_Const_equals(got, src)) {
-    __k_tmp7 = src;
+    __k_tmp8 = src;
   }
 
   else {
-    __k_tmp7 = got;
+    __k_tmp8 = got;
   }
-  return __k_tmp7;
+  return __k_tmp8;
 }
 
 static KSPL_UNUSED void kspl_ksplc_fmt_printer_Formatter_format_import(ksplc_fmt_printer_Formatter *r, ksplc_base_ast_Ast_node *node) {
@@ -65319,7 +65446,7 @@ static KSPL_UNUSED void kspl_ksplc_fmt_printer_Formatter_format_import(ksplc_fmt
   Sz at = (Sz)0;
   for (; at <= rest.len;) {
     Sz nl = at;
-    for (; nl < rest.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&rest, nl, kspl_lit_74b0c002, (Sz)453))) != 10;) {
+    for (; nl < rest.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&rest, nl, kspl_lit_74b0c002, (Sz)442))) != 10;) {
       nl = (Sz)((size_t)(nl) + (size_t)((Sz)1));
     }
     Slice_U8 line = kspl_Slice_U8_Const_trim_end(kspl_Slice_U8_Const_sub(rest, at, (Sz)((size_t)(nl) - (size_t)(at))));
@@ -65340,7 +65467,7 @@ static KSPL_UNUSED void kspl_ksplc_fmt_printer_Formatter_format_import(ksplc_fmt
       }
 
       else {
-        __k_tmp7 = (*(kspl_Slice_U8_Const_at_ref(&line, (Sz)((size_t)(line.len) - (size_t)((Sz)1)), kspl_lit_74b0c002, (Sz)462)));
+        __k_tmp7 = (*(kspl_Slice_U8_Const_at_ref(&line, (Sz)((size_t)(line.len) - (size_t)((Sz)1)), kspl_lit_74b0c002, (Sz)451)));
       }
       U8 __k_tmp6 = __k_tmp7;
       (void)__k_tmp6;
@@ -69960,18 +70087,18 @@ static KSPL_UNUSED Slice_U8 kspl_priv_ksplc_parse_syntax_habit_fn_head_as_kspl(S
     h = kspl_Slice_U8_Const_trim_spaces(kspl_Slice_U8_Const_sub(h, (Sz)0, (Sz)((size_t)(h.len) - (size_t)((Sz)1))));
   }
 
-  Option_Sz __k_tmp1 = kspl_Slice_U8_Const_find_str(h, kspl_lit_163aa87a);
+  Option_std_chars_Cut __k_tmp1 = kspl_Slice_U8_Const_cut(h, kspl_lit_163aa87a);
   (void)__k_tmp1;
   switch (__k_tmp1.tag) {
-  case kspl_Option_Sz_some: {
-    Sz arrow = __k_tmp1.payload.some.value;
+  case kspl_Option_std_chars_Cut_some: {
+    std_chars_Cut arrow = __k_tmp1.payload.some.value;
     std_str_Arena_str *__k_tmp3 = kspl_std_mem_Arena_text(kspl_ksplc_base_core_arena);
     (void)__k_tmp3;
-    std_str_Arena_str *__k_tmp2 = kspl_std_str_Arena_str_s(kspl_std_str_Arena_str_s(__k_tmp3, kspl_Slice_U8_Const_trim_spaces(kspl_Slice_U8_Const_sub(h, (Sz)0, arrow))), kspl_lit_db122250);
+    std_str_Arena_str *__k_tmp2 = kspl_std_str_Arena_str_s(kspl_std_str_Arena_str_s(__k_tmp3, kspl_Slice_U8_Const_trim_spaces(arrow.before)), kspl_lit_db122250);
     (void)__k_tmp2;
-    return kspl_std_str_Arena_str_take(kspl_std_str_Arena_str_s(__k_tmp2, kspl_Slice_U8_Const_trim_spaces(kspl_Slice_U8_Const_sub_from(h, (Sz)((size_t)(arrow) + (size_t)((Sz)2))))));
+    return kspl_std_str_Arena_str_take(kspl_std_str_Arena_str_s(__k_tmp2, kspl_Slice_U8_Const_trim_spaces(arrow.after)));
   }
-  case kspl_Option_Sz_none: {
+  case kspl_Option_std_chars_Cut_none: {
     break;
   }
   default:
@@ -80971,6 +81098,15 @@ static KSPL_UNUSED Slice_U8 kspl_priv_ksplc_tools_interface_kspl_doc(Slice_U8 do
   return __k_tmp1;
 }
 
+static const KSPL_UNUSED Slice_U8 kspl_lit_5d3d9f58 = KSPL_STR_INIT("takes a count that no command line can meet");
+static KSPL_UNUSED std_argparse_Count kspl_priv_std_argparse_count_of(Sz least, Sz most, Slice_U8 asked, Slice_U8 usage, Slice_U8 file, Sz line) {
+  if (least < (Sz)0 || most < (Sz)0 || (most > (Sz)0 && most < least)) {
+    kspl_priv_std_argparse_stop(asked, usage, kspl_lit_5d3d9f58, file, line);
+  }
+
+  return (std_argparse_Count){.least = least, .most = most};
+}
+
 static KSPL_UNUSED Result_Void_std_argparse_Argument_error kspl_priv_std_argparse_store_value(const std_argparse_Opt *opt, Slice_U8 val, Bool again) {
   std_argparse_Kind __k_tmp1 = opt->kind;
   (void)__k_tmp1;
@@ -81036,7 +81172,7 @@ static KSPL_UNUSED void kspl_priv_std_argparse_stop(Slice_U8 asked, Slice_U8 nam
 static const KSPL_UNUSED Slice_U8 kspl_lit_fa6a1676 = KSPL_STR_INIT("std/argparse");
 static KSPL_UNUSED Sz kspl_priv_std_argparse_word_end(Slice_U8 words, Sz start) {
   Sz end = start;
-  for (; end < words.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&words, end, kspl_lit_fa6a1676, (Sz)110))) != 32;) {
+  for (; end < words.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&words, end, kspl_lit_fa6a1676, (Sz)124))) != 32;) {
     end = (Sz)((size_t)(end) + (size_t)((Sz)1));
   }
   return end;
@@ -81102,12 +81238,14 @@ static KSPL_UNUSED std_argparse_Parser kspl_std_argparse_Parser_new(Slice_U8 pro
   std_list_List_std_argparse_Opt *opts = kspl_std_list_List_std_argparse_Opt_create(at);
   std_list_List_std_argparse_Cmd *cmds = kspl_std_list_List_std_argparse_Cmd_create(at);
   std_list_List_Slice_U8_Const *rest = kspl_std_list_List_Slice_U8_Const_create(at);
-  std_argparse_Parser __k_tmp1 = (std_argparse_Parser){.prog = prog, .about = about, .help_text = kspl_lit_0b013c3d, .opts = opts, .cmds = cmds, .rest = rest, .positional_help = kspl_lit_21a7a1f5, .takes_positional = false, .command = (Option_Slice_U8_Const){.tag = kspl_Option_Slice_U8_Const_none}, .help_for = (Option_Slice_U8_Const){.tag = kspl_Option_Slice_U8_Const_none}, .own = kspl_std_mem_Scratch_keep(&work)};
+  std_argparse_Count __k_tmp1 = (std_argparse_Count){.least = (Sz)0, .most = (Sz)0};
   (void)__k_tmp1;
+  std_argparse_Parser __k_tmp2 = (std_argparse_Parser){.prog = prog, .about = about, .help_text = kspl_lit_0b013c3d, .opts = opts, .cmds = cmds, .rest = rest, .positional_help = kspl_lit_21a7a1f5, .takes_positional = false, .count = __k_tmp1, .command = (Option_Slice_U8_Const){.tag = kspl_Option_Slice_U8_Const_none}, .help_for = (Option_Slice_U8_Const){.tag = kspl_Option_Slice_U8_Const_none}, .own = kspl_std_mem_Scratch_keep(&work)};
+  (void)__k_tmp2;
   {
     kspl_std_mem_Scratch_free(&work);
   }
-  return __k_tmp1;
+  return __k_tmp2;
   {
     kspl_std_mem_Scratch_free(&work);
   }
@@ -81119,11 +81257,15 @@ static KSPL_UNUSED std_argparse_Parser *kspl_std_argparse_Parser_create(Slice_U8
   return kspl_std_mem_Arena_create_std_argparse_Parser(p.opts->arena, p);
 }
 
-static KSPL_UNUSED void kspl_std_argparse_Parser_positional(std_argparse_Parser *r, Slice_U8 usage) {
-  r->takes_positional = true;
-  Slice_U8 __k_tmp1 = kspl_std_mem_Arena_dup_str(r->opts->arena, usage);
+static const KSPL_UNUSED Slice_U8 kspl_lit_8bbc147f = KSPL_STR_INIT("positional");
+static KSPL_UNUSED void kspl_std_argparse_Parser_positional(std_argparse_Parser *r, Slice_U8 usage, Sz least, Sz most, Slice_U8 file, Sz line) {
+  std_argparse_Count __k_tmp1 = kspl_priv_std_argparse_count_of(least, most, kspl_lit_8bbc147f, usage, file, line);
   (void)__k_tmp1;
-  r->positional_help = __k_tmp1;
+  r->count = __k_tmp1;
+  r->takes_positional = true;
+  Slice_U8 __k_tmp2 = kspl_std_mem_Arena_dup_str(r->opts->arena, usage);
+  (void)__k_tmp2;
+  r->positional_help = __k_tmp2;
   return;
 }
 
@@ -81170,7 +81312,7 @@ static KSPL_UNUSED void kspl_std_argparse_Parser_default_command(std_argparse_Pa
 }
 
 static KSPL_UNUSED void kspl_std_argparse_Parser_add_cmd(std_argparse_Parser *r, Slice_U8 name, Slice_U8 help, std_list_List_Slice_U8_Const *trailing, Bool hidden, Bool is_default) {
-  kspl_std_list_List_std_argparse_Cmd_push(r->cmds, (std_argparse_Cmd){.name = name, .help = help, .trailing = trailing, .hidden = hidden, .is_default = is_default, .form = kspl_lit_21a7a1f5, .takes_positional = false});
+  kspl_std_list_List_std_argparse_Cmd_push(r->cmds, (std_argparse_Cmd){.name = name, .help = help, .trailing = trailing, .hidden = hidden, .is_default = is_default, .form = kspl_lit_21a7a1f5, .takes_positional = false, .count = (std_argparse_Count){.least = (Sz)0, .most = (Sz)0}});
   return;
 }
 
@@ -81226,7 +81368,7 @@ static KSPL_UNUSED void kspl_std_argparse_Parser_append_names(const std_argparse
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      const std_argparse_Opt o = (*(kspl_std_list_List_std_argparse_Opt_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_fa6a1676, (Sz)370)));
+      const std_argparse_Opt o = (*(kspl_std_list_List_std_argparse_Opt_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_fa6a1676, (Sz)399)));
       kspl_std_list_List_Slice_U8_Const_push(out, o.name);
     }
   }
@@ -81273,7 +81415,7 @@ static KSPL_UNUSED Option_std_argparse_Opt_Ptr kspl_std_argparse_Parser_find(std
       Sz __k_tmp3 = kspl_Range_get(&__k_for_coll1, __k_for_idx1);
       (void)__k_tmp3;
       Sz i = __k_tmp3;
-      std_argparse_Opt *o = kspl_std_list_List_std_argparse_Opt_at(r->opts, i, kspl_lit_fa6a1676, (Sz)411);
+      std_argparse_Opt *o = kspl_std_list_List_std_argparse_Opt_at(r->opts, i, kspl_lit_fa6a1676, (Sz)440);
       if (kspl_Slice_U8_Const_equals(o->name, name)) {
         return (Option_std_argparse_Opt_Ptr){.tag = kspl_Option_std_argparse_Opt_Ptr_some, .payload.some = {o}};
       }
@@ -81292,7 +81434,7 @@ static KSPL_UNUSED Option_std_argparse_Cmd_Ptr kspl_std_argparse_Parser_find_any
       Sz __k_tmp3 = kspl_Range_get(&__k_for_coll1, __k_for_idx1);
       (void)__k_tmp3;
       Sz i = __k_tmp3;
-      std_argparse_Cmd *c = kspl_std_list_List_std_argparse_Cmd_at(r->cmds, i, kspl_lit_fa6a1676, (Sz)418);
+      std_argparse_Cmd *c = kspl_std_list_List_std_argparse_Cmd_at(r->cmds, i, kspl_lit_fa6a1676, (Sz)447);
       if (kspl_Slice_U8_Const_equals(c->name, name)) {
         return (Option_std_argparse_Cmd_Ptr){.tag = kspl_Option_std_argparse_Cmd_Ptr_some, .payload.some = {c}};
       }
@@ -81311,7 +81453,7 @@ static KSPL_UNUSED Option_std_argparse_Cmd_Ptr kspl_std_argparse_Parser_find_cmd
       Sz __k_tmp3 = kspl_Range_get(&__k_for_coll1, __k_for_idx1);
       (void)__k_tmp3;
       Sz i = __k_tmp3;
-      std_argparse_Cmd *c = kspl_std_list_List_std_argparse_Cmd_at(r->cmds, i, kspl_lit_fa6a1676, (Sz)426);
+      std_argparse_Cmd *c = kspl_std_list_List_std_argparse_Cmd_at(r->cmds, i, kspl_lit_fa6a1676, (Sz)455);
       if (!c->is_default && kspl_Slice_U8_Const_equals(c->name, name)) {
         return (Option_std_argparse_Cmd_Ptr){.tag = kspl_Option_std_argparse_Cmd_Ptr_some, .payload.some = {c}};
       }
@@ -81330,7 +81472,7 @@ static KSPL_UNUSED Option_std_argparse_Cmd_Ptr kspl_std_argparse_Parser_find_def
       Sz __k_tmp3 = kspl_Range_get(&__k_for_coll1, __k_for_idx1);
       (void)__k_tmp3;
       Sz i = __k_tmp3;
-      std_argparse_Cmd *c = kspl_std_list_List_std_argparse_Cmd_at(r->cmds, i, kspl_lit_fa6a1676, (Sz)433);
+      std_argparse_Cmd *c = kspl_std_list_List_std_argparse_Cmd_at(r->cmds, i, kspl_lit_fa6a1676, (Sz)462);
       if (c->is_default) {
         return (Option_std_argparse_Cmd_Ptr){.tag = kspl_Option_std_argparse_Cmd_Ptr_some, .payload.some = {c}};
       }
@@ -81353,18 +81495,18 @@ static KSPL_UNUSED Result_std_argparse_Opt_hit_std_argparse_Argument_error kspl_
   default:
     KSPL_UNREACHABLE();
   }
-  Option_Sz __k_tmp2 = kspl_Slice_U8_Const_find_char(arg, 61);
+  Option_std_chars_Cut __k_tmp2 = kspl_Slice_U8_Const_cut(arg, kspl_lit_07ce01c5);
   (void)__k_tmp2;
   switch (__k_tmp2.tag) {
-  case kspl_Option_Sz_some: {
-    Sz eq = __k_tmp2.payload.some.value;
-    Slice_U8 name = kspl_Slice_U8_Const_sub(arg, (Sz)0, eq);
+  case kspl_Option_std_chars_Cut_some: {
+    std_chars_Cut given = __k_tmp2.payload.some.value;
+    Slice_U8 name = given.before;
     Option_std_argparse_Opt_Ptr __k_tmp3 = kspl_std_argparse_Parser_find(r, name);
     (void)__k_tmp3;
     switch (__k_tmp3.tag) {
     case kspl_Option_std_argparse_Opt_Ptr_some: {
       std_argparse_Opt *o = __k_tmp3.payload.some.value;
-      return (Result_std_argparse_Opt_hit_std_argparse_Argument_error){.tag = kspl_Result_std_argparse_Opt_hit_std_argparse_Argument_error_ok, .payload.ok = {(std_argparse_Opt_hit){.opt = o, .name = name, .val = kspl_Slice_U8_Const_sub_from(arg, (Sz)((size_t)(eq) + (size_t)((Sz)1))), .has_val = true}}};
+      return (Result_std_argparse_Opt_hit_std_argparse_Argument_error){.tag = kspl_Result_std_argparse_Opt_hit_std_argparse_Argument_error_ok, .payload.ok = {(std_argparse_Opt_hit){.opt = o, .name = name, .val = given.after, .has_val = true}}};
     }
     case kspl_Option_std_argparse_Opt_Ptr_none: {
       break;
@@ -81374,7 +81516,7 @@ static KSPL_UNUSED Result_std_argparse_Opt_hit_std_argparse_Argument_error kspl_
     }
     break;
   }
-  case kspl_Option_Sz_none: {
+  case kspl_Option_std_chars_Cut_none: {
     break;
   }
   default:
@@ -81425,7 +81567,7 @@ static KSPL_UNUSED Bool kspl_std_argparse_Parser_lists_commands(std_argparse_Par
       Sz __k_tmp3 = kspl_Range_get(&__k_for_coll1, __k_for_idx1);
       (void)__k_tmp3;
       Sz i = __k_tmp3;
-      std_argparse_Cmd *c = kspl_std_list_List_std_argparse_Cmd_at(r->cmds, i, kspl_lit_fa6a1676, (Sz)464);
+      std_argparse_Cmd *c = kspl_std_list_List_std_argparse_Cmd_at(r->cmds, i, kspl_lit_fa6a1676, (Sz)492);
       if (!c->hidden && !c->is_default) {
         return true;
       }
@@ -81485,7 +81627,7 @@ static KSPL_UNUSED Result_Void_std_argparse_Argument_error kspl_std_argparse_Par
   Sz at = (Sz)0;
   for (; at < __k_shadow0_argv->len;) {
     {
-      Slice_U8 arg = kspl_std_list_List_Slice_U8_Const_get(__k_shadow0_argv, at, kspl_lit_fa6a1676, (Sz)501);
+      Slice_U8 arg = kspl_std_list_List_Slice_U8_Const_get(__k_shadow0_argv, at, kspl_lit_fa6a1676, (Sz)529);
       at = (Sz)((size_t)(at) + (size_t)((Sz)1));
       if (target_seen) {
         kspl_std_list_List_Slice_U8_Const_push(trail, arg);
@@ -81516,7 +81658,7 @@ static KSPL_UNUSED Result_Void_std_argparse_Argument_error kspl_std_argparse_Par
           case kspl_Option_std_argparse_Cmd_Ptr_some: {
             std_argparse_Cmd *c = __k_tmp3.payload.some.value;
             if (c->trailing != null && r->rest->len > (Sz)0) {
-              Slice_U8 __k_tmp4 = kspl_std_list_List_Slice_U8_Const_get(r->rest, (Sz)0, kspl_lit_fa6a1676, (Sz)527);
+              Slice_U8 __k_tmp4 = kspl_std_list_List_Slice_U8_Const_get(r->rest, (Sz)0, kspl_lit_fa6a1676, (Sz)555);
               (void)__k_tmp4;
               KSPL_START_TRACE();
               return (Result_Void_std_argparse_Argument_error){.tag = kspl_Result_Void_std_argparse_Argument_error_err, .payload.err = {.error = (std_argparse_Argument_error){.tag = kspl_std_argparse_Argument_error_before_command, .payload.before_command = {__k_tmp4, c->name}}}};
@@ -81603,17 +81745,17 @@ static KSPL_UNUSED Result_Void_std_argparse_Argument_error kspl_std_argparse_Par
       }
       default: {
         if (!has_val) {
-          if (at >= __k_shadow0_argv->len || kspl_Slice_U8_Const_equals(kspl_std_list_List_Slice_U8_Const_get(__k_shadow0_argv, at, kspl_lit_fa6a1676, (Sz)564), kspl_lit_77d5e9e8)) {
+          if (at >= __k_shadow0_argv->len || kspl_Slice_U8_Const_equals(kspl_std_list_List_Slice_U8_Const_get(__k_shadow0_argv, at, kspl_lit_fa6a1676, (Sz)592), kspl_lit_77d5e9e8)) {
             KSPL_START_TRACE();
             return (Result_Void_std_argparse_Argument_error){.tag = kspl_Result_Void_std_argparse_Argument_error_err, .payload.err = {.error = (std_argparse_Argument_error){.tag = kspl_std_argparse_Argument_error_missing_value, .payload.missing_value = {name}}}};
           }
 
-          if (kspl_Slice_U8_Const_starts_with(kspl_std_list_List_Slice_U8_Const_get(__k_shadow0_argv, at, kspl_lit_fa6a1676, (Sz)566), kspl_lit_4d0c1394, (Sz)0)) {
+          if (kspl_Slice_U8_Const_starts_with(kspl_std_list_List_Slice_U8_Const_get(__k_shadow0_argv, at, kspl_lit_fa6a1676, (Sz)594), kspl_lit_4d0c1394, (Sz)0)) {
             KSPL_START_TRACE();
-            return (Result_Void_std_argparse_Argument_error){.tag = kspl_Result_Void_std_argparse_Argument_error_err, .payload.err = {.error = (std_argparse_Argument_error){.tag = kspl_std_argparse_Argument_error_dash_value, .payload.dash_value = {name, kspl_std_list_List_Slice_U8_Const_get(__k_shadow0_argv, at, kspl_lit_fa6a1676, (Sz)567)}}}};
+            return (Result_Void_std_argparse_Argument_error){.tag = kspl_Result_Void_std_argparse_Argument_error_err, .payload.err = {.error = (std_argparse_Argument_error){.tag = kspl_std_argparse_Argument_error_dash_value, .payload.dash_value = {name, kspl_std_list_List_Slice_U8_Const_get(__k_shadow0_argv, at, kspl_lit_fa6a1676, (Sz)595)}}}};
           }
 
-          val = kspl_std_list_List_Slice_U8_Const_get(__k_shadow0_argv, at, kspl_lit_fa6a1676, (Sz)568);
+          val = kspl_std_list_List_Slice_U8_Const_get(__k_shadow0_argv, at, kspl_lit_fa6a1676, (Sz)596);
           at = (Sz)((size_t)(at) + (size_t)((Sz)1));
         }
 
@@ -81661,7 +81803,7 @@ static KSPL_UNUSED Result_Void_std_argparse_Argument_error kspl_std_argparse_Par
       Sz __k_tmp15 = kspl_Range_get(&__k_for_coll1, __k_for_idx1);
       (void)__k_tmp15;
       Sz i = __k_tmp15;
-      std_argparse_Opt *o = kspl_std_list_List_std_argparse_Opt_at(r->opts, i, kspl_lit_fa6a1676, (Sz)579);
+      std_argparse_Opt *o = kspl_std_list_List_std_argparse_Opt_at(r->opts, i, kspl_lit_fa6a1676, (Sz)607);
       Bool applies = o->scope.len == (Sz)0 || kspl_priv_std_argparse_has_word(o->scope, chosen);
       if (o->seen && !applies) {
         KSPL_START_TRACE();
@@ -81674,6 +81816,52 @@ static KSPL_UNUSED Result_Void_std_argparse_Argument_error kspl_std_argparse_Par
       }
     }
   }
+  Result_Void_std_argparse_Argument_error __k_tmp16 = kspl_std_argparse_Parser_check_count(r, chosen);
+  (void)__k_tmp16;
+  if (__k_tmp16.tag == kspl_Result_Void_std_argparse_Argument_error_err) {
+    KSPL_RECORD_TRACE();
+    return (Result_Void_std_argparse_Argument_error){.tag = kspl_Result_Void_std_argparse_Argument_error_err, .payload.err = {.error = __k_tmp16.payload.err.error}};
+  }
+
+  return (Result_Void_std_argparse_Argument_error){.tag = kspl_Result_Void_std_argparse_Argument_error_ok};
+}
+
+static KSPL_UNUSED Result_Void_std_argparse_Argument_error kspl_std_argparse_Parser_check_count(std_argparse_Parser *r, Slice_U8 chosen) {
+  std_argparse_Count count = r->count;
+  Bool listed = chosen.len == (Sz)0;
+  Range __k_for_coll1 = kspl_Range_new(r->cmds->len);
+  (void)__k_for_coll1;
+  {
+    Sz __k_for_idx1 = (Sz)0;
+    (void)__k_for_idx1;
+    for (; __k_for_idx1 < __k_for_coll1.len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
+      {
+        Sz __k_tmp3 = kspl_Range_get(&__k_for_coll1, __k_for_idx1);
+        (void)__k_tmp3;
+        Sz i = __k_tmp3;
+        std_argparse_Cmd *c = kspl_std_list_List_std_argparse_Cmd_at(r->cmds, i, kspl_lit_fa6a1676, (Sz)621);
+        if (!kspl_Slice_U8_Const_equals(c->name, chosen)) {
+          goto _mir_label_1;
+        }
+
+        if (c->trailing != null) {
+          return (Result_Void_std_argparse_Argument_error){.tag = kspl_Result_Void_std_argparse_Argument_error_ok};
+        }
+
+        listed = true;
+        if (c->takes_positional) {
+          count = c->count;
+        }
+      }
+    _mir_label_1:;
+    }
+  }
+  Sz given = r->rest->len;
+  if (listed && (given < count.least || (count.most > (Sz)0 && given > count.most))) {
+    KSPL_START_TRACE();
+    return (Result_Void_std_argparse_Argument_error){.tag = kspl_Result_Void_std_argparse_Argument_error_err, .payload.err = {.error = (std_argparse_Argument_error){.tag = kspl_std_argparse_Argument_error_wrong_count, .payload.wrong_count = {given, count.least, count.most}}}};
+  }
+
   return (Result_Void_std_argparse_Argument_error){.tag = kspl_Result_Void_std_argparse_Argument_error_ok};
 }
 
@@ -81724,7 +81912,7 @@ static KSPL_UNUSED Bool kspl_std_argparse_Parser_lists_forms(std_argparse_Parser
       Sz __k_tmp3 = kspl_Range_get(&__k_for_coll1, __k_for_idx1);
       (void)__k_tmp3;
       Sz i = __k_tmp3;
-      std_argparse_Cmd *c = kspl_std_list_List_std_argparse_Cmd_at(r->cmds, i, kspl_lit_fa6a1676, (Sz)607);
+      std_argparse_Cmd *c = kspl_std_list_List_std_argparse_Cmd_at(r->cmds, i, kspl_lit_fa6a1676, (Sz)653);
       if (c->is_default || c->form.len > (Sz)0) {
         return true;
       }
@@ -81749,7 +81937,7 @@ static KSPL_UNUSED void kspl_std_argparse_Parser_print_forms(std_argparse_Parser
         Sz __k_tmp3 = kspl_Range_get(&__k_for_coll1, __k_for_idx1);
         (void)__k_tmp3;
         Sz i = __k_tmp3;
-        std_argparse_Cmd *c = kspl_std_list_List_std_argparse_Cmd_at(r->cmds, i, kspl_lit_fa6a1676, (Sz)615);
+        std_argparse_Cmd *c = kspl_std_list_List_std_argparse_Cmd_at(r->cmds, i, kspl_lit_fa6a1676, (Sz)661);
         if (c->hidden) {
           goto _mir_label_1;
         }
@@ -81821,7 +82009,7 @@ static KSPL_UNUSED void kspl_std_argparse_Parser_print_scopes(std_argparse_Parse
       Sz __k_tmp3 = kspl_Range_get(&__k_for_coll1, __k_for_idx1);
       (void)__k_tmp3;
       Sz i = __k_tmp3;
-      limited = limited || kspl_std_list_List_std_argparse_Opt_at(r->opts, i, kspl_lit_fa6a1676, (Sz)683)->scope.len > (Sz)0;
+      limited = limited || kspl_std_list_List_std_argparse_Opt_at(r->opts, i, kspl_lit_fa6a1676, (Sz)729)->scope.len > (Sz)0;
     }
   }
   if (!limited) {
@@ -81839,7 +82027,7 @@ static KSPL_UNUSED void kspl_std_argparse_Parser_print_scopes(std_argparse_Parse
         Sz __k_tmp6 = kspl_Range_get(&__k_for_coll3, __k_for_idx2);
         (void)__k_tmp6;
         Sz i = __k_tmp6;
-        std_argparse_Cmd *c = kspl_std_list_List_std_argparse_Cmd_at(r->cmds, i, kspl_lit_fa6a1676, (Sz)690);
+        std_argparse_Cmd *c = kspl_std_list_List_std_argparse_Cmd_at(r->cmds, i, kspl_lit_fa6a1676, (Sz)736);
         if (c->hidden) {
           goto _mir_label_4;
         }
@@ -81858,7 +82046,7 @@ static KSPL_UNUSED void kspl_std_argparse_Parser_print_scopes(std_argparse_Parse
             Sz __k_tmp11 = kspl_Range_get(&__k_for_coll2, __k_for_idx3);
             (void)__k_tmp11;
             Sz j = __k_tmp11;
-            std_argparse_Opt *o = kspl_std_list_List_std_argparse_Opt_at(r->opts, j, kspl_lit_fa6a1676, (Sz)695);
+            std_argparse_Opt *o = kspl_std_list_List_std_argparse_Opt_at(r->opts, j, kspl_lit_fa6a1676, (Sz)741);
             if (o->scope.len > (Sz)0 && kspl_priv_std_argparse_has_word(o->scope, c->name)) {
               Writer __k_tmp12 = ((out).vtable->c((out).obj, 32));
               (void)__k_tmp12;
@@ -81881,7 +82069,7 @@ static KSPL_UNUSED void kspl_std_argparse_Parser_print_scopes(std_argparse_Parse
       Sz __k_tmp15 = kspl_Range_get(&__k_for_coll4, __k_for_idx4);
       (void)__k_tmp15;
       Sz i = __k_tmp15;
-      std_argparse_Opt *o = kspl_std_list_List_std_argparse_Opt_at(r->opts, i, kspl_lit_fa6a1676, (Sz)701);
+      std_argparse_Opt *o = kspl_std_list_List_std_argparse_Opt_at(r->opts, i, kspl_lit_fa6a1676, (Sz)747);
       std_argparse_Kind __k_tmp16 = o->kind;
       (void)__k_tmp16;
       switch (__k_tmp16.tag) {
@@ -81920,7 +82108,7 @@ static KSPL_UNUSED void kspl_std_argparse_Parser_print_options(std_argparse_Pars
         Sz __k_tmp3 = kspl_Range_get(&__k_for_coll1, __k_for_idx1);
         (void)__k_tmp3;
         Sz i = __k_tmp3;
-        std_argparse_Cmd *c = kspl_std_list_List_std_argparse_Cmd_at(r->cmds, i, kspl_lit_fa6a1676, (Sz)719);
+        std_argparse_Cmd *c = kspl_std_list_List_std_argparse_Cmd_at(r->cmds, i, kspl_lit_fa6a1676, (Sz)765);
         if (c->hidden || c->is_default) {
           goto _mir_label_1;
         }
@@ -81959,7 +82147,7 @@ static KSPL_UNUSED void kspl_std_argparse_Parser_print_options(std_argparse_Pars
       Sz __k_tmp9 = kspl_Range_get(&__k_for_coll2, __k_for_idx2);
       (void)__k_tmp9;
       Sz i = __k_tmp9;
-      std_argparse_Opt *o = kspl_std_list_List_std_argparse_Opt_at(r->opts, i, kspl_lit_fa6a1676, (Sz)729);
+      std_argparse_Opt *o = kspl_std_list_List_std_argparse_Opt_at(r->opts, i, kspl_lit_fa6a1676, (Sz)775);
       Slice_U8 __k_tmp10 = o->name;
       (void)__k_tmp10;
       kspl_priv_std_argparse_help_name(out, __k_tmp10, kspl_priv_std_argparse_suffix_of(o));
@@ -81992,6 +82180,12 @@ static const KSPL_UNUSED Slice_U8 kspl_lit_1a91b606 = KSPL_STR_INIT("' is a flag
 static const KSPL_UNUSED Slice_U8 kspl_lit_de47410e = KSPL_STR_INIT("cannot combine '");
 static const KSPL_UNUSED Slice_U8 kspl_lit_d2d871d5 = KSPL_STR_INIT("' with another command");
 static const KSPL_UNUSED Slice_U8 kspl_lit_b1dfbe13 = KSPL_STR_INIT("unexpected argument '");
+static const KSPL_UNUSED Slice_U8 kspl_lit_e92c4e0b = KSPL_STR_INIT("at least ");
+static const KSPL_UNUSED Slice_U8 kspl_lit_0eebf5eb = KSPL_STR_INIT("at most ");
+static const KSPL_UNUSED Slice_U8 kspl_lit_789bb95e = KSPL_STR_INIT(" to ");
+static const KSPL_UNUSED Slice_U8 kspl_lit_324bf072 = KSPL_STR_INIT(" argument, ");
+static const KSPL_UNUSED Slice_U8 kspl_lit_1119719b = KSPL_STR_INIT(" arguments, ");
+static const KSPL_UNUSED Slice_U8 kspl_lit_b52fbe40 = KSPL_STR_INIT("but got ");
 static const KSPL_UNUSED Slice_U8 kspl_lit_a45fed66 = KSPL_STR_INIT("unknown command '");
 static const KSPL_UNUSED Slice_U8 kspl_lit_1e7ab6ac = KSPL_STR_INIT("' stands before '");
 static const KSPL_UNUSED Slice_U8 kspl_lit_5a8cd6b2 = KSPL_STR_INIT("'. '");
@@ -82090,72 +82284,123 @@ static KSPL_UNUSED Writer kspl_std_argparse_Argument_error_fmt(std_argparse_Argu
     (void)__k_tmp25;
     return ((__k_tmp25).vtable->s((__k_tmp25).obj, kspl_lit_b7e3fb1e));
   }
+  case kspl_std_argparse_Argument_error_wrong_count: {
+    Sz given = r.payload.wrong_count.given;
+    Sz least = r.payload.wrong_count.least;
+    Sz most = r.payload.wrong_count.most;
+    (void)(((out).vtable->s((out).obj, kspl_lit_d140fbac)));
+    if (most == (Sz)0) {
+      Writer __k_tmp27 = ((out).vtable->s((out).obj, kspl_lit_e92c4e0b));
+      (void)__k_tmp27;
+      (void)(kspl_put_Writer_Sz(((__k_tmp27).vtable->s((__k_tmp27).obj, kspl_lit_21a7a1f5)), least));
+    }
+
+    else
+        if (most == least) {
+      (void)(kspl_put_Writer_Sz(((out).vtable->s((out).obj, kspl_lit_21a7a1f5)), most));
+    }
+
+    else
+        if (least == (Sz)0) {
+      Writer __k_tmp28 = ((out).vtable->s((out).obj, kspl_lit_0eebf5eb));
+      (void)__k_tmp28;
+      (void)(kspl_put_Writer_Sz(((__k_tmp28).vtable->s((__k_tmp28).obj, kspl_lit_21a7a1f5)), most));
+    }
+
+    else {
+      Writer __k_tmp29 = kspl_put_Writer_Sz(((out).vtable->s((out).obj, kspl_lit_21a7a1f5)), least);
+      (void)__k_tmp29;
+      (void)(kspl_put_Writer_Sz(((__k_tmp29).vtable->s((__k_tmp29).obj, kspl_lit_789bb95e)), most));
+    }
+    Sz __k_tmp30 = {0};
+    (void)__k_tmp30;
+    if (most == (Sz)0) {
+      __k_tmp30 = least;
+    }
+
+    else {
+      __k_tmp30 = most;
+    }
+    Bool one = __k_tmp30 == (Sz)1;
+    Slice_U8 __k_tmp32 = {0};
+    (void)__k_tmp32;
+    if (one) {
+      __k_tmp32 = kspl_lit_324bf072;
+    }
+
+    else {
+      __k_tmp32 = kspl_lit_1119719b;
+    }
+    Writer __k_tmp31 = ((out).vtable->s((out).obj, __k_tmp32));
+    (void)__k_tmp31;
+    return kspl_put_Writer_Sz(((__k_tmp31).vtable->s((__k_tmp31).obj, kspl_lit_b52fbe40)), given);
+  }
   case kspl_std_argparse_Argument_error_unknown_command: {
     Slice_U8 n = r.payload.unknown_command.name;
-    Writer __k_tmp28 = ((out).vtable->s((out).obj, kspl_lit_a45fed66));
-    (void)__k_tmp28;
-    Writer __k_tmp27 = ((__k_tmp28).vtable->s((__k_tmp28).obj, n));
-    (void)__k_tmp27;
-    return ((__k_tmp27).vtable->s((__k_tmp27).obj, kspl_lit_b7e3fb1e));
+    Writer __k_tmp34 = ((out).vtable->s((out).obj, kspl_lit_a45fed66));
+    (void)__k_tmp34;
+    Writer __k_tmp33 = ((__k_tmp34).vtable->s((__k_tmp34).obj, n));
+    (void)__k_tmp33;
+    return ((__k_tmp33).vtable->s((__k_tmp33).obj, kspl_lit_b7e3fb1e));
   }
   case kspl_std_argparse_Argument_error_before_command: {
     Slice_U8 n = r.payload.before_command.name;
     Slice_U8 c = r.payload.before_command.command;
-    Writer __k_tmp38 = ((out).vtable->s((out).obj, kspl_lit_b7e3fb1e));
+    Writer __k_tmp44 = ((out).vtable->s((out).obj, kspl_lit_b7e3fb1e));
+    (void)__k_tmp44;
+    Writer __k_tmp43 = ((__k_tmp44).vtable->s((__k_tmp44).obj, n));
+    (void)__k_tmp43;
+    Writer __k_tmp42 = ((__k_tmp43).vtable->s((__k_tmp43).obj, kspl_lit_1e7ab6ac));
+    (void)__k_tmp42;
+    Writer __k_tmp41 = ((__k_tmp42).vtable->s((__k_tmp42).obj, c));
+    (void)__k_tmp41;
+    Writer __k_tmp40 = ((__k_tmp41).vtable->s((__k_tmp41).obj, kspl_lit_5a8cd6b2));
+    (void)__k_tmp40;
+    Writer __k_tmp39 = ((__k_tmp40).vtable->s((__k_tmp40).obj, c));
+    (void)__k_tmp39;
+    Writer __k_tmp38 = ((__k_tmp39).vtable->s((__k_tmp39).obj, kspl_lit_8441edd1));
     (void)__k_tmp38;
-    Writer __k_tmp37 = ((__k_tmp38).vtable->s((__k_tmp38).obj, n));
+    Writer __k_tmp37 = ((__k_tmp38).vtable->s((__k_tmp38).obj, c));
     (void)__k_tmp37;
-    Writer __k_tmp36 = ((__k_tmp37).vtable->s((__k_tmp37).obj, kspl_lit_1e7ab6ac));
+    Writer __k_tmp36 = ((__k_tmp37).vtable->s((__k_tmp37).obj, kspl_lit_f8a26dd9));
     (void)__k_tmp36;
-    Writer __k_tmp35 = ((__k_tmp36).vtable->s((__k_tmp36).obj, c));
+    Writer __k_tmp35 = ((__k_tmp36).vtable->s((__k_tmp36).obj, n));
     (void)__k_tmp35;
-    Writer __k_tmp34 = ((__k_tmp35).vtable->s((__k_tmp35).obj, kspl_lit_5a8cd6b2));
-    (void)__k_tmp34;
-    Writer __k_tmp33 = ((__k_tmp34).vtable->s((__k_tmp34).obj, c));
-    (void)__k_tmp33;
-    Writer __k_tmp32 = ((__k_tmp33).vtable->s((__k_tmp33).obj, kspl_lit_8441edd1));
-    (void)__k_tmp32;
-    Writer __k_tmp31 = ((__k_tmp32).vtable->s((__k_tmp32).obj, c));
-    (void)__k_tmp31;
-    Writer __k_tmp30 = ((__k_tmp31).vtable->s((__k_tmp31).obj, kspl_lit_f8a26dd9));
-    (void)__k_tmp30;
-    Writer __k_tmp29 = ((__k_tmp30).vtable->s((__k_tmp30).obj, n));
-    (void)__k_tmp29;
-    return ((__k_tmp29).vtable->s((__k_tmp29).obj, kspl_lit_b7e3fb1e));
+    return ((__k_tmp35).vtable->s((__k_tmp35).obj, kspl_lit_b7e3fb1e));
   }
   case kspl_std_argparse_Argument_error_repeated: {
     Slice_U8 n = r.payload.repeated.name;
-    Writer __k_tmp40 = ((out).vtable->s((out).obj, kspl_lit_88ef30d8));
-    (void)__k_tmp40;
-    Writer __k_tmp39 = ((__k_tmp40).vtable->s((__k_tmp40).obj, n));
-    (void)__k_tmp39;
-    return ((__k_tmp39).vtable->s((__k_tmp39).obj, kspl_lit_967ad2c5));
+    Writer __k_tmp46 = ((out).vtable->s((out).obj, kspl_lit_88ef30d8));
+    (void)__k_tmp46;
+    Writer __k_tmp45 = ((__k_tmp46).vtable->s((__k_tmp46).obj, n));
+    (void)__k_tmp45;
+    return ((__k_tmp45).vtable->s((__k_tmp45).obj, kspl_lit_967ad2c5));
   }
   case kspl_std_argparse_Argument_error_not_for_command: {
     Slice_U8 n = r.payload.not_for_command.name;
     Slice_U8 c = r.payload.not_for_command.command;
     Slice_U8 cs = r.payload.not_for_command.commands;
     if (c.len == (Sz)0) {
-      Writer __k_tmp43 = ((out).vtable->s((out).obj, kspl_lit_88ef30d8));
-      (void)__k_tmp43;
-      Writer __k_tmp42 = ((__k_tmp43).vtable->s((__k_tmp43).obj, n));
-      (void)__k_tmp42;
-      Writer __k_tmp41 = ((__k_tmp42).vtable->s((__k_tmp42).obj, kspl_lit_a78881fe));
-      (void)__k_tmp41;
-      return ((__k_tmp41).vtable->s((__k_tmp41).obj, cs));
+      Writer __k_tmp49 = ((out).vtable->s((out).obj, kspl_lit_88ef30d8));
+      (void)__k_tmp49;
+      Writer __k_tmp48 = ((__k_tmp49).vtable->s((__k_tmp49).obj, n));
+      (void)__k_tmp48;
+      Writer __k_tmp47 = ((__k_tmp48).vtable->s((__k_tmp48).obj, kspl_lit_a78881fe));
+      (void)__k_tmp47;
+      return ((__k_tmp47).vtable->s((__k_tmp47).obj, cs));
     }
 
-    Writer __k_tmp48 = ((out).vtable->s((out).obj, kspl_lit_88ef30d8));
-    (void)__k_tmp48;
-    Writer __k_tmp47 = ((__k_tmp48).vtable->s((__k_tmp48).obj, n));
-    (void)__k_tmp47;
-    Writer __k_tmp46 = ((__k_tmp47).vtable->s((__k_tmp47).obj, kspl_lit_4b519027));
-    (void)__k_tmp46;
-    Writer __k_tmp45 = ((__k_tmp46).vtable->s((__k_tmp46).obj, c));
-    (void)__k_tmp45;
-    Writer __k_tmp44 = ((__k_tmp45).vtable->s((__k_tmp45).obj, kspl_lit_ca72e249));
-    (void)__k_tmp44;
-    return ((__k_tmp44).vtable->s((__k_tmp44).obj, cs));
+    Writer __k_tmp54 = ((out).vtable->s((out).obj, kspl_lit_88ef30d8));
+    (void)__k_tmp54;
+    Writer __k_tmp53 = ((__k_tmp54).vtable->s((__k_tmp54).obj, n));
+    (void)__k_tmp53;
+    Writer __k_tmp52 = ((__k_tmp53).vtable->s((__k_tmp53).obj, kspl_lit_4b519027));
+    (void)__k_tmp52;
+    Writer __k_tmp51 = ((__k_tmp52).vtable->s((__k_tmp52).obj, c));
+    (void)__k_tmp51;
+    Writer __k_tmp50 = ((__k_tmp51).vtable->s((__k_tmp51).obj, kspl_lit_ca72e249));
+    (void)__k_tmp50;
+    return ((__k_tmp50).vtable->s((__k_tmp50).obj, cs));
   }
   default:
     KSPL_UNREACHABLE();
@@ -82599,6 +82844,8 @@ static const KSPL_UNUSED Slice_U8 kspl_lit_e777a6e3 = KSPL_STR_INIT("--fail-on")
 static const KSPL_UNUSED Slice_U8 kspl_lit_9a395096 = KSPL_STR_INIT("end lint with 1 where a diagnostic of this weight or heavier is reported: warning, information or hint");
 static const KSPL_UNUSED Slice_U8 kspl_lit_1fe7f0fd = KSPL_STR_INIT("--diagnostic-format");
 static const KSPL_UNUSED Slice_U8 kspl_lit_07564fec = KSPL_STR_INIT("how diagnostics are written: text (the default) or json (one JSON object per line)");
+static const KSPL_UNUSED Slice_U8 kspl_lit_9aee8c21 = KSPL_STR_INIT("--imported-by");
+static const KSPL_UNUSED Slice_U8 kspl_lit_07960c2e = KSPL_STR_INIT("list the files that import the file named, each at its import's line");
 static const KSPL_UNUSED Slice_U8 kspl_lit_545dcb3d = KSPL_STR_INIT("--stats");
 static const KSPL_UNUSED Slice_U8 kspl_lit_ba4b1a20 = KSPL_STR_INIT("report the time per phase (for fmt, report cache usage)");
 static const KSPL_UNUSED Slice_U8 kspl_lit_06fb62e2 = KSPL_STR_INIT("compile fmt");
@@ -82615,7 +82862,7 @@ static const KSPL_UNUSED Slice_U8 kspl_lit_cee368a1 = KSPL_STR_INIT("--in-place"
 static const KSPL_UNUSED Slice_U8 kspl_lit_a9ef3375 = KSPL_STR_INIT("write the formatting result back into the source");
 static KSPL_UNUSED void kspl_priv_ksplc_cli_declare_options(std_argparse_Parser *parser, ksplc_cli_Cli *cli) {
   kspl_priv_ksplc_cli_declare_faces(parser, cli);
-  kspl_std_argparse_Parser_positional(parser, kspl_lit_d74a10cb);
+  kspl_std_argparse_Parser_positional(parser, kspl_lit_d74a10cb, (Sz)0, (Sz)0, kspl_lit_9d4414e3, (Sz)216);
   kspl_std_argparse_Parser_str_list_opt(parser, kspl_lit_8e38767e, kspl_ksplc_base_core_config.defines, kspl_lit_7c6f6067);
   kspl_std_argparse_Parser_only_for(parser, kspl_lit_8e38767e, kspl_lit_fc50050c, kspl_lit_9d4414e3, (Sz)219);
   kspl_std_argparse_Parser_str_opt(parser, kspl_lit_4c96eedb, &cli->deps_path, kspl_lit_3eb3dd6b);
@@ -82650,18 +82897,20 @@ static KSPL_UNUSED void kspl_priv_ksplc_cli_declare_options(std_argparse_Parser 
   kspl_std_argparse_Parser_only_for(parser, kspl_lit_e777a6e3, kspl_lit_98fe7133, kspl_lit_9d4414e3, (Sz)279);
   kspl_std_argparse_Parser_str_opt(parser, kspl_lit_1fe7f0fd, &cli->diag_format, kspl_lit_07564fec);
   kspl_std_argparse_Parser_only_for(parser, kspl_lit_1fe7f0fd, kspl_lit_71e285dd, kspl_lit_9d4414e3, (Sz)282);
+  kspl_std_argparse_Parser_flag(parser, kspl_lit_9aee8c21, &kspl_ksplc_base_core_config.doc_imported_by, kspl_lit_07960c2e);
+  kspl_std_argparse_Parser_only_for(parser, kspl_lit_9aee8c21, kspl_lit_d5a42197, kspl_lit_9d4414e3, (Sz)285);
   kspl_std_argparse_Parser_flag(parser, kspl_lit_545dcb3d, &kspl_ksplc_base_core_config.enable_stats, kspl_lit_ba4b1a20);
-  kspl_std_argparse_Parser_only_for(parser, kspl_lit_545dcb3d, kspl_lit_06fb62e2, kspl_lit_9d4414e3, (Sz)285);
+  kspl_std_argparse_Parser_only_for(parser, kspl_lit_545dcb3d, kspl_lit_06fb62e2, kspl_lit_9d4414e3, (Sz)288);
   kspl_std_argparse_Parser_flag(parser, kspl_lit_8ec4aff9, &kspl_ksplc_base_core_config.is_freestanding, kspl_lit_e51a34a2);
-  kspl_std_argparse_Parser_only_for(parser, kspl_lit_8ec4aff9, kspl_lit_67b3d1e4, kspl_lit_9d4414e3, (Sz)290);
+  kspl_std_argparse_Parser_only_for(parser, kspl_lit_8ec4aff9, kspl_lit_67b3d1e4, kspl_lit_9d4414e3, (Sz)293);
   kspl_std_argparse_Parser_flag(parser, kspl_lit_18c1ab2d, &kspl_ksplc_base_core_config.is_program, kspl_lit_563f7ff7);
-  kspl_std_argparse_Parser_only_for(parser, kspl_lit_18c1ab2d, kspl_lit_bc9bd569, kspl_lit_9d4414e3, (Sz)294);
+  kspl_std_argparse_Parser_only_for(parser, kspl_lit_18c1ab2d, kspl_lit_bc9bd569, kspl_lit_9d4414e3, (Sz)297);
   kspl_std_argparse_Parser_str_list_opt(parser, kspl_lit_30f07e5c, kspl_ksplc_base_core_config.interface_paths, kspl_lit_1c8c80ad);
-  kspl_std_argparse_Parser_only_for(parser, kspl_lit_30f07e5c, kspl_lit_bc9bd569, kspl_lit_9d4414e3, (Sz)299);
+  kspl_std_argparse_Parser_only_for(parser, kspl_lit_30f07e5c, kspl_lit_bc9bd569, kspl_lit_9d4414e3, (Sz)302);
   kspl_std_argparse_Parser_str_opt(parser, kspl_lit_4b6a1212, &kspl_ksplc_base_core_config.closed_package, kspl_lit_b95096fb);
-  kspl_std_argparse_Parser_only_for(parser, kspl_lit_4b6a1212, kspl_lit_bc9bd569, kspl_lit_9d4414e3, (Sz)303);
+  kspl_std_argparse_Parser_only_for(parser, kspl_lit_4b6a1212, kspl_lit_bc9bd569, kspl_lit_9d4414e3, (Sz)306);
   kspl_std_argparse_Parser_flag(parser, kspl_lit_cee368a1, &cli->fmt_in_place, kspl_lit_a9ef3375);
-  kspl_std_argparse_Parser_only_for(parser, kspl_lit_cee368a1, kspl_lit_79aab9e4, kspl_lit_9d4414e3, (Sz)305);
+  kspl_std_argparse_Parser_only_for(parser, kspl_lit_cee368a1, kspl_lit_79aab9e4, kspl_lit_9d4414e3, (Sz)308);
   return;
 }
 
@@ -82801,7 +83050,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_cli_apply_options(ksplc_cli_Cli *cli, ks
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      const Slice_U8 spec = (*(kspl_std_list_List_Slice_U8_Const_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_9d4414e3, (Sz)391)));
+      const Slice_U8 spec = (*(kspl_std_list_List_Slice_U8_Const_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_9d4414e3, (Sz)394)));
       kspl_priv_ksplc_cli_apply_lint_setting(spec);
     }
   }
@@ -82832,7 +83081,7 @@ static KSPL_UNUSED Slice_U8 kspl_priv_ksplc_cli_operand_refusal(Slice_U8 lead, c
       Sz __k_for_idx1 = (Sz)0;
       (void)__k_for_idx1;
       for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-        const Slice_U8 f = (*(kspl_std_list_List_Slice_U8_Const_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_9d4414e3, (Sz)406)));
+        const Slice_U8 f = (*(kspl_std_list_List_Slice_U8_Const_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_9d4414e3, (Sz)409)));
         (void)(kspl_std_str_Arena_str_c(kspl_std_str_Arena_str_s(kspl_std_str_Arena_str_s(said, kspl_lit_85e29231), f), 39));
       }
     }
@@ -82888,11 +83137,11 @@ static KSPL_UNUSED void kspl_priv_ksplc_cli_refuse_shared_output(Slice_U8 comman
         Sz __k_tmp3 = kspl_Range_get(&__k_for_coll2, __k_for_idx1);
         (void)__k_tmp3;
         Sz i = __k_tmp3;
-        if ((*(kspl_Slice_Const_Slice_U8_Const_at_ref(&outputs, i, kspl_lit_9d4414e3, (Sz)445))).len == (Sz)0 || kspl_priv_ksplc_cli_is_device((*(kspl_Slice_Const_Slice_U8_Const_at_ref(&outputs, i, kspl_lit_9d4414e3, (Sz)445))))) {
+        if ((*(kspl_Slice_Const_Slice_U8_Const_at_ref(&outputs, i, kspl_lit_9d4414e3, (Sz)448))).len == (Sz)0 || kspl_priv_ksplc_cli_is_device((*(kspl_Slice_Const_Slice_U8_Const_at_ref(&outputs, i, kspl_lit_9d4414e3, (Sz)448))))) {
           goto _mir_label_1;
         }
 
-        Slice_U8 one = kspl_ksplc_base_locate_canonical_path((*(kspl_Slice_Const_Slice_U8_Const_at_ref(&outputs, i, kspl_lit_9d4414e3, (Sz)447))));
+        Slice_U8 one = kspl_ksplc_base_locate_canonical_path((*(kspl_Slice_Const_Slice_U8_Const_at_ref(&outputs, i, kspl_lit_9d4414e3, (Sz)450))));
         Range __k_for_coll1 = kspl_Range_new(i);
         (void)__k_for_coll1;
         {
@@ -82902,12 +83151,12 @@ static KSPL_UNUSED void kspl_priv_ksplc_cli_refuse_shared_output(Slice_U8 comman
             Sz __k_tmp6 = kspl_Range_get(&__k_for_coll1, __k_for_idx2);
             (void)__k_tmp6;
             Sz j = __k_tmp6;
-            if ((*(kspl_Slice_Const_Slice_U8_Const_at_ref(&outputs, j, kspl_lit_9d4414e3, (Sz)449))).len > (Sz)0 && kspl_Slice_U8_Const_equals(kspl_ksplc_base_locate_canonical_path((*(kspl_Slice_Const_Slice_U8_Const_at_ref(&outputs, j, kspl_lit_9d4414e3, (Sz)449)))), one)) {
+            if ((*(kspl_Slice_Const_Slice_U8_Const_at_ref(&outputs, j, kspl_lit_9d4414e3, (Sz)452))).len > (Sz)0 && kspl_Slice_U8_Const_equals(kspl_ksplc_base_locate_canonical_path((*(kspl_Slice_Const_Slice_U8_Const_at_ref(&outputs, j, kspl_lit_9d4414e3, (Sz)452)))), one)) {
               std_str_Arena_str *__k_tmp8 = kspl_std_str_Arena_str_s(kspl_put_std_str_Arena_str_Ptr_Slice_U8_Const(kspl_std_str_Arena_str_s(kspl_std_mem_Arena_text(kspl_ksplc_base_core_arena), kspl_lit_8e9b65ca), command), kspl_lit_59bed6bf);
               (void)__k_tmp8;
-              std_str_Arena_str *__k_tmp7 = kspl_std_str_Arena_str_s(kspl_put_std_str_Arena_str_Ptr_Slice_U8_Const(__k_tmp8, (*(kspl_Slice_Const_Slice_U8_Const_at_ref(&outputs, j, kspl_lit_9d4414e3, (Sz)451)))), kspl_lit_42b87488);
+              std_str_Arena_str *__k_tmp7 = kspl_std_str_Arena_str_s(kspl_put_std_str_Arena_str_Ptr_Slice_U8_Const(__k_tmp8, (*(kspl_Slice_Const_Slice_U8_Const_at_ref(&outputs, j, kspl_lit_9d4414e3, (Sz)454)))), kspl_lit_42b87488);
               (void)__k_tmp7;
-              Slice_U8 msg = kspl_std_str_Arena_str_take(kspl_std_str_Arena_str_s(kspl_put_std_str_Arena_str_Ptr_Slice_U8_Const(__k_tmp7, (*(kspl_Slice_Const_Slice_U8_Const_at_ref(&outputs, i, kspl_lit_9d4414e3, (Sz)451)))), kspl_lit_102d1917));
+              Slice_U8 msg = kspl_std_str_Arena_str_take(kspl_std_str_Arena_str_s(kspl_put_std_str_Arena_str_Ptr_Slice_U8_Const(__k_tmp7, (*(kspl_Slice_Const_Slice_U8_Const_at_ref(&outputs, i, kspl_lit_9d4414e3, (Sz)454)))), kspl_lit_102d1917));
               kspl_ksplc_usage_error_exit(msg);
             }
           }
@@ -83067,11 +83316,11 @@ static KSPL_UNUSED ksplc_cli_Mode kspl_priv_ksplc_cli_read_mode(std_argparse_Par
       Sz __k_for_idx1 = (Sz)0;
       (void)__k_for_idx1;
       for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-        const Slice_U8 f = (*(kspl_std_list_List_Slice_U8_Const_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_9d4414e3, (Sz)571)));
+        const Slice_U8 f = (*(kspl_std_list_List_Slice_U8_Const_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_9d4414e3, (Sz)574)));
         (void)(kspl_priv_ksplc_cli_source_input(f));
       }
     }
-    if (kspl_Slice_U8_Const_equals(kspl_std_list_List_Slice_U8_Const_get(in_files, (Sz)0, kspl_lit_9d4414e3, (Sz)574), kspl_ksplc_base_core_STDIN_NAME) && (in_files->len > (Sz)1 || cli->fmt_in_place)) {
+    if (kspl_Slice_U8_Const_equals(kspl_std_list_List_Slice_U8_Const_get(in_files, (Sz)0, kspl_lit_9d4414e3, (Sz)577), kspl_ksplc_base_core_STDIN_NAME) && (in_files->len > (Sz)1 || cli->fmt_in_place)) {
       kspl_ksplc_usage_error_exit(kspl_lit_adb4f5f5);
     }
 
@@ -83099,7 +83348,7 @@ static KSPL_UNUSED ksplc_cli_Mode kspl_priv_ksplc_cli_read_mode(std_argparse_Par
       kspl_ksplc_usage_error_exit(kspl_std_str_Arena_str_take(kspl_std_str_Arena_str_s(__k_tmp3, kspl_ksplc_usage_usage_for_topics(__k_tmp4, kspl_ksplc_usage_info_topics()))));
     }
 
-    ksplc_usage_Info_topic topic = kspl_ksplc_usage_parse_info_topic(kspl_std_list_List_Slice_U8_Const_get(in_files, (Sz)0, kspl_lit_9d4414e3, (Sz)595));
+    ksplc_usage_Info_topic topic = kspl_ksplc_usage_parse_info_topic(kspl_std_list_List_Slice_U8_Const_get(in_files, (Sz)0, kspl_lit_9d4414e3, (Sz)598));
     kspl_ksplc_usage_refuse_unread_std_dir(parser, topic);
     return (ksplc_cli_Mode){.tag = kspl_ksplc_cli_Mode_info, .payload.info = {topic}};
   }
@@ -83128,7 +83377,7 @@ static KSPL_UNUSED ksplc_cli_Mode kspl_priv_ksplc_cli_read_mode(std_argparse_Par
     return (ksplc_cli_Mode){.tag = kspl_ksplc_cli_Mode_doc, .payload.doc = {kspl_priv_ksplc_cli_source_input(kspl_ksplc_cli_Face_only_input(face, in_files, kspl_lit_fc4cae70))}};
   }
   case kspl_ksplc_cli_Face_run: {
-    if (kspl_std_argparse_Parser_saw(parser, kspl_lit_57283760, kspl_lit_9d4414e3, (Sz)622)) {
+    if (kspl_std_argparse_Parser_saw(parser, kspl_lit_57283760, kspl_lit_9d4414e3, (Sz)625)) {
       std_list_List_Slice_U8_Const *args = kspl_std_list_List_Slice_U8_Const_create(kspl_ksplc_base_core_arena);
       kspl_std_list_List_Slice_U8_Const_push_all(args, kspl_std_list_List_Slice_U8_Const_slice(in_files));
       kspl_std_list_List_Slice_U8_Const_push_all(args, kspl_std_list_List_Slice_U8_Const_slice(cli->script_args));
@@ -83139,7 +83388,7 @@ static KSPL_UNUSED ksplc_cli_Mode kspl_priv_ksplc_cli_read_mode(std_argparse_Par
       kspl_ksplc_cli_Face_refuse_operands(face, kspl_lit_89ba4ec9, in_files);
     }
 
-    Slice_U8 __k_tmp5 = kspl_priv_ksplc_cli_source_input(kspl_std_list_List_Slice_U8_Const_get(in_files, (Sz)0, kspl_lit_9d4414e3, (Sz)631));
+    Slice_U8 __k_tmp5 = kspl_priv_ksplc_cli_source_input(kspl_std_list_List_Slice_U8_Const_get(in_files, (Sz)0, kspl_lit_9d4414e3, (Sz)634));
     (void)__k_tmp5;
     return (ksplc_cli_Mode){.tag = kspl_ksplc_cli_Mode_run, .payload.run = {__k_tmp5, cli->script_args}};
   }
@@ -83147,32 +83396,32 @@ static KSPL_UNUSED ksplc_cli_Mode kspl_priv_ksplc_cli_read_mode(std_argparse_Par
     if (kind == (ksplc_cli_Output_kind)kspl_ksplc_cli_Output_kind_executable) {
       Slice_U8 __k_tmp6 = kspl_ksplc_cli_Face_face_name(face);
       (void)__k_tmp6;
-      Slice_U8 __k_tmp7 = kspl_std_list_List_Slice_U8_Const_get(in_files, (Sz)0, kspl_lit_9d4414e3, (Sz)634);
+      Slice_U8 __k_tmp7 = kspl_std_list_List_Slice_U8_Const_get(in_files, (Sz)0, kspl_lit_9d4414e3, (Sz)637);
       (void)__k_tmp7;
-      kspl_priv_ksplc_cli_refuse_output_on_input(__k_tmp6, __k_tmp7, (Slice_Slice_U8_Const){.ptr = (Slice_U8 *)((const Slice_U8_Const_Array_1){.data = {kspl_std_list_List_Slice_U8_Const_get(in_files, (Sz)1, kspl_lit_9d4414e3, (Sz)635)}}).data, .len = 1});
-      Slice_U8 __k_tmp8 = kspl_priv_ksplc_cli_source_input(kspl_std_list_List_Slice_U8_Const_get(in_files, (Sz)0, kspl_lit_9d4414e3, (Sz)636));
+      kspl_priv_ksplc_cli_refuse_output_on_input(__k_tmp6, __k_tmp7, (Slice_Slice_U8_Const){.ptr = (Slice_U8 *)((const Slice_U8_Const_Array_1){.data = {kspl_std_list_List_Slice_U8_Const_get(in_files, (Sz)1, kspl_lit_9d4414e3, (Sz)638)}}).data, .len = 1});
+      Slice_U8 __k_tmp8 = kspl_priv_ksplc_cli_source_input(kspl_std_list_List_Slice_U8_Const_get(in_files, (Sz)0, kspl_lit_9d4414e3, (Sz)639));
       (void)__k_tmp8;
-      Slice_U8 __k_tmp9 = kspl_std_list_List_Slice_U8_Const_get(in_files, (Sz)1, kspl_lit_9d4414e3, (Sz)636);
+      Slice_U8 __k_tmp9 = kspl_std_list_List_Slice_U8_Const_get(in_files, (Sz)1, kspl_lit_9d4414e3, (Sz)639);
       (void)__k_tmp9;
       return (ksplc_cli_Mode){.tag = kspl_ksplc_cli_Mode_executable, .payload.executable = {__k_tmp8, __k_tmp9, cli->cflags}};
     }
 
     std_list_List_Slice_U8_Const *outputs = kspl_std_list_List_Slice_U8_Const_create(kspl_ksplc_base_core_arena);
-    kspl_std_list_List_Slice_U8_Const_push(outputs, kspl_std_list_List_Slice_U8_Const_get(in_files, (Sz)1, kspl_lit_9d4414e3, (Sz)640));
+    kspl_std_list_List_Slice_U8_Const_push(outputs, kspl_std_list_List_Slice_U8_Const_get(in_files, (Sz)1, kspl_lit_9d4414e3, (Sz)643));
     kspl_std_list_List_Slice_U8_Const_push(outputs, cli->deps_path);
     kspl_std_list_List_Slice_U8_Const_push(outputs, cli->libs_path);
     kspl_std_list_List_Slice_U8_Const_push_all(outputs, kspl_std_list_List_Slice_U8_Const_slice(kspl_ksplc_base_core_config.interface_paths));
     Slice_U8 __k_tmp10 = kspl_ksplc_cli_Face_face_name(face);
     (void)__k_tmp10;
-    Slice_U8 __k_tmp11 = kspl_std_list_List_Slice_U8_Const_get(in_files, (Sz)0, kspl_lit_9d4414e3, (Sz)644);
+    Slice_U8 __k_tmp11 = kspl_std_list_List_Slice_U8_Const_get(in_files, (Sz)0, kspl_lit_9d4414e3, (Sz)647);
     (void)__k_tmp11;
     kspl_priv_ksplc_cli_refuse_output_on_input(__k_tmp10, __k_tmp11, kspl_std_list_List_Slice_U8_Const_slice(outputs));
     Slice_U8 __k_tmp12 = kspl_ksplc_cli_Face_face_name(face);
     (void)__k_tmp12;
     kspl_priv_ksplc_cli_refuse_shared_output(__k_tmp12, kspl_std_list_List_Slice_U8_Const_slice(outputs));
-    Slice_U8 __k_tmp13 = kspl_priv_ksplc_cli_source_input(kspl_std_list_List_Slice_U8_Const_get(in_files, (Sz)0, kspl_lit_9d4414e3, (Sz)646));
+    Slice_U8 __k_tmp13 = kspl_priv_ksplc_cli_source_input(kspl_std_list_List_Slice_U8_Const_get(in_files, (Sz)0, kspl_lit_9d4414e3, (Sz)649));
     (void)__k_tmp13;
-    Slice_U8 __k_tmp14 = kspl_std_list_List_Slice_U8_Const_get(in_files, (Sz)1, kspl_lit_9d4414e3, (Sz)646);
+    Slice_U8 __k_tmp14 = kspl_std_list_List_Slice_U8_Const_get(in_files, (Sz)1, kspl_lit_9d4414e3, (Sz)649);
     (void)__k_tmp14;
     return (ksplc_cli_Mode){.tag = kspl_ksplc_cli_Mode_compile, .payload.compile = {__k_tmp13, __k_tmp14, cli->deps_path, cli->libs_path}};
   }
@@ -83202,7 +83451,7 @@ static KSPL_UNUSED ksplc_cli_Output_kind kspl_priv_ksplc_cli_compile_kind(std_ar
         Sz __k_for_idx1 = (Sz)0;
         (void)__k_for_idx1;
         for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-          const Slice_U8 f = (*(kspl_std_list_List_Slice_U8_Const_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_9d4414e3, (Sz)658)));
+          const Slice_U8 f = (*(kspl_std_list_List_Slice_U8_Const_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_9d4414e3, (Sz)661)));
           Writer __k_tmp6 = kspl_std_io_err();
           (void)__k_tmp6;
           Writer __k_tmp5 = ((__k_tmp6).vtable->s((__k_tmp6).obj, kspl_lit_caa304f6));
@@ -83223,10 +83472,10 @@ static KSPL_UNUSED ksplc_cli_Output_kind kspl_priv_ksplc_cli_compile_kind(std_ar
     kspl_ksplc_usage_usage_exit();
   }
 
-  Slice_U8 out = kspl_std_list_List_Slice_U8_Const_get(in_files, (Sz)1, kspl_lit_9d4414e3, (Sz)666);
+  Slice_U8 out = kspl_std_list_List_Slice_U8_Const_get(in_files, (Sz)1, kspl_lit_9d4414e3, (Sz)669);
   ksplc_cli_Output_kind kind = kspl_priv_ksplc_cli_output_kind(out, cli->to_name);
   if (kind == (ksplc_cli_Output_kind)kspl_ksplc_cli_Output_kind_executable) {
-    if (kspl_Slice_U8_Const_equals(kspl_std_list_List_Slice_U8_Const_get(in_files, (Sz)0, kspl_lit_9d4414e3, (Sz)671), kspl_ksplc_base_core_STDIN_NAME)) {
+    if (kspl_Slice_U8_Const_equals(kspl_std_list_List_Slice_U8_Const_get(in_files, (Sz)0, kspl_lit_9d4414e3, (Sz)674), kspl_ksplc_base_core_STDIN_NAME)) {
       kspl_ksplc_usage_error_exit(kspl_lit_ea6a0f57);
     }
 
@@ -83237,7 +83486,7 @@ static KSPL_UNUSED ksplc_cli_Output_kind kspl_priv_ksplc_cli_compile_kind(std_ar
       (void)__k_for_idx2;
       for (; __k_for_idx2 < __k_for_coll2.len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
         const Slice_U8 name = (*(__k_for_coll2.ptr + __k_for_idx2));
-        if (kspl_std_argparse_Parser_saw(parser, name, kspl_lit_9d4414e3, (Sz)676)) {
+        if (kspl_std_argparse_Parser_saw(parser, name, kspl_lit_9d4414e3, (Sz)679)) {
           Slice_U8 refusal = kspl_std_str_Arena_str_take(kspl_std_str_Arena_str_s(kspl_put_std_str_Arena_str_Ptr_Slice_U8_Const(kspl_std_str_Arena_str_s(kspl_put_std_str_Arena_str_Ptr_Slice_U8_Const(kspl_std_str_Arena_str_s(kspl_std_mem_Arena_text(kspl_ksplc_base_core_arena), kspl_lit_7e91a663), name), kspl_lit_1cddcd73), out), kspl_lit_4ab3d80d));
           kspl_ksplc_usage_error_exit(refusal);
         }
@@ -83246,7 +83495,7 @@ static KSPL_UNUSED ksplc_cli_Output_kind kspl_priv_ksplc_cli_compile_kind(std_ar
   }
 
   else
-      if (kspl_std_argparse_Parser_saw(parser, kspl_lit_51468448, kspl_lit_9d4414e3, (Sz)682)) {
+      if (kspl_std_argparse_Parser_saw(parser, kspl_lit_51468448, kspl_lit_9d4414e3, (Sz)685)) {
     std_str_Arena_str *__k_tmp10 = kspl_std_str_Arena_str_s(kspl_put_std_str_Arena_str_Ptr_Slice_U8_Const(kspl_std_str_Arena_str_s(kspl_std_mem_Arena_text(kspl_ksplc_base_core_arena), kspl_lit_8f31fd6c), out), kspl_lit_1b04f1a3);
     (void)__k_tmp10;
     Slice_U8 refusal = kspl_std_str_Arena_str_take(kspl_std_str_Arena_str_s(kspl_put_std_str_Arena_str_Ptr_Slice_U8_Const(__k_tmp10, kspl_ksplc_cli_Output_kind_said(kind)), kspl_lit_f9b2f749));
@@ -83267,7 +83516,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_cli_refuse_missed_subcommand(const std_l
     return;
   }
 
-  Slice_U8 first = kspl_std_list_List_Slice_U8_Const_get(in_files, (Sz)0, kspl_lit_9d4414e3, (Sz)696);
+  Slice_U8 first = kspl_std_list_List_Slice_U8_Const_get(in_files, (Sz)0, kspl_lit_9d4414e3, (Sz)699);
   Slice_U8 said = kspl_lit_21a7a1f5;
   if (kspl_Slice_U8_Const_equals(first, kspl_lit_0ef1080f)) {
     kspl_ksplc_usage_error_exit(kspl_lit_5cbdfb51);
@@ -83373,7 +83622,7 @@ static KSPL_UNUSED ksplc_cli_Mode kspl_ksplc_cli_Mode_new(void) {
       (void)__k_tmp7;
       Sz i = __k_tmp7;
       Bool reads_stdin = i == (Sz)0 && (face == (ksplc_cli_Face)kspl_ksplc_cli_Face_compile || face == (ksplc_cli_Face)kspl_ksplc_cli_Face_run || face == (ksplc_cli_Face)kspl_ksplc_cli_Face_lint || face == (ksplc_cli_Face)kspl_ksplc_cli_Face_fmt);
-      if (kspl_Slice_U8_Const_equals(kspl_std_list_List_Slice_U8_Const_get(in_files, i, kspl_lit_9d4414e3, (Sz)759), kspl_ksplc_base_core_STDIN_NAME) && !reads_stdin) {
+      if (kspl_Slice_U8_Const_equals(kspl_std_list_List_Slice_U8_Const_get(in_files, i, kspl_lit_9d4414e3, (Sz)762), kspl_ksplc_base_core_STDIN_NAME) && !reads_stdin) {
         Writer __k_tmp8 = kspl_std_io_err();
         (void)__k_tmp8;
         (void)(((__k_tmp8).vtable->s((__k_tmp8).obj, kspl_lit_91a02dd6)));
@@ -83478,7 +83727,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_cli_check_sanitize(const ksplc_cli_Cli *
       Sz __k_for_idx1 = (Sz)0;
       (void)__k_for_idx1;
       for (; __k_for_idx1 < __k_for_coll1.len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-        Slice_U8 w = (*(kspl_std_list_List_Slice_U8_Const_at(&__k_for_coll1, __k_for_idx1, kspl_lit_9d4414e3, (Sz)825)));
+        Slice_U8 w = (*(kspl_std_list_List_Slice_U8_Const_at(&__k_for_coll1, __k_for_idx1, kspl_lit_9d4414e3, (Sz)828)));
         if (kspl_Slice_U8_Const_starts_with(w, kspl_lit_d6cb5f8b, (Sz)0)) {
           kspl_ksplc_usage_error_exit(kspl_lit_aa7c382a);
         }
@@ -83504,7 +83753,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_cli_check_sanitize(const ksplc_cli_Cli *
     Sz __k_for_idx2 = (Sz)0;
     (void)__k_for_idx2;
     for (; __k_for_idx2 < __k_for_coll3.len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
-      Slice_U8 name = (*(kspl_std_list_List_Slice_U8_Const_at(&__k_for_coll3, __k_for_idx2, kspl_lit_9d4414e3, (Sz)843)));
+      Slice_U8 name = (*(kspl_std_list_List_Slice_U8_Const_at(&__k_for_coll3, __k_for_idx2, kspl_lit_9d4414e3, (Sz)846)));
       if (!kspl_Slice_Const_Slice_U8_Const_contains((Slice_Slice_U8_Const){.ptr = (Slice_U8 *)kspl_priv_ksplc_cli_SANITIZER_NAMES.data, .len = 4}, name)) {
         std_str_Arena_str *said = kspl_std_str_Arena_str_s(kspl_std_str_Arena_str_s(kspl_std_str_Arena_str_s(kspl_std_mem_Arena_text(kspl_ksplc_base_core_arena), kspl_lit_a9c8f88f), name), kspl_lit_bf314de1);
         Range __k_for_coll2 = kspl_Range_new((Sz)4);
@@ -83527,7 +83776,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_cli_check_sanitize(const ksplc_cli_Cli *
             }
             std_str_Arena_str *__k_tmp8 = kspl_std_str_Arena_str_s(said, __k_tmp9);
             (void)__k_tmp8;
-            (void)(kspl_std_str_Arena_str_s(__k_tmp8, kspl_priv_ksplc_cli_SANITIZER_NAMES.data[kspl_bounds_check(i, 4, "ksplc/cli", 848)]));
+            (void)(kspl_std_str_Arena_str_s(__k_tmp8, kspl_priv_ksplc_cli_SANITIZER_NAMES.data[kspl_bounds_check(i, 4, "ksplc/cli", 851)]));
           }
         }
         kspl_ksplc_usage_error_exit(kspl_std_str_Arena_str_take(kspl_std_str_Arena_str_c(said, 10)));
@@ -83555,7 +83804,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_cli_check_interface_paths(void) {
       Sz __k_tmp3 = kspl_Range_get(&__k_for_coll2, __k_for_idx1);
       (void)__k_tmp3;
       Sz i = __k_tmp3;
-      Slice_U8 path = kspl_std_list_List_Slice_U8_Const_get(paths, i, kspl_lit_9d4414e3, (Sz)864);
+      Slice_U8 path = kspl_std_list_List_Slice_U8_Const_get(paths, i, kspl_lit_9d4414e3, (Sz)867);
       ksplc_tools_interface_Form __k_tmp4 = kspl_ksplc_tools_interface_form_of(path);
       (void)__k_tmp4;
       switch (__k_tmp4) {
@@ -83576,7 +83825,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_cli_check_interface_paths(void) {
           Sz __k_tmp7 = kspl_Range_get(&__k_for_coll1, __k_for_idx2);
           (void)__k_tmp7;
           Sz j = __k_tmp7;
-          if (kspl_Slice_U8_Const_equals(kspl_std_list_List_Slice_U8_Const_get(paths, j, kspl_lit_9d4414e3, (Sz)873), path)) {
+          if (kspl_Slice_U8_Const_equals(kspl_std_list_List_Slice_U8_Const_get(paths, j, kspl_lit_9d4414e3, (Sz)876), path)) {
             Slice_U8 why = kspl_std_str_Arena_str_take(kspl_std_str_Arena_str_s(kspl_std_str_Arena_str_s(kspl_std_str_Arena_str_s(kspl_std_mem_Arena_text(kspl_ksplc_base_core_arena), kspl_lit_34a36283), path), kspl_lit_91c6e73b));
             kspl_ksplc_usage_error_exit(why);
           }
@@ -83714,6 +83963,123 @@ static KSPL_UNUSED Slice_U8 kspl_ksplc_cli_Face_variant_name(ksplc_cli_Face r) {
     KSPL_UNREACHABLE();
   }
   KSPL_UNREACHABLE();
+}
+
+static const KSPL_UNUSED Slice_U8 kspl_lit_c8dfd97c = KSPL_STR_INIT("ksplc/base/import_text");
+static KSPL_UNUSED std_list_List_ksplc_base_import_text_Import_text kspl_ksplc_base_import_text_import_texts(Slice_U8 text, std_mem_Arena *arena) {
+  std_list_List_ksplc_base_import_text_Import_text out = kspl_std_list_List_ksplc_base_import_text_Import_text_new(arena);
+  Bool in_text = false;
+  std_str_Arena_str *stmt = kspl_std_mem_Arena_text(arena);
+  Sz first = (Sz)0;
+  Sz depth = (Sz)0;
+  std_list_List_Slice_U8_Const lines = kspl_Slice_U8_Const_lines(text, arena);
+  Range __k_for_coll2 = kspl_Range_new(lines.len);
+  (void)__k_for_coll2;
+  {
+    Sz __k_for_idx1 = (Sz)0;
+    (void)__k_for_idx1;
+    for (; __k_for_idx1 < __k_for_coll2.len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
+      {
+        Sz __k_tmp3 = kspl_Range_get(&__k_for_coll2, __k_for_idx1);
+        (void)__k_tmp3;
+        Sz i = __k_tmp3;
+        Slice_U8 line = kspl_std_list_List_Slice_U8_Const_get(&lines, i, kspl_lit_c8dfd97c, (Sz)31);
+        if (depth == (Sz)0) {
+          if (kspl_Slice_U8_Const_count_str(line, kspl_lit_46760860) % ((Sz)2) == (Sz)1) {
+            in_text = !in_text;
+            goto _mir_label_1;
+          }
+
+          if (in_text || !kspl_Slice_U8_Const_starts_with(line, kspl_lit_ff1f5088, (Sz)0)) {
+            goto _mir_label_1;
+          }
+
+          stmt = kspl_std_mem_Arena_text(arena);
+          first = i;
+        }
+
+        Slice_U8 code = kspl_Slice_U8_Const_sub(line, (Sz)0, kspl_Option_Sz_unwrap_or(kspl_Slice_U8_Const_find_str(line, kspl_lit_46675f04), line.len));
+        (void)(kspl_std_str_Arena_str_c(kspl_std_str_Arena_str_s(stmt, code), 32));
+        const Slice_U8 *__k_for_coll1 = &code;
+        (void)__k_for_coll1;
+        {
+          Sz __k_for_idx2 = (Sz)0;
+          (void)__k_for_idx2;
+          for (; __k_for_idx2 < __k_for_coll1->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
+            const U8 c = (*(__k_for_coll1->ptr + __k_for_idx2));
+            I32 __k_tmp7 = {0};
+            (void)__k_tmp7;
+            if ((U8)c == 123) {
+              __k_tmp7 = 1;
+            }
+
+            else {
+              __k_tmp7 = 0;
+            }
+            Sz __k_tmp6 = (Sz)__k_tmp7;
+            (void)__k_tmp6;
+            depth = (Sz)((size_t)(depth) + (size_t)(__k_tmp6));
+            if ((U8)c == 125 && depth > (Sz)0) {
+              depth = (Sz)((size_t)(depth) - (size_t)((Sz)1));
+            }
+          }
+        }
+        if (depth == (Sz)0) {
+          Slice_U8 whole = kspl_std_str_Arena_str_take(stmt);
+          std_list_List_Slice_U8_Const files = kspl_std_list_List_Slice_U8_Const_new(arena);
+          kspl_priv_ksplc_base_import_text_push_statement_files(kspl_Slice_U8_Const_trim_spaces(kspl_Slice_U8_Const_sub_from(whole, kspl_lit_ff1f5088.len)), &files, arena);
+          kspl_std_list_List_ksplc_base_import_text_Import_text_push(&out, (ksplc_base_import_text_Import_text){.line = first, .last = i, .files = files});
+        }
+      }
+    _mir_label_1:;
+    }
+  }
+  return out;
+}
+
+static KSPL_UNUSED std_list_List_Slice_U8_Const kspl_ksplc_base_import_text_import_files_in(Slice_U8 text, std_mem_Arena *arena) {
+  std_list_List_Slice_U8_Const out = kspl_std_list_List_Slice_U8_Const_new(arena);
+  std_list_List_ksplc_base_import_text_Import_text __k_for_coll1 = kspl_ksplc_base_import_text_import_texts(text, arena);
+  (void)__k_for_coll1;
+  {
+    Sz __k_for_idx1 = (Sz)0;
+    (void)__k_for_idx1;
+    for (; __k_for_idx1 < __k_for_coll1.len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
+      ksplc_base_import_text_Import_text one = (*(kspl_std_list_List_ksplc_base_import_text_Import_text_at(&__k_for_coll1, __k_for_idx1, kspl_lit_c8dfd97c, (Sz)56)));
+      std_list_List_Slice_U8_Const files = one.files;
+      kspl_std_list_List_Slice_U8_Const_push_all(&out, kspl_std_list_List_Slice_U8_Const_slice(&files));
+    }
+  }
+  return out;
+}
+
+static KSPL_UNUSED void kspl_priv_ksplc_base_import_text_push_statement_files(Slice_U8 rest, std_list_List_Slice_U8_Const *out, std_mem_Arena *arena) {
+  Sz end = (Sz)0;
+  for (; end < rest.len && (kspl_U8_is_alnum((*(kspl_Slice_U8_Const_at_ref(&rest, end, kspl_lit_c8dfd97c, (Sz)65)))) || (U8)(*(kspl_Slice_U8_Const_at_ref(&rest, end, kspl_lit_c8dfd97c, (Sz)65))) == 95 || (U8)(*(kspl_Slice_U8_Const_at_ref(&rest, end, kspl_lit_c8dfd97c, (Sz)65))) == 46 || (U8)(*(kspl_Slice_U8_Const_at_ref(&rest, end, kspl_lit_c8dfd97c, (Sz)65))) == 47);) {
+    end = (Sz)((size_t)(end) + (size_t)((Sz)1));
+  }
+  Slice_U8 path = kspl_Slice_U8_Const_sub(rest, (Sz)0, end);
+  if (!kspl_Slice_U8_Const_ends_with(path, kspl_lit_7f3a7116) || end >= rest.len || (U8)(*(kspl_Slice_U8_Const_at_ref(&rest, end, kspl_lit_c8dfd97c, (Sz)68))) != 123) {
+    kspl_std_list_List_Slice_U8_Const_push(out, path);
+    return;
+  }
+
+  Sz close = kspl_Option_Sz_unwrap_or(kspl_Slice_U8_Const_find_char(rest, 125), rest.len);
+  std_list_List_Slice_U8_Const __k_for_coll1 = kspl_Slice_U8_Const_split(kspl_Slice_U8_Const_sub(rest, (Sz)((size_t)(end) + (size_t)((Sz)1)), (Sz)((size_t)((Sz)((size_t)(close) - (size_t)(end))) - (size_t)((Sz)1))), 44, arena);
+  (void)__k_for_coll1;
+  {
+    Sz __k_for_idx1 = (Sz)0;
+    (void)__k_for_idx1;
+    for (; __k_for_idx1 < __k_for_coll1.len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
+      Slice_U8 raw = (*(kspl_std_list_List_Slice_U8_Const_at(&__k_for_coll1, __k_for_idx1, kspl_lit_c8dfd97c, (Sz)72)));
+      Slice_U8 entry = kspl_Slice_U8_Const_trim_spaces(raw);
+      Slice_U8 name = kspl_Slice_U8_Const_sub(entry, (Sz)0, kspl_Option_Sz_unwrap_or(kspl_Slice_U8_Const_find_char(entry, 32), entry.len));
+      if (name.len > (Sz)0) {
+        kspl_std_list_List_Slice_U8_Const_push(out, kspl_std_str_Arena_str_take(kspl_std_str_Arena_str_s(kspl_std_str_Arena_str_s(kspl_std_mem_Arena_text(arena), path), name)));
+      }
+    }
+  }
+  return;
 }
 
 static const KSPL_UNUSED Slice_U8 kspl_lit_d945cee9 = KSPL_STR_INIT("ksplc/sema/session/pointer");
@@ -84457,7 +84823,7 @@ static KSPL_UNUSED void kspl_ksplc_compile_source_checks_report_all(std_list_Lis
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < __k_for_coll1->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      const ksplc_compile_source_checks_Read_file f = (*(kspl_std_list_List_ksplc_compile_source_checks_Read_file_at_ref(__k_for_coll1, __k_for_idx1, kspl_lit_63edf58e, (Sz)36)));
+      const ksplc_compile_source_checks_Read_file f = (*(kspl_std_list_List_ksplc_compile_source_checks_Read_file_at_ref(__k_for_coll1, __k_for_idx1, kspl_lit_63edf58e, (Sz)37)));
       kspl_priv_ksplc_compile_source_checks_report_comment_caps(f, ctx);
     }
   }
@@ -84471,7 +84837,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_compile_source_checks_report_layout_note
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < __k_for_coll1.len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      Slice_U8 file = (*(kspl_std_list_List_Slice_U8_Const_at(&__k_for_coll1, __k_for_idx1, kspl_lit_63edf58e, (Sz)43)));
+      Slice_U8 file = (*(kspl_std_list_List_Slice_U8_Const_at(&__k_for_coll1, __k_for_idx1, kspl_lit_63edf58e, (Sz)44)));
       Option_Slice_U8 __k_tmp3 = kspl_std_map_Map_Slice_U8_Const_Slice_U8_get(source_map, file);
       (void)__k_tmp3;
       switch (__k_tmp3.tag) {
@@ -84523,9 +84889,9 @@ static KSPL_UNUSED void kspl_priv_ksplc_compile_source_checks_report_notes_of(ks
           goto _mir_label_1;
         }
 
-        Sz at = kspl_ksplc_base_lines_skip_blanks(src, kspl_std_list_List_Sz_get(starts, (Sz)((size_t)(nt.line) - (size_t)((Sz)1)), kspl_lit_63edf58e, (Sz)56));
+        Sz at = kspl_ksplc_base_lines_skip_blanks(src, kspl_std_list_List_Sz_get(starts, (Sz)((size_t)(nt.line) - (size_t)((Sz)1)), kspl_lit_63edf58e, (Sz)57));
         Sz span = (Sz)1;
-        for (; (Sz)((size_t)(at) + (size_t)(span)) < src.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, (Sz)((size_t)(at) + (size_t)(span)), kspl_lit_63edf58e, (Sz)58))) != 10 && span < (Sz)40;) {
+        for (; (Sz)((size_t)(at) + (size_t)(span)) < src.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, (Sz)((size_t)(at) + (size_t)(span)), kspl_lit_63edf58e, (Sz)59))) != 10 && span < (Sz)40;) {
           span = (Sz)((size_t)(span) + (size_t)((Sz)1));
         }
         ksplc_parse_layout_Note_kind __k_tmp5 = nt.kind;
@@ -84549,12 +84915,12 @@ static KSPL_UNUSED void kspl_priv_ksplc_compile_source_checks_report_notes_of(ks
         }
         case kspl_ksplc_parse_layout_Note_kind_terminator: {
           Sz col = __k_tmp5.payload.terminator.col;
-          kspl_ksplc_sema_session_ctx_Sema_ctx_report_diagnostic_at(ctx, file, src, (Sz)((size_t)(kspl_std_list_List_Sz_get(starts, (Sz)((size_t)(nt.line) - (size_t)((Sz)1)), kspl_lit_63edf58e, (Sz)78)) + (size_t)(col)), (Sz)1, (ksplc_base_diag_Diagnostic_severity)kspl_ksplc_base_diag_Diagnostic_severity_error, kspl_lit_9e76a84b);
+          kspl_ksplc_sema_session_ctx_Sema_ctx_report_diagnostic_at(ctx, file, src, (Sz)((size_t)(kspl_std_list_List_Sz_get(starts, (Sz)((size_t)(nt.line) - (size_t)((Sz)1)), kspl_lit_63edf58e, (Sz)79)) + (size_t)(col)), (Sz)1, (ksplc_base_diag_Diagnostic_severity)kspl_ksplc_base_diag_Diagnostic_severity_error, kspl_lit_9e76a84b);
           break;
         }
         case kspl_ksplc_parse_layout_Note_kind_block_end: {
           Sz col = __k_tmp5.payload.block_end.col;
-          kspl_ksplc_sema_session_ctx_Sema_ctx_report_diagnostic_at(ctx, file, src, (Sz)((size_t)(kspl_std_list_List_Sz_get(starts, (Sz)((size_t)(nt.line) - (size_t)((Sz)1)), kspl_lit_63edf58e, (Sz)84)) + (size_t)(col)), (Sz)1, (ksplc_base_diag_Diagnostic_severity)kspl_ksplc_base_diag_Diagnostic_severity_error, kspl_lit_5bdd2c78);
+          kspl_ksplc_sema_session_ctx_Sema_ctx_report_diagnostic_at(ctx, file, src, (Sz)((size_t)(kspl_std_list_List_Sz_get(starts, (Sz)((size_t)(nt.line) - (size_t)((Sz)1)), kspl_lit_63edf58e, (Sz)85)) + (size_t)(col)), (Sz)1, (ksplc_base_diag_Diagnostic_severity)kspl_ksplc_base_diag_Diagnostic_severity_error, kspl_lit_5bdd2c78);
           break;
         }
         case kspl_ksplc_parse_layout_Note_kind_leading_operator: {
@@ -84583,7 +84949,7 @@ static const KSPL_UNUSED Slice_U8 kspl_lit_605926a7 = KSPL_STR_INIT("For a value
 static const KSPL_UNUSED Slice_U8 kspl_lit_03c4b36f = KSPL_STR_INIT("To continue line ");
 static const KSPL_UNUSED Slice_U8 kspl_lit_dbd41e39 = KSPL_STR_INIT(", indent this line deeper");
 static KSPL_UNUSED Slice_U8 kspl_priv_ksplc_compile_source_checks_leading_operator_why(Slice_U8 src, const std_list_List_Sz *starts, U8 op, Sz above) {
-  Sz from = kspl_ksplc_base_lines_skip_blanks(src, kspl_std_list_List_Sz_get(starts, (Sz)((size_t)(above) - (size_t)((Sz)1)), kspl_lit_63edf58e, (Sz)96));
+  Sz from = kspl_ksplc_base_lines_skip_blanks(src, kspl_std_list_List_Sz_get(starts, (Sz)((size_t)(above) - (size_t)((Sz)1)), kspl_lit_63edf58e, (Sz)97));
   Sz to = kspl_ksplc_base_lines_line_end(src, from);
   to = kspl_std_math_min_Sz(to, (Sz)((size_t)(from) + (size_t)((Sz)40)));
   std_str_Arena_str *out = kspl_std_mem_Arena_text(kspl_ksplc_base_core_arena);
@@ -84616,7 +84982,7 @@ static KSPL_UNUSED std_list_List_ksplc_compile_source_checks_Read_file kspl_priv
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      const Slice_U8 name = (*(kspl_std_list_List_Slice_U8_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_63edf58e, (Sz)121)));
+      const Slice_U8 name = (*(kspl_std_list_List_Slice_U8_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_63edf58e, (Sz)122)));
       Slice_U8 src = kspl_Option_Slice_U8_unwrap_or(kspl_std_map_Map_Slice_U8_Const_Slice_U8_get(source_map, name), kspl_lit_21a7a1f5);
       kspl_std_list_List_ksplc_compile_source_checks_Read_file_push(&out, (ksplc_compile_source_checks_Read_file){.name = name, .src = src});
     }
@@ -84635,7 +85001,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_compile_source_checks_report_doc_marks(c
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      const ksplc_compile_source_checks_Read_file f = (*(kspl_std_list_List_ksplc_compile_source_checks_Read_file_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_63edf58e, (Sz)132)));
+      const ksplc_compile_source_checks_Read_file f = (*(kspl_std_list_List_ksplc_compile_source_checks_Read_file_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_63edf58e, (Sz)133)));
       Slice_U8 src = f.src;
       Sz own = kspl_ksplc_base_ast_doc_file_doc_at(src);
       if (own < src.len) {
@@ -84806,10 +85172,10 @@ static KSPL_UNUSED void kspl_priv_ksplc_compile_source_checks_report_summary_sto
 
 static KSPL_UNUSED Sz kspl_priv_ksplc_compile_source_checks_comment_text_start(Slice_U8 src, Sz at, Sz stop) {
   Sz i = (Sz)((size_t)(at) + (size_t)((Sz)2));
-  for (; i < stop && ((U8)(*(kspl_Slice_U8_Const_at_ref(&src, i, kspl_lit_63edf58e, (Sz)263))) == 60 || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, i, kspl_lit_63edf58e, (Sz)263))) == 47 || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, i, kspl_lit_63edf58e, (Sz)263))) == 33);) {
+  for (; i < stop && ((U8)(*(kspl_Slice_U8_Const_at_ref(&src, i, kspl_lit_63edf58e, (Sz)264))) == 60 || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, i, kspl_lit_63edf58e, (Sz)264))) == 47 || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, i, kspl_lit_63edf58e, (Sz)264))) == 33);) {
     i = (Sz)((size_t)(i) + (size_t)((Sz)1));
   }
-  for (; i < stop && ((U8)(*(kspl_Slice_U8_Const_at_ref(&src, i, kspl_lit_63edf58e, (Sz)265))) == 32 || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, i, kspl_lit_63edf58e, (Sz)265))) == 9);) {
+  for (; i < stop && ((U8)(*(kspl_Slice_U8_Const_at_ref(&src, i, kspl_lit_63edf58e, (Sz)266))) == 32 || (U8)(*(kspl_Slice_U8_Const_at_ref(&src, i, kspl_lit_63edf58e, (Sz)266))) == 9);) {
     i = (Sz)((size_t)(i) + (size_t)((Sz)1));
   }
   return i;
@@ -84833,7 +85199,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_compile_source_checks_report_comments(co
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      const ksplc_compile_source_checks_Read_file f = (*(kspl_std_list_List_ksplc_compile_source_checks_Read_file_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_63edf58e, (Sz)285)));
+      const ksplc_compile_source_checks_Read_file f = (*(kspl_std_list_List_ksplc_compile_source_checks_Read_file_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_63edf58e, (Sz)286)));
       Slice_U8 src = f.src;
       Sz at = kspl_ksplc_parse_layout_next_line_comment(src, (Sz)0);
       for (; at < src.len;) {
@@ -84843,7 +85209,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_compile_source_checks_report_comments(co
         {
           for (;;) {
             Sz stop = next;
-            for (; stop < src.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, stop, kspl_lit_63edf58e, (Sz)294))) != 10 && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, stop, kspl_lit_63edf58e, (Sz)294))) != 13;) {
+            for (; stop < src.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, stop, kspl_lit_63edf58e, (Sz)295))) != 10 && (U8)(*(kspl_Slice_U8_Const_at_ref(&src, stop, kspl_lit_63edf58e, (Sz)295))) != 13;) {
               stop = (Sz)((size_t)(stop) + (size_t)((Sz)1));
             }
             Slice_U8 text = kspl_Slice_U8_Const_sub(src, next, (Sz)((size_t)(stop) - (size_t)(next)));
@@ -84888,10 +85254,10 @@ static KSPL_UNUSED void kspl_priv_ksplc_compile_source_checks_report_comments(co
             }
 
             from = p.end;
-            for (; (Sz)((size_t)(line) + (size_t)((Sz)1)) < run.len && kspl_std_list_List_ksplc_compile_source_checks_Run_line_get(&run, (Sz)((size_t)(line) + (size_t)((Sz)1)), kspl_lit_63edf58e, (Sz)322).joined <= p.at;) {
+            for (; (Sz)((size_t)(line) + (size_t)((Sz)1)) < run.len && kspl_std_list_List_ksplc_compile_source_checks_Run_line_get(&run, (Sz)((size_t)(line) + (size_t)((Sz)1)), kspl_lit_63edf58e, (Sz)323).joined <= p.at;) {
               line = (Sz)((size_t)(line) + (size_t)((Sz)1));
             }
-            ksplc_compile_source_checks_Run_line ln = kspl_std_list_List_ksplc_compile_source_checks_Run_line_get(&run, line, kspl_lit_63edf58e, (Sz)324);
+            ksplc_compile_source_checks_Run_line ln = kspl_std_list_List_ksplc_compile_source_checks_Run_line_get(&run, line, kspl_lit_63edf58e, (Sz)325);
             Sz pos = (Sz)((size_t)((Sz)((size_t)(ln.from) + (size_t)(p.at))) - (size_t)(ln.joined));
             Slice_U8 name = kspl_Slice_U8_sub(text, p.at, p.len);
             ksplc_sema_session_pointer_Pointed pointed = kspl_ksplc_sema_session_pointer_pointed_at(ctx, root_file, f.name, pos, name);
@@ -84964,14 +85330,14 @@ static KSPL_UNUSED void kspl_priv_ksplc_compile_source_checks_report_pointer(ksp
   Sz cut = (Sz)0;
   Sz seen = (Sz)0;
   for (; cut < name.len && seen < part;) {
-    if ((U8)(*(kspl_Slice_U8_Const_at_ref(&name, cut, kspl_lit_63edf58e, (Sz)372))) == 46) {
+    if ((U8)(*(kspl_Slice_U8_Const_at_ref(&name, cut, kspl_lit_63edf58e, (Sz)373))) == 46) {
       seen = (Sz)((size_t)(seen) + (size_t)((Sz)1));
     }
 
     cut = (Sz)((size_t)(cut) + (size_t)((Sz)1));
   }
   Sz member_end = cut;
-  for (; member_end < name.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&name, member_end, kspl_lit_63edf58e, (Sz)376))) != 46;) {
+  for (; member_end < name.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&name, member_end, kspl_lit_63edf58e, (Sz)377))) != 46;) {
     member_end = (Sz)((size_t)(member_end) + (size_t)((Sz)1));
   }
   Slice_U8 owner = kspl_Slice_U8_Const_sub(name, (Sz)0, (Sz)((size_t)(cut) - (size_t)((Sz)1)));
@@ -84988,11 +85354,28 @@ static KSPL_UNUSED void kspl_priv_ksplc_compile_source_checks_report_pointer(ksp
   }
 }
 
+static KSPL_UNUSED Bool kspl_priv_ksplc_compile_source_checks_in_an_import(const std_list_List_ksplc_base_import_text_Import_text *texts, Sz line_no) {
+  const std_list_List_ksplc_base_import_text_Import_text *const *__k_for_coll1 = &texts;
+  (void)__k_for_coll1;
+  {
+    Sz __k_for_idx1 = (Sz)0;
+    (void)__k_for_idx1;
+    for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
+      const ksplc_base_import_text_Import_text one = (*(kspl_std_list_List_ksplc_base_import_text_Import_text_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_63edf58e, (Sz)398)));
+      if (line_no >= one.line && line_no <= one.last) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 static KSPL_UNUSED void kspl_priv_ksplc_compile_source_checks_report_comment_caps(ksplc_compile_source_checks_Read_file file, ksplc_sema_session_ctx_Sema_ctx *ctx) {
   Slice_U8 src = file.src;
   ksplc_compile_source_checks_Cap_run run = (ksplc_compile_source_checks_Cap_run){.len = (Sz)0, .start = (Sz)0, .in_detail = false};
   Bool seen_decl = false;
-  Sz import_depth = (Sz)0;
+  std_list_List_ksplc_base_import_text_Import_text texts = kspl_ksplc_base_import_text_import_texts(src, kspl_ksplc_base_core_arena);
+  Sz line_no = (Sz)0;
   Sz at = (Sz)0;
   Sz cmt = kspl_ksplc_parse_layout_next_line_comment(src, (Sz)0);
   for (; at < src.len;) {
@@ -85025,25 +85408,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_compile_source_checks_report_comment_cap
     if (code.len > (Sz)0 || shebang) {
       run.in_detail = kspl_Slice_U8_Const_starts_with(text, kspl_lit_d40832f0, (Sz)0) && kspl_Slice_U8_Const_trim_spaces(kspl_Slice_U8_Const_sub_from(text, (Sz)3)).len > (Sz)0;
       seen_decl = kspl_priv_ksplc_compile_source_checks_close_cap_run(file.name, src, &run, seen_decl, ctx);
-      Bool in_import = import_depth > (Sz)0 || kspl_Slice_U8_Const_starts_with(code, kspl_lit_ff1f5088, (Sz)0);
-      const Slice_U8 *__k_for_coll1 = &code;
-      (void)__k_for_coll1;
-      {
-        Sz __k_for_idx1 = (Sz)0;
-        (void)__k_for_idx1;
-        for (; __k_for_idx1 < __k_for_coll1->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-          const U8 c = (*(__k_for_coll1->ptr + __k_for_idx1));
-          if (in_import && (U8)c == 123) {
-            import_depth = (Sz)((size_t)(import_depth) + (size_t)((Sz)1));
-          }
-
-          else
-              if ((U8)c == 125 && import_depth > (Sz)0) {
-            import_depth = (Sz)((size_t)(import_depth) - (size_t)((Sz)1));
-          }
-        }
-      }
-      if (!shebang && !in_import) {
+      if (!shebang && !kspl_priv_ksplc_compile_source_checks_in_an_import(&texts, line_no)) {
         seen_decl = true;
       }
 
@@ -85084,6 +85449,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_compile_source_checks_report_comment_cap
       run.in_detail = false;
     }
     at = (Sz)((size_t)(stop) + (size_t)((Sz)1));
+    line_no = (Sz)((size_t)(line_no) + (size_t)((Sz)1));
   }
   (void)(kspl_priv_ksplc_compile_source_checks_close_cap_run(file.name, src, &run, seen_decl, ctx));
   return;
@@ -91454,9 +91820,11 @@ static KSPL_UNUSED Result_Void_ksplc_sema_session_ctx_Sema_error kspl_ksplc_base
   KSPL_UNREACHABLE();
 }
 
+static const KSPL_UNUSED Slice_U8 kspl_lit_d14ffbfa = KSPL_STR_INIT("' is already defined in this variant");
 static const KSPL_UNUSED Slice_U8 kspl_lit_b9230ba1 = KSPL_STR_INIT("payload type");
 static const KSPL_UNUSED Slice_U8 kspl_lit_d2660b57 = KSPL_STR_INIT("variant");
 static KSPL_UNUSED Result_Void_ksplc_sema_session_ctx_Sema_error kspl_ksplc_base_ast_Ast_node_scan_payload_fields(const ksplc_base_ast_Ast_node *r, ksplc_sema_session_ctx_Sema_ctx *ctx, ksplc_sema_type_def_Enum_variant *variant_def, ksplc_sema_type_scope_Visibility enum_vis) {
+  std_map_Map_Slice_U8_Const_Bool seen_fields = kspl_std_map_Map_Slice_U8_Const_Bool_new(null);
   std_list_List_ksplc_base_ast_Ast_node_Ptr *const *__k_for_coll2 = &r->children;
   (void)__k_for_coll2;
   {
@@ -91464,7 +91832,7 @@ static KSPL_UNUSED Result_Void_ksplc_sema_session_ctx_Sema_error kspl_ksplc_base
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll2)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
       {
-        ksplc_base_ast_Ast_node *const f_list = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx1, kspl_lit_4575dcbc, (Sz)200)));
+        ksplc_base_ast_Ast_node *const f_list = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx1, kspl_lit_4575dcbc, (Sz)201)));
         if (f_list->kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_enum_payload) {
           goto _mir_label_1;
         }
@@ -91476,7 +91844,7 @@ static KSPL_UNUSED Result_Void_ksplc_sema_session_ctx_Sema_error kspl_ksplc_base
           (void)__k_for_idx2;
           for (; __k_for_idx2 < (*__k_for_coll1)->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
             {
-              ksplc_base_ast_Ast_node *const f_node = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx2, kspl_lit_4575dcbc, (Sz)203)));
+              ksplc_base_ast_Ast_node *const f_node = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx2, kspl_lit_4575dcbc, (Sz)204)));
               if (f_node->kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_enum_field) {
                 goto _mir_label_3;
               }
@@ -91493,6 +91861,12 @@ static KSPL_UNUSED Result_Void_ksplc_sema_session_ctx_Sema_error kspl_ksplc_base
               }
               Slice_U8 f_name = __k_tmp5;
               kspl_ksplc_sema_session_ctx_Sema_ctx_check_snake_case(ctx, f_name, f_node, kspl_lit_7d0a8a14);
+              if (f_name.len > (Sz)0 && kspl_Option_Bool_unwrap_or(kspl_std_map_Map_Slice_U8_Const_Bool_get(&seen_fields, f_name), false)) {
+                (void)(kspl_std_str_Str_s(kspl_put_std_str_Str_Ptr_Slice_U8_Const(kspl_std_str_Str_s(kspl_ksplc_sema_session_ctx_Sema_ctx_clear_scratch(ctx), kspl_lit_974d9727), f_name), kspl_lit_d14ffbfa));
+                kspl_ksplc_sema_session_ctx_Sema_ctx_err(ctx, f_node, kspl_std_str_Str_slice(&ctx->scratch));
+              }
+
+              kspl_std_map_Map_Slice_U8_Const_Bool_set(&seen_fields, f_name, true);
               ksplc_base_ast_Ast_node *f_type_node = kspl_ksplc_base_ast_Ast_node_get_enum_field_type_node(f_node);
               I32 __k_tmp6 = {0};
               (void)__k_tmp6;
@@ -91500,6 +91874,9 @@ static KSPL_UNUSED Result_Void_ksplc_sema_session_ctx_Sema_error kspl_ksplc_base
                 Result_I32_ksplc_sema_session_ctx_Sema_error __k_tmp7 = kspl_ksplc_base_ast_Ast_node_resolve_type(f_type_node, ctx);
                 (void)__k_tmp7;
                 if (__k_tmp7.tag == kspl_Result_I32_ksplc_sema_session_ctx_Sema_error_err) {
+                  {
+                    kspl_std_map_Map_Slice_U8_Const_Bool_free(&seen_fields);
+                  }
                   KSPL_RECORD_TRACE();
                   return (Result_Void_ksplc_sema_session_ctx_Sema_error){.tag = kspl_Result_Void_ksplc_sema_session_ctx_Sema_error_err, .payload.err = {.error = __k_tmp7.payload.err.error}};
                 }
@@ -91537,7 +91914,14 @@ static KSPL_UNUSED Result_Void_ksplc_sema_session_ctx_Sema_error kspl_ksplc_base
     _mir_label_1:;
     }
   }
+  {
+    kspl_std_map_Map_Slice_U8_Const_Bool_free(&seen_fields);
+  }
   return (Result_Void_ksplc_sema_session_ctx_Sema_error){.tag = kspl_Result_Void_ksplc_sema_session_ctx_Sema_error_ok};
+  {
+    kspl_std_map_Map_Slice_U8_Const_Bool_free(&seen_fields);
+  }
+  KSPL_UNREACHABLE();
 }
 
 static KSPL_UNUSED Result_Void_ksplc_sema_session_ctx_Sema_error kspl_ksplc_base_ast_Ast_node_build_enum_registry(ksplc_base_ast_Ast_node *r, ksplc_sema_session_ctx_Sema_ctx *ctx) {
@@ -91578,7 +91962,7 @@ static KSPL_UNUSED Result_Void_ksplc_sema_session_ctx_Sema_error kspl_ksplc_base
         ctx->fn_ctx.impl_name = outer_impl;
       }
       {
-        kspl_std_list_List_I32_truncate(ctx->resolving.registries, (Sz)((size_t)(ctx->resolving.registries->len) - (size_t)((Sz)1)), kspl_lit_4575dcbc, (Sz)245);
+        kspl_std_list_List_I32_truncate(ctx->resolving.registries, (Sz)((size_t)(ctx->resolving.registries->len) - (size_t)((Sz)1)), kspl_lit_4575dcbc, (Sz)250);
       }
       KSPL_RECORD_TRACE();
       return (Result_Void_ksplc_sema_session_ctx_Sema_error){.tag = kspl_Result_Void_ksplc_sema_session_ctx_Sema_error_err, .payload.err = {.error = __k_tmp5.payload.err.error}};
@@ -91588,7 +91972,7 @@ static KSPL_UNUSED Result_Void_ksplc_sema_session_ctx_Sema_error kspl_ksplc_base
       ctx->fn_ctx.impl_name = outer_impl;
     }
     {
-      kspl_std_list_List_I32_truncate(ctx->resolving.registries, (Sz)((size_t)(ctx->resolving.registries->len) - (size_t)((Sz)1)), kspl_lit_4575dcbc, (Sz)245);
+      kspl_std_list_List_I32_truncate(ctx->resolving.registries, (Sz)((size_t)(ctx->resolving.registries->len) - (size_t)((Sz)1)), kspl_lit_4575dcbc, (Sz)250);
     }
     break;
   }
@@ -91644,7 +92028,7 @@ static KSPL_UNUSED Result_Void_ksplc_sema_session_ctx_Sema_error kspl_ksplc_base
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
       {
-        ksplc_base_ast_Ast_node *const v_node = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_4575dcbc, (Sz)272)));
+        ksplc_base_ast_Ast_node *const v_node = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_4575dcbc, (Sz)277)));
         if (v_node->kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_enum_variant) {
           goto _mir_label_3;
         }
@@ -91793,7 +92177,7 @@ static KSPL_UNUSED Option_ksplc_base_ast_Ast_node_Ptr kspl_ksplc_base_ast_Ast_no
       Sz __k_for_idx1 = (Sz)0;
       (void)__k_for_idx1;
       for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-        ksplc_base_ast_Ast_node *const v_node = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_4575dcbc, (Sz)338)));
+        ksplc_base_ast_Ast_node *const v_node = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_4575dcbc, (Sz)343)));
         if (v_node->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_enum_variant) {
           ksplc_base_ast_Ast_node *id_node = kspl_ksplc_base_ast_Ast_node_find_child(v_node, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_identifier);
           if (id_node != null && kspl_Slice_U8_Const_equals(id_node->text, tag->text)) {
@@ -91822,7 +92206,7 @@ static KSPL_UNUSED Option_ksplc_base_ast_Ast_node_Ptr kspl_ksplc_base_ast_Ast_no
     (void)__k_for_idx2;
     for (; __k_for_idx2 < (*__k_for_coll2)->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
       {
-        ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx2, kspl_lit_4575dcbc, (Sz)348)));
+        ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx2, kspl_lit_4575dcbc, (Sz)353)));
         if (child == member) {
           goto _mir_label_6;
         }
@@ -101553,7 +101937,6 @@ static KSPL_UNUSED void kspl_ksplc_sema_body_literal_check_inferred_decl_literal
 static const KSPL_UNUSED Slice_U8 kspl_lit_0f38c943 = KSPL_STR_INIT("' is out of range for type '");
 static const KSPL_UNUSED Slice_U8 kspl_lit_e03d736b = KSPL_STR_INIT("', which holds ");
 static const KSPL_UNUSED Slice_U8 kspl_lit_8b645a52 = KSPL_STR_INIT("0 to ");
-static const KSPL_UNUSED Slice_U8 kspl_lit_789bb95e = KSPL_STR_INIT(" to ");
 static const KSPL_UNUSED Slice_U8 kspl_lit_532375ad = KSPL_STR_INIT(" on a 32-bit target. A 64-bit target holds more, but one source must translate for both");
 static const KSPL_UNUSED Slice_U8 kspl_lit_f3a78f95 = KSPL_STR_INIT(". Its value would change silently. Use a wider type, or cast explicitly if the truncation is intended: '");
 static const KSPL_UNUSED Slice_U8 kspl_lit_d776375c = KSPL_STR_INIT("' keeps the low bits and gives ");
@@ -113592,22 +113975,55 @@ static KSPL_UNUSED void kspl_priv_ksplc_sema_body_resolve_path_report_unread_nam
   return;
 }
 
-static const KSPL_UNUSED Slice_U8 kspl_lit_620c643b = KSPL_STR_INIT("' names a type. A type is not a value. Write the value itself, a cast ('");
-static const KSPL_UNUSED Slice_U8 kspl_lit_aeebe8c2 = KSPL_STR_INIT("::x'), or a call of the type ('");
-static const KSPL_UNUSED Slice_U8 kspl_lit_36d53850 = KSPL_STR_INIT("(…)')");
-static KSPL_UNUSED Bool kspl_ksplc_sema_body_resolve_path_refuse_type_name(ksplc_sema_session_ctx_Sema_ctx *ctx, ksplc_base_ast_Ast_node *node) {
+static KSPL_UNUSED Bool kspl_ksplc_sema_body_resolve_path_refuse_non_value(ksplc_sema_session_ctx_Sema_ctx *ctx, ksplc_base_ast_Ast_node *node) {
   if (!kspl_ksplc_base_ast_Ast_node_is_path_or_ident(node)) {
     return false;
   }
 
   Bool is_self = kspl_Slice_U8_Const_equals(kspl_ksplc_base_ast_Ast_node_get_path_or_ident_name(node), kspl_lit_8a294561) && ctx->fn_ctx.impl_name.len > (Sz)0;
   if (!is_self && (node->def_node == null || node->def_node->sym_ptr == null || !kspl_ksplc_sema_type_scope_Sym_kind_is_type(&((ksplc_sema_type_scope_Sema_symbol *)node->def_node->sym_ptr)->kind))) {
-    return false;
+    return kspl_priv_ksplc_sema_body_resolve_path_refuse_held_name(ctx, node);
   }
 
+  kspl_priv_ksplc_sema_body_resolve_path_refuse_type_named(ctx, node);
+  return true;
+}
+
+static const KSPL_UNUSED Slice_U8 kspl_lit_620c643b = KSPL_STR_INIT("' names a type. A type is not a value. Write the value itself, a cast ('");
+static const KSPL_UNUSED Slice_U8 kspl_lit_aeebe8c2 = KSPL_STR_INIT("::x'), or a call of the type ('");
+static const KSPL_UNUSED Slice_U8 kspl_lit_36d53850 = KSPL_STR_INIT("(…)')");
+static KSPL_UNUSED void kspl_priv_ksplc_sema_body_resolve_path_refuse_type_named(ksplc_sema_session_ctx_Sema_ctx *ctx, ksplc_base_ast_Ast_node *node) {
   Slice_U8 written = kspl_ksplc_base_ast_Ast_node_get_full_path_str(node);
   (void)(kspl_std_str_Str_s(kspl_put_std_str_Str_Ptr_Slice_U8_Const(kspl_std_str_Str_s(kspl_put_std_str_Str_Ptr_Slice_U8_Const(kspl_std_str_Str_s(kspl_put_std_str_Str_Ptr_Slice_U8_Const(kspl_std_str_Str_s(kspl_ksplc_sema_session_ctx_Sema_ctx_clear_scratch(ctx), kspl_lit_b7e3fb1e), written), kspl_lit_620c643b), written), kspl_lit_aeebe8c2), written), kspl_lit_36d53850));
   kspl_ksplc_sema_session_ctx_Sema_ctx_err(ctx, node, kspl_std_str_Str_slice(&ctx->scratch));
+  return;
+}
+
+static const KSPL_UNUSED Slice_U8 kspl_lit_beadc066 = KSPL_STR_INIT("' names a file. A file is not a value. Write the value itself, or a name the file exports ('");
+static const KSPL_UNUSED Slice_U8 kspl_lit_2236dfb6 = KSPL_STR_INIT(".x')");
+static KSPL_UNUSED Bool kspl_priv_ksplc_sema_body_resolve_path_refuse_held_name(ksplc_sema_session_ctx_Sema_ctx *ctx, ksplc_base_ast_Ast_node *node) {
+  if (node->def_node != null || node->children->len > (Sz)1) {
+    return false;
+  }
+
+  Slice_U8 name = kspl_ksplc_base_ast_Ast_node_get_path_or_ident_name(node);
+  if (kspl_ksplc_sema_session_ctx_Sema_ctx_get_file_alias(ctx, ctx->file_name, name)) {
+    (void)(kspl_std_str_Str_s(kspl_put_std_str_Str_Ptr_Slice_U8_Const(kspl_std_str_Str_s(kspl_put_std_str_Str_Ptr_Slice_U8_Const(kspl_std_str_Str_s(kspl_ksplc_sema_session_ctx_Sema_ctx_clear_scratch(ctx), kspl_lit_b7e3fb1e), name), kspl_lit_beadc066), name), kspl_lit_2236dfb6));
+    kspl_ksplc_sema_session_ctx_Sema_ctx_err(ctx, node, kspl_std_str_Str_slice(&ctx->scratch));
+    return true;
+  }
+
+  if (!kspl_ksplc_sema_session_ctx_Sema_ctx_is_type_name(ctx, name)) {
+    return false;
+  }
+
+  if (kspl_ksplc_sema_type_env_is_builtin(kspl_Option_I32_unwrap_or(kspl_std_map_Map_Slice_U8_Const_I32_get(ctx->env->type_to_id, name), 0))) {
+    kspl_priv_ksplc_sema_body_resolve_path_refuse_type_named(ctx, node);
+  }
+
+  else {
+    kspl_priv_ksplc_sema_body_resolve_path_report_undefined_path(ctx, node, name, false, kspl_lit_21a7a1f5, name, false);
+  }
   return true;
 }
 
@@ -113737,7 +114153,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_sema_body_resolve_path_append_name_hint(
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (Sz)12; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      Slice_U8_Array_2 row = __k_for_coll1.data[kspl_bounds_check(__k_for_idx1, 12, "ksplc/sema/body/resolve_path", 487)];
+      Slice_U8_Array_2 row = __k_for_coll1.data[kspl_bounds_check(__k_for_idx1, 12, "ksplc/sema/body/resolve_path", 513)];
       if (kspl_Slice_U8_Const_equals(name, row.data[(Sz)0])) {
         std_str_Str *__k_tmp3 = kspl_std_str_Str_s(kspl_put_std_str_Str_Ptr_Slice_U8_Const(kspl_std_str_Str_s(&ctx->scratch, kspl_lit_1061ad88), name), kspl_lit_7d21904c);
         (void)__k_tmp3;
@@ -113773,7 +114189,7 @@ static KSPL_UNUSED Option_Slice_U8_Const kspl_priv_ksplc_sema_body_resolve_path_
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll2)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      std_map_Map_I32_ksplc_sema_type_scope_Sema_symbol_Ptr *const scope = (*(kspl_std_list_List_std_map_Map_I32_ksplc_sema_type_scope_Sema_symbol_Ptr_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx1, kspl_lit_abd50519, (Sz)501)));
+      std_map_Map_I32_ksplc_sema_type_scope_Sema_symbol_Ptr *const scope = (*(kspl_std_list_List_std_map_Map_I32_ksplc_sema_type_scope_Sema_symbol_Ptr_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx1, kspl_lit_abd50519, (Sz)527)));
       std_map_Map_items_I32_ksplc_sema_type_scope_Sema_symbol_Ptr __k_for_coll1 = kspl_std_map_Map_I32_ksplc_sema_type_scope_Sema_symbol_Ptr_items(scope);
       (void)__k_for_coll1;
       {
@@ -114081,7 +114497,7 @@ static KSPL_UNUSED Result_I32_ksplc_sema_session_ctx_Sema_error kspl_ksplc_sema_
   }
 
   I32 left_type_id = __k_tmp2.payload.ok.value;
-  if (kspl_ksplc_sema_body_resolve_path_refuse_type_name(ctx, left_node)) {
+  if (kspl_ksplc_sema_body_resolve_path_refuse_non_value(ctx, left_node)) {
     return (Result_I32_ksplc_sema_session_ctx_Sema_error){.tag = kspl_Result_I32_ksplc_sema_session_ctx_Sema_error_ok, .payload.ok = {(I32)((ksplc_sema_type_env_Builtin_type_id)kspl_ksplc_sema_type_env_Builtin_type_id_unknown)}};
   }
 
@@ -114154,7 +114570,7 @@ static KSPL_UNUSED Result_I32_ksplc_sema_session_ctx_Sema_error kspl_ksplc_sema_
     right_type_id = __k_tmp5.payload.ok.value;
   }
 
-  if (kspl_ksplc_sema_body_resolve_path_refuse_type_name(ctx, right_node)) {
+  if (kspl_ksplc_sema_body_resolve_path_refuse_non_value(ctx, right_node)) {
     return (Result_I32_ksplc_sema_session_ctx_Sema_error){.tag = kspl_Result_I32_ksplc_sema_session_ctx_Sema_error_ok, .payload.ok = {(I32)((ksplc_sema_type_env_Builtin_type_id)kspl_ksplc_sema_type_env_Builtin_type_id_unknown)}};
   }
 
@@ -114192,6 +114608,10 @@ static KSPL_UNUSED Result_I32_ksplc_sema_session_ctx_Sema_error kspl_ksplc_sema_
   kspl_ksplc_sema_body_literal_check_operand_literal_bounds(ctx, left_node, operand_id);
   kspl_ksplc_sema_body_literal_check_operand_literal_bounds(ctx, right_node, operand_id);
   kspl_priv_ksplc_sema_body_binary_lint_bool_literal_operand(ctx, o);
+  if (is_cmp && kspl_priv_ksplc_sema_body_binary_refuses_pointer_compare(ctx, o)) {
+    return (Result_I32_ksplc_sema_session_ctx_Sema_error){.tag = kspl_Result_I32_ksplc_sema_session_ctx_Sema_error_ok, .payload.ok = {(I32)((ksplc_sema_type_env_Builtin_type_id)kspl_ksplc_sema_type_env_Builtin_type_id_unknown)}};
+  }
+
   if (!is_cmp && !is_logical && (kspl_ksplc_sema_type_env_Env_is_pointer(ctx->env, left_type_id) || kspl_ksplc_sema_type_env_Env_is_pointer(ctx->env, right_type_id)) && !kspl_priv_ksplc_sema_body_binary_pointer_arith_ok(ctx, op_text, left_type_id, right_type_id)) {
     kspl_priv_ksplc_sema_body_binary_report_bad_pointer_arith(ctx, node, op_text, left_type_id, right_type_id);
     return (Result_I32_ksplc_sema_session_ctx_Sema_error){.tag = kspl_Result_I32_ksplc_sema_session_ctx_Sema_error_ok, .payload.ok = {(I32)((ksplc_sema_type_env_Builtin_type_id)kspl_ksplc_sema_type_env_Builtin_type_id_unknown)}};
@@ -114482,8 +114902,8 @@ static KSPL_UNUSED Slice_U8 kspl_priv_ksplc_sema_body_binary_op_method_name(Slic
   {
     Sz i = (Sz)0;
     for (; (Sz)((size_t)(i) + (size_t)((Sz)1)) < (Sz)14; i = (Sz)((size_t)(i) + (size_t)((Sz)2))) {
-      if (kspl_Slice_U8_Const_equals(kspl_priv_ksplc_sema_body_binary_OP_METHODS.data[kspl_bounds_check(i, 14, "ksplc/sema/body/binary", 530)], op)) {
-        return kspl_priv_ksplc_sema_body_binary_OP_METHODS.data[kspl_bounds_check((Sz)((size_t)(i) + (size_t)((Sz)1)), 14, "ksplc/sema/body/binary", 531)];
+      if (kspl_Slice_U8_Const_equals(kspl_priv_ksplc_sema_body_binary_OP_METHODS.data[kspl_bounds_check(i, 14, "ksplc/sema/body/binary", 533)], op)) {
+        return kspl_priv_ksplc_sema_body_binary_OP_METHODS.data[kspl_bounds_check((Sz)((size_t)(i) + (size_t)((Sz)1)), 14, "ksplc/sema/body/binary", 534)];
       }
     }
   }
@@ -114940,6 +115360,67 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_sema_body_binary_refuses_target_operator
   (void)__k_tmp1;
   (void)(kspl_std_str_Str_s(kspl_put_std_str_Str_Ptr_Slice_U8_Const(kspl_std_str_Str_s(kspl_put_std_str_Str_Ptr_Slice_U8_Const(__k_tmp1, kspl_ksplc_sema_type_env_Env_display(ctx->env, target_id)), kspl_lit_c7ebe756), op), kspl_lit_c35c598a));
   kspl_ksplc_sema_session_ctx_Sema_ctx_err(ctx, node, kspl_std_str_Str_slice(&ctx->scratch));
+  return true;
+}
+
+static const KSPL_UNUSED Slice_U8 kspl_lit_a18ab4e1 = KSPL_STR_INIT("' cannot compare '");
+static const KSPL_UNUSED Slice_U8 kspl_lit_bb3081d3 = KSPL_STR_INIT("' with '");
+static const KSPL_UNUSED Slice_U8 kspl_lit_ab1e4382 = KSPL_STR_INIT("'. A pointer is compared with a pointer or 'null'");
+static const KSPL_UNUSED Slice_U8 kspl_lit_dc46cfb6 = KSPL_STR_INIT(". To compare what it points at, write the dereference ('p$')");
+static KSPL_UNUSED Bool kspl_priv_ksplc_sema_body_binary_refuses_pointer_compare(ksplc_sema_session_ctx_Sema_ctx *ctx, ksplc_sema_body_binary_Operands pair) {
+  Bool left_ptr = kspl_ksplc_sema_type_env_Env_is_pointer(ctx->env, pair.left_id);
+  I32 __k_tmp1 = {0};
+  (void)__k_tmp1;
+  if (left_ptr) {
+    __k_tmp1 = pair.right_id;
+  }
+
+  else {
+    __k_tmp1 = pair.left_id;
+  }
+  I32 other_id = __k_tmp1;
+  if (left_ptr == kspl_ksplc_sema_type_env_Env_is_pointer(ctx->env, pair.right_id) || kspl_ksplc_sema_type_env_Env_is_fn_ptr(ctx->env, other_id) || kspl_ksplc_sema_type_env_is_unknown(other_id)) {
+    return false;
+  }
+
+  ksplc_base_ast_Ast_node *__k_tmp2 = {0};
+  (void)__k_tmp2;
+  if (!left_ptr) {
+    __k_tmp2 = pair.right;
+  }
+
+  else {
+    __k_tmp2 = pair.left;
+  }
+  Bool null_side = kspl_priv_ksplc_sema_body_binary_is_written_null(__k_tmp2);
+  I32 __k_tmp3 = {0};
+  (void)__k_tmp3;
+  if (left_ptr) {
+    __k_tmp3 = pair.left_id;
+  }
+
+  else {
+    __k_tmp3 = pair.right_id;
+  }
+  I32 ptr_id = __k_tmp3;
+  Slice_U8 __k_tmp4 = {0};
+  (void)__k_tmp4;
+  if (null_side) {
+    __k_tmp4 = kspl_lit_796e8643;
+  }
+
+  else {
+    __k_tmp4 = kspl_ksplc_sema_type_env_Env_display(ctx->env, ptr_id);
+  }
+  Slice_U8 shown = __k_tmp4;
+  std_str_Str *__k_tmp5 = kspl_std_str_Str_s(kspl_put_std_str_Str_Ptr_Slice_U8_Const(kspl_std_str_Str_s(kspl_put_std_str_Str_Ptr_Slice_U8_Const(kspl_std_str_Str_s(kspl_ksplc_sema_session_ctx_Sema_ctx_clear_scratch(ctx), kspl_lit_6ca8d3a3), pair.op), kspl_lit_a18ab4e1), shown), kspl_lit_bb3081d3);
+  (void)__k_tmp5;
+  (void)(kspl_std_str_Str_s(kspl_put_std_str_Str_Ptr_Slice_U8_Const(__k_tmp5, kspl_ksplc_sema_type_env_Env_display(ctx->env, other_id)), kspl_lit_ab1e4382));
+  if (!null_side) {
+    (void)(kspl_std_str_Str_s(&ctx->scratch, kspl_lit_dc46cfb6));
+  }
+
+  kspl_ksplc_sema_session_ctx_Sema_ctx_err(ctx, pair.node, kspl_std_str_Str_slice(&ctx->scratch));
   return true;
 }
 
@@ -115851,7 +116332,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_sema_decl_type_check_append_type_word_hi
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (Sz)17; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      Slice_U8_Array_2 row = __k_for_coll1.data[kspl_bounds_check(__k_for_idx1, 17, "ksplc/sema/decl/type_check", 65)];
+      Slice_U8_Array_2 row = __k_for_coll1.data[kspl_bounds_check(__k_for_idx1, 17, "ksplc/sema/decl/type_check", 66)];
       if (kspl_Slice_U8_Const_equals(name, row.data[(Sz)0])) {
         std_str_Str *__k_tmp3 = kspl_std_str_Str_s(&ctx->scratch, kspl_lit_cf01f729);
         (void)__k_tmp3;
@@ -115874,9 +116355,9 @@ static KSPL_UNUSED void kspl_priv_ksplc_sema_decl_type_check_append_type_word_hi
       Bool __k_tmp7 = name.len == primitive.len;
       (void)__k_tmp7;
       if (__k_tmp7) {
-        U8 __k_tmp6 = (U8)(*(kspl_Slice_U8_Const_at_ref(&name, (Sz)0, kspl_lit_c885aba3, (Sz)72)));
+        U8 __k_tmp6 = (U8)(*(kspl_Slice_U8_Const_at_ref(&name, (Sz)0, kspl_lit_c885aba3, (Sz)73)));
         (void)__k_tmp6;
-        __k_tmp7 = __k_tmp6 == kspl_U8_to_lower((*(kspl_Slice_U8_Const_at_ref(&primitive, (Sz)0, kspl_lit_c885aba3, (Sz)72))));
+        __k_tmp7 = __k_tmp6 == kspl_U8_to_lower((*(kspl_Slice_U8_Const_at_ref(&primitive, (Sz)0, kspl_lit_c885aba3, (Sz)73))));
       }
 
       Bool __k_tmp9 = __k_tmp7;
@@ -116044,7 +116525,7 @@ static KSPL_UNUSED Bool kspl_ksplc_sema_decl_type_check_names_missing_type(ksplc
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_c885aba3, (Sz)154)));
+      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_c885aba3, (Sz)155)));
       if (kspl_ksplc_sema_decl_type_check_names_missing_type(ctx, child)) {
         Bool __k_tmp6 = true;
         (void)__k_tmp6;
@@ -116146,7 +116627,7 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_sema_decl_type_check_sizeof_may_name_val
     return __k_tmp1;
   }
 
-  Slice_U8 head = kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_get(&names, (Sz)0, kspl_lit_c885aba3, (Sz)203)->text;
+  Slice_U8 head = kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_get(&names, (Sz)0, kspl_lit_c885aba3, (Sz)204)->text;
   if (bound != null) {
     std_list_List_Slice_U8_Const __k_for_coll1 = (*(bound));
     (void)__k_for_coll1;
@@ -116154,7 +116635,7 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_sema_decl_type_check_sizeof_may_name_val
       Sz __k_for_idx1 = (Sz)0;
       (void)__k_for_idx1;
       for (; __k_for_idx1 < __k_for_coll1.len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-        Slice_U8 name = (*(kspl_std_list_List_Slice_U8_Const_at(&__k_for_coll1, __k_for_idx1, kspl_lit_c885aba3, (Sz)205)));
+        Slice_U8 name = (*(kspl_std_list_List_Slice_U8_Const_at(&__k_for_coll1, __k_for_idx1, kspl_lit_c885aba3, (Sz)206)));
         if (kspl_Slice_U8_Const_equals(name, head)) {
           Bool __k_tmp4 = true;
           (void)__k_tmp4;
@@ -116194,7 +116675,7 @@ static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_collect_bound_names(ksplc_b
       Sz __k_for_idx1 = (Sz)0;
       (void)__k_for_idx1;
       for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-        ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_c885aba3, (Sz)218)));
+        ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_c885aba3, (Sz)219)));
         if (child->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_identifier) {
           kspl_std_list_List_Slice_U8_Const_push(out, child->text);
         }
@@ -116208,7 +116689,7 @@ static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_collect_bound_names(ksplc_b
     Sz __k_for_idx2 = (Sz)0;
     (void)__k_for_idx2;
     for (; __k_for_idx2 < (*__k_for_coll2)->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx2, kspl_lit_c885aba3, (Sz)221)));
+      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx2, kspl_lit_c885aba3, (Sz)222)));
       kspl_ksplc_base_ast_Ast_node_collect_bound_names(child, out);
     }
   }
@@ -116252,6 +116733,48 @@ static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_report_untyped_fn_ptr_param
   _mir_label_2:;
   }
   return;
+}
+
+static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_report_repeated_params(ksplc_base_ast_Ast_node *r, ksplc_sema_session_ctx_Sema_ctx *ctx) {
+  ksplc_base_ast_Ast_node *param_list = kspl_ksplc_base_ast_Ast_node_get_fn_params(r);
+  if (param_list == null) {
+    return;
+  }
+
+  std_map_Map_Slice_U8_Const_Bool seen = kspl_std_map_Map_Slice_U8_Const_Bool_new(null);
+  ksplc_base_ast_ext_Param_cursor __k_for_coll1 = kspl_ksplc_base_ast_ext_Param_cursor_new(param_list, false);
+  (void)__k_for_coll1;
+  {
+    for (;;) {
+      Option_ksplc_base_ast_Ast_node_Ptr __k_tmp3 = kspl_ksplc_base_ast_ext_Param_cursor_next(&__k_for_coll1);
+      (void)__k_tmp3;
+      switch (__k_tmp3.tag) {
+      case kspl_Option_ksplc_base_ast_Ast_node_Ptr_some: {
+        ksplc_base_ast_Ast_node *p = __k_tmp3.payload.some.value;
+        Slice_U8 name = kspl_ksplc_base_ast_Ast_node_find_text(p, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_identifier);
+        if (name.len > (Sz)0 && kspl_Option_Bool_unwrap_or(kspl_std_map_Map_Slice_U8_Const_Bool_get(&seen, name), false)) {
+          kspl_ksplc_sema_session_ctx_Sema_ctx_report_redefinition(ctx, p, name);
+        }
+
+        kspl_std_map_Map_Slice_U8_Const_Bool_set(&seen, name, true);
+        break;
+      }
+      case kspl_Option_ksplc_base_ast_Ast_node_Ptr_none: {
+        goto _mir_label_2;
+      }
+      default:
+        KSPL_UNREACHABLE();
+      }
+    }
+  _mir_label_2:;
+  }
+  {
+    kspl_std_map_Map_Slice_U8_Const_Bool_free(&seen);
+  }
+  return;
+  {
+    kspl_std_map_Map_Slice_U8_Const_Bool_free(&seen);
+  }
 }
 
 static const KSPL_UNUSED Slice_U8 kspl_lit_6f4a0add = KSPL_STR_INIT("a parameter without a default cannot follow one that has a default. Move the defaults to the end of the list");
@@ -116362,7 +116885,7 @@ static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_check_spelled_out_sugar(ksp
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_c885aba3, (Sz)308)));
+      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_c885aba3, (Sz)323)));
       kspl_ksplc_base_ast_Ast_node_check_spelled_out_sugar(child, ctx);
     }
   }
@@ -116401,7 +116924,7 @@ static KSPL_UNUSED Bool kspl_ksplc_base_ast_Ast_node_mentions_gen_param(ksplc_ba
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const ch = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_c885aba3, (Sz)330)));
+      ksplc_base_ast_Ast_node *const ch = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_c885aba3, (Sz)345)));
       if (kspl_ksplc_base_ast_Ast_node_mentions_gen_param(ch, gen_params)) {
         return true;
       }
@@ -116423,7 +116946,7 @@ static KSPL_UNUSED I32 kspl_ksplc_base_ast_Ast_node_push_own_gen_params(ksplc_ba
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const p = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_c885aba3, (Sz)341)));
+      ksplc_base_ast_Ast_node *const p = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_c885aba3, (Sz)356)));
       Option_ksplc_base_ast_Ast_node_Ptr __k_tmp3 = kspl_ksplc_base_ast_Ast_node_gen_param_id_node(p);
       (void)__k_tmp3;
       switch (__k_tmp3.tag) {
@@ -116597,7 +117120,7 @@ static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_validate_all_type_exprs(ksp
       Sz __k_for_idx1 = (Sz)0;
       (void)__k_for_idx1;
       for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-        ksplc_base_ast_Ast_node *const p_node = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_c885aba3, (Sz)426)));
+        ksplc_base_ast_Ast_node *const p_node = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_c885aba3, (Sz)441)));
         if (p_node->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_type_path || p_node->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_path) {
           kspl_priv_ksplc_sema_decl_type_check_check_and_report_type(p_node, ctx, gen_params, p_node);
         }
@@ -116661,9 +117184,13 @@ static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_validate_all_type_exprs(ksp
     Sz __k_for_idx2 = (Sz)0;
     (void)__k_for_idx2;
     for (; __k_for_idx2 < (*__k_for_coll2)->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx2, kspl_lit_c885aba3, (Sz)450)));
+      ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx2, kspl_lit_c885aba3, (Sz)465)));
       if (child->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_type_fn_sig && r->kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_fn) {
         kspl_ksplc_base_ast_Ast_node_report_untyped_fn_ptr_params(child, ctx);
+      }
+
+      if (child->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_type_fn_sig && kspl_ksplc_base_ast_Ast_node_find_child(r, (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_block) == null) {
+        kspl_ksplc_base_ast_Ast_node_report_repeated_params(child, ctx);
       }
 
       if (child->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_type_args && gen_params->len > (Sz)0) {
@@ -116683,7 +117210,7 @@ static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_validate_all_type_exprs(ksp
   }
 
   if (added_params > 0) {
-    kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_truncate(gen_params, (Sz)((size_t)(gen_params->len) - (size_t)((Sz)added_params)), kspl_lit_c885aba3, (Sz)464);
+    kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_truncate(gen_params, (Sz)((size_t)(gen_params->len) - (size_t)((Sz)added_params)), kspl_lit_c885aba3, (Sz)481);
   }
 
   {
@@ -118130,7 +118657,7 @@ static KSPL_UNUSED Result_I32_ksplc_sema_session_ctx_Sema_error kspl_ksplc_sema_
     switch (__k_tmp3.tag) {
     case kspl_Option_ksplc_base_ast_Ast_node_Ptr_some: {
       ksplc_base_ast_Ast_node *constructor = __k_tmp3.payload.some.value;
-      kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_set(node->children, (Sz)0, constructor, kspl_lit_94896d4f, (Sz)91);
+      kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_set(node->children, (Sz)0, constructor, kspl_lit_94896d4f, (Sz)92);
       Result_I32_ksplc_sema_session_ctx_Sema_error __k_tmp4 = kspl_ksplc_sema_body_postfix_infer(node, ctx, expected_id);
       (void)__k_tmp4;
       if (__k_tmp4.tag == kspl_Result_I32_ksplc_sema_session_ctx_Sema_error_err) {
@@ -118199,6 +118726,10 @@ static KSPL_UNUSED Result_I32_ksplc_sema_session_ctx_Sema_error kspl_ksplc_sema_
     return kspl_priv_ksplc_sema_body_postfix_infer_dot_postfix(ctx, node, left, target_id, expected_id);
   }
 
+  if (!kspl_Slice_U8_Const_equals(op, kspl_lit_307be7d1) && kspl_ksplc_sema_body_resolve_path_refuse_non_value(ctx, left)) {
+    return (Result_I32_ksplc_sema_session_ctx_Sema_error){.tag = kspl_Result_I32_ksplc_sema_session_ctx_Sema_error_ok, .payload.ok = {(I32)((ksplc_sema_type_env_Builtin_type_id)kspl_ksplc_sema_type_env_Builtin_type_id_unknown)}};
+  }
+
   if (kspl_Slice_U8_Const_equals(op, kspl_lit_307be7d1)) {
     if (left->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_primitive_type) {
       return (Result_I32_ksplc_sema_session_ctx_Sema_error){.tag = kspl_Result_I32_ksplc_sema_session_ctx_Sema_error_ok, .payload.ok = {(I32)((ksplc_sema_type_env_Builtin_type_id)kspl_ksplc_sema_type_env_Builtin_type_id_unknown)}};
@@ -118209,7 +118740,7 @@ static KSPL_UNUSED Result_I32_ksplc_sema_session_ctx_Sema_error kspl_ksplc_sema_
     switch (__k_tmp9.tag) {
     case kspl_Option_ksplc_base_ast_Ast_node_Ptr_some: {
       ksplc_base_ast_Ast_node *constructor = __k_tmp9.payload.some.value;
-      kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_set(node->children, (Sz)0, constructor, kspl_lit_94896d4f, (Sz)123);
+      kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_set(node->children, (Sz)0, constructor, kspl_lit_94896d4f, (Sz)126);
       Result_I32_ksplc_sema_session_ctx_Sema_error __k_tmp10 = kspl_ksplc_sema_body_postfix_infer(node, ctx, expected_id);
       (void)__k_tmp10;
       if (__k_tmp10.tag == kspl_Result_I32_ksplc_sema_session_ctx_Sema_error_err) {
@@ -118857,7 +119388,7 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_sema_body_postfix_path_meant(ksplc_sema_
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const part = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_94896d4f, (Sz)533)));
+      ksplc_base_ast_Ast_node *const part = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_94896d4f, (Sz)536)));
       if (part->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_identifier) {
         (void)(kspl_std_str_Str_c(kspl_std_str_Str_s(&dotted, part->text), 46));
       }
@@ -118893,6 +119424,7 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_sema_body_postfix_path_meant(ksplc_sema_
 }
 
 static const KSPL_UNUSED Slice_U8 kspl_lit_d290501f = KSPL_STR_INIT("a cast to 'Bool' is not carried; compare instead ('x != 0', 'p != null')");
+static const KSPL_UNUSED Slice_U8 kspl_lit_c73dffb4 = KSPL_STR_INIT("a float holds no address. Read what it points at ('p$')");
 static const KSPL_UNUSED Slice_U8 kspl_lit_45273bef = KSPL_STR_INIT("only a number, a Bool, a scalar enum or a pointer converts to a number. Read the field that holds the value");
 static KSPL_UNUSED void kspl_priv_ksplc_sema_body_postfix_check_scalar_cast_source(ksplc_sema_session_ctx_Sema_ctx *ctx, ksplc_base_ast_Ast_node *node, I32 as_target_id, I32 src_id) {
   if (kspl_ksplc_sema_type_env_is_unknown(src_id) || kspl_ksplc_sema_type_env_is_unknown(as_target_id)) {
@@ -118904,6 +119436,11 @@ static KSPL_UNUSED void kspl_priv_ksplc_sema_body_postfix_check_scalar_cast_sour
   Slice_U8 what = kspl_lit_21a7a1f5;
   if (kspl_ksplc_sema_type_env_Env_is_bool(ctx->env, dst) && !kspl_ksplc_sema_type_env_Env_is_bool(ctx->env, src)) {
     what = kspl_lit_d290501f;
+  }
+
+  else
+      if (kspl_ksplc_sema_type_env_Env_is_float(ctx->env, dst) && (kspl_ksplc_sema_type_env_Env_is_pointer(ctx->env, src) || kspl_ksplc_sema_type_env_Env_is_fn_ptr(ctx->env, src))) {
+    what = kspl_lit_c73dffb4;
   }
 
   else
@@ -119048,11 +119585,11 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_sema_body_postfix_same_signature(const k
       Sz i = __k_tmp5;
       ksplc_sema_type_env_Env *__k_tmp7 = ctx->env;
       (void)__k_tmp7;
-      I32 __k_tmp6 = kspl_ksplc_sema_type_env_Env_get_clean_real_type(__k_tmp7, kspl_std_list_List_I32_get(left->params, i, kspl_lit_94896d4f, (Sz)643));
+      I32 __k_tmp6 = kspl_ksplc_sema_type_env_Env_get_clean_real_type(__k_tmp7, kspl_std_list_List_I32_get(left->params, i, kspl_lit_94896d4f, (Sz)649));
       (void)__k_tmp6;
       ksplc_sema_type_env_Env *__k_tmp8 = ctx->env;
       (void)__k_tmp8;
-      if (__k_tmp6 != kspl_ksplc_sema_type_env_Env_get_clean_real_type(__k_tmp8, kspl_std_list_List_I32_get(right->params, i, kspl_lit_94896d4f, (Sz)644))) {
+      if (__k_tmp6 != kspl_ksplc_sema_type_env_Env_get_clean_real_type(__k_tmp8, kspl_std_list_List_I32_get(right->params, i, kspl_lit_94896d4f, (Sz)650))) {
         return false;
       }
     }
@@ -120640,7 +121177,7 @@ static KSPL_UNUSED Result_Void_ksplc_sema_session_ctx_Sema_error kspl_ksplc_base
   }
 
   kspl_ksplc_sema_body_lint_stmt_lint_multiline_call_subject(ctx, cond_node, kspl_lit_81c6bafb);
-  Result_I32_ksplc_sema_session_ctx_Sema_error __k_tmp2 = kspl_ksplc_base_ast_Ast_node_infer_expr(cond_node, ctx, (I32)((ksplc_sema_type_env_Builtin_type_id)kspl_ksplc_sema_type_env_Builtin_type_id_unknown));
+  Result_I32_ksplc_sema_session_ctx_Sema_error __k_tmp2 = kspl_ksplc_base_ast_Ast_node_infer_value(cond_node, ctx);
   (void)__k_tmp2;
   if (__k_tmp2.tag == kspl_Result_I32_ksplc_sema_session_ctx_Sema_error_err) {
     {
@@ -122458,7 +122995,7 @@ static KSPL_UNUSED Result_Void_ksplc_sema_session_ctx_Sema_error kspl_ksplc_base
       }
 
       else
-          if (kspl_ksplc_sema_body_resolve_path_refuse_type_name(ctx, expr_node) || kspl_ksplc_sema_session_ctx_Sema_ctx_has_error_in_fn(ctx) || kspl_priv_ksplc_sema_body_stmt_reads_untyped_binding(expr_node)) {
+          if (kspl_ksplc_sema_body_resolve_path_refuse_non_value(ctx, expr_node) || kspl_ksplc_sema_session_ctx_Sema_ctx_has_error_in_fn(ctx) || kspl_priv_ksplc_sema_body_stmt_reads_untyped_binding(expr_node)) {
         say = false;
       }
 
@@ -122733,7 +123270,7 @@ static const KSPL_UNUSED Slice_U8 kspl_lit_435898a0 = KSPL_STR_INIT("' is unused
 static KSPL_UNUSED Result_Void_ksplc_sema_session_ctx_Sema_error kspl_ksplc_base_ast_Ast_node_infer_discarded_value(ksplc_base_ast_Ast_node *r, ksplc_sema_session_ctx_Sema_ctx *ctx) {
   Bool prev_unread = ctx->fn_ctx.catch_value_unread;
   ctx->fn_ctx.catch_value_unread = true;
-  Result_I32_ksplc_sema_session_ctx_Sema_error __k_tmp1 = kspl_ksplc_base_ast_Ast_node_infer_expr(r, ctx, (I32)((ksplc_sema_type_env_Builtin_type_id)kspl_ksplc_sema_type_env_Builtin_type_id_unknown));
+  Result_I32_ksplc_sema_session_ctx_Sema_error __k_tmp1 = kspl_ksplc_base_ast_Ast_node_infer_value(r, ctx);
   (void)__k_tmp1;
   I32 __k_tmp2 = {0};
   (void)__k_tmp2;
@@ -122794,7 +123331,7 @@ static KSPL_UNUSED Result_ksplc_sema_body_stmt_Index_write_ksplc_sema_session_ct
   }
 
   ksplc_base_ast_Ast_node *recv_node = kspl_ksplc_base_ast_Ast_node_get_postfix_receiver(left);
-  Result_I32_ksplc_sema_session_ctx_Sema_error __k_tmp1 = kspl_ksplc_base_ast_Ast_node_infer_expr(recv_node, ctx, (I32)((ksplc_sema_type_env_Builtin_type_id)kspl_ksplc_sema_type_env_Builtin_type_id_unknown));
+  Result_I32_ksplc_sema_session_ctx_Sema_error __k_tmp1 = kspl_ksplc_base_ast_Ast_node_infer_value(recv_node, ctx);
   (void)__k_tmp1;
   if (__k_tmp1.tag == kspl_Result_I32_ksplc_sema_session_ctx_Sema_error_err) {
     KSPL_RECORD_TRACE();
@@ -122932,7 +123469,7 @@ static KSPL_UNUSED Result_Void_ksplc_sema_session_ctx_Sema_error kspl_ksplc_base
     }
 
     else {
-      Result_I32_ksplc_sema_session_ctx_Sema_error __k_tmp5 = kspl_ksplc_base_ast_Ast_node_infer_expr(left, ctx, (I32)((ksplc_sema_type_env_Builtin_type_id)kspl_ksplc_sema_type_env_Builtin_type_id_unknown));
+      Result_I32_ksplc_sema_session_ctx_Sema_error __k_tmp5 = kspl_ksplc_base_ast_Ast_node_infer_value(left, ctx);
       (void)__k_tmp5;
       if (__k_tmp5.tag == kspl_Result_I32_ksplc_sema_session_ctx_Sema_error_err) {
         {
@@ -123253,7 +123790,7 @@ static KSPL_UNUSED Result_Void_ksplc_sema_session_ctx_Sema_error kspl_ksplc_base
       {
         I32 i = (I32)((U32)((I32)ctx->jump_stack->len) - (U32)(1));
         for (; i >= 0; i = (I32)((U32)(i) - (U32)(1))) {
-          Slice_U8 __k_tmp4 = kspl_std_list_List_ksplc_sema_session_ctx_Jump_label_get(ctx->jump_stack, (Sz)i, kspl_lit_bd8aaca8, (Sz)774).name;
+          Slice_U8 __k_tmp4 = kspl_std_list_List_ksplc_sema_session_ctx_Jump_label_get(ctx->jump_stack, (Sz)i, kspl_lit_bd8aaca8, (Sz)771).name;
           (void)__k_tmp4;
           if (kspl_Slice_U8_Const_equals(__k_tmp4, target_label)) {
             found = true;
@@ -123273,7 +123810,7 @@ static KSPL_UNUSED Result_Void_ksplc_sema_session_ctx_Sema_error kspl_ksplc_base
       return (Result_Void_ksplc_sema_session_ctx_Sema_error){.tag = kspl_Result_Void_ksplc_sema_session_ctx_Sema_error_err, .payload.err = {.error = (ksplc_sema_session_ctx_Sema_error)kspl_ksplc_sema_session_ctx_Sema_error_analysis_failed}};
     }
 
-    if (r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_continue && !kspl_std_list_List_ksplc_sema_session_ctx_Jump_label_get(ctx->jump_stack, (Sz)target_idx, kspl_lit_bd8aaca8, (Sz)782).is_loop) {
+    if (r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_continue && !kspl_std_list_List_ksplc_sema_session_ctx_Jump_label_get(ctx->jump_stack, (Sz)target_idx, kspl_lit_bd8aaca8, (Sz)779).is_loop) {
       std_str_Str *__k_tmp6 = kspl_std_str_Str_s(kspl_ksplc_sema_session_ctx_Sema_ctx_clear_scratch(ctx), kspl_lit_8d74c98c);
       (void)__k_tmp6;
       (void)(kspl_std_str_Str_s(kspl_put_std_str_Str_Ptr_Slice_U8_Const(__k_tmp6, target_label), kspl_lit_b7e3fb1e));
@@ -123282,7 +123819,7 @@ static KSPL_UNUSED Result_Void_ksplc_sema_session_ctx_Sema_error kspl_ksplc_base
       return (Result_Void_ksplc_sema_session_ctx_Sema_error){.tag = kspl_Result_Void_ksplc_sema_session_ctx_Sema_error_err, .payload.err = {.error = (ksplc_sema_session_ctx_Sema_error)kspl_ksplc_sema_session_ctx_Sema_error_analysis_failed}};
     }
 
-    ksplc_base_ast_Ast_node *__k_tmp7 = kspl_std_list_List_ksplc_sema_session_ctx_Jump_label_get(ctx->jump_stack, (Sz)target_idx, kspl_lit_bd8aaca8, (Sz)788).name_node;
+    ksplc_base_ast_Ast_node *__k_tmp7 = kspl_std_list_List_ksplc_sema_session_ctx_Jump_label_get(ctx->jump_stack, (Sz)target_idx, kspl_lit_bd8aaca8, (Sz)785).name_node;
     (void)__k_tmp7;
     label_node->def_node = __k_tmp7;
   }
@@ -123292,7 +123829,7 @@ static KSPL_UNUSED Result_Void_ksplc_sema_session_ctx_Sema_error kspl_ksplc_base
       {
         I32 i = (I32)((U32)((I32)ctx->jump_stack->len) - (U32)(1));
         for (; i >= 0; i = (I32)((U32)(i) - (U32)(1))) {
-          if (kspl_std_list_List_ksplc_sema_session_ctx_Jump_label_get(ctx->jump_stack, (Sz)i, kspl_lit_bd8aaca8, (Sz)791).is_loop) {
+          if (kspl_std_list_List_ksplc_sema_session_ctx_Jump_label_get(ctx->jump_stack, (Sz)i, kspl_lit_bd8aaca8, (Sz)788).is_loop) {
             target_idx = i;
             goto _mir_label_9;
           }
@@ -123318,11 +123855,11 @@ static KSPL_UNUSED Result_Void_ksplc_sema_session_ctx_Sema_error kspl_ksplc_base
     return (Result_Void_ksplc_sema_session_ctx_Sema_error){.tag = kspl_Result_Void_ksplc_sema_session_ctx_Sema_error_err, .payload.err = {.error = (ksplc_sema_session_ctx_Sema_error)kspl_ksplc_sema_session_ctx_Sema_error_analysis_failed}};
   }
 
-  ksplc_base_ast_Ast_node *__k_tmp12 = kspl_std_list_List_ksplc_sema_session_ctx_Jump_label_get(ctx->jump_stack, (Sz)target_idx, kspl_lit_bd8aaca8, (Sz)806).stmt;
+  ksplc_base_ast_Ast_node *__k_tmp12 = kspl_std_list_List_ksplc_sema_session_ctx_Jump_label_get(ctx->jump_stack, (Sz)target_idx, kspl_lit_bd8aaca8, (Sz)803).stmt;
   (void)__k_tmp12;
   r->def_node = __k_tmp12;
   if (r->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_break) {
-    kspl_ksplc_base_ast_Ast_node_mark_left_by_break(kspl_std_list_List_ksplc_sema_session_ctx_Jump_label_get(ctx->jump_stack, (Sz)target_idx, kspl_lit_bd8aaca8, (Sz)808).stmt);
+    kspl_ksplc_base_ast_Ast_node_mark_left_by_break(kspl_std_list_List_ksplc_sema_session_ctx_Jump_label_get(ctx->jump_stack, (Sz)target_idx, kspl_lit_bd8aaca8, (Sz)805).stmt);
   }
 
   return (Result_Void_ksplc_sema_session_ctx_Sema_error){.tag = kspl_Result_Void_ksplc_sema_session_ctx_Sema_error_ok};
@@ -124544,8 +125081,25 @@ static KSPL_UNUSED Result_I32_ksplc_sema_session_ctx_Sema_error kspl_ksplc_base_
   KSPL_UNREACHABLE();
 }
 
+static KSPL_UNUSED Result_I32_ksplc_sema_session_ctx_Sema_error kspl_ksplc_base_ast_Ast_node_infer_value(ksplc_base_ast_Ast_node *r, ksplc_sema_session_ctx_Sema_ctx *ctx) {
+  Result_I32_ksplc_sema_session_ctx_Sema_error __k_tmp1 = kspl_ksplc_base_ast_Ast_node_infer_expr(r, ctx, (I32)((ksplc_sema_type_env_Builtin_type_id)kspl_ksplc_sema_type_env_Builtin_type_id_unknown));
+  (void)__k_tmp1;
+  if (__k_tmp1.tag == kspl_Result_I32_ksplc_sema_session_ctx_Sema_error_err) {
+    KSPL_RECORD_TRACE();
+    return (Result_I32_ksplc_sema_session_ctx_Sema_error){.tag = kspl_Result_I32_ksplc_sema_session_ctx_Sema_error_err, .payload.err = {.error = __k_tmp1.payload.err.error}};
+  }
+
+  I32 type_id = __k_tmp1.payload.ok.value;
+  if (kspl_ksplc_sema_body_resolve_path_refuse_non_value(ctx, r)) {
+    KSPL_START_TRACE();
+    return (Result_I32_ksplc_sema_session_ctx_Sema_error){.tag = kspl_Result_I32_ksplc_sema_session_ctx_Sema_error_err, .payload.err = {.error = (ksplc_sema_session_ctx_Sema_error)kspl_ksplc_sema_session_ctx_Sema_error_analysis_failed}};
+  }
+
+  return (Result_I32_ksplc_sema_session_ctx_Sema_error){.tag = kspl_Result_I32_ksplc_sema_session_ctx_Sema_error_ok, .payload.ok = {type_id}};
+}
+
 static KSPL_UNUSED Result_I32_ksplc_sema_session_ctx_Sema_error kspl_ksplc_base_ast_Ast_node_settle_expected(ksplc_base_ast_Ast_node *r, ksplc_sema_session_ctx_Sema_ctx *ctx, I32 type_id, I32 expected_id) {
-  if (!kspl_ksplc_sema_type_env_is_unknown(expected_id) && kspl_ksplc_sema_body_resolve_path_refuse_type_name(ctx, r)) {
+  if (!kspl_ksplc_sema_type_env_is_unknown(expected_id) && kspl_ksplc_sema_body_resolve_path_refuse_non_value(ctx, r)) {
     r->type_id = (I32)((ksplc_sema_type_env_Builtin_type_id)kspl_ksplc_sema_type_env_Builtin_type_id_unknown);
     return (Result_I32_ksplc_sema_session_ctx_Sema_error){.tag = kspl_Result_I32_ksplc_sema_session_ctx_Sema_error_ok, .payload.ok = {r->type_id}};
   }
@@ -124966,6 +125520,11 @@ static KSPL_UNUSED Result_I32_ksplc_sema_session_ctx_Sema_error kspl_priv_ksplc_
   }
 
   I32 f_id = __k_tmp3.payload.ok.value;
+  if (kspl_ksplc_sema_type_env_is_unknown(expected_id) && (kspl_ksplc_sema_body_resolve_path_refuse_non_value(ctx, true_node) || kspl_ksplc_sema_body_resolve_path_refuse_non_value(ctx, false_node))) {
+    KSPL_START_TRACE();
+    return (Result_I32_ksplc_sema_session_ctx_Sema_error){.tag = kspl_Result_I32_ksplc_sema_session_ctx_Sema_error_err, .payload.err = {.error = (ksplc_sema_session_ctx_Sema_error)kspl_ksplc_sema_session_ctx_Sema_error_analysis_failed}};
+  }
+
   I32 __k_tmp4 = {0};
   (void)__k_tmp4;
   if (!kspl_ksplc_sema_type_env_is_unknown(t_id)) {
@@ -125173,13 +125732,13 @@ static KSPL_UNUSED Slice_U8 kspl_priv_ksplc_sema_body_expr_variant_holding(const
       Sz __k_for_idx1 = (Sz)0;
       (void)__k_for_idx1;
       for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-        ksplc_sema_type_def_Enum_variant *const v = (*(kspl_std_list_List_ksplc_sema_type_def_Enum_variant_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_5a58e697, (Sz)544)));
+        ksplc_sema_type_def_Enum_variant *const v = (*(kspl_std_list_List_ksplc_sema_type_def_Enum_variant_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_5a58e697, (Sz)558)));
         Bool __k_tmp5 = v->payload_fields->len == (Sz)1;
         (void)__k_tmp5;
         if (__k_tmp5) {
           ksplc_sema_type_env_Env *__k_tmp4 = ctx->env;
           (void)__k_tmp4;
-          __k_tmp5 = kspl_ksplc_sema_type_env_Env_get_real_type(__k_tmp4, kspl_std_list_List_ksplc_sema_type_def_Struct_field_Ptr_get(v->payload_fields, (Sz)0, kspl_lit_5a58e697, (Sz)546)->type_id) == payload_id;
+          __k_tmp5 = kspl_ksplc_sema_type_env_Env_get_real_type(__k_tmp4, kspl_std_list_List_ksplc_sema_type_def_Struct_field_Ptr_get(v->payload_fields, (Sz)0, kspl_lit_5a58e697, (Sz)560)->type_id) == payload_id;
         }
 
         if (__k_tmp5) {
@@ -125233,7 +125792,7 @@ static KSPL_UNUSED Result_I32_ksplc_sema_session_ctx_Sema_error kspl_priv_ksplc_
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const ch = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_5a58e697, (Sz)575)));
+      ksplc_base_ast_Ast_node *const ch = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_5a58e697, (Sz)589)));
       if (ch->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_identifier) {
         err_id_node = ch;
       }
@@ -125379,7 +125938,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_sema_body_expr_lint_rethrow_only(ksplc_s
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const c_node = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_5a58e697, (Sz)653)));
+      ksplc_base_ast_Ast_node *const c_node = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_5a58e697, (Sz)667)));
       if (c_node->kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_empty && c_node->kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_underscore) {
         stmt_count = (I32)((U32)(stmt_count) + (U32)(1));
         target_stmt = c_node;
@@ -125643,7 +126202,7 @@ static KSPL_UNUSED void kspl_ksplc_sema_body_call_args_check_args_against_instan
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
       {
-        ksplc_base_ast_Ast_node *const arg_node = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_2b510134, (Sz)36)));
+        ksplc_base_ast_Ast_node *const arg_node = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_2b510134, (Sz)37)));
         if (kspl_ksplc_base_ast_Ast_node_is_literal(arg_node, kspl_lit_541722d5)) {
           goto _mir_label_1;
         }
@@ -125768,7 +126327,7 @@ static KSPL_UNUSED Result_Void_ksplc_sema_session_ctx_Sema_error kspl_ksplc_sema
       Sz __k_for_idx1 = (Sz)0;
       (void)__k_for_idx1;
       for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-        ksplc_base_ast_Ast_node *const arg_node = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_2b510134, (Sz)84)));
+        ksplc_base_ast_Ast_node *const arg_node = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_2b510134, (Sz)85)));
         if (!kspl_ksplc_base_ast_Ast_node_is_literal(arg_node, kspl_lit_541722d5)) {
           a_count = (Sz)((size_t)(a_count) + (size_t)((Sz)1));
         }
@@ -125808,14 +126367,14 @@ static KSPL_UNUSED Result_Void_ksplc_sema_session_ctx_Sema_error kspl_ksplc_sema
     (void)__k_for_idx2;
     for (; __k_for_idx2 < (*__k_for_coll2)->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
       {
-        ksplc_base_ast_Ast_node *const arg_node = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx2, kspl_lit_2b510134, (Sz)94)));
+        ksplc_base_ast_Ast_node *const arg_node = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx2, kspl_lit_2b510134, (Sz)95)));
         if (kspl_ksplc_base_ast_Ast_node_is_literal(arg_node, kspl_lit_541722d5)) {
           goto _mir_label_7;
         }
 
         I32 expected_id = (I32)((ksplc_sema_type_env_Builtin_type_id)kspl_ksplc_sema_type_env_Builtin_type_id_unknown);
         if (pos < sig->params->len) {
-          expected_id = kspl_std_list_List_I32_get(sig->params, pos, kspl_lit_2b510134, (Sz)99);
+          expected_id = kspl_std_list_List_I32_get(sig->params, pos, kspl_lit_2b510134, (Sz)100);
         }
 
         Result_I32_ksplc_sema_session_ctx_Sema_error __k_tmp9 = kspl_ksplc_base_ast_Ast_node_infer_expr(arg_node, ctx, expected_id);
@@ -125895,7 +126454,7 @@ static KSPL_UNUSED Result_Void_ksplc_sema_session_ctx_Sema_error kspl_ksplc_sema
         Sz __k_for_idx1 = (Sz)0;
         (void)__k_for_idx1;
         for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-          ksplc_base_ast_Ast_node *const arg_child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_2b510134, (Sz)137)));
+          ksplc_base_ast_Ast_node *const arg_child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_2b510134, (Sz)138)));
           if (!kspl_ksplc_base_ast_Ast_node_is_literal(arg_child, kspl_lit_541722d5)) {
             a_count = (Sz)((size_t)(a_count) + (size_t)((Sz)1));
           }
@@ -125962,7 +126521,7 @@ static KSPL_UNUSED Result_Void_ksplc_sema_session_ctx_Sema_error kspl_ksplc_sema
     (void)__k_for_idx2;
     for (; __k_for_idx2 < (*__k_for_coll2)->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
       {
-        ksplc_base_ast_Ast_node *const arg_node = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx2, kspl_lit_2b510134, (Sz)172)));
+        ksplc_base_ast_Ast_node *const arg_node = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll2)), __k_for_idx2, kspl_lit_2b510134, (Sz)173)));
         if (kspl_ksplc_base_ast_Ast_node_is_literal(arg_node, kspl_lit_541722d5)) {
           goto _mir_label_7;
         }
@@ -126009,6 +126568,11 @@ static KSPL_UNUSED Result_Void_ksplc_sema_session_ctx_Sema_error kspl_ksplc_sema
         }
 
         I32 eval_id = __k_tmp12.payload.ok.value;
+        if (kspl_ksplc_sema_type_env_is_unknown(expected_arg_id) && kspl_ksplc_sema_body_resolve_path_refuse_non_value(ctx, arg_node)) {
+          KSPL_START_TRACE();
+          return (Result_Void_ksplc_sema_session_ctx_Sema_error){.tag = kspl_Result_Void_ksplc_sema_session_ctx_Sema_error_err, .payload.err = {.error = (ksplc_sema_session_ctx_Sema_error)kspl_ksplc_sema_session_ctx_Sema_error_analysis_failed}};
+        }
+
         if (in_tail) {
           kspl_ksplc_sema_session_ctx_Sema_ctx_check_variadic_arg(ctx, eval_id, arg_node);
         }
@@ -132632,7 +133196,10 @@ static KSPL_UNUSED Bool kspl_ksplc_base_ast_Ast_node_lower_built_return(ksplc_ba
   case kspl_ksplc_sema_body_large_value_In_place_by_field:
   case kspl_ksplc_sema_body_large_value_In_place_zeroed: {
     std_list_List_ksplc_base_ast_Ast_node_Ptr writes = kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_new(null);
-    kspl_priv_ksplc_lower_in_place_add_field_writes(lctx, out_place, value, &writes);
+    if (kind == (ksplc_sema_body_large_value_In_place)kspl_ksplc_sema_body_large_value_In_place_by_field) {
+      kspl_priv_ksplc_lower_in_place_add_field_writes(lctx, out_place, value, &writes);
+    }
+
     kspl_ksplc_base_ast_Ast_node_drop_field_inits(value);
     kspl_priv_ksplc_lower_in_place_lower_now(kspl_ksplc_base_ast_Ast_node_build_assign_stmt(kspl_ksplc_base_ast_Ast_node_clone(out_place), value, loc), lctx);
     const std_list_List_ksplc_base_ast_Ast_node_Ptr *__k_for_coll1 = &writes;
@@ -132641,7 +133208,7 @@ static KSPL_UNUSED Bool kspl_ksplc_base_ast_Ast_node_lower_built_return(ksplc_ba
       Sz __k_for_idx1 = (Sz)0;
       (void)__k_for_idx1;
       for (; __k_for_idx1 < __k_for_coll1->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-        ksplc_base_ast_Ast_node *const w = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref(__k_for_coll1, __k_for_idx1, kspl_lit_4538b773, (Sz)62)));
+        ksplc_base_ast_Ast_node *const w = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref(__k_for_coll1, __k_for_idx1, kspl_lit_4538b773, (Sz)64)));
         kspl_priv_ksplc_lower_in_place_lower_now(w, lctx);
       }
     }
@@ -132675,7 +133242,7 @@ static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_drop_field_inits(ksplc_base
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_4538b773, (Sz)76)));
+      ksplc_base_ast_Ast_node *const c = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_4538b773, (Sz)78)));
       if (c->kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_field_init) {
         kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_push(kept, c);
       }
@@ -132714,13 +133281,13 @@ static KSPL_UNUSED void kspl_priv_ksplc_lower_in_place_add_field_writes(ksplc_lo
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
       {
-        ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_4538b773, (Sz)95)));
+        ksplc_base_ast_Ast_node *const child = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_4538b773, (Sz)97)));
         if (child->kind_id != (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_expr_field_init || child->children->len == (Sz)0) {
           goto _mir_label_4;
         }
 
         kspl_ksplc_base_ast_Ast_node_ice_assert(child, child->ival >= 0 && (Sz)child->ival < def->fields_list->len, kspl_lit_221f2cfe);
-        ksplc_sema_type_def_Struct_field *field = kspl_std_list_List_ksplc_sema_type_def_Struct_field_Ptr_get(def->fields_list, (Sz)child->ival, kspl_lit_4538b773, (Sz)100);
+        ksplc_sema_type_def_Struct_field *field = kspl_std_list_List_ksplc_sema_type_def_Struct_field_Ptr_get(def->fields_list, (Sz)child->ival, kspl_lit_4538b773, (Sz)102);
         ksplc_base_ast_Ast_node *value = kspl_ksplc_base_ast_Ast_node_get_field_init_expr(child);
         ksplc_base_ast_Ast_node *__k_tmp6 = kspl_ksplc_base_ast_Ast_node_clone(place);
         (void)__k_tmp6;
@@ -149208,7 +149775,6 @@ static const KSPL_UNUSED Slice_U8 kspl_lit_3d839051 = KSPL_STR_INIT("' has a zer
 static const KSPL_UNUSED Slice_U8 kspl_lit_16af7cb6 = KSPL_STR_INIT("after it (for example '05')");
 static const KSPL_UNUSED Slice_U8 kspl_lit_f7ec046f = KSPL_STR_INIT("' pads with zeros and groups with ','. Pad with spaces (drop the '0'), or drop the ','");
 static const KSPL_UNUSED Slice_U8 kspl_lit_a9409e83 = KSPL_STR_INIT("' combines '");
-static const KSPL_UNUSED Slice_U8 kspl_lit_bb3081d3 = KSPL_STR_INIT("' with '");
 static const KSPL_UNUSED Slice_U8 kspl_lit_01ac0f6b = KSPL_STR_INIT("', which has nothing to ");
 static const KSPL_UNUSED Slice_U8 kspl_lit_2f45716c = KSPL_STR_INIT("apply it to. ");
 static const KSPL_UNUSED Slice_U8 kspl_lit_ac8a5951 = KSPL_STR_INIT("'c' takes nothing else (it writes one byte as a character)");
@@ -149263,7 +149829,9 @@ static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_block_else_if_beside_bind(k
     return;
   }
 
-  kspl_ksplc_base_ast_Ast_node_set_child(r, (Sz)3, kspl_ksplc_base_ast_Ast_node_add_child(kspl_ksplc_base_ast_Ast_node_build_block(alt->loc), alt));
+  ksplc_base_ast_Ast_node *block = kspl_ksplc_base_ast_Ast_node_add_child(kspl_ksplc_base_ast_Ast_node_build_block(alt->loc), alt);
+  kspl_ksplc_base_ast_Ast_node_mark_else_if_block(block);
+  kspl_ksplc_base_ast_Ast_node_set_child(r, (Sz)3, block);
   return;
 }
 
@@ -154724,10 +155292,11 @@ static KSPL_UNUSED Sz kspl_ksplc_base_ast_Ast_node_deepest_block(const ksplc_bas
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_ast_Ast_node *const ch = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_2791b2d3, (Sz)563)));
+      ksplc_base_ast_Ast_node *const ch = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_2791b2d3, (Sz)564)));
+      Bool opens = ch->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_block && !kspl_ksplc_base_ast_Ast_node_is_else_if_block(ch);
       Sz __k_tmp3 = {0};
       (void)__k_tmp3;
-      if (ch->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_stmt_block) {
+      if (opens) {
         __k_tmp3 = (Sz)((size_t)(depth) + (size_t)((Sz)1));
       }
 
@@ -154784,7 +155353,7 @@ static KSPL_UNUSED Result_Void_ksplc_sema_session_ctx_Sema_error kspl_ksplc_base
       Sz __k_for_idx1 = (Sz)0;
       (void)__k_for_idx1;
       for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-        ksplc_base_ast_Ast_node *const m = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_2791b2d3, (Sz)597)));
+        ksplc_base_ast_Ast_node *const m = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_2791b2d3, (Sz)599)));
         if (m->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_decl_fn && !kspl_ksplc_base_ast_Ast_node_is_generic_template(m)) {
           Result_Void_ksplc_sema_session_ctx_Sema_error __k_tmp4 = kspl_ksplc_base_ast_Ast_node_infer_fn(m, ctx);
           (void)__k_tmp4;
@@ -154840,7 +155409,7 @@ static KSPL_UNUSED void kspl_ksplc_base_ast_Ast_node_infer_compile_directive(ksp
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
       {
-        ksplc_base_ast_Ast_node *const ch = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_2791b2d3, (Sz)613)));
+        ksplc_base_ast_Ast_node *const ch = (*(kspl_std_list_List_ksplc_base_ast_Ast_node_Ptr_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_2791b2d3, (Sz)615)));
         if (ch->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_literal || ch->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_keyword || ch->kind_id == (ksplc_base_ast_kinds_Ast_kind)kspl_ksplc_base_ast_kinds_Ast_kind_k_directive_prefix) {
           goto _mir_label_1;
         }
@@ -168008,7 +168577,7 @@ static const KSPL_UNUSED Slice_U8 kspl_lit_d933ee80 = KSPL_STR_INIT("ksplc/tools
 static KSPL_UNUSED Slice_U8 kspl_priv_ksplc_tools_doc_summary_of(Slice_U8 doc) {
   Sz i = (Sz)0;
   for (; (Sz)((size_t)(i) + (size_t)((Sz)1)) < doc.len;) {
-    if ((U8)(*(kspl_Slice_U8_Const_at_ref(&doc, i, kspl_lit_d933ee80, (Sz)107))) == 46 && (U8)(*(kspl_Slice_U8_Const_at_ref(&doc, (Sz)((size_t)(i) + (size_t)((Sz)1)), kspl_lit_d933ee80, (Sz)107))) == 32) {
+    if ((U8)(*(kspl_Slice_U8_Const_at_ref(&doc, i, kspl_lit_d933ee80, (Sz)113))) == 46 && (U8)(*(kspl_Slice_U8_Const_at_ref(&doc, (Sz)((size_t)(i) + (size_t)((Sz)1)), kspl_lit_d933ee80, (Sz)113))) == 32) {
       return kspl_Slice_U8_Const_sub(doc, (Sz)0, (Sz)((size_t)(i) + (size_t)((Sz)1)));
     }
 
@@ -168053,7 +168622,7 @@ static KSPL_UNUSED Slice_U8 kspl_priv_ksplc_tools_doc_anchor_taken(std_list_List
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      const Slice_U8 one = (*(kspl_std_list_List_Slice_U8_Const_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_d933ee80, (Sz)130)));
+      const Slice_U8 one = (*(kspl_std_list_List_Slice_U8_Const_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_d933ee80, (Sz)136)));
       if (kspl_Slice_U8_Const_equals(one, kspl_std_str_Str_slice(&base))) {
         n = (Sz)((size_t)(n) + (size_t)((Sz)1));
       }
@@ -168098,7 +168667,7 @@ static KSPL_UNUSED std_list_List_Slice_U8_Const kspl_priv_ksplc_tools_doc_anchor
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      const ksplc_tools_surface_Line r = (*(kspl_std_list_List_ksplc_tools_surface_Line_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_d933ee80, (Sz)144)));
+      const ksplc_tools_surface_Line r = (*(kspl_std_list_List_ksplc_tools_surface_Line_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_d933ee80, (Sz)150)));
       if (kspl_priv_ksplc_tools_doc_shown(r)) {
         kspl_std_list_List_Slice_U8_Const_push(&out, kspl_priv_ksplc_tools_doc_anchor_taken(&seen, r.key));
       }
@@ -168122,18 +168691,18 @@ static KSPL_UNUSED Slice_U8 kspl_priv_ksplc_tools_doc_target_of(const std_list_L
     return whole;
   }
 
-  Option_Sz __k_tmp1 = kspl_Slice_U8_Const_find_char(name, 46);
+  Option_std_chars_Cut __k_tmp1 = kspl_Slice_U8_Const_cut(name, kspl_lit_66214057);
   (void)__k_tmp1;
   switch (__k_tmp1.tag) {
-  case kspl_Option_Sz_some: {
-    Sz dot = __k_tmp1.payload.some.value;
-    if (dot > (Sz)0 && kspl_Slice_U8_Const_equals(kspl_Slice_U8_Const_sub(name, (Sz)0, dot), tail)) {
-      return kspl_priv_ksplc_tools_doc_link_for(rows, links, kspl_Slice_U8_Const_sub_from(name, (Sz)((size_t)(dot) + (size_t)((Sz)1))));
+  case kspl_Option_std_chars_Cut_some: {
+    std_chars_Cut parts = __k_tmp1.payload.some.value;
+    if (parts.before.len > (Sz)0 && kspl_Slice_U8_Const_equals(parts.before, tail)) {
+      return kspl_priv_ksplc_tools_doc_link_for(rows, links, parts.after);
     }
 
     break;
   }
-  case kspl_Option_Sz_none: {
+  case kspl_Option_std_chars_Cut_none: {
     break;
   }
   default:
@@ -168152,8 +168721,8 @@ static KSPL_UNUSED Slice_U8 kspl_priv_ksplc_tools_doc_link_for(const std_list_Li
       Sz __k_tmp3 = kspl_Range_get(&__k_for_coll1, __k_for_idx1);
       (void)__k_tmp3;
       Sz i = __k_tmp3;
-      if (kspl_priv_ksplc_tools_doc_shown(kspl_std_list_List_ksplc_tools_surface_Line_get(rows, i, kspl_lit_d933ee80, (Sz)173)) && kspl_priv_ksplc_tools_doc_names_entry(kspl_std_list_List_ksplc_tools_surface_Line_get(rows, i, kspl_lit_d933ee80, (Sz)173).key, name)) {
-        return kspl_std_list_List_Slice_U8_Const_get(links, i, kspl_lit_d933ee80, (Sz)174);
+      if (kspl_priv_ksplc_tools_doc_shown(kspl_std_list_List_ksplc_tools_surface_Line_get(rows, i, kspl_lit_d933ee80, (Sz)179)) && kspl_priv_ksplc_tools_doc_names_entry(kspl_std_list_List_ksplc_tools_surface_Line_get(rows, i, kspl_lit_d933ee80, (Sz)179).key, name)) {
+        return kspl_std_list_List_Slice_U8_Const_get(links, i, kspl_lit_d933ee80, (Sz)180);
       }
     }
   }
@@ -168195,7 +168764,7 @@ static KSPL_UNUSED Sz kspl_priv_ksplc_tools_doc_next_label(Slice_U8 doc, Sz from
           }
           Sz at = __k_tmp6;
           here = (Sz)((size_t)(i) + (size_t)(at));
-          if (here > from && (U8)(*(kspl_Slice_U8_Const_at_ref(&doc, (Sz)((size_t)(here) - (size_t)((Sz)1)), kspl_lit_d933ee80, (Sz)196))) == 32) {
+          if (here > from && (U8)(*(kspl_Slice_U8_Const_at_ref(&doc, (Sz)((size_t)(here) - (size_t)((Sz)1)), kspl_lit_d933ee80, (Sz)202))) == 32) {
             if ((Sz)((size_t)(here) - (size_t)((Sz)1)) < best) {
               best = (Sz)((size_t)(here) - (size_t)((Sz)1));
             }
@@ -168241,7 +168810,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_tools_doc_write_parts(const std_list_Lis
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
       {
-        const ksplc_tools_surface_Line r = (*(kspl_std_list_List_ksplc_tools_surface_Line_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_d933ee80, (Sz)223)));
+        const ksplc_tools_surface_Line r = (*(kspl_std_list_List_ksplc_tools_surface_Line_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_d933ee80, (Sz)229)));
         if (!kspl_Slice_U8_Const_equals(kspl_ksplc_tools_surface_owner_of(r.key), key)) {
           goto _mir_label_1;
         }
@@ -168274,7 +168843,7 @@ static const KSPL_UNUSED Slice_U8 kspl_lit_ccbbd1d2 = KSPL_STR_INIT("`\n\n");
 static const KSPL_UNUSED Slice_U8 kspl_lit_48b5f366 = KSPL_STR_INIT("```\n");
 static const KSPL_UNUSED Slice_U8 kspl_lit_20e86881 = KSPL_STR_INIT("\n```\n");
 static KSPL_UNUSED void kspl_priv_ksplc_tools_doc_write_entry(const std_list_List_ksplc_tools_surface_Line *rows, const std_list_List_Slice_U8_Const *links, Slice_U8 tail, Sz at, std_str_Str *out) {
-  ksplc_tools_surface_Line r = kspl_std_list_List_ksplc_tools_surface_Line_get(rows, at, kspl_lit_d933ee80, (Sz)240);
+  ksplc_tools_surface_Line r = kspl_std_list_List_ksplc_tools_surface_Line_get(rows, at, kspl_lit_d933ee80, (Sz)246);
   Slice_U8 __k_tmp1 = {0};
   (void)__k_tmp1;
   Option_Sz __k_tmp2 = kspl_Slice_U8_Const_find_char(r.key, 46);
@@ -168323,7 +168892,7 @@ static KSPL_UNUSED Slice_U8 kspl_priv_ksplc_tools_doc_said_of_file(const std_lis
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      const ksplc_tools_surface_Line r = (*(kspl_std_list_List_ksplc_tools_surface_Line_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_d933ee80, (Sz)258)));
+      const ksplc_tools_surface_Line r = (*(kspl_std_list_List_ksplc_tools_surface_Line_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_d933ee80, (Sz)264)));
       if (kspl_ksplc_tools_surface_is_file_row(r.key)) {
         return r.doc;
       }
@@ -168340,7 +168909,7 @@ static KSPL_UNUSED Sz kspl_priv_ksplc_tools_doc_entries_in(const std_list_List_k
     Sz __k_for_idx1 = (Sz)0;
     (void)__k_for_idx1;
     for (; __k_for_idx1 < (*__k_for_coll1)->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      const ksplc_tools_surface_Line r = (*(kspl_std_list_List_ksplc_tools_surface_Line_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_d933ee80, (Sz)265)));
+      const ksplc_tools_surface_Line r = (*(kspl_std_list_List_ksplc_tools_surface_Line_at_ref((*(__k_for_coll1)), __k_for_idx1, kspl_lit_d933ee80, (Sz)271)));
       if (kspl_priv_ksplc_tools_doc_shown(r)) {
         n = (Sz)((size_t)(n) + (size_t)((Sz)1));
       }
@@ -168395,14 +168964,14 @@ static KSPL_UNUSED void kspl_priv_ksplc_tools_doc_write_file(Slice_U8 file, cons
         Sz __k_tmp3 = kspl_Range_get(&__k_for_coll1, __k_for_idx1);
         (void)__k_tmp3;
         Sz i = __k_tmp3;
-        ksplc_tools_surface_Line r = kspl_std_list_List_ksplc_tools_surface_Line_get(rows, i, kspl_lit_d933ee80, (Sz)294);
+        ksplc_tools_surface_Line r = kspl_std_list_List_ksplc_tools_surface_Line_get(rows, i, kspl_lit_d933ee80, (Sz)300);
         if (!kspl_priv_ksplc_tools_doc_shown(r)) {
           goto _mir_label_1;
         }
 
         std_str_Str *__k_tmp4 = kspl_std_str_Str_s(kspl_std_str_Str_s(kspl_std_str_Str_s(out, kspl_lit_a55f3b43), r.key), kspl_lit_a3aac925);
         (void)__k_tmp4;
-        (void)(kspl_std_str_Str_s(kspl_std_str_Str_s(__k_tmp4, kspl_std_list_List_Slice_U8_Const_get(&links, i, kspl_lit_d933ee80, (Sz)297)), kspl_lit_2960d690));
+        (void)(kspl_std_str_Str_s(kspl_std_str_Str_s(__k_tmp4, kspl_std_list_List_Slice_U8_Const_get(&links, i, kspl_lit_d933ee80, (Sz)303)), kspl_lit_2960d690));
         Slice_U8 first = kspl_priv_ksplc_tools_doc_summary_of(r.doc);
         if (first.len > (Sz)0) {
           (void)(kspl_std_str_Str_s(kspl_std_str_Str_s(out, kspl_lit_abf2feb3), first));
@@ -168423,7 +168992,7 @@ static KSPL_UNUSED void kspl_priv_ksplc_tools_doc_write_file(Slice_U8 file, cons
       Sz __k_tmp7 = kspl_Range_get(&__k_for_coll2, __k_for_idx2);
       (void)__k_tmp7;
       Sz i = __k_tmp7;
-      if (kspl_priv_ksplc_tools_doc_shown(kspl_std_list_List_ksplc_tools_surface_Line_get(rows, i, kspl_lit_d933ee80, (Sz)304))) {
+      if (kspl_priv_ksplc_tools_doc_shown(kspl_std_list_List_ksplc_tools_surface_Line_get(rows, i, kspl_lit_d933ee80, (Sz)310))) {
         kspl_priv_ksplc_tools_doc_write_entry(rows, &links, tail, i, out);
       }
     }
@@ -168443,8 +169012,8 @@ static KSPL_UNUSED Slice_U8 kspl_priv_ksplc_tools_doc_without_type_args(Slice_U8
   Sz i = (Sz)0;
   for (; i < key.len;) {
     {
-      Bool opens = (Sz)((size_t)(i) + (size_t)((Sz)1)) < key.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&key, i, kspl_lit_d933ee80, (Sz)315))) == 60 && (U8)(*(kspl_Slice_U8_Const_at_ref(&key, (Sz)((size_t)(i) + (size_t)((Sz)1)), kspl_lit_d933ee80, (Sz)315))) == 124;
-      Bool closes = depth > (Sz)0 && (Sz)((size_t)(i) + (size_t)((Sz)1)) < key.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&key, i, kspl_lit_d933ee80, (Sz)316))) == 124 && (U8)(*(kspl_Slice_U8_Const_at_ref(&key, (Sz)((size_t)(i) + (size_t)((Sz)1)), kspl_lit_d933ee80, (Sz)316))) == 62;
+      Bool opens = (Sz)((size_t)(i) + (size_t)((Sz)1)) < key.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&key, i, kspl_lit_d933ee80, (Sz)321))) == 60 && (U8)(*(kspl_Slice_U8_Const_at_ref(&key, (Sz)((size_t)(i) + (size_t)((Sz)1)), kspl_lit_d933ee80, (Sz)321))) == 124;
+      Bool closes = depth > (Sz)0 && (Sz)((size_t)(i) + (size_t)((Sz)1)) < key.len && (U8)(*(kspl_Slice_U8_Const_at_ref(&key, i, kspl_lit_d933ee80, (Sz)322))) == 124 && (U8)(*(kspl_Slice_U8_Const_at_ref(&key, (Sz)((size_t)(i) + (size_t)((Sz)1)), kspl_lit_d933ee80, (Sz)322))) == 62;
       if (opens || closes) {
         Sz __k_tmp4 = {0};
         (void)__k_tmp4;
@@ -168461,7 +169030,7 @@ static KSPL_UNUSED Slice_U8 kspl_priv_ksplc_tools_doc_without_type_args(Slice_U8
       }
 
       if (depth == (Sz)0) {
-        (void)(kspl_std_str_Arena_str_c(b, (*(kspl_Slice_U8_Const_at_ref(&key, i, kspl_lit_d933ee80, (Sz)322)))));
+        (void)(kspl_std_str_Arena_str_c(b, (*(kspl_Slice_U8_Const_at_ref(&key, i, kspl_lit_d933ee80, (Sz)328)))));
       }
 
       i = (Sz)((size_t)(i) + (size_t)((Sz)1));
@@ -168486,7 +169055,7 @@ static KSPL_UNUSED Sz kspl_priv_ksplc_tools_doc_write_one(Slice_U8 file, const s
         Sz __k_tmp3 = kspl_Range_get(&__k_for_coll1, __k_for_idx1);
         (void)__k_tmp3;
         Sz i = __k_tmp3;
-        ksplc_tools_surface_Line r = kspl_std_list_List_ksplc_tools_surface_Line_get(rows, i, kspl_lit_d933ee80, (Sz)338);
+        ksplc_tools_surface_Line r = kspl_std_list_List_ksplc_tools_surface_Line_get(rows, i, kspl_lit_d933ee80, (Sz)344);
         if (!kspl_priv_ksplc_tools_doc_shown(r)) {
           goto _mir_label_1;
         }
@@ -168555,13 +169124,13 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_tools_doc_write_folder(Slice_U8 name, Sl
     (void)__k_for_idx1;
     for (; __k_for_idx1 < __k_for_coll1->len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
       {
-        const Slice_U8 path = (*(kspl_std_list_List_Slice_U8_Const_at_ref(__k_for_coll1, __k_for_idx1, kspl_lit_d933ee80, (Sz)369)));
+        const Slice_U8 path = (*(kspl_std_list_List_Slice_U8_Const_at_ref(__k_for_coll1, __k_for_idx1, kspl_lit_d933ee80, (Sz)375)));
         if (!kspl_Slice_U8_Const_has_kspl_ext(path)) {
           goto _mir_label_9;
         }
 
         Slice_U8 rest = kspl_Slice_U8_Const_sub_from(path, dir.len);
-        for (; rest.len > (Sz)0 && kspl_std_filepath_is_path_sep((*(kspl_Slice_U8_Const_at_ref(&rest, (Sz)0, kspl_lit_d933ee80, (Sz)375))));) {
+        for (; rest.len > (Sz)0 && kspl_std_filepath_is_path_sep((*(kspl_Slice_U8_Const_at_ref(&rest, (Sz)0, kspl_lit_d933ee80, (Sz)381))));) {
           rest = kspl_Slice_U8_Const_sub_from(rest, (Sz)1);
         }
         Slice_U8 __k_tmp13 = {0};
@@ -168619,13 +169188,154 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_tools_doc_write_folder(Slice_U8 name, Sl
       Sz __k_for_idx2 = (Sz)0;
       (void)__k_for_idx2;
       for (; __k_for_idx2 < __k_for_coll2->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
-        const Slice_U8 one = (*(kspl_std_list_List_Slice_U8_Const_at_ref(__k_for_coll2, __k_for_idx2, kspl_lit_d933ee80, (Sz)401)));
+        const Slice_U8 one = (*(kspl_std_list_List_Slice_U8_Const_at_ref(__k_for_coll2, __k_for_idx2, kspl_lit_d933ee80, (Sz)407)));
         (void)(kspl_std_str_Str_s(kspl_std_str_Str_s(kspl_std_str_Str_s(out, kspl_lit_fe8497a7), one), kspl_lit_c9459344));
       }
     }
   }
 
   return true;
+}
+
+static KSPL_UNUSED std_list_List_Slice_U8_Const kspl_priv_ksplc_tools_doc_importer_roots(void) {
+  std_list_List_Slice_U8_Const roots = kspl_std_list_List_Slice_U8_Const_new(kspl_ksplc_base_core_arena);
+  kspl_std_list_List_Slice_U8_Const_push(&roots, kspl_lit_66214057);
+  Slice_U8 std = kspl_ksplc_base_locate_std_dir();
+  Slice_U8 rel = kspl_ksplc_base_locate_to_project_relative(std);
+  if (kspl_std_filepath_is_absolute(rel) || kspl_Slice_U8_Const_starts_with(rel, kspl_lit_5ebe0472, (Sz)0)) {
+    kspl_std_list_List_Slice_U8_Const_push(&roots, std);
+  }
+
+  return roots;
+}
+
+static const KSPL_UNUSED Slice_U8 kspl_lit_3aec00ff = KSPL_STR_INIT("No file under the current folder or std imports ");
+static const KSPL_UNUSED Slice_U8 kspl_lit_b28ebc4a = KSPL_STR_INIT(".\n");
+static KSPL_UNUSED void kspl_priv_ksplc_tools_doc_write_importers(Slice_U8 name, std_str_Str *out) {
+  std_list_List_Slice_U8_Const hits = kspl_std_list_List_Slice_U8_Const_new(kspl_ksplc_base_core_arena);
+  std_list_List_Slice_U8_Const __k_for_coll4 = kspl_priv_ksplc_tools_doc_importer_roots();
+  (void)__k_for_coll4;
+  {
+    Sz __k_for_idx1 = (Sz)0;
+    (void)__k_for_idx1;
+    for (; __k_for_idx1 < __k_for_coll4.len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
+      {
+        Slice_U8 root = (*(kspl_std_list_List_Slice_U8_Const_at(&__k_for_coll4, __k_for_idx1, kspl_lit_d933ee80, (Sz)430)));
+        Result_std_list_List_Slice_U8_Const_std_fs_Fs_error __k_tmp3 = kspl_std_fs_walk_files(root, kspl_ksplc_base_locate_skip_build_output, kspl_ksplc_base_core_arena);
+        (void)__k_tmp3;
+        std_list_List_Slice_U8_Const __k_tmp4 = {0};
+        (void)__k_tmp4;
+        if (__k_tmp3.tag == kspl_Result_std_list_List_Slice_U8_Const_std_fs_Fs_error_err) {
+          std_fs_Fs_error __k_e = __k_tmp3.payload.err.error;
+          (void)__k_e;
+          goto _mir_label_1;
+        }
+
+        else {
+          __k_tmp4 = __k_tmp3.payload.ok.value;
+        }
+        std_list_List_Slice_U8_Const paths = __k_tmp4;
+        const std_list_List_Slice_U8_Const *__k_for_coll3 = &paths;
+        (void)__k_for_coll3;
+        {
+          Sz __k_for_idx2 = (Sz)0;
+          (void)__k_for_idx2;
+          for (; __k_for_idx2 < __k_for_coll3->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
+            {
+              const Slice_U8 path = (*(kspl_std_list_List_Slice_U8_Const_at_ref(__k_for_coll3, __k_for_idx2, kspl_lit_d933ee80, (Sz)434)));
+              if (!kspl_Slice_U8_Const_has_kspl_ext(path)) {
+                goto _mir_label_6;
+              }
+
+              Result_Slice_U8_Const_std_io_Io_error __k_tmp8 = kspl_std_io_read_file(path, kspl_ksplc_base_core_arena);
+              (void)__k_tmp8;
+              Slice_U8 __k_tmp9 = {0};
+              (void)__k_tmp9;
+              if (__k_tmp8.tag == kspl_Result_Slice_U8_Const_std_io_Io_error_err) {
+                std_io_Io_error __k_e = __k_tmp8.payload.err.error;
+                (void)__k_e;
+                goto _mir_label_6;
+              }
+
+              else {
+                __k_tmp9 = __k_tmp8.payload.ok.value;
+              }
+              Slice_U8 text = __k_tmp9;
+              Slice_U8 __k_tmp11 = {0};
+              (void)__k_tmp11;
+              if (kspl_Slice_U8_Const_starts_with(path, kspl_lit_47a53533, (Sz)0)) {
+                __k_tmp11 = kspl_Slice_U8_Const_sub_from(path, (Sz)2);
+              }
+
+              else {
+                __k_tmp11 = path;
+              }
+              const Slice_U8 shown = __k_tmp11;
+              Slice_U8 logical = kspl_ksplc_base_package_name_entry(shown);
+              std_list_List_ksplc_base_import_text_Import_text __k_for_coll2 = kspl_ksplc_base_import_text_import_texts(text, kspl_ksplc_base_core_arena);
+              (void)__k_for_coll2;
+              {
+                Sz __k_for_idx3 = (Sz)0;
+                (void)__k_for_idx3;
+                for (; __k_for_idx3 < __k_for_coll2.len; __k_for_idx3 = (Sz)((size_t)(__k_for_idx3) + (size_t)((Sz)1))) {
+                  ksplc_base_import_text_Import_text one = (*(kspl_std_list_List_ksplc_base_import_text_Import_text_at(&__k_for_coll2, __k_for_idx3, kspl_lit_d933ee80, (Sz)441)));
+                  const std_list_List_Slice_U8_Const *__k_for_coll1 = &one.files;
+                  (void)__k_for_coll1;
+                  {
+                    {
+                      Sz __k_for_idx4 = (Sz)0;
+                      (void)__k_for_idx4;
+                      for (; __k_for_idx4 < __k_for_coll1->len; __k_for_idx4 = (Sz)((size_t)(__k_for_idx4) + (size_t)((Sz)1))) {
+                        const Slice_U8 file = (*(kspl_std_list_List_Slice_U8_Const_at_ref(__k_for_coll1, __k_for_idx4, kspl_lit_d933ee80, (Sz)442)));
+                        std_str_Str resolved = kspl_Slice_U8_Const_resolve_import_path(logical, file);
+                        if (kspl_Slice_U8_equals(kspl_std_str_Str_slice(&resolved), name)) {
+                          std_list_List_Slice_U8_Const __k_tmp16 = kspl_Slice_U8_Const_lines(text, kspl_ksplc_base_core_arena);
+                          (void)__k_tmp16;
+                          Slice_U8 line = kspl_std_list_List_Slice_U8_Const_get(&__k_tmp16, one.line, kspl_lit_d933ee80, (Sz)445);
+                          std_str_Arena_str *__k_tmp17 = kspl_std_str_Arena_str_s(kspl_put_std_str_Arena_str_Ptr_Sz(kspl_std_str_Arena_str_s(kspl_std_str_Arena_str_s(kspl_std_mem_Arena_text(kspl_ksplc_base_core_arena), shown), kspl_lit_488f9702), (Sz)((size_t)(one.line) + (size_t)((Sz)1))), kspl_lit_db122250);
+                          (void)__k_tmp17;
+                          kspl_std_list_List_Slice_U8_Const_push(&hits, kspl_std_str_Arena_str_take(kspl_std_str_Arena_str_s(__k_tmp17, kspl_Slice_U8_Const_trim_end(line))));
+                          {
+                            kspl_std_str_Str_free(&resolved);
+                          }
+                          goto _mir_label_15;
+                        }
+
+                        {
+                          kspl_std_str_Str_free(&resolved);
+                        }
+                      }
+                    }
+                  _mir_label_15:;
+                  }
+                }
+              }
+            }
+          _mir_label_6:;
+          }
+        }
+      }
+    _mir_label_1:;
+    }
+  }
+  ksplc_tools_doc__anon_env_2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32 __k_anon_env_v_2 = kspl_ksplc_tools_doc__anon_env_new_2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32();
+  (void)__k_anon_env_v_2;
+  std_list_List_Slice_U8_Const sorted = kspl_std_list_List_Slice_U8_Const_order_by(&hits, (Callable2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32){.obj = (void *)&__k_anon_env_v_2, .vtable = &kspl_vtable_impl_ksplc_tools_doc__anon_env_2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32_Callable2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32}, kspl_ksplc_base_core_arena);
+  const std_list_List_Slice_U8_Const *__k_for_coll5 = &sorted;
+  (void)__k_for_coll5;
+  {
+    Sz __k_for_idx5 = (Sz)0;
+    (void)__k_for_idx5;
+    for (; __k_for_idx5 < __k_for_coll5->len; __k_for_idx5 = (Sz)((size_t)(__k_for_idx5) + (size_t)((Sz)1))) {
+      const Slice_U8 hit = (*(kspl_std_list_List_Slice_U8_Const_at_ref(__k_for_coll5, __k_for_idx5, kspl_lit_d933ee80, (Sz)451)));
+      (void)(kspl_std_str_Str_c(kspl_std_str_Str_s(out, hit), 10));
+    }
+  }
+  if (sorted.len == (Sz)0) {
+    (void)(kspl_std_str_Str_s(kspl_std_str_Str_s(kspl_std_str_Str_s(out, kspl_lit_3aec00ff), name), kspl_lit_b28ebc4a));
+  }
+
+  return;
 }
 
 static KSPL_UNUSED Bool kspl_priv_ksplc_tools_doc_unpublished(Slice_U8 path, Slice_U8 name, Slice_U8 key, kspeg_engine_Target *parser) {
@@ -168659,6 +169369,8 @@ static KSPL_UNUSED Bool kspl_priv_ksplc_tools_doc_unpublished(Slice_U8 path, Sli
   KSPL_UNREACHABLE();
 }
 
+static const KSPL_UNUSED Slice_U8 kspl_lit_bd51dd65 = KSPL_STR_INIT("ksplc doc: --imported-by lists who imports one file, and '");
+static const KSPL_UNUSED Slice_U8 kspl_lit_2d9a3f0f = KSPL_STR_INIT("' is not one. Name a file such as std/io\n");
 static const KSPL_UNUSED Slice_U8 kspl_lit_30854386 = KSPL_STR_INIT("ksplc doc: --emit-surface records one whole file, and '");
 static const KSPL_UNUSED Slice_U8 kspl_lit_666e13f6 = KSPL_STR_INIT("' is not one. Name a file such as std/io\n");
 static const KSPL_UNUSED Slice_U8 kspl_lit_e2e91201 = KSPL_STR_INIT("ksplc doc: no file or folder is called '");
@@ -168733,295 +169445,205 @@ static KSPL_UNUSED Bool kspl_ksplc_tools_doc_print_doc(Slice_U8 target, kspeg_en
   Slice_U8 key = __k_tmp4;
   std_str_Str out = kspl_std_str_Str_new();
   Slice_U8 path = kspl_priv_ksplc_tools_doc_file_path_of(name);
-  Slice_U8 record = kspl_ksplc_base_core_config.surface_path;
-  if (record.len > (Sz)0 && (key.len > (Sz)0 || !kspl_std_fs_exists(path))) {
-    Writer __k_tmp6 = kspl_std_io_err();
-    (void)__k_tmp6;
-    Writer __k_tmp5 = kspl_put_Writer_Slice_U8_Const(((__k_tmp6).vtable->s((__k_tmp6).obj, kspl_lit_30854386)), target);
-    (void)__k_tmp5;
-    (void)(((__k_tmp5).vtable->s((__k_tmp5).obj, kspl_lit_666e13f6)));
-    Bool __k_tmp7 = false;
-    (void)__k_tmp7;
+  if (kspl_ksplc_base_core_config.doc_imported_by) {
+    if (key.len > (Sz)0 || !kspl_std_fs_exists(path)) {
+      Writer __k_tmp6 = kspl_std_io_err();
+      (void)__k_tmp6;
+      Writer __k_tmp5 = kspl_put_Writer_Slice_U8_Const(((__k_tmp6).vtable->s((__k_tmp6).obj, kspl_lit_bd51dd65)), target);
+      (void)__k_tmp5;
+      (void)(((__k_tmp5).vtable->s((__k_tmp5).obj, kspl_lit_2d9a3f0f)));
+      Bool __k_tmp7 = false;
+      (void)__k_tmp7;
+      {
+        kspl_std_str_Str_free(&out);
+      }
+      return __k_tmp7;
+    }
+
+    kspl_priv_ksplc_tools_doc_write_importers(name, &out);
+    Writer __k_tmp8 = kspl_std_io_out();
+    (void)__k_tmp8;
+    (void)(((__k_tmp8).vtable->s((__k_tmp8).obj, kspl_std_str_Str_slice(&out))));
+    Bool __k_tmp9 = true;
+    (void)__k_tmp9;
     {
       kspl_std_str_Str_free(&out);
     }
-    return __k_tmp7;
+    return __k_tmp9;
+  }
+
+  Slice_U8 record = kspl_ksplc_base_core_config.surface_path;
+  if (record.len > (Sz)0 && (key.len > (Sz)0 || !kspl_std_fs_exists(path))) {
+    Writer __k_tmp11 = kspl_std_io_err();
+    (void)__k_tmp11;
+    Writer __k_tmp10 = kspl_put_Writer_Slice_U8_Const(((__k_tmp11).vtable->s((__k_tmp11).obj, kspl_lit_30854386)), target);
+    (void)__k_tmp10;
+    (void)(((__k_tmp10).vtable->s((__k_tmp10).obj, kspl_lit_666e13f6)));
+    Bool __k_tmp12 = false;
+    (void)__k_tmp12;
+    {
+      kspl_std_str_Str_free(&out);
+    }
+    return __k_tmp12;
   }
 
   if (!kspl_std_fs_exists(path)) {
     Slice_U8 dir = kspl_priv_ksplc_tools_doc_folder_path_of(name);
     if (key.len > (Sz)0 || !kspl_std_fs_is_dir(dir)) {
-      Writer __k_tmp11 = kspl_std_io_err();
-      (void)__k_tmp11;
-      Writer __k_tmp10 = ((__k_tmp11).vtable->s((__k_tmp11).obj, kspl_lit_e2e91201));
-      (void)__k_tmp10;
-      Writer __k_tmp9 = kspl_put_Writer_Slice_U8_Const(__k_tmp10, name);
-      (void)__k_tmp9;
-      Writer __k_tmp8 = kspl_put_Writer_Slice_U8_Const(((__k_tmp9).vtable->s((__k_tmp9).obj, kspl_lit_b59b8e18)), path);
-      (void)__k_tmp8;
-      (void)(((__k_tmp8).vtable->s((__k_tmp8).obj, kspl_lit_f9b2f749)));
-      Bool __k_tmp12 = false;
-      (void)__k_tmp12;
+      Writer __k_tmp16 = kspl_std_io_err();
+      (void)__k_tmp16;
+      Writer __k_tmp15 = ((__k_tmp16).vtable->s((__k_tmp16).obj, kspl_lit_e2e91201));
+      (void)__k_tmp15;
+      Writer __k_tmp14 = kspl_put_Writer_Slice_U8_Const(__k_tmp15, name);
+      (void)__k_tmp14;
+      Writer __k_tmp13 = kspl_put_Writer_Slice_U8_Const(((__k_tmp14).vtable->s((__k_tmp14).obj, kspl_lit_b59b8e18)), path);
+      (void)__k_tmp13;
+      (void)(((__k_tmp13).vtable->s((__k_tmp13).obj, kspl_lit_f9b2f749)));
+      Bool __k_tmp17 = false;
+      (void)__k_tmp17;
       {
         kspl_std_str_Str_free(&out);
       }
-      return __k_tmp12;
+      return __k_tmp17;
     }
 
     if (!kspl_priv_ksplc_tools_doc_write_folder(name, dir, parser, &out)) {
-      Bool __k_tmp13 = false;
-      (void)__k_tmp13;
+      Bool __k_tmp18 = false;
+      (void)__k_tmp18;
       {
         kspl_std_str_Str_free(&out);
       }
-      return __k_tmp13;
+      return __k_tmp18;
     }
 
-    Writer __k_tmp14 = kspl_std_io_out();
-    (void)__k_tmp14;
-    (void)(((__k_tmp14).vtable->s((__k_tmp14).obj, kspl_std_str_Str_slice(&out))));
-    Bool __k_tmp15 = true;
-    (void)__k_tmp15;
+    Writer __k_tmp19 = kspl_std_io_out();
+    (void)__k_tmp19;
+    (void)(((__k_tmp19).vtable->s((__k_tmp19).obj, kspl_std_str_Str_slice(&out))));
+    Bool __k_tmp20 = true;
+    (void)__k_tmp20;
     {
       kspl_std_str_Str_free(&out);
     }
-    return __k_tmp15;
+    return __k_tmp20;
   }
 
-  Option_std_list_List_ksplc_tools_surface_Line __k_tmp16 = kspl_priv_ksplc_tools_doc_read_lines(path, name, parser);
-  (void)__k_tmp16;
-  std_list_List_ksplc_tools_surface_Line __k_tmp17 = {0};
-  (void)__k_tmp17;
-  if (__k_tmp16.tag == kspl_Option_std_list_List_ksplc_tools_surface_Line_none) {
-    Bool __k_tmp19 = false;
-    (void)__k_tmp19;
+  Option_std_list_List_ksplc_tools_surface_Line __k_tmp21 = kspl_priv_ksplc_tools_doc_read_lines(path, name, parser);
+  (void)__k_tmp21;
+  std_list_List_ksplc_tools_surface_Line __k_tmp22 = {0};
+  (void)__k_tmp22;
+  if (__k_tmp21.tag == kspl_Option_std_list_List_ksplc_tools_surface_Line_none) {
+    Bool __k_tmp24 = false;
+    (void)__k_tmp24;
     {
       kspl_std_str_Str_free(&out);
     }
-    return __k_tmp19;
+    return __k_tmp24;
   }
 
   else {
-    __k_tmp17 = __k_tmp16.payload.some.value;
+    __k_tmp22 = __k_tmp21.payload.some.value;
   }
-  std_list_List_ksplc_tools_surface_Line rows = __k_tmp17;
+  std_list_List_ksplc_tools_surface_Line rows = __k_tmp22;
   if (record.len > (Sz)0) {
-    Result_Void_std_io_Io_error __k_tmp20 = kspl_std_io_write_file(record, kspl_ksplc_tools_surface_render_surface(&rows, name));
-    (void)__k_tmp20;
-    if (__k_tmp20.tag == kspl_Result_Void_std_io_Io_error_err) {
-      std_io_Io_error e = __k_tmp20.payload.err.error;
-      Writer __k_tmp25 = kspl_std_io_err();
-      (void)__k_tmp25;
-      Writer __k_tmp24 = kspl_put_Writer_Slice_U8_Const(((__k_tmp25).vtable->s((__k_tmp25).obj, kspl_lit_4cd87906)), record);
-      (void)__k_tmp24;
-      Writer __k_tmp23 = ((__k_tmp24).vtable->s((__k_tmp24).obj, kspl_lit_db122250));
-      (void)__k_tmp23;
-      Writer __k_tmp22 = kspl_put_Writer_Slice_U8_Const(__k_tmp23, kspl_std_io_Io_error_variant_name(e));
-      (void)__k_tmp22;
-      (void)(((__k_tmp22).vtable->s((__k_tmp22).obj, kspl_lit_f9b2f749)));
-      Bool __k_tmp26 = false;
-      (void)__k_tmp26;
+    Result_Void_std_io_Io_error __k_tmp25 = kspl_std_io_write_file(record, kspl_ksplc_tools_surface_render_surface(&rows, name));
+    (void)__k_tmp25;
+    if (__k_tmp25.tag == kspl_Result_Void_std_io_Io_error_err) {
+      std_io_Io_error e = __k_tmp25.payload.err.error;
+      Writer __k_tmp30 = kspl_std_io_err();
+      (void)__k_tmp30;
+      Writer __k_tmp29 = kspl_put_Writer_Slice_U8_Const(((__k_tmp30).vtable->s((__k_tmp30).obj, kspl_lit_4cd87906)), record);
+      (void)__k_tmp29;
+      Writer __k_tmp28 = ((__k_tmp29).vtable->s((__k_tmp29).obj, kspl_lit_db122250));
+      (void)__k_tmp28;
+      Writer __k_tmp27 = kspl_put_Writer_Slice_U8_Const(__k_tmp28, kspl_std_io_Io_error_variant_name(e));
+      (void)__k_tmp27;
+      (void)(((__k_tmp27).vtable->s((__k_tmp27).obj, kspl_lit_f9b2f749)));
+      Bool __k_tmp31 = false;
+      (void)__k_tmp31;
       {
         kspl_std_str_Str_free(&out);
       }
-      return __k_tmp26;
+      return __k_tmp31;
     }
 
-    Bool __k_tmp27 = true;
-    (void)__k_tmp27;
+    Bool __k_tmp32 = true;
+    (void)__k_tmp32;
     {
       kspl_std_str_Str_free(&out);
     }
-    return __k_tmp27;
+    return __k_tmp32;
   }
 
   if (key.len == (Sz)0) {
-    Sz __k_tmp28 = {0};
-    (void)__k_tmp28;
+    Sz __k_tmp33 = {0};
+    (void)__k_tmp33;
     if (kspl_priv_ksplc_tools_doc_entries_in(&rows) > (Sz)0) {
-      __k_tmp28 = (Sz)0;
+      __k_tmp33 = (Sz)0;
     }
 
     else {
-      __k_tmp28 = kspl_priv_ksplc_tools_doc_hidden_count(path, name, parser);
+      __k_tmp33 = kspl_priv_ksplc_tools_doc_hidden_count(path, name, parser);
     }
-    Sz hidden = __k_tmp28;
+    Sz hidden = __k_tmp33;
     kspl_priv_ksplc_tools_doc_write_file(name, &rows, hidden, &out);
   }
 
   else
       if (kspl_priv_ksplc_tools_doc_write_one(name, &rows, key, &out) == (Sz)0) {
     if (kspl_priv_ksplc_tools_doc_unpublished(path, name, key, parser)) {
-      Writer __k_tmp35 = kspl_std_io_err();
+      Writer __k_tmp40 = kspl_std_io_err();
+      (void)__k_tmp40;
+      Writer __k_tmp39 = ((__k_tmp40).vtable->s((__k_tmp40).obj, kspl_lit_bfd1b682));
+      (void)__k_tmp39;
+      Writer __k_tmp38 = kspl_put_Writer_Slice_U8_Const(__k_tmp39, name);
+      (void)__k_tmp38;
+      Writer __k_tmp37 = kspl_put_Writer_Slice_U8_Const(((__k_tmp38).vtable->s((__k_tmp38).obj, kspl_lit_cd5983f1)), key);
+      (void)__k_tmp37;
+      Writer __k_tmp36 = ((__k_tmp37).vtable->s((__k_tmp37).obj, kspl_lit_ada79f4f));
+      (void)__k_tmp36;
+      Writer __k_tmp35 = kspl_put_Writer_Slice_U8_Const(__k_tmp36, name);
       (void)__k_tmp35;
-      Writer __k_tmp34 = ((__k_tmp35).vtable->s((__k_tmp35).obj, kspl_lit_bfd1b682));
+      Writer __k_tmp34 = kspl_put_Writer_Slice_U8_Const(((__k_tmp35).vtable->s((__k_tmp35).obj, kspl_lit_66214057)), key);
       (void)__k_tmp34;
-      Writer __k_tmp33 = kspl_put_Writer_Slice_U8_Const(__k_tmp34, name);
-      (void)__k_tmp33;
-      Writer __k_tmp32 = kspl_put_Writer_Slice_U8_Const(((__k_tmp33).vtable->s((__k_tmp33).obj, kspl_lit_cd5983f1)), key);
-      (void)__k_tmp32;
-      Writer __k_tmp31 = ((__k_tmp32).vtable->s((__k_tmp32).obj, kspl_lit_ada79f4f));
-      (void)__k_tmp31;
-      Writer __k_tmp30 = kspl_put_Writer_Slice_U8_Const(__k_tmp31, name);
-      (void)__k_tmp30;
-      Writer __k_tmp29 = kspl_put_Writer_Slice_U8_Const(((__k_tmp30).vtable->s((__k_tmp30).obj, kspl_lit_66214057)), key);
-      (void)__k_tmp29;
-      (void)(((__k_tmp29).vtable->s((__k_tmp29).obj, kspl_lit_565e9f2f)));
+      (void)(((__k_tmp34).vtable->s((__k_tmp34).obj, kspl_lit_565e9f2f)));
     }
 
     else {
-      Writer __k_tmp41 = kspl_std_io_err();
+      Writer __k_tmp46 = kspl_std_io_err();
+      (void)__k_tmp46;
+      Writer __k_tmp45 = ((__k_tmp46).vtable->s((__k_tmp46).obj, kspl_lit_bfd1b682));
+      (void)__k_tmp45;
+      Writer __k_tmp44 = kspl_put_Writer_Slice_U8_Const(__k_tmp45, name);
+      (void)__k_tmp44;
+      Writer __k_tmp43 = kspl_put_Writer_Slice_U8_Const(((__k_tmp44).vtable->s((__k_tmp44).obj, kspl_lit_1048cec7)), key);
+      (void)__k_tmp43;
+      Writer __k_tmp42 = ((__k_tmp43).vtable->s((__k_tmp43).obj, kspl_lit_07c6fcb8));
+      (void)__k_tmp42;
+      Writer __k_tmp41 = kspl_put_Writer_Slice_U8_Const(__k_tmp42, name);
       (void)__k_tmp41;
-      Writer __k_tmp40 = ((__k_tmp41).vtable->s((__k_tmp41).obj, kspl_lit_bfd1b682));
-      (void)__k_tmp40;
-      Writer __k_tmp39 = kspl_put_Writer_Slice_U8_Const(__k_tmp40, name);
-      (void)__k_tmp39;
-      Writer __k_tmp38 = kspl_put_Writer_Slice_U8_Const(((__k_tmp39).vtable->s((__k_tmp39).obj, kspl_lit_1048cec7)), key);
-      (void)__k_tmp38;
-      Writer __k_tmp37 = ((__k_tmp38).vtable->s((__k_tmp38).obj, kspl_lit_07c6fcb8));
-      (void)__k_tmp37;
-      Writer __k_tmp36 = kspl_put_Writer_Slice_U8_Const(__k_tmp37, name);
-      (void)__k_tmp36;
-      (void)(((__k_tmp36).vtable->s((__k_tmp36).obj, kspl_lit_ed177213)));
+      (void)(((__k_tmp41).vtable->s((__k_tmp41).obj, kspl_lit_ed177213)));
     }
-    Bool __k_tmp42 = false;
-    (void)__k_tmp42;
+    Bool __k_tmp47 = false;
+    (void)__k_tmp47;
     {
       kspl_std_str_Str_free(&out);
     }
-    return __k_tmp42;
+    return __k_tmp47;
   }
 
-  Writer __k_tmp43 = kspl_std_io_out();
-  (void)__k_tmp43;
-  (void)(((__k_tmp43).vtable->s((__k_tmp43).obj, kspl_std_str_Str_slice(&out))));
-  Bool __k_tmp44 = true;
-  (void)__k_tmp44;
+  Writer __k_tmp48 = kspl_std_io_out();
+  (void)__k_tmp48;
+  (void)(((__k_tmp48).vtable->s((__k_tmp48).obj, kspl_std_str_Str_slice(&out))));
+  Bool __k_tmp49 = true;
+  (void)__k_tmp49;
   {
     kspl_std_str_Str_free(&out);
   }
-  return __k_tmp44;
+  return __k_tmp49;
   {
     kspl_std_str_Str_free(&out);
   }
   KSPL_UNREACHABLE();
-}
-
-static const KSPL_UNUSED Slice_U8 kspl_lit_c8dfd97c = KSPL_STR_INIT("ksplc/base/import_text");
-static KSPL_UNUSED std_list_List_ksplc_base_import_text_Import_text kspl_ksplc_base_import_text_import_texts(Slice_U8 text, std_mem_Arena *arena) {
-  std_list_List_ksplc_base_import_text_Import_text out = kspl_std_list_List_ksplc_base_import_text_Import_text_new(arena);
-  Bool in_text = false;
-  std_str_Arena_str *stmt = kspl_std_mem_Arena_text(arena);
-  Sz first = (Sz)0;
-  Sz depth = (Sz)0;
-  std_list_List_Slice_U8_Const lines = kspl_Slice_U8_Const_lines(text, arena);
-  Range __k_for_coll2 = kspl_Range_new(lines.len);
-  (void)__k_for_coll2;
-  {
-    Sz __k_for_idx1 = (Sz)0;
-    (void)__k_for_idx1;
-    for (; __k_for_idx1 < __k_for_coll2.len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      {
-        Sz __k_tmp3 = kspl_Range_get(&__k_for_coll2, __k_for_idx1);
-        (void)__k_tmp3;
-        Sz i = __k_tmp3;
-        Slice_U8 line = kspl_std_list_List_Slice_U8_Const_get(&lines, i, kspl_lit_c8dfd97c, (Sz)28);
-        if (depth == (Sz)0) {
-          if (kspl_Slice_U8_Const_count_str(line, kspl_lit_46760860) % ((Sz)2) == (Sz)1) {
-            in_text = !in_text;
-            goto _mir_label_1;
-          }
-
-          if (in_text || !kspl_Slice_U8_Const_starts_with(line, kspl_lit_ff1f5088, (Sz)0)) {
-            goto _mir_label_1;
-          }
-
-          stmt = kspl_std_mem_Arena_text(arena);
-          first = i;
-        }
-
-        Slice_U8 code = kspl_Slice_U8_Const_sub(line, (Sz)0, kspl_Option_Sz_unwrap_or(kspl_Slice_U8_Const_find_str(line, kspl_lit_46675f04), line.len));
-        (void)(kspl_std_str_Arena_str_c(kspl_std_str_Arena_str_s(stmt, code), 32));
-        const Slice_U8 *__k_for_coll1 = &code;
-        (void)__k_for_coll1;
-        {
-          Sz __k_for_idx2 = (Sz)0;
-          (void)__k_for_idx2;
-          for (; __k_for_idx2 < __k_for_coll1->len; __k_for_idx2 = (Sz)((size_t)(__k_for_idx2) + (size_t)((Sz)1))) {
-            const U8 c = (*(__k_for_coll1->ptr + __k_for_idx2));
-            I32 __k_tmp7 = {0};
-            (void)__k_tmp7;
-            if ((U8)c == 123) {
-              __k_tmp7 = 1;
-            }
-
-            else {
-              __k_tmp7 = 0;
-            }
-            Sz __k_tmp6 = (Sz)__k_tmp7;
-            (void)__k_tmp6;
-            depth = (Sz)((size_t)(depth) + (size_t)(__k_tmp6));
-            if ((U8)c == 125 && depth > (Sz)0) {
-              depth = (Sz)((size_t)(depth) - (size_t)((Sz)1));
-            }
-          }
-        }
-        if (depth == (Sz)0) {
-          Slice_U8 whole = kspl_std_str_Arena_str_take(stmt);
-          std_list_List_Slice_U8_Const files = kspl_std_list_List_Slice_U8_Const_new(arena);
-          kspl_priv_ksplc_base_import_text_push_statement_files(kspl_Slice_U8_Const_trim_spaces(kspl_Slice_U8_Const_sub_from(whole, kspl_lit_ff1f5088.len)), &files, arena);
-          kspl_std_list_List_ksplc_base_import_text_Import_text_push(&out, (ksplc_base_import_text_Import_text){.line = first, .files = files});
-        }
-      }
-    _mir_label_1:;
-    }
-  }
-  return out;
-}
-
-static KSPL_UNUSED std_list_List_Slice_U8_Const kspl_ksplc_base_import_text_import_files_in(Slice_U8 text, std_mem_Arena *arena) {
-  std_list_List_Slice_U8_Const out = kspl_std_list_List_Slice_U8_Const_new(arena);
-  std_list_List_ksplc_base_import_text_Import_text __k_for_coll1 = kspl_ksplc_base_import_text_import_texts(text, arena);
-  (void)__k_for_coll1;
-  {
-    Sz __k_for_idx1 = (Sz)0;
-    (void)__k_for_idx1;
-    for (; __k_for_idx1 < __k_for_coll1.len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      ksplc_base_import_text_Import_text one = (*(kspl_std_list_List_ksplc_base_import_text_Import_text_at(&__k_for_coll1, __k_for_idx1, kspl_lit_c8dfd97c, (Sz)53)));
-      std_list_List_Slice_U8_Const files = one.files;
-      kspl_std_list_List_Slice_U8_Const_push_all(&out, kspl_std_list_List_Slice_U8_Const_slice(&files));
-    }
-  }
-  return out;
-}
-
-static KSPL_UNUSED void kspl_priv_ksplc_base_import_text_push_statement_files(Slice_U8 rest, std_list_List_Slice_U8_Const *out, std_mem_Arena *arena) {
-  Sz end = (Sz)0;
-  for (; end < rest.len && (kspl_U8_is_alnum((*(kspl_Slice_U8_Const_at_ref(&rest, end, kspl_lit_c8dfd97c, (Sz)62)))) || (U8)(*(kspl_Slice_U8_Const_at_ref(&rest, end, kspl_lit_c8dfd97c, (Sz)62))) == 95 || (U8)(*(kspl_Slice_U8_Const_at_ref(&rest, end, kspl_lit_c8dfd97c, (Sz)62))) == 46 || (U8)(*(kspl_Slice_U8_Const_at_ref(&rest, end, kspl_lit_c8dfd97c, (Sz)62))) == 47);) {
-    end = (Sz)((size_t)(end) + (size_t)((Sz)1));
-  }
-  Slice_U8 path = kspl_Slice_U8_Const_sub(rest, (Sz)0, end);
-  if (!kspl_Slice_U8_Const_ends_with(path, kspl_lit_7f3a7116) || end >= rest.len || (U8)(*(kspl_Slice_U8_Const_at_ref(&rest, end, kspl_lit_c8dfd97c, (Sz)65))) != 123) {
-    kspl_std_list_List_Slice_U8_Const_push(out, path);
-    return;
-  }
-
-  Sz close = kspl_Option_Sz_unwrap_or(kspl_Slice_U8_Const_find_char(rest, 125), rest.len);
-  std_list_List_Slice_U8_Const __k_for_coll1 = kspl_Slice_U8_Const_split(kspl_Slice_U8_Const_sub(rest, (Sz)((size_t)(end) + (size_t)((Sz)1)), (Sz)((size_t)((Sz)((size_t)(close) - (size_t)(end))) - (size_t)((Sz)1))), 44, arena);
-  (void)__k_for_coll1;
-  {
-    Sz __k_for_idx1 = (Sz)0;
-    (void)__k_for_idx1;
-    for (; __k_for_idx1 < __k_for_coll1.len; __k_for_idx1 = (Sz)((size_t)(__k_for_idx1) + (size_t)((Sz)1))) {
-      Slice_U8 raw = (*(kspl_std_list_List_Slice_U8_Const_at(&__k_for_coll1, __k_for_idx1, kspl_lit_c8dfd97c, (Sz)69)));
-      Slice_U8 entry = kspl_Slice_U8_Const_trim_spaces(raw);
-      Slice_U8 name = kspl_Slice_U8_Const_sub(entry, (Sz)0, kspl_Option_Sz_unwrap_or(kspl_Slice_U8_Const_find_char(entry, 32), entry.len));
-      if (name.len > (Sz)0) {
-        kspl_std_list_List_Slice_U8_Const_push(out, kspl_std_str_Arena_str_take(kspl_std_str_Arena_str_s(kspl_std_str_Arena_str_s(kspl_std_mem_Arena_text(arena), path), name)));
-      }
-    }
-  }
-  return;
 }
 
 static const KSPL_UNUSED Slice_U8 kspl_lit_8a3a5352 = KSPL_STR_INIT("ksplc/tools/folders");
@@ -172009,7 +172631,6 @@ static const KSPL_UNUSED Slice_U8 kspl_lit_0af9d8f4 = KSPL_STR_INIT(" error(s), 
 static const KSPL_UNUSED Slice_U8 kspl_lit_db763a2d = KSPL_STR_INIT(" warning(s)");
 static const KSPL_UNUSED Slice_U8 kspl_lit_f5ff2e75 = KSPL_STR_INIT(" information(s), and ");
 static const KSPL_UNUSED Slice_U8 kspl_lit_64a00733 = KSPL_STR_INIT(" hint(s)");
-static const KSPL_UNUSED Slice_U8 kspl_lit_b28ebc4a = KSPL_STR_INIT(".\n");
 static const KSPL_UNUSED Slice_U8 kspl_lit_ca68d291 = KSPL_STR_INIT("The codes above are explained by `ksplc explain <code>`: ");
 static KSPL_UNUSED void kspl_priv_ksplc_main_print_diag_summary(ksplc_compile_pipeline_Compiler *compiler, Bool is_lint) {
   if (kspl_ksplc_base_core_config.diag_json) {
@@ -173104,6 +173725,34 @@ static KSPL_UNUSED Option_Sz kspl_Slice_U8_Const_find_str(Slice_U8 r, Slice_U8 t
   return (Option_Sz){.tag = kspl_Option_Sz_none};
 }
 
+static const KSPL_UNUSED Slice_U8 kspl_lit_a601d070 = KSPL_STR_INIT("std/chars");
+static KSPL_UNUSED Option_std_chars_Cut kspl_Slice_U8_Const_cut(Slice_U8 r, Slice_U8 mark) {
+  Option_Sz __k_tmp1 = {0};
+  (void)__k_tmp1;
+  if (mark.len == (Sz)1) {
+    __k_tmp1 = kspl_Slice_U8_Const_find_char(r, (*(kspl_Slice_U8_Const_at_ref(&mark, (Sz)0, kspl_lit_a601d070, (Sz)252))));
+  }
+
+  else {
+    __k_tmp1 = kspl_Slice_U8_Const_find_str(r, mark);
+  }
+  Option_Sz __k_tmp2 = __k_tmp1;
+  (void)__k_tmp2;
+  Sz __k_tmp3 = {0};
+  (void)__k_tmp3;
+  if (__k_tmp2.tag == kspl_Option_Sz_none) {
+    return (Option_std_chars_Cut){.tag = kspl_Option_std_chars_Cut_none};
+  }
+
+  else {
+    __k_tmp3 = __k_tmp2.payload.some.value;
+  }
+  Sz at = __k_tmp3;
+  Slice_U8 __k_tmp5 = kspl_Slice_U8_Const_sub(r, (Sz)0, at);
+  (void)__k_tmp5;
+  return (Option_std_chars_Cut){.tag = kspl_Option_std_chars_Cut_some, .payload.some = {(std_chars_Cut){.before = __k_tmp5, .after = kspl_Slice_U8_Const_sub_from(r, (Sz)((size_t)(at) + (size_t)(mark.len)))}}};
+}
+
 static KSPL_UNUSED Sz kspl_Slice_U8_Const_count_str(Slice_U8 r, Slice_U8 target) {
   if (target.len == (Sz)0) {
     return (Sz)0;
@@ -173575,8 +174224,8 @@ static KSPL_UNUSED Slice_U8 kspl_Slice_U8_Const_with_source_ext(Slice_U8 r) {
   }
 
   Sz at = r.len;
-  for (; at > (Sz)0 && (U8)(*(kspl_Slice_U8_Const_at_ref(&r, (Sz)((size_t)(at) - (size_t)((Sz)1)), kspl_lit_f627c86a, (Sz)360))) != 47 && (U8)(*(kspl_Slice_U8_Const_at_ref(&r, (Sz)((size_t)(at) - (size_t)((Sz)1)), kspl_lit_f627c86a, (Sz)360))) != 92;) {
-    if ((U8)(*(kspl_Slice_U8_Const_at_ref(&r, (Sz)((size_t)(at) - (size_t)((Sz)1)), kspl_lit_f627c86a, (Sz)361))) == 46) {
+  for (; at > (Sz)0 && (U8)(*(kspl_Slice_U8_Const_at_ref(&r, (Sz)((size_t)(at) - (size_t)((Sz)1)), kspl_lit_f627c86a, (Sz)363))) != 47 && (U8)(*(kspl_Slice_U8_Const_at_ref(&r, (Sz)((size_t)(at) - (size_t)((Sz)1)), kspl_lit_f627c86a, (Sz)363))) != 92;) {
+    if ((U8)(*(kspl_Slice_U8_Const_at_ref(&r, (Sz)((size_t)(at) - (size_t)((Sz)1)), kspl_lit_f627c86a, (Sz)364))) == 46) {
       return r;
     }
 
@@ -189843,6 +190492,53 @@ static KSPL_UNUSED ksplc_cli_Output_kind kspl_Option_ksplc_cli_Output_kind_unwra
   KSPL_UNREACHABLE();
 }
 
+static KSPL_UNUSED std_list_List_ksplc_base_import_text_Import_text kspl_std_list_List_ksplc_base_import_text_Import_text_new(std_mem_Arena *arena) {
+  return (std_list_List_ksplc_base_import_text_Import_text){.ptr = null, .len = (Sz)0, .cap = (Sz)0, .arena = arena};
+}
+
+static KSPL_UNUSED void kspl_std_list_List_ksplc_base_import_text_Import_text_ensure_cap(std_list_List_ksplc_base_import_text_Import_text *r) {
+  if (r->len >= r->cap) {
+    Option_Slice_U8 old = kspl_priv_std_list_grow_slot((void **)&r->ptr, &r->cap, r->len, (Sz)((size_t)(r->len) + (size_t)((Sz)1)), r->arena, (Sz)sizeof(ksplc_base_import_text_Import_text));
+    switch (old.tag) {
+    case kspl_Option_Slice_U8_some: {
+      Slice_U8 block = old.payload.some.value;
+      kspl_std_mem_Arena_retire(r->arena, (void *)block.ptr, block.len);
+      break;
+    }
+    case kspl_Option_Slice_U8_none: {
+      break;
+    }
+    default:
+      KSPL_UNREACHABLE();
+    }
+  }
+
+  return;
+}
+
+static KSPL_UNUSED void kspl_std_list_List_ksplc_base_import_text_Import_text_push(std_list_List_ksplc_base_import_text_Import_text *r, ksplc_base_import_text_Import_text item) {
+  kspl_std_list_List_ksplc_base_import_text_Import_text_ensure_cap(r);
+  kspl_std_mem_init_at_ksplc_base_import_text_Import_text(r->ptr + r->len, item);
+  r->len = (Sz)((size_t)(r->len) + (size_t)((Sz)1));
+  return;
+}
+
+static KSPL_UNUSED ksplc_base_import_text_Import_text *kspl_std_list_List_ksplc_base_import_text_Import_text_at(std_list_List_ksplc_base_import_text_Import_text *r, Sz index, Slice_U8 file, Sz line) {
+  if ((U64)index >= (U64)r->len) {
+    kspl_std_lang_bounds_panic(kspl_lit_6e838545, index, r->len, file, line);
+  }
+
+  return r->ptr + index;
+}
+
+static KSPL_UNUSED const ksplc_base_import_text_Import_text *kspl_std_list_List_ksplc_base_import_text_Import_text_at_ref(const std_list_List_ksplc_base_import_text_Import_text *r, Sz index, Slice_U8 file, Sz line) {
+  if ((U64)index >= (U64)r->len) {
+    kspl_std_lang_bounds_panic(kspl_lit_b87be1c8, index, r->len, file, line);
+  }
+
+  return r->ptr + index;
+}
+
 static KSPL_UNUSED std_list_List_ksplc_compile_source_checks_Read_file kspl_std_list_List_ksplc_compile_source_checks_Read_file_new(std_mem_Arena *arena) {
   return (std_list_List_ksplc_compile_source_checks_Read_file){.ptr = null, .len = (Sz)0, .cap = (Sz)0, .arena = arena};
 }
@@ -195841,43 +196537,12 @@ static KSPL_UNUSED Slice_U8 kspl_ksplc_tools_doc__anon_env_1_Slice_U8_Const_Slic
   return kspl_priv_ksplc_tools_doc_target_of(rows, links, tail, name);
 }
 
-static KSPL_UNUSED std_list_List_ksplc_base_import_text_Import_text kspl_std_list_List_ksplc_base_import_text_Import_text_new(std_mem_Arena *arena) {
-  return (std_list_List_ksplc_base_import_text_Import_text){.ptr = null, .len = (Sz)0, .cap = (Sz)0, .arena = arena};
+static KSPL_UNUSED ksplc_tools_doc__anon_env_2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32 kspl_ksplc_tools_doc__anon_env_new_2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32(void) {
+  return (ksplc_tools_doc__anon_env_2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32){._empty = 0};
 }
 
-static KSPL_UNUSED void kspl_std_list_List_ksplc_base_import_text_Import_text_ensure_cap(std_list_List_ksplc_base_import_text_Import_text *r) {
-  if (r->len >= r->cap) {
-    Option_Slice_U8 old = kspl_priv_std_list_grow_slot((void **)&r->ptr, &r->cap, r->len, (Sz)((size_t)(r->len) + (size_t)((Sz)1)), r->arena, (Sz)sizeof(ksplc_base_import_text_Import_text));
-    switch (old.tag) {
-    case kspl_Option_Slice_U8_some: {
-      Slice_U8 block = old.payload.some.value;
-      kspl_std_mem_Arena_retire(r->arena, (void *)block.ptr, block.len);
-      break;
-    }
-    case kspl_Option_Slice_U8_none: {
-      break;
-    }
-    default:
-      KSPL_UNREACHABLE();
-    }
-  }
-
-  return;
-}
-
-static KSPL_UNUSED void kspl_std_list_List_ksplc_base_import_text_Import_text_push(std_list_List_ksplc_base_import_text_Import_text *r, ksplc_base_import_text_Import_text item) {
-  kspl_std_list_List_ksplc_base_import_text_Import_text_ensure_cap(r);
-  kspl_std_mem_init_at_ksplc_base_import_text_Import_text(r->ptr + r->len, item);
-  r->len = (Sz)((size_t)(r->len) + (size_t)((Sz)1));
-  return;
-}
-
-static KSPL_UNUSED ksplc_base_import_text_Import_text *kspl_std_list_List_ksplc_base_import_text_Import_text_at(std_list_List_ksplc_base_import_text_Import_text *r, Sz index, Slice_U8 file, Sz line) {
-  if ((U64)index >= (U64)r->len) {
-    kspl_std_lang_bounds_panic(kspl_lit_6e838545, index, r->len, file, line);
-  }
-
-  return r->ptr + index;
+static KSPL_UNUSED I32 kspl_ksplc_tools_doc__anon_env_2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32_call(KSPL_UNUSED const ksplc_tools_doc__anon_env_2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32 *__k_env, const Slice_U8 *left, const Slice_U8 *right) {
+  return kspl_Slice_U8_Const_compare((*(left)), (*(right)));
 }
 
 static KSPL_UNUSED std_list_List_ksplc_tools_folders_Edge kspl_std_list_List_ksplc_tools_folders_Edge_new(std_mem_Arena *arena) {
@@ -197157,6 +197822,12 @@ static KSPL_UNUSED void kspl_std_mem_init_at_std_argparse_Parser(std_argparse_Pa
   return;
 }
 
+static KSPL_UNUSED void kspl_std_mem_init_at_ksplc_base_import_text_Import_text(ksplc_base_import_text_Import_text *dest, ksplc_base_import_text_Import_text value) {
+  std_mem_Raw_value_ksplc_base_import_text_Import_text held = (std_mem_Raw_value_ksplc_base_import_text_Import_text){.value = value};
+  kspl_std_mem_copy((void *)dest, (void *)&held.value, (Sz)sizeof(ksplc_base_import_text_Import_text));
+  return;
+}
+
 static KSPL_UNUSED void kspl_std_mem_init_at_ksplc_compile_source_checks_Read_file(ksplc_compile_source_checks_Read_file *dest, ksplc_compile_source_checks_Read_file value) {
   std_mem_Raw_value_ksplc_compile_source_checks_Read_file held = (std_mem_Raw_value_ksplc_compile_source_checks_Read_file){.value = value};
   kspl_std_mem_copy((void *)dest, (void *)&held.value, (Sz)sizeof(ksplc_compile_source_checks_Read_file));
@@ -197634,12 +198305,6 @@ static KSPL_UNUSED void kspl_std_mem_init_at_ksplc_lsp_server_Held(ksplc_lsp_ser
 static KSPL_UNUSED void kspl_std_mem_init_at_ksplc_tools_surface_Line(ksplc_tools_surface_Line *dest, ksplc_tools_surface_Line value) {
   std_mem_Raw_value_ksplc_tools_surface_Line held = (std_mem_Raw_value_ksplc_tools_surface_Line){.value = value};
   kspl_std_mem_copy((void *)dest, (void *)&held.value, (Sz)sizeof(ksplc_tools_surface_Line));
-  return;
-}
-
-static KSPL_UNUSED void kspl_std_mem_init_at_ksplc_base_import_text_Import_text(ksplc_base_import_text_Import_text *dest, ksplc_base_import_text_Import_text value) {
-  std_mem_Raw_value_ksplc_base_import_text_Import_text held = (std_mem_Raw_value_ksplc_base_import_text_Import_text){.value = value};
-  kspl_std_mem_copy((void *)dest, (void *)&held.value, (Sz)sizeof(ksplc_base_import_text_Import_text));
   return;
 }
 
@@ -198732,6 +199397,10 @@ static KSPL_UNUSED Slice_U8 kspl_thunk_ksplc_tools_doc__anon_env_1_Slice_U8_Cons
   return kspl_ksplc_tools_doc__anon_env_1_Slice_U8_Const_Slice_U8_Const_Const_std_list_List_ksplc_tools_surface_Line_Ptr_Const_std_list_List_Slice_U8_Const_Ptr_Slice_U8_Const_call((ksplc_tools_doc__anon_env_1_Slice_U8_Const_Slice_U8_Const_Const_std_list_List_ksplc_tools_surface_Line_Ptr_Const_std_list_List_Slice_U8_Const_Ptr_Slice_U8_Const *)r, argument);
 }
 
+static KSPL_UNUSED I32 kspl_thunk_ksplc_tools_doc__anon_env_2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32_Callable2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32_call(void *r, const Slice_U8 *first, const Slice_U8 *second) {
+  return kspl_ksplc_tools_doc__anon_env_2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32_call((ksplc_tools_doc__anon_env_2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_I32 *)r, first, second);
+}
+
 static KSPL_UNUSED Bool kspl_thunk_ksplc_main__anon_env_1_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_Bool_Callable2_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_Bool_call(void *r, const Slice_U8 *first, const Slice_U8 *second) {
   return kspl_ksplc_main__anon_env_1_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_Bool_call((ksplc_main__anon_env_1_Const_Slice_U8_Const_Ptr_Const_Slice_U8_Const_Ptr_Bool *)r, first, second);
 }
@@ -199731,7 +200400,7 @@ static int kspl_crash_alt_stack(void *mem, size_t size) {
 /* The main thread's stack end is its limit below this frame. Asking the OS for it reads
  * /proc/self/maps on Linux, too dear for every start (kspl_stack_floor in hosted_thread.c). What
  * stands above this frame (the arguments, the environment) moves the guess by far less than the
- * window kspl_crash_what allows. Before `main`, for the reason at kspl_sigpipe_init. */
+ * window kspl_crash_what allows. Before `main`, for the reason at kspl_signals_init. */
 __attribute__((constructor)) static void kspl_crash_init(void) {
   struct rlimit limit;
   char here = 0;
@@ -199947,8 +200616,12 @@ static void kspl_keep_write_errno(void) {
  * **A library leaves the signal to the program that links it** (KSPL_LIBRARY). Its handling is
  * process-wide, and that program has chosen it for its own writes. */
 #if !defined(KSPL_LIBRARY)
-__attribute__((constructor)) static void kspl_sigpipe_init(void) {
+__attribute__((constructor)) static void kspl_signals_init(void) {
   signal(SIGPIPE, SIG_IGN);
+  /* **An ignored SIGCHLD passes from the parent through exec.** The kernel then drops each
+   * child's exit code, and a failed child would have none to give. */
+  if (kspl_signal_is(SIGCHLD, SIG_IGN))
+    signal(SIGCHLD, SIG_DFL);
 }
 #endif
 
@@ -200558,9 +201231,11 @@ KSPL_LINK I32 kspl_proc_wait(I64 handle) {
   kspl_proc_t *h = (kspl_proc_t *)(intptr_t)handle;
   if (!h->reaped) {
     int st = 0;
-    while (waitpid(h->pid, &st, 0) < 0 && errno == EINTR) {
+    pid_t r;
+    while ((r = waitpid(h->pid, &st, 0)) < 0 && errno == EINTR) {
     }
-    kspl_proc_reaped(h, st, 1);
+    /* A program that ignores SIGCHLD itself has the kernel drop the number: never answer 0. */
+    kspl_proc_reaped(h, st, r > 0);
   }
   I32 code = (I32)h->code;
   kspl_proc_free(h);
@@ -201940,8 +202615,12 @@ KSPL_LINK I32 kspl_lock_take(I64 handle, I32 wait) {
   }
 }
 
-/* Lets the lock go with the file. */
+/* Lets the lock go, then the file.
+ * Caution: **close() alone can leave it held.** A child another thread has just forked holds the
+ * same open file until its exec. */
 KSPL_LINK void kspl_lock_close(I64 handle) {
+  while (flock((int)(handle - 1), LOCK_UN) != 0 && errno == EINTR) {
+  }
   close((int)(handle - 1));
 }
 
@@ -202144,7 +202823,18 @@ KSPL_LINK void kspl_dir_close(I64 handle) {
   free(d);
 }
 
-/* The POSIX side's meanings; a device (`NUL`, `CON`) is the "anything else". */
+/* A file's time as 100 ns steps from 1970; 116444736000000000 is 1970-01-01 from 1601-01-01. */
+static I64 kspl_win_unix_100ns(FILETIME at) {
+  ULARGE_INTEGER ticks;
+  ticks.LowPart = at.dwLowDateTime;
+  ticks.HighPart = at.dwHighDateTime;
+  return (I64)ticks.QuadPart - (I64)116444736000000000LL;
+}
+
+/* The POSIX side's meanings; a device (`NUL`, `CON`) is the "anything else".
+ * Caution: **Take the time from the file itself, not from _wstat64.** The CRT turns it into local
+ * time and back, by two zones: with `TZ` set to another zone it is hours off, and in the hour
+ * repeated as summer time ends, one hour. The handle follows a link, as _wstat64 does. */
 KSPL_LINK Bool kspl_path_info(const U8 *path_ptr, Sz path_len, I64 *size_out, I32 *kind_out,
                               I64 *mtime_out) {
   wchar_t path[KSPL_WPATH_CAP];
@@ -202157,6 +202847,15 @@ KSPL_LINK Bool kspl_path_info(const U8 *path_ptr, Sz path_len, I64 *size_out, I3
   *kind_out = (st.st_mode & _S_IFMT) == _S_IFREG ? 0 : (st.st_mode & _S_IFMT) == _S_IFDIR ? 1
                                                                                           : 2;
   *mtime_out = (I64)st.st_mtime;
+  HANDLE h = CreateFileW(path, FILE_READ_ATTRIBUTES,
+                         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                         FILE_FLAG_BACKUP_SEMANTICS, NULL);
+  if (h != INVALID_HANDLE_VALUE) {
+    FILETIME at;
+    if (GetFileTime(h, NULL, NULL, &at))
+      *mtime_out = kspl_win_unix_100ns(at) / 10000000;
+    CloseHandle(h);
+  }
   return true;
 }
 
@@ -202166,15 +202865,11 @@ KSPL_LINK Bool kspl_path_info(const U8 *path_ptr, Sz path_len, I64 *size_out, I3
 KSPL_LINK Bool kspl_path_mtime_ns(const U8 *path_ptr, Sz path_len, I64 *ns_out) {
   wchar_t path[KSPL_WPATH_CAP];
   WIN32_FILE_ATTRIBUTE_DATA data;
-  ULARGE_INTEGER ticks;
   if (!kspl_path_to_wide(path_ptr, path_len, path, KSPL_WPATH_CAP))
     return false;
   if (!GetFileAttributesExW(path, GetFileExInfoStandard, &data))
     return false;
-  ticks.LowPart = data.ftLastWriteTime.dwLowDateTime;
-  ticks.HighPart = data.ftLastWriteTime.dwHighDateTime;
-  /* 116444736000000000 is 1970-01-01 in 100 ns steps from 1601-01-01. */
-  *ns_out = ((I64)ticks.QuadPart - (I64)116444736000000000LL) * 100;
+  *ns_out = kspl_win_unix_100ns(data.ftLastWriteTime) * 100;
   return true;
 }
 
@@ -202434,7 +203129,7 @@ static DWORD kspl_win_writable(const wchar_t *path) {
   return attr;
 }
 
-/* Puts back what kspl_win_writable cleared, where the operation then failed. */
+/* Puts back what kspl_win_writable cleared, where the file it was cleared on still stands. */
 static void kspl_win_restore_attr(const wchar_t *path, DWORD attr) {
   if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_READONLY) != 0) {
     SetFileAttributesW(path, attr);
@@ -202570,9 +203265,13 @@ KSPL_LINK I32 kspl_rename_cstr(const U8 *old_cstr, const U8 *new_cstr) {
   if (!kspl_path_to_wide(new_cstr, (Sz)strlen((const char *)new_cstr), newp, KSPL_WPATH_CAP)) {
     return -1;
   }
+  /* Renamed to its own name in another case, the file replaced is the source itself. */
+  DWORD own = GetFileAttributesW(oldp);
   DWORD attr = kspl_win_writable(newp);
-  if (kspl_win_move(oldp, newp, MOVEFILE_REPLACE_EXISTING))
+  if (kspl_win_move(oldp, newp, MOVEFILE_REPLACE_EXISTING)) {
+    kspl_win_restore_attr(newp, own);
     return 0;
+  }
   kspl_win_restore_attr(newp, attr);
   return -1;
 }
@@ -204766,6 +205465,15 @@ KSPL_LINK Bool kspl_net_set_blocking(I64 handle) {
   if (handle == 0)
     return false;
   return kspl_net_set_blk(kspl_socket_of(handle)->fd) ? true : false;
+}
+
+/* Lets a datagram socket send to a broadcast address. The OS refuses it otherwise (EACCES). */
+KSPL_LINK Bool kspl_net_allow_broadcast(I64 handle) {
+  int yes = 1;
+  if (handle == 0)
+    return false;
+  return setsockopt(kspl_socket_of(handle)->fd, SOL_SOCKET, SO_BROADCAST, (const char *)&yes,
+                    sizeof(yes)) == 0;
 }
 
 /* Whether the last send/recv/accept/connect failed merely because "it is not ready yet".

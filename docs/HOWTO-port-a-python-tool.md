@@ -27,6 +27,7 @@ Three differences meet a Python programmer on every line:
 | `s.lower()` | `s.to_lower_ascii(arena)`: ASCII letters only | `std/str` | `import std/str` |
 | `s.startswith(p)`, `s.endswith(p)` | `s.starts_with(p)`, `s.ends_with(p)` | `std/chars` | `import std/chars` |
 | `s.find(t)` | `s.find_str(t)`: an `Sz?`, none where Python gives -1 | `std/chars` | `import std/chars` |
+| `s.partition(t)` | `s.cut(t)`: `before` and `after`, both views; none where `t` is not there | `std/chars` | `import std/chars` |
 | `t in s` | `s.find_str(t).is_some()` | `std/chars` | `import std/chars` |
 | `a == b` on text | `a.equals(b)` | `std/list` | `import std/list` |
 | `int(s)` | `s.to_i64()`, which fails with `Strnum_error` | `std/strnum` | `import std/strnum` |

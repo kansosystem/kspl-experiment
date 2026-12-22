@@ -363,6 +363,20 @@ export async function benchFiles(t, files) {
   check(await t.d.until(`${note}.startsWith("A file of that name exists.")`) && await t.d.js(`${DIALOG} !== null`) &&
     fs.readFileSync(path.join(files, "old.log"), "utf8") === "old\n",
   "Save on an existing file asks first, and writes nothing", await t.d.js(note));
+  // A name that starts with a space is that file's, not the one without it.
+  for (const [name, give] of [["two.log", () => t.press(inDialog("Save"))], ["three.log", () => t.d.press("Enter")]]) {
+    const spaced = path.join(files, ` ${name}`);
+    fs.writeFileSync(spaced, "spaced\n");
+    await t.press(inDialog("File name"));
+    await t.d.js("document.activeElement.select()");
+    await t.d.type(` ${name}`);
+    await give();
+    await t.d.quiet();
+    check(await t.d.js(`${DIALOG} !== null && ${note}.startsWith("A file of that name exists.")`) &&
+      !fs.existsSync(path.join(files, name)) && fs.readFileSync(spaced, "utf8") === "spaced\n",
+    `a file whose name starts with a space is asked for by its own name: " ${name}"`);
+    fs.rmSync(spaced);
+  }
   // Another name, by real keys, and Enter in the name field.
   await t.press(inDialog("File name"));
   await t.d.js("document.activeElement.select()");

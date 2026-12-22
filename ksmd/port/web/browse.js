@@ -8,7 +8,7 @@
 // resolving and the same refusals as one typed in the file bar.
 "use strict";
 
-function ksmdBrowse(local) {
+function ksmdBrowse(ks, local) {
   const box = document.getElementById("browse");
   const title = box.querySelector(".browse-title");
   const where = box.querySelector(".browse-where");

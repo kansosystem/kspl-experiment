@@ -46,6 +46,8 @@ fn main(): I32
 | `r.empty` | Whether the start tag closes itself (`<a/>`); its `end` comes next |
 | `r.attr(uri, local)` | One attribute's value, or none; an attribute with no prefix has an empty `uri` |
 | `r.attributes()` | Every attribute of the start tag, the `xmlns` declarations left out |
+| `r.span()` | The bytes of the last event in `data`: a whole tag, or a run of text |
+| `a.value_span` | On an `Attr` from `attributes()`: the bytes of its value as written, between the quotes |
 | `r.depth()` / `r.skip()` | How many elements are open / at a `start`, a move past the whole element |
 | `r.position()` | The line and column where the last event or the error starts |
 
@@ -90,6 +92,8 @@ fn main(): I32
 | `e.attr(uri, local)` / `e.attributes()` | One attribute's value, or none / every attribute, `xmlns` ones left out |
 | `e.text()` | Its own text, the runs between its children joined |
 | `e.all_text()` | The text of it and every descendant, in document order |
+| `e.span()` / `e.tag_span()` | Its bytes in the document: the whole element / its start tag |
+| `e.inner_span()` | The bytes between its two tags, or none where it closes itself (`<a/>`) |
 | `e.children()` / `e.find_all(uri, local)` | Its children / its children of that name, for a `for` |
 | `e.find(uri, local)` | Its first child of that name, or none |
 | `e.iter(uri, local)` | It and its descendants of that name, in document order; the element itself first where it matches |
@@ -97,7 +101,7 @@ fn main(): I32
 | `….joined_text()` | The own text of each of those elements, joined in order (Python's `"".join(t.text for t in e.iter(T))`) |
 
 * **`find`, `attr` and `text` also work on an `Element?`**, and give none where there is no element. So a path of `find` calls stays one line, with one `unwrap_or` or `if` at its end.
-* **The tree lives in the arena it is built in.** It costs about 100 bytes an element, 80 an attribute and 24 a run of text. The document's bytes must stay too: names and most text are views into them.
+* **The tree lives in the arena it is built in.** It costs about 130 bytes an element, 96 an attribute and 24 a run of text. The document's bytes must stay too: names and most text are views into them.
 * **A document too large for a tree reads with the reader.** `tree.read_next` builds one part at a time, such as one row of a sheet, and leaves the reader at that part's end. `tree.read_from` does the same for a part the program found itself.
 
 ### Read a large part one row at a time
@@ -132,6 +136,44 @@ fn main(): I32
 * **What outlives the next `read_next`**: names, attribute values and text the tree gave. They lie in the document's bytes or the reader's arena (`arena` here), which the reader never reuses.
 * **What ends with it**: each `Element`, and text that `text()` or `all_text()` joined from several runs. Copy such text to another arena to keep it.
 * **Each tree counts its own elements and attributes** against `Limits.elements` and `Limits.tree_attributes`. Rows read one after another never add up toward the caps.
+
+## Change one place, and keep the rest
+
+ksxml writes no document. A program that changes one value copies the document's bytes before and after it, and escapes only the text it puts in. Every other byte then stays as it was. This gives the first sheet of a workbook a new name:
+
+```kspl
+import ksxml/tree
+import ksxml/xml
+import std/io
+import std/mem { Arena }
+
+priv const S: U8[] = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+
+fn main(): I32
+    defer arena: = Arena(1 << 20)
+    data: = io.read_file("workbook.xml", arena) catch
+        return 1
+    root: = tree.read(data, arena) catch
+        return 2
+    sheet: = root.find(S, "sheets").find(S, "sheet") catch
+        return 3
+    name: = xml.escape_attr("Q1 & Q2", arena) catch
+        return 4
+    for a in sheet.attributes()
+        if a.name.is("", "name")
+            io.out().s(data.sub(0, a.value_span.start)).s(name)
+                .s(data.sub_from(a.value_span.end))
+    return 0
+```
+
+| Call | What it gives |
+| :-- | :-- |
+| `xml.escape_text(text, arena)` | The text fit to stand between two tags |
+| `xml.escape_attr(text, arena)` | The text fit to stand in an attribute value, in either quotes |
+
+* **What was escaped reads back the same**: a CR in both, and a tab and a line feed in a value, become references. Text that needs no change is given back without a copy.
+* **A character XML cannot hold is refused**, as `bad_char`, and broken UTF-8 as `not_utf8`. Decide what stands in its place before the call.
+* **To make several changes, go from the start of the document to its end.** A span is a place in the bytes that were read, not in the bytes written.
 
 ## Run it
 

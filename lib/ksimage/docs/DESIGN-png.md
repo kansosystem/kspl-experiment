@@ -4,9 +4,9 @@
 
 **A PNG file is a signature and a list of chunks.** IHDR holds the size and the kind of pixels, IDAT the compressed rows, and IEND closes the file. Each chunk carries its length, its kind and a CRC. That is a few lines of KSPL, with std's `crc32` and its byte writers.
 
-**The compression is the part not written here.** IDAT holds a zlib stream. A writer of deflate's stored blocks, which do not compress, is short. But it makes files as large as the pixels. A real deflate is a large piece of code, and zlib is on every system already. So `ksimage/png` calls zlib's `deflate`, as `kscrypt` calls OpenSSL.
+**The compression is the part not written here.** IDAT holds a zlib stream. A writer of deflate's stored blocks, which do not compress, is short. But it makes files as large as the pixels. A real deflate is a large piece of code, and every system Kanso builds on packages zlib, so it costs one install. So `ksimage/png` calls zlib's `deflate`, and `ksimage/png_read` its `inflate`, as `kscrypt` calls OpenSSL.
 
-* **Why it stays outside `std`**: `std` needs nothing outside the toolchain. A program pays for zlib only where it imports `ksimage/png`.
+* **Why it stays outside `std`**: `std` needs nothing outside the toolchain. A program pays for zlib only where it imports one of the two.
 
 ## Each row is filtered with None
 
@@ -14,7 +14,7 @@
 
 ## How zlib's `unsigned long` crosses
 
-**`deflate` takes a `z_stream`, a struct whose layout follows C's `unsigned long`**: 8 bytes on Linux and macOS, 4 on Windows. KSPL has no type that follows C's `long`. It crosses as kszip's `inflate` call does:
+**`deflate` takes a `z_stream`, a struct whose layout follows C's `unsigned long`**: 8 bytes on Linux and macOS, 4 on Windows. KSPL has no type that follows C's `long`. It crosses this way:
 
 * **zlib says the size itself**: `zlibCompileFlags()` gives it in bits 2 and 3.
 * **Two structs are declared**, one for each size, with zlib's fields in zlib's order. The one that matches is used, and zlib checks its size in `deflateInit_`.
@@ -47,6 +47,6 @@
 
 ## Why the package is named for images, not for PNG
 
-**A later format is one more file here** (`ksimage/<format>`), not one more package. The request for zlib stands in `png.kspl` (`##link`), so a program that imports another format's file does not link zlib.
+**A later format is one more file here** (`ksimage/<format>`), not one more package. The request for zlib stands in `png.kspl` and `png_read.kspl` (`##link`), so a program that imports another format's file does not link zlib.
 
 **It holds only what a program uses today**: one format, and no pixel type shared between formats. Each is added when its first user is.

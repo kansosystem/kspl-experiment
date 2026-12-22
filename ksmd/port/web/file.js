@@ -14,7 +14,7 @@ function ksmdFiles(ks, api) {
   const notice = document.getElementById("notice");
   const local = ksmdLocal();
   const keep = ksmdKeep();
-  const browse = ksmdBrowse(local);
+  const browse = ksmdBrowse(ks, local);
   const page = document.documentElement;
   // The open document: its path, the digest of the bytes last read or written there (null where
   // no file holds it yet), its canonical source then, and this opening's id, which keys its draft.
@@ -53,8 +53,9 @@ function ksmdFiles(ks, api) {
   };
   const model = () => ks.out(ks.call("ksmd_web_source"));
   const limit = () => ks.call("ksmd_web_source_limit");
-  // Whether the page holds edits its file lacks: in the document, or typed in a cell still open.
-  const unsaved = () => model() !== doc.clean || ks.table.pending() !== null;
+  // Whether the page holds edits its file lacks: in the document, typed in a cell still open, or
+  // in a composition not ended yet. A document loaded over a composition would lose it.
+  const unsaved = () => model() !== doc.clean || ks.table.pending() !== null || ks.composing !== null;
 
   // Runs steps one at a time; `data-files` is "busy" until the last has ended.
   function one(step) {
@@ -721,6 +722,12 @@ function ksmdFiles(ks, api) {
   // Brings a draft back in place of the open document. Edits made since it opened go aside first,
   // as a draft of their own, so neither version is lost.
   async function bringBack(d) {
+    // Read-only refuses the cell's text, and the draft would then go with the text in it.
+    if (d.cell && ks.readOnly) {
+      ks.say("The draft was not brought back: it holds text typed in a cell. Turn Read-only off first.");
+      await offerDraft();
+      return;
+    }
     const since = unsaved();
     if (since && !await holdAside()) {
       ks.say("The draft was not brought back: your edits since the document opened cannot be held " +

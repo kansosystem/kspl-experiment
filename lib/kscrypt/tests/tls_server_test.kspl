@@ -2,14 +2,19 @@
 //< The client side is `kscrypt/tls` itself, or a raw socket for a peer that speaks no TLS. The
 //< server's thread drives its session as a one-thread server does: it never waits inside a call,
 //< and waits on the socket with `wait_before`, the client's own wait.
+import kscrypt/{crypto, tls}
 import kscrypt/session { Tls_session_error }
 import kscrypt/tests/cert { ., Test_ca, Test_cert, Validity, VALID_NOW }
 import kscrypt/tests/records { ., Record_client }
-import kscrypt/tls
 import kscrypt/tls_server { Tls_server, Tls_session, Tls_setup_error }
 import std/{chars, filepath, fs, io, list, net, str, strfmt as _strfmt, sys, thread, verdict}
 import std/mem { Arena }
 import std/reactor { READABLE, WRITABLE }
+
+extern fn SSL_get1_session(ssl: tls.SSL$@): tls.SSL_SESSION$@
+extern fn SSL_set_session(ssl: tls.SSL$@, session: tls.SSL_SESSION$@): I32
+extern fn SSL_session_reused(ssl: tls.SSL@): I32
+extern fn SSL_SESSION_free(session: tls.SSL_SESSION$@)
 
 priv fn load_error(cert_pem: U8[], key_pem: U8[], arena: Arena$@): Tls_setup_error? //<
     //< The refusal `Tls_server.load` gives, or none where it loads
@@ -39,6 +44,11 @@ fn test_tls_server_load_refusals()
     ca: = Test_ca.trusted(arena)
     defer ca.free()
     backwards: = ca.issued_backwards("localhost", arena)
+    // **A damaged certificate is no end of the file**: read so, the chain lost it without a word.
+    damaged: = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"
+    broken_chain: = arena.text().s(c.cert_pem).s(damaged).take()
+    verdict.check("a chain with a damaged certificate after the first is refused",
+        refused_as(broken_chain, c.key_pem, .certificate_refused, arena), "")
     verdict.check("a chain whose CA comes first is refused as chain_out_of_order",
         refused_as(backwards, c.key_pem, .chain_out_of_order, arena), "")
     verdict.check("the certificate and its own key load",
@@ -281,6 +291,14 @@ fn test_tls_client_certificates()
     defer server: = loaded(ca.issue("localhost", VALID_NOW, false, arena), arena)
     ca_pem: = io.read_file(ca.file, arena) catch panic("the CA's file should be read")
     server.require_client_cert(ca_pem) catch panic("the CA should be taken as the clients' CA")
+    $part_refused: = false
+    defer other_server: = loaded(ca.issue("localhost", VALID_NOW, false, arena), arena)
+    other_server
+        .require_client_cert(arena.text().s(ca_pem)
+        .s("-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n").take()) catch e
+            part_refused = e == .certificate_refused
+    verdict.check("a CA file with a damaged certificate after a good one is refused", part_refused,
+        "")
     // **A client's files**, as a device's tool keeps them: one the server's CA issued, and one
     // another CA issued, which the server must not take.
     dir: =
@@ -305,6 +323,7 @@ fn test_tls_client_certificates()
     taken: = talks(server, mine_pem, filepath.join(dir, "mine.key", arena))
     verdict.check("a client with a certificate the CA issued is taken", taken.echoed, "")
     verdict.check("and the server reads its subject", taken.peer, "")
+    check_resumed(server, ca.file, mine_pem, filepath.join(dir, "mine.key", arena))
     bare: = talks(server, "", "")
     verdict.check("a client with no certificate is refused at the handshake",
         !bare.echoed && bare.failed && bare.error == .handshake_failed, "")
@@ -329,6 +348,48 @@ fn test_tls_client_certificates()
         verdict.check(arena.text().s("an unusable key is refused as own_cert_unusable: ").s(key)
             .take(), seen == .own_cert_unusable, "")
     verdict.pass("Clients the CA vouches for are taken and named; the others are refused.")
+
+priv fn check_resumed(server: Tls_server$@, ca_file: U8[], cert_file: U8[], key_file: U8[]) //<
+    //< A client that resumes its session is taken too, as a browser's second connection is
+    ctx: = tls.client_ctx(ca_file) catch panic("the client's context should be made")
+    defer tls.SSL_CTX_free(ctx)
+    assert(tls.use_own_cert(ctx, cert_file, key_file), "the client's certificate should load")
+    $kept: tls.SSL_SESSION$@ = null
+    for again in Bool[]::{ false, true }
+        $p: = srv_on(server, .echo)
+        port: = p.listener.port() catch panic("a bound socket knows its port")
+        $t: = spawn_srv(p@)
+        tcp: = net.Tcp_stream.connect("localhost", port) catch panic("the client should connect")
+        tcp.set_nonblocking() catch panic("the client's socket should become non-blocking")
+        ssl: = tls.client_ssl(ctx, "localhost") catch panic("the client's SSL should be made")
+        if again
+            assert(SSL_set_session(ssl, kept) == 1, "the session should be offered")
+        deadline: = sys.deadline_after_ms(SRV_WAIT_MS)
+        crypto.ERR_clear_error()
+        for tls.SSL_connect(ssl) != 1
+            if !tls.go_on(tcp, ssl, -1, deadline)
+                break
+        // The answer brings the session's ticket with it at TLS 1.3.
+        tls.SSL_write(ssl, Void@::PING.ptr, I32::PING.len)
+        $got: U8[8] = ::{}
+        for
+            n: = tls.SSL_read(ssl, Void$@::got@, 8)
+            if n > 0 || !tls.go_on(tcp, ssl, n, deadline)
+                break
+        if again
+            verdict.check("a client that resumes its session is taken again",
+                p.echoed || (U8[]::got).sub(0, PONG.len).equals(PONG), "")
+            verdict.check("and its session was resumed", SSL_session_reused(ssl) == 1, "")
+        else
+            kept = SSL_get1_session(ssl)
+        // Caution: **Free it only after a close_notify.** OpenSSL otherwise takes the session for a
+        // broken one, and never resumes it.
+        tls.SSL_shutdown(ssl)
+        tls.SSL_free(ssl)
+        tcp.free()
+        t.free()
+        p.listener.free()
+    SSL_SESSION_free(kept)
 
 fn test_tls_server_meets_a_tls12_device()
     verdict.start("[Tls_server] a server held to TLS 1.2 and one suite, for a device test...")

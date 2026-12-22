@@ -739,6 +739,14 @@ KSPL_LINK Bool kspl_net_set_blocking(I64 handle) {
     return kspl_net_set_blk(kspl_socket_of(handle)->fd) ? true : false;
 }
 
+/* Lets a datagram socket send to a broadcast address. The OS refuses it otherwise (EACCES). */
+KSPL_LINK Bool kspl_net_allow_broadcast(I64 handle) {
+    int yes = 1;
+    if (handle == 0) return false;
+    return setsockopt(kspl_socket_of(handle)->fd, SOL_SOCKET, SO_BROADCAST, (const char *)&yes,
+        sizeof(yes)) == 0;
+}
+
 /* Whether the last send/recv/accept/connect failed merely because "it is not ready yet".
  * Caution: Call it right after the failed call, with no other system call in between. */
 KSPL_LINK Bool kspl_net_would_block(void) {

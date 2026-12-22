@@ -41,7 +41,7 @@ Static figures are images with captions. Images keep their aspect ratio. Each fi
 * **Only a bulleted item takes a box.** Two forms for one need would make the file harder to read.
 * **On the page, a press on the box ticks it or takes the tick away**, as one step of undo. A ticked item's text is greyed. Enter after a ticked item starts an open one.
 
-**A quote is written as mail writes it**, with `> ` before each line. It holds one paragraph, so no quote nests in another. **A divider holds nothing**, so the page shows it as a line with a Remove button. Insert, Divider adds one at the caret.
+**A quote is written as mail writes it**, with `> ` before each line. It holds one paragraph, so no quote nests in another. **A divider holds nothing**, so the page shows it as a line. Insert, Divider adds one at the caret, and Backspace or Delete beside it takes it out.
 
 ### Looks: colours, font size and alignment
 
@@ -85,7 +85,7 @@ Static figures are images with captions. Images keep their aspect ratio. Each fi
 
 ### Text in a formula
 
-**Why the spreadsheets' rule:** Excel, LibreOffice Calc and Google Sheets all write a quote inside formula text as `""`, and none of them escapes with `\`. A formula copied from one of them keeps its text and its answer. A path, a regular expression or a file pattern holds `\` often, and doubling every one of them is easy to forget. A single `\` before the closing quote would join the quote to the text, and the rest of the formula would change meaning.
+**A quote inside formula text is written twice, as the spreadsheets write it**: `="say ""hi"""`. Excel, LibreOffice Calc and Google Sheets all do so, and none of them escapes with `\`. A formula copied from one of them keeps its text and its answer. A path, a regular expression or a file pattern holds `\` often, and doubling every one of them is easy to forget. A single `\` before the closing quote would join the quote to the text, and the rest of the formula would change meaning.
 
 **What this gives up:** a quote inside text takes two characters, and a long run such as `""""` is hard to read. `char(34)` writes a quote too. JSON's `\n` and `\u` do not apply in formula text, so `char` writes those characters. **Text typed in quotes into a cell follows the same rule**, and a cell's editor shows quoted text by it. One rule then covers all quoted text a person types. The file still keeps JSON's quotes for a text cell, as for the rest of the file. AutoCorrect's closing quote is in [`SPEC-editing-page.md`](SPEC-editing-page.md).
 
@@ -140,8 +140,8 @@ pub fn tax(price: F64, rate: F64?): F64 //< the price with its tax
 
 **Nothing of a functions file is built or run until the person allows that exact file.** Opening a document whose file is not allowed builds nothing. A bar at the top names the file: "This document has its own functions (mine.kspl). They run only if you allow them.", with Allow and Not now.
 
-* **The allow holds for the file and its exact bytes.** The local server records the SHA-256 of the file's path and of its content. A file that changes, as when a colleague edits it in a shared folder, asks again.
-* **The server keeps the record, and the server enforces it.** It builds only a file whose present bytes are allowed, and hands the builder their digest, so bytes changed in between are not built. A page that skipped the question still gets nothing built. The record stands outside the workspace, where a document's folder cannot allow its own functions.
+* **The allow holds for the file's exact bytes**, so a file that a colleague edits in a shared folder asks again.
+* **The server keeps the record and enforces it**, so a page that skipped the question still gets nothing built. What it records, where, and what it refuses are "Building a page's own functions" in [`SPEC-server.md`](SPEC-server.md#building-a-pages-own-functions).
 * **The person's press on Allow is the one way an allow is made.** The page sends it with the token, and names the bytes it read. Bytes changed since are refused, and the page asks again.
 * **Why an unknown name shows `#BLOCKED!` until the file is allowed:** the names a file gives are known only once it builds. So every unknown name may be one of them.
 
@@ -152,16 +152,7 @@ pub fn tax(price: F64, rate: F64?): F64 //< the price with its tax
 * **Allowing a whole folder.** A shared folder is where a file arrives unasked, so trusting the folder trusts every file a colleague puts there.
 * **Trust kept in the browser alone.** The page is the less trusted side, so the server holds the record and refuses a build it has not seen allowed.
 
-**Where it runs, and its limits:**
-
-| What | Holds |
-| :-- | :-- |
-| Asking | Nothing is built before the person allows the file's exact bytes; the local server refuses any other build |
-| Building | The local server's builder, named when the server starts. The build is closed: the file may use `std` and ksmd's calculation files, and a path to anything else fails it. So does any way to C (`extern`, `##link`, assembler text), which ksplc refuses under `--closed` |
-| Running | A worker apart from the page, with its own memory and no way to the files, the network or the page |
-| Time | 2 seconds per call; past it the cell shows `#TIME!`, and the worker starts afresh |
-| A panic or a fault | The cell shows `#STOPPED!`, and the worker starts afresh |
-| Opened from a file | Nothing runs; the functions menu says that functions need the local server |
+**Where it runs, and its limits**, are "Your own functions" in [`SPEC-editing-page.md`](SPEC-editing-page.md#your-own-functions). A worker runs the functions apart from the page, so a panic or an endless loop costs a cell its value and the page nothing.
 
 **Why KSPL and a build**: a person writes their functions as ksmd writes its own, with the same types and rules for arguments. A build checks the types before anything runs, so a wrong call fails at the clause, not in a cell.
 
@@ -194,10 +185,6 @@ pub fn tax(price: F64, rate: F64?): F64 //< the price with its tax
 * **A condition with no range is `#SHAPE!`.** Without one, it takes all rows or none, which is nearly always a range written as a cell.
 * **The values on a row are read only where the condition holds**, as `if` reads only the branch it takes. So a total row inside its own range is no cycle when the condition leaves it out.
 
-### The sum of products
-
-`=sum_product(D1:D9, E1:E9) / sum(D1:D9)` is the average of E weighted by D, such as a progress rate weighted by hours.
-
 ### Finding a value by its key
 
 `=lookup(A1, prices.A1:A50, prices.B1:B50, 0)` finds a price by its code.
@@ -208,12 +195,12 @@ pub fn tax(price: F64, rate: F64?): F64 //< the price with its tax
 ### Hexadecimal and binary
 
 * **Every whole number up to 2^53 converts exactly**, the largest a cell's number holds exactly.
-* **Why the width is signed only:** the digits read back as signed, so `11001000` written for 200 would read back as -56.
+* **A number written to a fixed width is signed**, as `dec_to_hex(-1, 8)` is `FF`. The digits read back as signed, so `11001000` written for 200 would read back as -56.
 * **The literal's spelling is KSPL's, so one literal means the same in both.**
 
-**Why the literal is refused as digit text:** it is already the number. As a whole number, it would stand for its decimal digits, so `hex_to_dec(0x100000)` would quietly give 17073526. The rule holds in the argument's own brackets and arithmetic, but not inside another call: `=hex_to_dec(dec_to_hex(0xFF))` is 255. A formula that does not read shows at once, where a wrong number may never be noticed.
+**`hex_to_dec` refuses a literal such as `0xFF`**, since it is already the number. As a whole number, it would stand for its decimal digits, so `hex_to_dec(0x100000)` would quietly give 17073526. The rule holds in the argument's own brackets and arithmetic, but not inside another call: `=hex_to_dec(dec_to_hex(0xFF))` is 255. A formula that does not read shows at once, where a wrong number may never be noticed.
 
-**Why a sign by default:** a negative number written as a fixed run of digits surprises a reader who wanted a sign. A fixed width also limits which numbers convert. So the width is the reader's choice, up to 53 bits.
+**With no width, a negative number keeps its sign**, as `-FF`. A negative number written as a fixed run of digits surprises a reader who wanted a sign. A fixed width also limits which numbers convert. So the width is the reader's choice, up to 53 bits.
 
 ### Text
 
@@ -278,7 +265,7 @@ What each text function gives is "Functions by name" in [`SPEC-editing-page.md`]
 Groups work as a spreadsheet's outline does.
 
 * **A group belongs to the table's layout, as a width does, so it names rows by place.** A sort or a moved row leaves the groups where they stand. A row inserted inside a group joins it. A removed row leaves it, and a group whose rows are all removed goes.
-* **Whether a group is hidden is saved in the file, unlike a filter.** Hiding detail is the shape the writer gives the table, while a filter answers one question for the moment.
+* **Whether a group is hidden is saved in the file, as a filter is.** The next reader then sees the table as the writer left it.
 
 ### Column widths and row heights
 
@@ -431,11 +418,11 @@ These were weighed and left out, so one way to write each thing stays:
 
 ## Model and editor architecture
 
-**The code's folders are layers, each knowing only those below it**: `base`, `model`, `calc`, `syntax`, then `files` and `edit` side by side, then the page. "Folder map" in [`ksmd/README.md`](../README.md) lists them.
+**The code's folders are layers, each knowing only those below it**: `base`, `model`, `calc`, `syntax`, then `files` and `edit` side by side, then the page. "What is here" in [`ksmd/README.md`](../README.md) lists them.
 
 * **The model and the calculation know no syntax**, so a value can be tested without reading a source.
 * **The editor never reads a file.** It changes one source in memory, so the page can hand it files fetched from the server, and a test can hand it text.
-* **An upward import is refused by `make test-conventions`.** The compiler sees only a cycle.
+* **An upward import is refused by the compiler**, through the `[folders]` table in `ksmd/ksplc.toml`.
 
 The model is an ordered block tree of paragraphs, headings, lists, code, tables, charts, images and includes. Tables own rectangular cells, not child blocks. Editing identities belong to the model and need not appear in source.
 
@@ -474,7 +461,7 @@ The model is an ordered block tree of paragraphs, headings, lists, code, tables,
 
 **A kind change keeps the text.** In a heading or a list item a hard break becomes a space, and in code the marks go. A paragraph made a list item joins a neighbouring list whose top level has the same marker. A nested item's marker follows the first item of its level.
 
-**A table goes in where the caret stands, splitting its text block.** A new table takes the first free name of `table1`, `table2` and on, with empty column names. Adding or renaming a table attaches each reference kept as text that then names one of its cells.
+**A table goes in where the caret stands, splitting its text block.** A new table takes the first free name of `table1`, `table2` and on, with empty column names. Adding or renaming a table attaches each reference kept as text that then names one of its cells. A chart does the same: one whose table was cut draws it again once it is pasted, and Undo takes that back with the paste.
 
 **A removed table keeps its place in the document's list of tables, emptied and with no name.** Blocks and references name a table by its place, so taking it out would renumber every later table. A reference to it from another table becomes text as written, and calculates as `#REF!`. Removing a table's block by any action empties its table.
 
@@ -492,7 +479,7 @@ Undo and redo put back the selection each step started or ended with. A new acti
 
 ## The file lifecycle
 
-**ksmd reaches files through its own server, `ksmd_server`, started on one workspace folder.** It is kssrv's local server, with two endpoints added. A page in a browser cannot read a folder, so it asks the server for each file by its path from the root ([`docs/SPEC-local-server.md`](../../docs/SPEC-local-server.md)). The server reaches files, and knows nothing of the document. Its two added endpoints build a document's own functions ("Your own functions"; [`SPEC-server.md`](SPEC-server.md)). Every other request is the shared local server's.
+**ksmd reaches files through its own server, `ksmd_server`, started on one workspace folder.** It is kssrv's local server, with three endpoints added. A page in a browser cannot read a folder, so it asks the server for each file by its path from the root ([`docs/SPEC-local-server.md`](../../docs/SPEC-local-server.md)). The server reaches files, and knows nothing of the document. One added endpoint keeps the window's place, and two build a document's own functions ([`SPEC-server.md`](SPEC-server.md)). Every other request is the shared local server's.
 
 | Guarantee | What holds it |
 | :-- | :-- |
@@ -508,6 +495,20 @@ Undo and redo put back the selection each step started or ended with. A new acti
 
 ### Saving
 
+The diagram shows the states of an open document, and what moves it between them.
+
+```mermaid
+stateDiagram-v2
+    Same: The same as the file. When the file changes on disk, it loads again
+    Unsaved: Unsaved, a draft held in the browser
+    Notice: The notice that the file changed on disk
+    [*] --> Same: open
+    Same --> Unsaved: an edit
+    Unsaved --> Same: a save, or edits undone back
+    Unsaved --> Notice: the file changed on disk too
+    Notice --> Same: replace the file, or load it and keep mine as a draft
+```
+
 **A save (Ctrl+S) writes the open document's canonical source to its own file, and only that file**, through `fs.replace_file` on the server.
 
 **Save As chooses the folder and the name in a dialog** (Ctrl+Shift+S). The dialog shows one folder at a time: its folders, then its `.ksmd` documents, under the path from the workspace. It asks the local server for each folder's names; links and hidden names are not listed. A name with no extension gets `.ksmd`, and the chosen path goes through the same rules as a typed one. The Open dialog is the same dialog. A check or a draft that falls due while it is open still runs.
@@ -516,7 +517,7 @@ Undo and redo put back the selection each step started or ended with. A new acti
 
 **A file changed on disk is never overwritten without a choice.** The page writes nothing and shows a notice that does not block editing. It offers to replace the file with this version, or to load the file's version and keep this one as a draft. No merge is offered, since a merge that drops a line loses work silently.
 
-**When the page gains focus or is shown again, it reads its file again.** With nothing unsaved, a changed file shows at once, and the focus stays where it is, such as in the find bar. With edits unsaved, the page shows the same notice as a save. Each include and image is fetched again too. **While the page is visible, it asks the local server every two seconds for its file's size and change time** ("Watching" in [`docs/SPEC-local-server.md`](../../docs/SPEC-local-server.md)). Where either changed, the check above runs, so another program's write shows without a click.
+**When the page gains focus or is shown again, it reads its file again.** A file that loads again leaves the focus where it is, such as in the find bar. Each include and image is fetched again too. **While the page is visible, it asks the local server every two seconds for its file's size and change time** ("Watching" in [`docs/SPEC-local-server.md`](../../docs/SPEC-local-server.md)). Where either changed, the check above runs, so another program's write shows without a click.
 
 **A new document saves only where no file stands, unless the person chooses to replace one.** Save on a document with no file yet opens Save As, where a file that stands is replaced only after a second press. Opening a missing path creates nothing.
 
@@ -536,8 +537,8 @@ Undo and redo put back the selection each step started or ended with. A new acti
 
 **A launcher opens a `.ksmd` file on its workspace, and keeps one port per workspace.** It starts the local server on the workspace, or reuses the one already serving it. It then opens the document's address, `?doc=` and its path from the root, in the default browser. "Opening a `.ksmd` document on a double-click" in [`docs/HOWTO-set-up-a-project.md`](../../docs/HOWTO-set-up-a-project.md) ties `.ksmd` to it on each system.
 
-* **Started from a file, the workspace is the nearest folder at or above it that holds a file named `.ksmd-workspace`**, or else the file's own folder. The mark keeps the person's choice in the folder itself, so an include that climbs with `../` stays inside it. A `.git` folder does not make a workspace: one at the home folder would put every file there in reach.
-* **The same workspace gets the same port on every run**, worked out from its path, so the drafts held for that address come back. A port that another program holds moves that run's server to the next free port.
+* **A file named `.ksmd-workspace` marks a workspace** ("Opening a document" in [`SPEC-commands.md`](SPEC-commands.md#opening-a-document)). The mark keeps the person's choice in the folder itself, so an include that climbs with `../` stays inside it. A `.git` folder does not make a workspace: one at the home folder would put every file there in reach.
+* **The same workspace gets the same port on every run**, worked out from its path, so the drafts held for that address come back.
 
 **Where it was checked:** `make test-ksmd-open` runs the launcher on Linux, without a browser. No gate checks a double-click; it was checked by hand on Windows only, not on macOS.
 
@@ -596,11 +597,11 @@ A source the reader refuses cannot be edited or saved, so a partly parsed model 
 * **Outside the browser, the model is fast at every size.** A typed character takes under a millisecond, and setting a cell and calculating every table tens of milliseconds.
 * **A key press grows with the blocks on the page, not with the model.** Most of its time goes to the browser placing the selection and laying the page out, and to the page's own scans of every block.
 * **The editor's 128 MiB holds the large document only in a page opened from a file.** Served, the page builds its view from a second copy of the source, and the memory runs out. Opened from a file, a second opening of it is refused.
-* **A value entered in a table draws again only the cells it changed** ("Input, menus and tables" in [`DESIGN-page.md`](DESIGN-page.md)).
+* **A value entered in a table draws again only the cells it changed** ("What is drawn again after a change" in [`DESIGN-page.md`](DESIGN-page.md)).
 * **What is left of an entry's time is mostly the browser laying out the table.** A table of rows that each add to a running total changes half its column at each entry. A column that fits its text changes its width when its widest value changes, as a sum's does.
 
 These are known limits, not yet worked on:
 
 * A key press in a document of tens of thousands of blocks takes over 100 ms.
 * An entry in a table of 10,000 rows can still take about a second. A running total, or a column that fits its text, makes the browser lay out the whole table again. The calculation is a small part of it.
-* So the served page does not reach the limits above: a document of 6.2 MB does not open, and one of 4.3 MB does.
+* The served page does not reach the limits above, since it holds a second copy of the source. A document of 6.2 MB does not open, and one of 4.3 MB does.

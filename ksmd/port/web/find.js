@@ -217,8 +217,7 @@ function ksmdFind(ks) {
       ks.place([ks.SPOT.TEXT, m.block, m.item, m.from], [ks.SPOT.TEXT, m.block, m.item, m.to]);
     } else if (m) {
       ks.range.set(m.block, m.row, m.column, null);
-      const el = cellOf(m);
-      if (el) el.focus({ preventScroll: true });
+      ks.range.focus();
     } else {
       ks.focusBack(back);
     }

@@ -37,10 +37,18 @@ flowchart TD
 | **Parse** | source text | the normalized AST | turns text into a general-purpose AST and tidies its shape | no | no | "The Parse layer: from text to an AST (Desugar included)" in [`DESIGN-parse.md`](DESIGN-parse.md) |
 | **Desugar** | the normalized AST | the desugared AST | expands the *sugar* (a shorthand notation) that the AST's shape alone can rewrite | no | no | "Desugar: expanding the syntactic sugar that needs no types" in [`DESIGN-parse.md`](DESIGN-parse.md) |
 | **Sema** | the desugared AST | the typed AST | infers types, resolves names, instantiates generics (makes one copy of a generic per type it is used with: *monomorphization*, [the glossary](#the-glossary)) | yes | no | "The internal flow: registration, type inference, then generic instantiation", "The nodes Sema creates: its contract with Lower and Genc" in [`DESIGN-sema.md`](DESIGN-sema.md) |
-| **Lower** | the typed AST | the flat AST | levels complex control flow and method calls into a simple shape | yes | not yet | "The internal flow: flatten, add vtables, mangle, prune, verify" in [`DESIGN-lower.md`](DESIGN-lower.md) |
+| **Lower** | the typed AST | the flat AST | levels complex control flow and method calls into a simple shape | yes | no | "The internal flow: flatten, add vtables, mangle, prune, verify" in [`DESIGN-lower.md`](DESIGN-lower.md) |
 | **Genc / Genllvm** | the flat AST | C99 or LLVM IR text | writes the levelled AST out in the target language, reshaping nothing | yes | yes | "What they answer for" in [`DESIGN-backends.md`](DESIGN-backends.md) |
 
-**Why there are four layers.** Two questions sort them: "does this layer know the types?" and "does it know where the output goes?". The answers turn to "yes" one at a time (`no, no` → `yes, no` → `yes, yes`). Lower shares Sema's answers, but flattens the control flow, which Sema leaves as written. A layer that reads what it does not know yet breaks the one-way flow. **Flowing backwards (an earlier layer importing a later layer's file) is strictly forbidden.**
+**Why there are five stages.** Two questions sort them into three groups: "does it know the types?" and "does it know where the output goes?".
+
+| Group | Stages | Why it is split further |
+| :-- | :-- | :-- |
+| Knows neither | Parse, Desugar | Parse's tree is kept on disk between runs. Desugar reports mistakes, and a report made before the tree is kept would be lost on the next run |
+| Knows the types | Sema, Lower | Both backends need the control flow flattened, so Lower does it once for the two. Sema leaves it as written |
+| Knows the output too | Genc / Genllvm | One for each output language |
+
+A stage that reads what it does not know yet breaks the one-way flow. **Flowing backwards (an earlier layer importing a later layer's file) is strictly forbidden.**
 
 **Where the order is written.** `main.run_compiler` drives it through `pipeline.Compiler` in `compile/`: `Compiler.parse_file` → `run_semantic_analysis` (Desugar, Collect over the declarations, Infer over the bodies) → `run_lower_and_codegen` (Lower, Genc/Genllvm).
 
@@ -48,15 +56,17 @@ flowchart TD
 
 ### The bootstrap, and keeping the seed in step
 
-The compiler is *self-hosting*: it is written in KSPL, so building it needs a KSPL compiler. A C file checked into git, the *seed*, is that first compiler. A *bootstrap* of three steps (the seed, stage 1, stage 2) runs the loop below.
+The compiler is *self-hosting*: it is written in KSPL, so building it needs a KSPL compiler. A C file checked into git, the *seed*, is that first compiler. A *bootstrap* of three compilers (the seed, Stage1, Stage2) runs the loop below.
 
 ```mermaid
 flowchart LR
     SeedC["ksplc/seed.c<br/>C source in git"] -->|clang| SeedExe[ksplc_seed.exe]
-    SeedExe -->|compiles ksplc/main.kspl| Stage1[Stage1]
-    Stage1 -->|recompiles itself| Stage2[Stage2]
-    Stage1 -.the diff-zero verification.- Stage2
-    Stage2 -->|make commit-seed| SeedC
+    SeedExe -->|"compiles ksplc/main.kspl"| C1["ksplc in C,<br/>written by the seed"]
+    C1 -->|clang| Stage1[Stage1]
+    Stage1 -->|"compiles ksplc/main.kspl"| C2["ksplc in C,<br/>written by Stage1"]
+    C2 -->|clang| Stage2[Stage2]
+    C1 -.-|"diff-zero:<br/>the two must be the same"| C2
+    C2 -->|make commit-seed| SeedC
 ```
 
 | step | what it is |
@@ -64,7 +74,7 @@ flowchart LR
 | 1. **the seed** (`ksplc/seed.c`) | committed C source: the compiler at one moment, translated to C and frozen. `clang` builds it into `ksplc_seed.exe` |
 | 2. **Stage1** | the current `ksplc/` tree (`ksplc/main.kspl` and everything it depends on), compiled by `ksplc_seed.exe` |
 | 3. **Stage2** | the same tree compiled again, this time by Stage1 |
-| 4. **the diff-zero verification** (`make self-host` / `make`) | Stage1's and Stage2's outputs must agree completely. This proves that the compiler reproduces itself stably |
+| 4. **the diff-zero verification** (`make self-host` / `make`) | The C the seed wrote for ksplc and the C Stage1 wrote for it must be the same, byte for byte. This proves that the compiler reproduces itself |
 | 5. **updating the seed** (`make commit-seed`) | Stage2's output, with its `#line`s dropped, overwrites `ksplc/seed.c` |
 
 * **The steps belong to this folder** ([`ksplc/Makefile`](../Makefile)). The repository's `make` runs them with the seed; a copy of this folder runs them with `make self-host` and any `ksplc` (`make test-extract` does so on every change). A build takes its link flags from the compiler (`info exe-flags` / `info link-libs`), so the steps name no platform. Whoever builds the seed names its libraries.
@@ -82,15 +92,9 @@ flowchart LR
   3. Restore `std/`, then `make stage1` → `make commit-seed` again.
      * **A changed signature cannot go this way**: one run always pairs a declaration and a body that disagree (`conflicting types`). Add the function under a new name and delete the old one afterwards.
 
-Caution: **Confirm diff-zero with `make self-host` (or `make ci`) before `make commit-seed`.** `make commit-seed` takes Stage2's output whatever the verdict, so it can burn a broken compiler's output into the seed.
+**`make commit-seed` does not wait for a green diff-zero.** A change to how ksplc generates code always shows a difference first, since the old seed writes the old C. One example is how it makes temporary names. So such a change re-bakes the seed first and checks after; any other checks first. "Updating the seed" in [`HOWTO-extend.md`](HOWTO-extend.md) gives the steps.
 
-**A change to how ksplc generates code (how it makes temporary names, say) needs the seed updated first.** `make self-host` then always shows a difference, since it compares the old seed's output with the new one's. So:
-
-1. Run `make commit-seed` to burn the seed.
-2. Run `make self-host` again. Green means the new compiler reproduces itself.
-3. On red, `git checkout ksplc/seed.c` puts the seed back.
-
-`make ci` runs this check too. No third stage is needed: the self-host after burning already answers "does the burned seed reproduce itself" (Principle 6).
+`make ci` runs the check too. No third stage is needed: the self-host after a re-bake already answers "does the new seed reproduce itself" (Principle 6).
 
 **`make install` checks what it installs, and changes no file in the tree** (the reason is at `install` in `mk/install.mk`). `make lint` builds Stage1 itself, so it is the fast first check before `make ci`.
 

@@ -134,7 +134,7 @@ Inside a string, a keyword and a character class, **only these ten escapes are v
 | Mode | The name begins with | Examples | Skips whitespace? | The node it builds |
 | :-- | :-- | :-- | :-- | :-- |
 | **Syntax** (the default) | a lower-case letter | `program`, `stmt_if`, `expr` | Yes, before each atomic element | A node with children |
-| **Lexical** | an upper-case letter | `Number`, `Identifier` | No; matches byte for byte | One leaf holding the whole match, no children |
+| **Lexical** | an upper-case letter | `Number`, `Identifier` | No; matches byte for byte | One leaf holding the whole match; only a syntax rule it calls adds a child ([8.3](#83-dynamic-mode-transitions)) |
 | **Transparent** | `_` | `_Space`, `_internal` | No; matches byte for byte | None |
 
 #### 4.1 Syntax mode (snake_case), the default mode
@@ -150,7 +150,7 @@ A syntax-mode rule describes structure, such as a statement or an expression. It
 
 #### 4.2 Lexical mode (Capital_snake_case)
 
-A lexical-mode rule describes one token, such as a number or a name. The whole matched span is returned as one leaf node with no children ([section 8.2](#82-suppressing-subnode-generation-in-lexical-mode-flattening)).
+A lexical-mode rule describes one token, such as a number or a name. The whole matched span is returned as one leaf node ([section 8.2](#82-suppressing-subnode-generation-in-lexical-mode-flattening)).
 
 **A syntax-mode rule called from inside it keeps its node**, as a child of the lexical rule. So a pure token such as `Identifier` is a flat leaf that allocates nothing. String interpolation, which keeps its whitespace yet embeds an expression (`"total: ${a + b}"`), can still be written directly ([`Interpolation` in section 5.1](#51-_space-and-_boundary-the-hooks-fired-automatically)).
 
@@ -261,8 +261,8 @@ This part states how the engine must implement Part I.
 
 #### 8.2 Suppressing subnode generation in lexical mode (Flattening)
 
-* **The requirement**: the engine must hold a flag saying whether lexical mode is running. While it is, the engine must build no node for any subpattern called inside.
-* **The output**: a single node is built only when the outermost lexical rule succeeds. It holds the whole matched span as a slice and no children.
+* **The requirement**: the engine must hold a flag saying whether lexical mode is running. While it is, the engine must build no node for any subpattern called inside, except a syntax rule ([8.3](#83-dynamic-mode-transitions)).
+* **The output**: a single node is built only when the outermost lexical rule succeeds. It holds the whole matched span as a slice. Its only children are the nodes of the syntax rules it called.
 
 #### 8.3 Dynamic mode transitions
 

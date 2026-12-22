@@ -168,7 +168,18 @@ KSPL_LINK void kspl_dir_close(I64 handle) {
     free(d);
 }
 
-/* The POSIX side's meanings; a device (`NUL`, `CON`) is the "anything else". */
+/* A file's time as 100 ns steps from 1970; 116444736000000000 is 1970-01-01 from 1601-01-01. */
+static I64 kspl_win_unix_100ns(FILETIME at) {
+    ULARGE_INTEGER ticks;
+    ticks.LowPart = at.dwLowDateTime;
+    ticks.HighPart = at.dwHighDateTime;
+    return (I64)ticks.QuadPart - (I64)116444736000000000LL;
+}
+
+/* The POSIX side's meanings; a device (`NUL`, `CON`) is the "anything else".
+ * Caution: **Take the time from the file itself, not from _wstat64.** The CRT turns it into local
+ * time and back, by two zones: with `TZ` set to another zone it is hours off, and in the hour
+ * repeated as summer time ends, one hour. The handle follows a link, as _wstat64 does. */
 KSPL_LINK Bool kspl_path_info(const U8 *path_ptr, Sz path_len, I64 *size_out, I32 *kind_out,
     I64 *mtime_out) {
     wchar_t path[KSPL_WPATH_CAP];
@@ -178,6 +189,14 @@ KSPL_LINK Bool kspl_path_info(const U8 *path_ptr, Sz path_len, I64 *size_out, I3
     *size_out = (I64)st.st_size;
     *kind_out = (st.st_mode & _S_IFMT) == _S_IFREG ? 0 : (st.st_mode & _S_IFMT) == _S_IFDIR ? 1 : 2;
     *mtime_out = (I64)st.st_mtime;
+    HANDLE h = CreateFileW(path, FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (h != INVALID_HANDLE_VALUE) {
+        FILETIME at;
+        if (GetFileTime(h, NULL, NULL, &at)) *mtime_out = kspl_win_unix_100ns(at) / 10000000;
+        CloseHandle(h);
+    }
     return true;
 }
 
@@ -187,13 +206,9 @@ KSPL_LINK Bool kspl_path_info(const U8 *path_ptr, Sz path_len, I64 *size_out, I3
 KSPL_LINK Bool kspl_path_mtime_ns(const U8 *path_ptr, Sz path_len, I64 *ns_out) {
     wchar_t path[KSPL_WPATH_CAP];
     WIN32_FILE_ATTRIBUTE_DATA data;
-    ULARGE_INTEGER ticks;
     if (!kspl_path_to_wide(path_ptr, path_len, path, KSPL_WPATH_CAP)) return false;
     if (!GetFileAttributesExW(path, GetFileExInfoStandard, &data)) return false;
-    ticks.LowPart = data.ftLastWriteTime.dwLowDateTime;
-    ticks.HighPart = data.ftLastWriteTime.dwHighDateTime;
-    /* 116444736000000000 is 1970-01-01 in 100 ns steps from 1601-01-01. */
-    *ns_out = ((I64)ticks.QuadPart - (I64)116444736000000000LL) * 100;
+    *ns_out = kspl_win_unix_100ns(data.ftLastWriteTime) * 100;
     return true;
 }
 
@@ -424,7 +439,7 @@ static DWORD kspl_win_writable(const wchar_t *path) {
     return attr;
 }
 
-/* Puts back what kspl_win_writable cleared, where the operation then failed. */
+/* Puts back what kspl_win_writable cleared, where the file it was cleared on still stands. */
 static void kspl_win_restore_attr(const wchar_t *path, DWORD attr) {
     if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_READONLY) != 0) {
         SetFileAttributesW(path, attr);
@@ -549,8 +564,13 @@ KSPL_LINK I32 kspl_rename_cstr(const U8 *old_cstr, const U8 *new_cstr) {
     if (!kspl_path_to_wide(new_cstr, (Sz)strlen((const char *)new_cstr), newp, KSPL_WPATH_CAP)) {
         return -1;
     }
+    /* Renamed to its own name in another case, the file replaced is the source itself. */
+    DWORD own = GetFileAttributesW(oldp);
     DWORD attr = kspl_win_writable(newp);
-    if (kspl_win_move(oldp, newp, MOVEFILE_REPLACE_EXISTING)) return 0;
+    if (kspl_win_move(oldp, newp, MOVEFILE_REPLACE_EXISTING)) {
+        kspl_win_restore_attr(newp, own);
+        return 0;
+    }
     kspl_win_restore_attr(newp, attr);
     return -1;
 }

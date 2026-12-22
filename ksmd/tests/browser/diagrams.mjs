@@ -73,6 +73,24 @@ export function diagrams({ page, js, settle, press, type, click, menu, load, sav
       await press("Enter", CTRL);
       check((await parts()).includes('box id="s1" at="40,40" size="160,80" text="MENU\\n1.SET"'),
         "its words take the lines typed", await parts());
+      // A drag the browser takes away, as for a swipe that scrolls, moves nothing.
+      const before = await parts();
+      await mouse("mousePressed", await at(100, 80), 1);
+      await mouse("mouseMoved", await at(200, 180), 1);
+      await js("document.querySelector('#doc .diagram svg').dispatchEvent(" +
+        "new PointerEvent('pointercancel', { bubbles: true })), 0");
+      await mouse("mouseMoved", await at(220, 200));
+      await mouse("mouseReleased", await at(220, 200));
+      await settle();
+      check(await parts() === before, "a shape's drag that the browser cancels moves nothing", await parts());
+      // A tab in the words, as a spreadsheet's copy has, becomes spaces.
+      await pressIn(100, 80);
+      await pressIn(100, 80);
+      await js("document.activeElement.value = 'MENU\\t1', 0");
+      await press("Enter", CTRL);
+      check((await parts()).includes('text="MENU    1"'), "a tab in a shape's words becomes spaces", await parts());
+      await press("z", CTRL);
+      await pressIn(100, 80);
       await menu("pic-mono");
       check((await parts()).includes('text="MENU\\n1.SET" font="mono"'), "Mono gives them a fixed-width font",
         await parts());

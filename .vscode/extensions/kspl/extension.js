@@ -80,9 +80,10 @@ const FOLDING_KINDS = {
     comment: vsc.FoldingRangeKind.Comment
 };
 
-// Whether this is a document to send to the language server.
+// Whether this is a document to send to the language server. A diff's older side (`git:`) has the
+// file's own path, so the server would take the old text for the file.
 function isKsplDoc(document) {
-    return document.languageId === KSPL_LANG;
+    return document.languageId === KSPL_LANG && document.uri.scheme === 'file';
 }
 
 function sendDidOpenOnce(document) {

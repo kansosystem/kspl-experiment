@@ -1,8 +1,8 @@
 # ksimage
 
-ksimage writes image files from a program's pixels, and reads them back into pixels. Today it handles one format, PNG. `ksimage/png` writes grey at depths 1 to 16, or RGB at 8 bits a colour. A program writes its image to a file: a plot, or a map of a sensor's values. ksmd or a browser then shows it. `ksimage/png_read` reads any PNG that is not interlaced.
+ksimage writes image files from a program's pixels, and reads them back into pixels. Today it handles one format, PNG. `ksimage/png` writes grey at depths 1 to 16, or RGB at 8 bits a colour. A program writes its image to a file: a plot, or a map of a sensor's values. ksmd or a browser then shows it. `ksimage/png_read` reads a PNG that is not interlaced, up to 65,536 pixels a side. It refuses a critical chunk it does not know.
 
-The file's form is written in KSPL, and the compression is zlib's. A program links zlib where it imports `ksimage/png`. zlib is not part of the toolchain, so ksimage stays outside `std`, as `kscrypt` does for OpenSSL ([`lib/ksimage/docs/DESIGN-png.md`](docs/DESIGN-png.md)).
+The file's form is written in KSPL, and the compression is zlib's. A program links zlib where it imports `ksimage/png` or `ksimage/png_read`. zlib is not part of the toolchain, so ksimage stays outside `std`, as `kscrypt` does for OpenSSL ([`lib/ksimage/docs/DESIGN-png.md`](docs/DESIGN-png.md)).
 
 ## Use it
 

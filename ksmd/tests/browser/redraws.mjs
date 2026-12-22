@@ -144,6 +144,24 @@ export function redraws({ withTab }) {
           `shown during ${during}; after ${drawn}; box ${JSON.stringify(box)}; rows ${await rows(d)}`);
       });
 
+      // **A file changed on disk while text is composed asks, and keeps what is composed.** The
+      // new bytes were loaded over the composition, and nothing typed after it was recorded.
+      await inTab(DOC, async (d) => {
+        await d.select(0, 0, 0);
+        await d.page("Input.imeSetComposition", { text: "かん", selectionStart: 2, selectionEnd: 2 });
+        const name = await d.js("new URLSearchParams(location.search).get('doc')");
+        fs.writeFileSync(path.join(ctx.root, name), DOC.replace("Last", "Changed"));
+        await d.js("window.dispatchEvent(new Event('focus'))");
+        const asked = await d.until("!document.getElementById('notice').hidden");
+        await d.page("Input.insertText", { text: "漢" });
+        await d.settle();
+        await d.type("x");
+        const now = await d.js("ksmd.source()");
+        check(asked && now.includes("漢xFirst paragraph."),
+          "a file changed on disk during a composition asks, and the text composed and typed stays",
+          `asked ${asked}; ${JSON.stringify(now)}`);
+      });
+
       // **A pasted image goes where it was pasted, and a cell typed in while it is saved keeps
       // what is typed.** The image went where the cell was, before the table, and the cell's
       // text was lost.

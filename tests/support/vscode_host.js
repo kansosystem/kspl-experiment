@@ -164,8 +164,8 @@ Module._load = function (request, ...rest) {
     return request === 'vscode' ? vscode : load.call(this, request, ...rest);
 };
 
-function doc(name, version, text) {
-    return { uri: Uri.file(path.join(root, name)), languageId: 'kspl', version,
+function doc(name, version, text, scheme = 'file') {
+    return { uri: Object.assign(Uri.file(path.join(root, name)), { scheme }), languageId: 'kspl', version,
         getText: () => text, lineAt: () => ({ text }) };
 }
 const fire = (kind, arg) => listeners[kind].forEach((fn) => fn(arg));
@@ -178,7 +178,10 @@ const token = { isCancellationRequested: false, onCancellationRequested: () => d
 async function session() {
     const ext = require(extPath);
     ext.activate({ extensionPath: extDir, subscriptions: [] });
+    // A diff's older side has the file's own path, and is not the file.
+    fire('open', doc('a.kspl', 1, 'from git', 'git'));
     fire('open', doc('a.kspl', 1, 'first'));
+    fire('close', doc('a.kspl', 1, 'from git', 'git'));
     // A fixed wait, on purpose: past the stand-in server's 20 ms, so the edit comes after the
     // handshake.
     await wait(100);

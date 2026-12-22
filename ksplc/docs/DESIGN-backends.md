@@ -30,11 +30,11 @@ flowchart LR
 
 **genllvm lays out only 8-byte pointers and `Sz`**, so `check_machine` in `cli.kspl` refuses `--to=llvm` for a machine whose row has no LLVM triple. The IR names the row's `target triple` and no `target datalayout`: LLVM derives the layout from the triple, and clang replaces a module's own layout anyway.
 
-### What they answer for
+## What they answer for
 
 The backends only translate, as the first stage that knows the target. They receive a normalized, plain AST with mangling and thunk generation done. They are **pure emitters** ("A backend writes straight out rather than assembling" in [`DESIGN-compiler.md`](DESIGN-compiler.md)), with no logic for type inference, control flow or method resolution. Both start from the same `switch target` in `compile/pipeline.kspl` on the same flattened `root_file`.
 
-### What the two generators share: the decisions, not the spelling
+## What the two generators share: the decisions, not the spelling
 
 **What the two outputs must agree on is written once, in a shared file directly under `gen/`**, and each backend writes it in its own language. Neither imports the other.
 
@@ -50,7 +50,7 @@ The backends only translate, as the first stage that knows the target. They rece
 
 **The emission itself is not shared**; the bodies overlap in only a few short windows. **There is no trait for the output destination**: the shared files never touch the output buffer, so plain functions are enough.
 
-### The runtime memory layout and the ABI specification
+## The runtime memory layout and the ABI specification
 
 Every KSPL value has one fixed layout, which Sema fixes and both backends follow, so C output and LLVM output can call each other. This is the *ABI* ("Words used throughout" in [`../../docs/SPEC-documents.md`](../../docs/SPEC-documents.md#words-used-throughout)).
 
@@ -68,7 +68,7 @@ A Result (`T!E`) is `std/lang`'s enum `Result<|T, E|>`, laid out as any enum wit
 * **Enums**: an enum with a payload is a *tagged union*: a tag that says which variant is active, then room for the largest payload. The tag has the enum's base type (`I32` where none is written; genc's `tag` field is that type too, not a C `enum`). On LLVM it is `{ <tag>, [N x iW] }`, the words `W` bytes wide for the alignment (8 at most), so the type has sema's size. **A payload field is reached by its byte offset** from the value's start (`enum_payload_offset` plus `payload_field_offset`; `payload_field_ptr` in `gen/llvm/types.kspl`). A struct of the payload's types would be laid out by LLVM's own alignments.
 * **Structs**: on LLVM a struct is `{ <the fields> }`, laid out by LLVM's own alignments, which agree with C's. A field's element index is its place in the declaration.
 
-### Embedding the runtime, and what a library keeps to itself
+## Embedding the runtime, and what a library keeps to itself
 
 **ksplc carries the C runtime (`gen/runtime/`) inside itself and writes it into every generated `.c` as a preamble, so the output builds with nothing else installed.** Here the arena model ("Memory management: the arena model" in [`DESIGN-compiler.md`](DESIGN-compiler.md)) and the ABI become C. The runtime has three parts:
 
@@ -106,7 +106,7 @@ Caution: **Do not put the body half before the generated body.** It includes eve
 
 **Do not grow the escaping list (`is_preamble_macro` in `ksplc/base/c_name.kspl`) to cover them**: hundreds of names (`st_mtime`, `st_mode` …) would clash, differing per platform. Two gates hold this: `tests/suite/emit_runtime_test.kspl` checks the order, and `ksplc/tests/c_keyword_names.kspl` checks the names themselves.
 
-#### The names a declaration-only header `#define`s
+### The names a declaration-only header `#define`s
 
 `std/` calls libc directly from the generated body, and genc emits no `extern` prototypes for it (`write_decls` in `gen/runtime.kspl`; a build with `-Werror=implicit-function-declaration` confirms it). **So the headers' object-form macros collide with the same names written in KSPL** where those come out as plain C names. Such names are a local, a parameter, a struct field, an enum's payload, a trait's method and a closure's capture. (An object-form macro is a `#define NAME …` with no parameter list, so every later `NAME` is replaced.) The user gets a C compiler error far from the cause (`member reference base type 'int' is not a structure`).
 
@@ -123,7 +123,7 @@ Caution: **Do not put the body half before the generated body.** It includes eve
 
 Caution: **Do not keep the list by hand**: which names collide changes with the libc version. `tests/suite/decl_macros_test.kspl` collects them from the target's headers and checks that every remaining name is under one of the four covers. An `#undef`'d name vanishes from `-dM -E`'s output, so what it collects is exactly the names left unerased. The check at every position is `ksplc/tests/c_keyword_names.kspl`.
 
-#### A C symbol brought in takes a private C name
+### A C symbol brought in takes a private C name
 
 **A header the generated C includes can declare a C function or variable a program brings in with `extern`.** It can declare it with other types: `extern fn printf(fmt: Void@, ...): I32` is `const void*` where `<stdio.h>` says `const char*`, and `extern optind: U32` is `unsigned` where `<unistd.h>` says `int`. C refuses two declarations that disagree ("conflicting types"), and the LLVM backend has no header to disagree with.
 
@@ -136,7 +136,7 @@ Caution: **Do not keep the list by hand**: which names collide changes with the 
 
 **A symbol that a file of the program publishes keeps its name where another file brings it in** (`mark_c_symbols_published` in `sema/body/analyze.kspl`). A private name would be a second C object for the one symbol in the same translation unit. gcc reads the two as different objects: at `-O2`, a write through one name was not seen through the other. No header can declare such a name with other types, since the definition itself would then fail.
 
-#### How linkage is chosen: one artifact, one program or library
+### How linkage is chosen: one artifact, one program or library
 
 **The runtime's body half and std's definitions go into every artifact**, for two reasons. `ksplc/seed.c` must build in one C compiler run ("The bootstrap, and keeping the seed in step" in [`DESIGN-compiler.md`](DESIGN-compiler.md)). And whatever builds the generated C builds the runtime with it, so ksplc carries no prebuilt runtime per target.
 
@@ -157,7 +157,7 @@ Caution: **Put `KSPL_LINK` on every runtime definition with external linkage.** 
 
 **A library runs none of a program's start-up**: it has no generated `main`. Under `KSPL_LIBRARY` the runtime also leaves out `hosted.c`'s SIGPIPE constructor, the re-raise after a write that found no reader, and the crash handler. What each means for the program linking the library is in SPEC-tools.md §2.10.1.
 
-#### The runtime written alone, and its version symbol
+### The runtime written alone, and its version symbol
 
 **The LLVM route needs the runtime as a separate C file**, which `ksplc emit-runtime` writes as one translation unit. It gives out source, not a prebuilt `.a`, which would make ksplc carry every combination of targets.
 
@@ -165,7 +165,7 @@ Caution: **Put `KSPL_LINK` on every runtime definition with external linkage.** 
 
 Caution: **Keep the reference a call.** A `declare` alone, or one listed in `@llvm.used`, is dropped before the linker resolves it, and the mismatched link passes. `tests/suite/emit_runtime_test.kspl` links an IR file with a runtime whose symbol is renamed, and checks that the link fails.
 
-### Genc (C99): the topological output order
+## Genc (C99): the topological output order
 
 C needs a name declared before it is used. So `emit_file_node` writes everything in a strict *topological* order, each item after what it needs. The C compiler's forward-reference errors (undeclared identifier, incomplete type) are ruled out by construction.
 
@@ -197,13 +197,29 @@ Only `-Wmissing-field-initializers` and `-Woverlength-strings` are left out. The
   * Caution: **Do not test on clang alone.** gcc also warns where clang stays quiet: an addition, subtraction or comparison as an operand of a bitwise operator.
 * **Braces in a zero initializer** (`emit_zero_init` in `ksplc/gen/c/ctx.kspl`): when the first element is an aggregate, the braces must nest once per level. Too few gives `-Wmissing-braces`, too many `-Wbraced-scalar-init`. An array is a `{ T data[N]; }` struct, so one array makes two levels.
 * **A `!` in front of `& | ^` or a comparison keeps its parentheses** (`emit_binary_body` in `ksplc/gen/c/expr.kspl`). gcc reads `!a | b` as a slip for `||` (-Wparentheses), and `!a == b` as one for `!(a == b)` (-Wlogical-not-parentheses).
-* **A comparison whose answer is fixed is written as its answer** (`fixed_comparison` in `ksplc/sema/body/fixed_answer.kspl`, written by `emit_fixed_answer` in `ksplc/gen/c/expr.kspl`). The language accepts `x == x`, `u >= 0U32` or `(x & 1) == 2`, since a generic's body meets them innocently. What a side can hold is `value_range.kspl`'s: it follows casts, `& | ^ + - %`, a `~` or `-` in front, and one value with itself (`x - x`, `x & x`). gcc's own folding follows them too, and gcc warns wherever it can tell. So `x % 4` holds -3 to 3. **Only shapes a person writes are followed.** A fixed answer that only generated code meets is left to gcc's warning. Such shapes are `(x - c) - x`, `~x` beside `255U8 - x`, `x + ~x`, `x ^ -1` read as `~x`, and `65535U16 * x` read as `-x`. A compile to an executable and `ksplc run` turn no C warning on, so it reaches no user. Following it would grow the compiler for no reader. A range must keep every value the side can take, or genc would write a wrong answer; `make test-random-equiv` compares it against LLVM, which writes the comparison. Two tests of one value against constants under `&&` or `||` count too, where their answers together are fixed (`x < 3 || x > 1`). Seen by C, they draw -Wtautological-compare, -Wtype-limits or clang's -Wtautological-overlap-compare about the program's own logic. So genc writes `((void)(x), true)`: each side still runs and stays read, or C would warn that a variable is unused. A place assigned to itself (`x = x`, `b |= b`) is written as `(void)(x)`, against clang's -Wself-assign.
-  * Caution: **Ask the one function the lint asks** ([W0204] in [`SPEC-diagnostics.md`](SPEC-diagnostics.md)). Two lists of what is fixed would drift, and a shape on one alone reaches the user as C's warning.
+* **A comparison whose answer is fixed is written as its answer** ("A comparison with a fixed answer becomes that answer" below).
 * **`^` between two constants is written as its value** (`emit_binary_expr` in `ksplc/gen/c/expr.kspl`). gcc and clang read `10 ^ 2` or `2 ^ 8` as a power written by mistake (-Wxor-used-as-pow). The lint reports the shape where the numbers are written in decimal ([W0215]). genc folds every `^` of two constants, which is exact, so no spelling reaches C.
 
 **Aliases become C `typedef`s.** Their forward declarations (`emit_fwd_aliases`) come before the array and compound-type definitions, and among themselves go in dependency order (the work-list scheme of `emit_top_level_vars`). Dependencies are compared by type id, since `emit_resolved_type` builds the name from the `type_id` (`type_mentions_waiting` sees through pointers, slices, arrays, marks and aliases). A function-pointer right-hand side (`fn(I32): I32`) puts the alias's name in the middle of the C declaration (`typedef void (*Name)(int32_t);`), so `emit_c_decl` detects a `type_fn_sig` and uses its own walk and format.
 
-#### Genc orders its type definitions after stripping immutability marks
+### A comparison with a fixed answer becomes that answer
+
+The language accepts `x == x`, `u >= 0U32` or `(x & 1) == 2`, since a generic's body meets them innocently. C's compilers warn about them, as the program's own logic. So genc writes the answer (`fixed_comparison` in `ksplc/sema/body/fixed_answer.kspl`, written by `emit_fixed_answer` in `ksplc/gen/c/expr.kspl`).
+
+| The source | What genc writes | The C warning it avoids |
+| :-- | :-- | :-- |
+| One comparison (`u >= 0U32`) | `((void)(u), true)` | -Wtautological-compare, -Wtype-limits |
+| Two tests of one value against constants, under `&&` or `\|\|` (`x < 3 \|\| x > 1`) | Their one answer, the same way | clang's -Wtautological-overlap-compare |
+| A place assigned to itself (`x = x`, `b \|= b`) | `(void)(x)` | clang's -Wself-assign |
+
+* **Each side still runs and stays read**, or C would warn that a variable is unused.
+* **What a side can hold is `value_range.kspl`'s.** It follows casts, `& | ^ + - %`, a `~` or `-` in front, and one value with itself (`x - x`, `x & x`), as gcc's own folding does. So `x % 4` holds -3 to 3.
+* **A range must keep every value the side can take**, or genc would write a wrong answer. `make test-random-equiv` compares it against LLVM, which writes the comparison.
+* **Only shapes a person writes are followed.** A fixed answer that only generated code meets is left to gcc's warning. Such shapes are `(x - c) - x`, `~x` beside `255U8 - x`, `x + ~x`, `x ^ -1` read as `~x`, and `65535U16 * x` read as `-x`. A compile to an executable and `ksplc run` turn no C warning on, so it reaches no user. Following it would grow the compiler for no reader.
+
+Caution: **Ask the one function the lint asks** ([W0204] in [`SPEC-diagnostics.md`](SPEC-diagnostics.md)). Two lists of what is fixed would drift, and a shape on one alone reaches the user as C's warning.
+
+### Genc orders its type definitions after stripping immutability marks
 
 **Genc decides which type definition must be written first by whether an element type is still in the pending set. It looks at the types with their immutability marks stripped.** The element type of a `Row[2]` is `const_of(Row)`, not `Row`. Unstripped, it matches nothing pending, the wrapper struct comes before the element's definition, and C fails with `array has incomplete element type`. There is no KSPL diagnostic, and a `Row[2]` that is not `const` is unaffected.
 
@@ -212,7 +228,7 @@ Only `-Wmissing-field-initializers` and `-Woverlength-strings` are left out. The
 * **Do not emit an implicit `::` cast to restore the immutability.** The representations are identical in C and in LLVM. A cast would give `.ptr = (const U8 *)buf`, a discarded-qualifier warning.
 * **Where the value really is a `const T *` (from KSPL's `T@`), cast explicitly to non-const.** This is emitted only for the `.ptr` of an immutable slice's descriptor literal (`gen/c/expr.kspl`; the same convention as `emit_slice_cast_prefix` for array-to-slice).
 
-#### A switch reaches the backends grouped, its subject named
+### A switch reaches the backends grouped, its subject named
 
 **The value a `switch` tests (its subject) must arrive at genc as a plain name: an identifier or a one-segment path (`is_plain_name` in `base/ast_place.kspl`).** Genc's `switch` and each payload read write it more than once. **Lower makes it one, and only Lower**: `lower_stmt_switch` binds any other subject to a `let` temporary. A subject that reaches genc as anything else is an ICE; spelled as a name, it would emit broken C such as `switch (.tag)`.
 
@@ -226,7 +242,7 @@ Only `-Wmissing-field-initializers` and `-Woverlength-strings` are left out. The
 
 Caution: **A `switch` built after Lower's walk binds its subject and groups its arms itself**, since nothing lowers it. The chained release ARC synthesizes for an enum (`emit_managed_enum_op` in `lower/arc.kspl`) binds its `p$` with `build_let_decl`, then calls `group_switch_arms`.
 
-#### How the generated code makes overflow wrap around
+### How the generated code makes overflow wrap around
 
 The specification defines overflow as `mod 2^N`, signed or unsigned ("6.8 Integer arithmetic: folding, overflow, division, shifts" in [`../../docs/SPEC-programming-language.md`](../../docs/SPEC-programming-language.md)). C gives neither directly, so **the generated code names the wrapping type explicitly**, for a different reason per signedness.
 
@@ -251,7 +267,7 @@ The verdict is two functions in `gen/c/expr.kspl`, used by both `emit_binary_exp
 * `ksplc/tests/const_fold_width_test.kspl` checks fixed shapes: a global `const` through the folding, and a local through the generated code. `tests/suite/property_test.kspl` checks random expressions over the eight integer types. **Do not rely on the shape that only assigns back into the same width**: it passes even when the conversion back is forgotten.
 * **A check at `-O0` does not catch a signed wrap**, since plain C wraps too at `-O0`. Property 3 in `tests/suite/property_test.kspl` checks that `-O0` and `-O2` give the same answer, because the failure is a loop that never ends. `make test-equiv` also builds its program's C with C's signed-overflow trap (`TRAP_CFLAGS` in `tests/suite/equiv_test.kspl`).
 
-#### In a top-level initializer, a constant becomes its value
+### In a top-level initializer, a constant becomes its value
 
 **In a top-level initializer, both backends write a number as the value sema folded, never as the expression.** Sema decides each initializer once ("The static-initializer check is applied to both `var` and `const`" in [`DESIGN-diagnostics.md`](DESIGN-diagnostics.md)). Its record (`static_value`) is what genc's `emit_expr` and genllvm's `emit_llvm_const_init` read. So a reference to another constant, a division by `-1`, a `&&` and a conditional all reach C and LLVM as one number. C99 requires a constant expression in a file-scope initializer, and the name of an object is not one. gcc and clang accept it as an extension; other C compilers refuse it.
 
@@ -262,7 +278,7 @@ The verdict is two functions in `gen/c/expr.kspl`, used by both `emit_binary_exp
 * **A name whose address is taken stays a name.** `&name` is a C99 address constant, while the address of the value written out is no constant, or a copy's. The root of the place under `@`, and of an array turned into a slice (`T[]::table`), is kept by name (`Genc_ctx.addr_root`). genllvm writes the same address as `ptr @name`, and a field's or an element's (`g.v@`, `g[2]@`) as a constant `getelementptr` from it (`emit_const_place_addr` in `gen/llvm/decl.kspl`).
 * **A tagged union is written as its initializer, never as a number.** Folded to `0`, it would put an integer where `{ tag, payload }` belongs.
 
-#### The generated C is ISO C99, and GNU C too
+### The generated C is ISO C99, and GNU C too
 
 **Genc writes C that a C99 compiler takes with no extension, so a strict compiler builds what gcc and clang build.** gcc and clang accept several GNU forms without a word, while another compiler refuses them. `make test-c-warnings` compiles with `-pedantic`, which reports each.
 
@@ -290,7 +306,7 @@ The verdict is two functions in `gen/c/expr.kspl`, used by both `emit_binary_exp
   | A `goto` that passes an initialization: a `continue` jumps to the loop body's end | The body in a block of its own, with the label after it (`lower_stmt_for` in `lower/root.kspl`) |
   | A `const` on the type a cast gives, as in `(const U8)x` | The cast without it (`Genc_ctx.cast`). A pointer keeps its pointee's |
 
-### Genc writes less code, not fewer bytes
+## Genc writes less code, not fewer bytes
 
 **The C compiler's time follows the amount of code in function bodies, not the file's size.** Three everyday shapes are written shorter, cutting clang's work on the seed by about 8% at `-g -O0`.
 
@@ -300,7 +316,7 @@ The verdict is two functions in `gen/c/expr.kspl`, used by both `emit_binary_exp
 | `a && b`, `a \|\| b` | C's own operator where the right side hoists nothing | `lower_logical_op` in `lower/expr.kspl` | about 3% |
 | A `for … in` over a slice | The element read as `(coll.ptr + idx)$`; the loop condition already bounds the index | `build_index_loop` in `sema/body/for_in.kspl` | about 1% |
 
-### A large value is built where it is received
+## A large value is built where it is received
 
 **A value larger than 256 bytes is built in the place that receives it, with no copy on the stack.** A C compiler that merges no copies, such as CC-RX, otherwise gives each copy a block of the frame. A 25 KB struct built through `fn new(...): T` took 99 KB of stack there.
 
@@ -316,7 +332,7 @@ The verdict is two functions in `gen/c/expr.kspl`, used by both `emit_binary_exp
 * **A function returning a large value takes the place's address first**: `void f(T *__k_out, …)` (`fn_returns_through_pointer`). A `return` writes through `__k_out`.
 * **A function C calls, or one that calls C, keeps C's convention** (`uses_c_abi`): an `extern` declaration or definition returns its value as C does.
 
-#### Which place takes a value fresh
+### Which place takes a value fresh
 
 **A place takes a value fresh where nothing else can see it yet.** There a literal is written field by field, and a call gets the place's address (`in_place_kind`). There are three such places:
 
@@ -328,7 +344,7 @@ The verdict is two functions in `gen/c/expr.kspl`, used by both `emit_binary_exp
 
 **An assignment keeps its temporary**: in `g.part = Part(g.part.n + 1)`, the value reads the place it writes. Written straight into `g.part`, the call would read a half-written value. C++ makes the same rule. `::{}` assigned to a place is the exception: it reads nothing, so genc fills the place with zeros there (`kspl_zero_fill` in `gen/runtime/core.h`).
 
-#### A local that every `return` names is the caller's place
+### A local that every `return` names is the caller's place
 
 **Where every `return` of such a function names one local, that local is the caller's place itself.** `r: T = ::{ … }` followed by `return r` then copies nothing, and the local takes no stack.
 
@@ -337,11 +353,11 @@ The verdict is two functions in `gen/c/expr.kspl`, used by both `emit_binary_exp
 * **No other `return` may write the place**: a literal returned field by field zeroes it first, which would clear the local.
 * **No cleanup may run in the function.** A `defer` or an ARC release runs after the `return` and could change the local, which is now the returned value. So a `defer`, or any value or parameter of a type ARC manages, keeps the copy. Lower then has no cleanup to run before such a `return`; one there is an ICE.
 
-#### What genllvm changes, and what it does not
+### What genllvm changes, and what it does not
 
 **genllvm already returns every aggregate through a pointer** ("Passing an aggregate is an explicit internal ABI"), and builds a literal straight into the declared memory. So its calls and definitions do not change. **It reads one name more**: Lower's place for the returned value is the `sret` pointer (`emit_llvm_lvalue` in `gen/llvm/expr.kspl`), and a `return` naming it is `ret void`. `make test-equiv` runs `tests/prog/equiv_large.kspl` on both backends, every shape above among it.
 
-### Genllvm (LLVM IR): why the structure differs, and managing SSA
+## Genllvm (LLVM IR): why the structure differs, and managing SSA
 
 **Genllvm has no freestanding runtime**, so `--to=llvm` is refused beside `--freestanding` in the command line (`ksplc/cli.kspl`). The IR calls the hosted runtime's helpers (`kspl_bounds_check` and the like); written anyway, every program's IR would name functions that no bare-metal build defines. A bare-metal program goes through Genc.
 
@@ -358,7 +374,7 @@ The call chain mirrors Genc's: `emit_llvm_fn_def` (`ksplc/gen/llvm/decl.kspl`) �
 
 * `next_reg()` / `next_label()` in `ksplc/gen/llvm/ctx.kspl` are plain increasing counters, reset per function (`reset_fn_state()`).
 
-#### Stores and arguments are emitted at 'the receiver's type'
+### Stores and arguments are emitted at 'the receiver's type'
 
 **Genllvm converts a value to the type the field or parameter expects before it stores or passes it**, as C does on assignment. KSPL's integer literals default to `I32`, so `store i32 2` into an `i64` field writes 4 of the 8 bytes. An `i32` passed to an `Sz` parameter is worse, since nothing zero-fills the rest.
 
@@ -374,23 +390,23 @@ call   void @..._load_raw(ptr %tmp,  ptr %flash,  i32 4,      i32 6,       i32 2
 | Win64 | 4 | the fifth argument (of six, the `sret` included) goes on the stack, so it breaks |
 | SysV (Linux / macOS) | 6 | no stack argument, so it works by luck |
 
-**Why the literal stays `I32`**: on a generic call, sema leaves the arguments' expected types unknown ("A generic call's arguments are checked after instantiation" in [`DESIGN-diagnostics.md`](DESIGN-diagnostics.md)).
+**Why the literal stays `I32`**: on a generic call, sema leaves the arguments' expected types unknown ("A generic call's arguments are checked after instantiation" in [`DESIGN-sema.md`](DESIGN-sema.md)).
 
 **The countermeasure**: convert a numeric scalar to the callee's parameter type before passing. Aggregates are passed by pointer, and taking the parameter's type for one gives a mismatch LLVM rejects.
 
 **The gate checks the IR**: Linux and macOS run-time tests cannot see this mismatch, and LLVM's verifier ignores it. `tests/checkers/llvm_ir_abi_check.kspl` compares every direct call's argument types with its `define`'s parameter types (and the `ret`'s type too). It runs over both `ksplc/main.kspl` and `tests/debug/main.kspl` ("Self-hosting does not test a feature ksplc does not use"). A diagnostic prints a value that identifies the caller, such as `arena_used`, not only the broken value.
 
-#### Correctness is not entrusted to zero filling
+### Correctness is not entrusted to zero filling
 
 A `store zeroinitializer` at the head of a compound literal lets the backend narrow a following store, so correctness would rest on the zero fill. **So where a compound literal fills every byte of its memory, the leading zero fill is left out.** That holds only for a fixed-length array whose element type has no internal padding, filled element by element with no index given. Do not include structs: the padding between fields stays uninitialized, and a `memcmp` or a raw-byte persistence reads an indeterminate value.
 
-#### Runtime checks share their failure reports
+### Runtime checks share their failure reports
 
 Bounds, division, shift and enum-tag checks keep their comparisons inline, so each optimizer can remove checks it proves unnecessary. On hosted targets, a failed check calls the runtime's `kspl_*_fail` function with the original operands and source position. That function owns the message: it flushes stdout, writes and flushes stderr, then aborts. Freestanding checks keep their target's failure policy.
 
 **A `main` that returns an error is reported the same way.** Both backends call `kspl_main_fail` in `gen/runtime/hosted.c` with the error's kind (`Main_err` in `gen/entry.kspl`), the error as a 64-bit integer and an enum variant's name. The runtime owns the failure line and the exit status; only the choice of the variant's name stays in each backend.
 
-#### Passing an aggregate is an explicit internal ABI
+### Passing an aggregate is an explicit internal ABI
 
 **genllvm passes every aggregate as a bare `ptr`, as a return value and as an argument, on every platform.** An aggregate is a slice, an array, an enum with a payload (a Result among them), a struct or a trait value. One place decides it: `ret_needs_sret` / `is_llvm_aggregate`. LLVM IR can put a multi-field first-class aggregate straight into a `ret` or an argument. **But no ABI lays down which registers or memory it is assigned to.** clang classifies per target by the C ABI and lowers explicitly before emitting IR. Written as a first-class value on Win64, a 24-byte `Arena` rides in three registers. Yet the Win64 ABI passes any aggregate over 16 bytes through a hidden pointer.
 
@@ -406,20 +422,20 @@ Bounds, division, shift and enum-tag checks keep their comparisons inline, so ea
 
 Caution: Do not borrow `is_export` to prevent a double prefix. `is_export` also means "pass by the C ABI", so the thunks alone would use the C ABI, and caller and callee would disagree. The symptom is "`io.out().s(...)` prints nothing". The meanings are split into `is_premangled` (emit the name as it is) and `is_export` / `is_ext` (pass by the C ABI).
 
-#### A narrow integer is widened at every call
+### A narrow integer is widened at every call
 
 **A value narrower than 32 bits (`U8`, `I8`, `U16`, `I16`, `Bool`) carries `zeroext` or `signext` wherever it is passed or returned**: in a `declare`, a `define` and a `call`. clang's C relies on the other side to widen it. On x86-64 and Apple arm64, `int f(uint8_t c) { return c; }` reads the whole register. LLVM widens only where the attribute tells it to, so without it a C function read what the high bits held before. A program built with `--to=llvm` that passed a `U8` to clang-built C got a wrong answer.
 
 * An unsigned value and a `Bool` widen with zeros, a signed one with its sign. One place decides it: `Genllvm_ctx.ext_attr`.
 
-#### A huge aggregate is not handled as a first-class value
+### A huge aggregate is not handled as a first-class value
 
 **At `-O0`, SelectionDAG (LLVM's instruction selector) expands a first-class aggregate into as many instructions as there are elements.** Suppose a compound literal is built in a temporary and then loaded as a value. A single `Sz$[4096] = ::{}` then takes about three times the stack frame of carrying it by pointer. With more elements, clang itself crashes with SIGSEGV (`Sz$[65536] = ::{}`), with no KSPL diagnostic. There are two countermeasures:
 
 1. Build directly into the declared memory, with no temporary and no load.
 2. Zero-fill a large aggregate with `llvm.memset` from 256B up. Freestanding cannot resolve memset, so there it is still expanded.
 
-#### genllvm rebuilds a global initializer as an LLVM constant
+### genllvm rebuilds a global initializer as an LLVM constant
 
 **A global's starting value must be a constant that LLVM understands, so genllvm rebuilds it as an LLVM constant expression itself.** genc can pass `T x = <expression>;` to C as it is.
 
@@ -438,7 +454,7 @@ There are four requirements:
 
 Caution: Do not let an initializer that cannot be evaluated silently fall back to `zeroinitializer`. **A backend that generates nothing is safer than one that changes the meaning of what it generates.**
 
-### A function pointer breaks differently in each backend
+## A function pointer breaks differently in each backend
 
 **A function pointer is a kind of its own inside the compiler (`is_fn_ptr` in `sema/type/query.kspl`)**, outside the composite classification (`.pointer` / `.slice` / `.array` / `.result`). **So every branch on "is it a pointer" lets it slip past**, and it chokes in a different place in each backend.
 
@@ -448,7 +464,7 @@ Caution: **Decide the position on the same grounds as the code that emits the de
 
 **genllvm: a function's address is written by name.** A function has no folded value, so `emit_llvm_const_init` writes it as the path a run-time reference takes (`emit_llvm_lvalue`). That path alone tells a global from a local; a local read as a global points at a different symbol.
 
-### An attribute: interpreted in both backends, or refused in one
+## An attribute: interpreted in both backends, or refused in one
 
 **An attribute such as `#inline` must work under both backends, or be an error under the one that cannot do it. So never let only one backend read `has_attribute`.** Otherwise an attribute would be silently dropped under `--to=llvm` (Principle 5). There are two ways:
 
@@ -461,7 +477,7 @@ Caution: **Decide the position on the same grounds as the code that emits the de
 
 **`#section("name")` passes the string through unchanged** to `KSPL_SECTION("name")`, which prefixes `__DATA,` under `__APPLE__` alone, since Mach-O takes only `segment,section`. A section the linker script names `.name` must be written `#section(".name")`, dot included. Otherwise the linker places it as an orphan, and `(NOLOAD)` and the like silently stop applying.
 
-### A sanitizer reaches LLVM IR through the marks ksplc writes
+## A sanitizer reaches LLVM IR through the marks ksplc writes
 
 **clang's `-fsanitize=address`, `thread` and `memory` instrument only a function marked for them** (`sanitize_address`, `sanitize_thread`, `sanitize_memory`), and clang's own front end writes the mark as it reads C. `--to=llvm`'s IR passes through no front end, so without a mark, a sanitized build watches only the runtime's C. `--sanitize=<names>` is ksplc doing the front end's share: `emit_sanitize_attrs` in `gen/llvm/ctx.kspl` writes the marks on **every** `define`, the hand-written ones too (`emit_by_hand` in `gen/llvm/module.kspl` for the run-time checks, and `main`). A naked function is marked as well, as clang marks a C one.
 
@@ -472,7 +488,7 @@ Caution: **Decide the position on the same grounds as the code that emits the de
 * **`undefined` has no mark**: clang's front end writes each of its checks into the code, knowing C's types, which IR has lost. KSPL's own checks in both backends cover what it defines as a stop. Writing clang's checks into the IR would be a second implementation of them.
 * A sanitizer's runtime works through the OS, so `--freestanding` is refused. Which hosted machine has which sanitizer is the C compiler's to say; a copy in ksplc would drift.
 
-### Split compilation: emitting one program as several translation units (`--split`)
+## Split compilation: emitting one program as several translation units (`--split`)
 
 With `--split=N` (N > 1), Genc walks the same `root_file` N+1 times and writes one shared header plus N unit `.c` files (`pipeline.Compiler.emit_c_units`). The C compiler can then work on them in parallel. **Only code generation and C compilation are split**; Parse, Sema and Lower are untouched.
 
@@ -514,7 +530,7 @@ Caution: **Do not write a figure here.** It depends on the core count, `CFLAGS` 
 
 **Only the C backend splits.** genllvm has no forward-declaration phase and writes the string pool in one piece at the end, so its output cannot be split into translation units.
 
-### Self-hosting does not test a feature ksplc does not use
+## Self-hosting does not test a feature ksplc does not use
 
 **Self-hosting (the compiler compiling itself to a byte-identical result) proves only the features ksplc's own source uses. A feature it never uses can be broken while that check stays green.**
 
@@ -522,7 +538,7 @@ Caution: **After adding a backend, do not stop at "it can compile itself": run t
 
 For example, genllvm's type mapping applies `strip_const` before judging, since LLVM IR has no const. A path that bypasses it names a type that is never declared, a hole genc's string type names do not have. **Each backend breaks differently, so one passing proves nothing.**
 
-### Generated programs hold the backends equal (`make test-random-equiv`)
+## Generated programs hold the backends equal (`make test-random-equiv`)
 
 **A hand-written program checks only the shapes its writer thought of.** The largest group of ksplc's past faults were programs it accepted and a C compiler or LLVM then refused, warned about, or ran differently. So `tests/suite/random_equiv_test.kspl` writes programs from seeds and builds each one six ways: clang and gcc at `-O0` and `-O2`, and the LLVM IR at the same two levels.
 

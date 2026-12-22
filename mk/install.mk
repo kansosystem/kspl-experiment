@@ -284,9 +284,6 @@ install-check:
 	fi
 
 # --- A file association for a double-click (`make ksmd`) ---
-# What every opener is built from besides its own file, so a change to it builds the opener again.
-OPENER_SRC := tools/opener.kspl tools/opener_aim.kspl
-
 # $(call desktop_entry,<entry>,<name>,<opener>,<icon>,<MIME types>,<require>[,<folder>]): writes
 # the `.desktop` entry that opens one file with <opener>, and checks it with `desktop-file-validate`.
 # Where that is missing it says SKIP, or fails when <require> is 1 (the gates pass 1: the image

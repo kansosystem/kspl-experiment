@@ -112,6 +112,7 @@ const RENDER_CASES = [
   ["line one\nline two", "<p>line one<br>line two</p>"],
   ["- a\n- b\n  - c", "<ul><li>a</li><li>b<ul><li>c</li></ul></li></ul>"],
   ["1. one\n2. two", "<ol><li>one</li><li>two</li></ol>"],
+  ["## About C#\n\n## Closed ##\n\n# #", "<h4>About C#</h4><h4>Closed</h4><h3></h3>"],
   ["# Title\n\ntext", "<h3>Title</h3><p>text</p>"],
   ["| A | B |\n| -- | --: |\n| 1 | 2 |", "<table><thead><tr><th>A</th><th style=\"text-align: right;\">B" +
     "</th></tr></thead><tbody><tr><td>1</td><td style=\"text-align: right;\">2</td></tr></tbody></table>"],

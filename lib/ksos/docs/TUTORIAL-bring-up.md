@@ -411,7 +411,7 @@ Caution: **Lift the wheels off**: a hand is too slow to catch a start in an unin
 4. Then it prints one line every 10 laps (about a second):
 
    ```
-   car t=10 dist= 245mm line=2 bat=7.912V drive=(0,50,0) n=10 us=12525 emerg=0 drop=0
+   car t=10 dist= 245mm line=2 bat=7.912V drive=(0,20,0) n=10 us=12525 emerg=0 drop=0
    ```
 
 | Field | What it counts |
@@ -465,6 +465,7 @@ Caution: **Do not unplug USB, and keep the wheels lifted.** Unplugging loses the
 | A remote button while it runs | Stops | ✅ any button | ✅ ▶ or 9 only | `car-pilot`: hold a key about a second, then let go ("How to stop it when it drives itself" in stage 9) |
 | 60 seconds of driving (`MAX_DRIVING_ROUNDS`) | Stops. The only one that works while nobody watches | ✅ | — | As for the remote |
 | A held key let go: no repeat for `HOLD_TIMEOUT_US` (250ms, `lib/ksos/demo/rp2040/common/stops.kspl`) | Stops | — | ✅ | Press the key again ("It runs only while a key is held" in stage 12) |
+| A firmware that stops answering, for a second | The watchdog restarts the chip, which stops the wheels ("Checking the watchdog" in stage 9) | ✅ | ✅ | `car-pilot`: hold a key about a second. `car-ir`: press a key |
 | A panic in the firmware | Stops every wheel (the panic hook that `boot.motors_up` sets) | ✅ | ✅ | Restart the car |
 | Every instruction to the wheels | Scales it down to the speed cap, `motor.CAP` (it does not stop) | ✅ | ✅ | — |
 
@@ -518,13 +519,13 @@ Caution: **Do not unplug USB, and keep the wheels lifted.** Unplugging loses the
    [car] policy stored on board
    [car] using the fresh policy
    [car] policy on board, link closed — deciding here from now on
-   car t=10 dist=0250mm line=0 bat=7.412V drive=(35,0,0) n=10 us=9098 emerg=0 drop=0 rec=3
+   car t=10 dist=0250mm line=0 bat=7.412V drive=(18,0,0) n=10 us=9098 emerg=0 drop=0 rec=3
    ```
 
 2. **From the second time on**, start it without serve_folder (USB can stay connected). Expected:
 
    ```
-   [car] last run ended at dist=0180mm bat=7.301V line=0 drive=(35,0,0)
+   [car] last run ended at dist=0180mm bat=7.301V line=0 drive=(18,0,0)
    [car] no tcp handshake (is kssrv listening?)
    [car] no fresh policy — using the one stored on board
    [car] policy on board, link closed — deciding here from now on
@@ -655,7 +656,7 @@ The output, one line per entry (without the `[dump] ` prefix it is CSV):
 [dump] skip kind=1 len=2096
 [dump] 1,507,8409,7,0,0,0,0
    :
-[dump] 855,294,8284,7,0,-30,0,0
+[dump] 855,294,8284,7,0,-20,0,0
 [dump] end samples=855 other=2
 ```
 

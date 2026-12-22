@@ -6,7 +6,15 @@
 "use strict";
 const ksagentMarkdown = (() => {
   const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
-  const HEADING = /^ {0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t#]*$/;
+  const HEADING = /^ {0,3}(#{1,6})(?:[ \t]+(.*))?$/;
+  // A heading's words without the `#`s that close it. They close it only after a space, so `C#`
+  // keeps its own. Written into HEADING, this took a second on a line of 20,000 `#`.
+  function headingText(words) {
+    const s = words.trimEnd();
+    let k = s.length;
+    while (k > 0 && s[k - 1] === "#") k--;
+    return k === 0 || /[ \t]/.test(s[k - 1]) ? s.slice(0, k).trimEnd() : s;
+  }
   const RULE = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
   const QUOTE = /^ {0,3}> ?(.*)$/;
   const ITEM = /^( {0,3})([-*+]|(\d{1,9})[.)])(?:[ \t]+(.*))?$/;
@@ -60,7 +68,7 @@ const ksagentMarkdown = (() => {
         i++;
         out.push({ t: "pre", c: [{ t: "code", c: [body.join("\n")] }] });
       } else if ((m = HEADING.exec(line))) {
-        out.push({ t: `h${Math.min(6, m[1].length + 2)}`, c: inline(m[2] || "") });
+        out.push({ t: `h${Math.min(6, m[1].length + 2)}`, c: inline(headingText(m[2] || "")) });
         i++;
       } else if (RULE.test(line)) {
         out.push({ t: "hr", c: [] });

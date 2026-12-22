@@ -454,8 +454,11 @@ KSPL_LINK I32 kspl_lock_take(I64 handle, I32 wait) {
     }
 }
 
-/* Lets the lock go with the file. */
+/* Lets the lock go, then the file.
+ * Caution: **close() alone can leave it held.** A child another thread has just forked holds the
+ * same open file until its exec. */
 KSPL_LINK void kspl_lock_close(I64 handle) {
+    while (flock((int)(handle - 1), LOCK_UN) != 0 && errno == EINTR) {}
     close((int)(handle - 1));
 }
 

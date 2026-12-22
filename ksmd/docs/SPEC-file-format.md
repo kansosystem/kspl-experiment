@@ -1258,7 +1258,7 @@ It is refused at line 5, column 4.
 * **An argument that holds an error is the result**, the leftmost first.
 * **A call with too few or too many arguments is `#SYNTAX!`.**
 * **`if(condition, then, else)` takes all three arguments, and calculates only the branch it takes.** The branch not taken must still read.
-* **`round(number, num_digits)` rounds half away from zero, at the number's shortest decimal digits.** `num_digits` is a whole number from -15 to 15.
+* **`round(number, num_digits)` rounds half away from zero, at the 15 significant digits that the number shows.** `num_digits` is a whole number from -15 to 15.
 * **`round_down` cuts toward zero and `round_up` away from zero.** They cut at the 15 significant digits that the number shows.
 * **`mod(number, divisor)` takes the sign of `divisor`.** It works at the 15 digits that its operands show, as `round_down` does. Two whole numbers give the exact remainder, so `mod(999999999999999, 2)` is 1.
 * **`power(number, power)` with no real result, or one too large, is `#NUM!`.** `power(0, -1)` is `#DIV/0!`.
@@ -1284,6 +1284,7 @@ It is refused at line 5, column 4.
 | `=round(2.675, 2)` | `2.68` |
 | `=round(1250, -2)` | `1300` |
 | `=round(-2.5, 0)` | `-3` |
+| `=round(0.285*100, 0)` | `29` |
 | `=round(1, 16)` | `#NUM!` |
 | `=round(1, 0.5)` | `#NUM!` |
 | `=round_down(0.1+0.2, 1)` | `0.3` |

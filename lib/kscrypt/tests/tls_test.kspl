@@ -4,7 +4,7 @@
 //< test. OpenSSL's default store reads a file.
 import kscrypt/tests/cert { ., Test_ca }
 import kscrypt/tls
-import std/{list, net, str, sys, thread, verdict}
+import std/{bytes, list, net, str, sys, thread, verdict}
 import std/mem { Arena }
 
 // The server half the peer stands on: OpenSSL's own `SSL_accept` on the socket, so the client is
@@ -22,6 +22,7 @@ priv enum Peer_act //< what the peer does once a client connects
     echo_then_close //< answers `PING` with `PONG`, then closes with a close_notify
     echo_then_cut //< answers `PING` with `PONG`, then drops the connection with no close_notify
     gone //< completes the handshake, then drops the connection without reading a byte
+    stall //< completes the handshake, then reads nothing until the client's `free` came back
     hold //< completes the handshake, then sends nothing until the client closes
 
 priv struct Tls_peer //<
@@ -31,6 +32,8 @@ priv struct Tls_peer //<
     act: Peer_act
     closed: Bool //< the deadline test peer saw EOF or a socket error, not its watchdog
     trickled_all: Bool //< the trickling peer sent every byte before the client closed
+    freed: thread.Atomic_sz //< for `.stall`: 1 once the client's `free` came back
+    gave_up: Bool //< for `.stall`: the wait for that ran out
     sni: Bool //< the client named a server (SNI) in its handshake
     sni_wanted: U8[] //< the name the client should send as SNI; empty checks nothing
     sni_as_wanted: Bool //< the client sent `sni_wanted` as SNI
@@ -100,6 +103,12 @@ extern fn tls_test_peer(peer: Tls_peer$@): Void$@
             SSL_accept(ssl)
         case .gone
             assert(SSL_accept(ssl) == 1, "the peer's handshake should succeed")
+        case .stall
+            assert(SSL_accept(ssl) == 1, "the peer's handshake should succeed")
+            limit: = sys.deadline_after_ms(PEER_WATCH_MS)
+            for peer.freed.load() == 0 && !peer.gave_up
+                sys.sleep_ms(5)
+                peer.gave_up = sys.mono_us() >= limit
         case .hold
             assert(SSL_accept(ssl) == 1, "the peer's handshake should succeed")
             // **It waits on the client's close**, which ends this read with no byte.
@@ -472,6 +481,36 @@ fn test_tls_handshake_deadline()
         // first (`peer.closed`), and the trickle never finished.
         assert(!peer.trickled_all, "a trickling peer cannot keep the handshake past its deadline")
     verdict.pass("silent and trickling peers time out, and failure cleanup closes the socket")
+
+fn test_tls_free_does_not_wait_for_a_stalled_peer()
+    verdict.start("[Tls] freeing a stream does not wait for a peer that stopped reading")
+    defer arena: = Arena(32 * 1024 * 1024)
+    ca: = Test_ca.trusted(arena)
+    defer ca.free()
+    server_ctx: = ca.issue_ctx("localhost")
+    defer tls.SSL_CTX_free(server_ctx)
+    defer listener: = listen_on()
+    port: = listener.port() catch panic("listener has a port")
+    $peer: = Tls_peer::{ .listener = listener, .ctx = server_ctx, .act = .stall }
+    $worker: = thread.Thread.spawn(tls_test_peer, peer@) catch panic("start peer")
+    s: = tls.Tls_stream.connect("localhost", port, HANDSHAKE_BUDGET_MS)
+        catch panic("the client should connect")
+    len: Sz = 16 * 1024 * 1024
+    bytes: = U8$[]::{ .ptr = U8$@::arena.alloc(len), .len = len }
+    bytes.fill('x')
+    // Two writes, so the send buffer is full to the last byte before the stream is freed.
+    $stalled: = true
+    for _i in Range(2)
+        s.write_all_for(bytes, 200) catch
+            continue
+        stalled = false
+    s.free()
+    // **The order shows it**: the peer keeps its socket open until it is told `free` came back.
+    peer.freed.store(1)
+    worker.free()
+    verdict.check("the writes to the stalled peer time out", stalled, "")
+    verdict.check("`free` comes back while the peer still holds the connection", !peer.gave_up, "")
+    verdict.pass("a stream to a peer that stopped reading is freed without it")
 
 fn test_tls_handshake_write_deadline()
     verdict.start("[Tls] a full send buffer cannot extend the handshake deadline")

@@ -160,7 +160,7 @@ flowchart LR
 | Where | What stands there |
 | :-- | :-- |
 | The top | The programs (`ksplc/`, `ksmd/`, `ksagent/`), `std/`, and the folders that serve the whole repository (`docs/`, `tests/`, `tools/`, `mk/`, `data/`) |
-| `lib/` | The libraries (`lib/ksai/`, `lib/ksdb/`, `lib/kspeg/`, `lib/kscrypt/`, `lib/ksimage/`, `lib/kszip/`, `lib/ksxml/`, `lib/kssrv/`, `lib/ksgui/`, `lib/ksos/`) |
+| `lib/` | The libraries (`lib/ksai/`, `lib/ksdb/`, `lib/kspeg/`, `lib/kscrypt/`, `lib/ksimage/`, `lib/kszip/`, `lib/ksxml/`, `lib/ksoffice/`, `lib/kssrv/`, `lib/ksgui/`, `lib/ksos/`) |
 
 **The folder does not change a name.** A library's files are still imported as `ksai/…`, since a package names itself ("A package names itself, and names what it uses" below). The compiler finds a library in the `lib/` beside `std`'s folder with nothing set. `make install` puts the same `lib/` beside the installed `std/`, so a program outside the repository imports `ksai/…` the same way. The release zip carries `std/`, and of `lib/` only ksmd's server library `kssrv`, built into ksmd's programs. A file in `lib/ksai/` owes a notice, and the zip holds no such file ("What recipients are owed: one table, held by a gate" below).
 
@@ -170,11 +170,12 @@ flowchart LR
 
 **`std` holds plain KSPL that many packages use, and what the compiler itself needs.** `std/json` serves the compiler's diagnostics and language server, and five packages besides. `std/http` serves ksgui, kssrv and ksai.
 
-**`lib/` holds three kinds of library:**
+**`lib/` holds four kinds of library:**
 
 * **A binding to a library from outside the toolchain**: `kscrypt`, `ksimage` and `kszip` ("The standard library reaches only itself" below).
 * **A large field of work of its own**: AI (`ksai`), a GUI (`ksgui`), an OS (`ksos`), a server (`kssrv`) and a database (`ksdb`).
 * **Plain KSPL that few packages use so far**: `kspeg` and `ksxml`.
+* **A layer over two of these**: `ksoffice`, the parts of Word and Excel files, over `kszip` and `ksxml`.
 
 **A plain-KSPL library moves into `std` when a second package here needs it.** So `ksxml` would become `std/xml` once ksmd, say, reads `.xlsx`. **So does one that a program outside needs, if it belongs to no package's field.** `std/timed_steps` left ksos so: it needs no task, and a PC program uses it too.
 
@@ -201,7 +202,7 @@ flowchart LR
 
 * **One package or all.** `make debug-<name>` runs one package where `make debug` runs all. That shortens the wait for a first answer; what to run before pushing is `make ci`.
 * **Each package has a second door**, its `<package>/tests/main.kspl`, run by its own `Makefile`. `tools/` has none, so the root's `debug-tools` runs it; the `$(error)` in `mk/test.mk` stops make for a second folder like it. Each door passes its own compiler where a run takes one (`run_std(ksplc, arena)`), and both are compiled on every round.
-* **`kscrypt`, `ksimage` and `kszip` have the second door alone**: their tests link libraries from outside the toolchain (OpenSSL, zlib), which `make debug` must not need.
+* **`kscrypt`, `ksimage`, `kszip` and `ksoffice` have the second door alone**: their tests link libraries from outside the toolchain (OpenSSL, zlib), which `make debug` must not need.
 
 **Each package's entry point is `<package>/tests/all.kspl`, and its opening comment says what the package's tests inspect.** Its suite runs every function named `test_…` in the files it imports ("8.5 Tests: functions named `test_`, run by a suite" in [`SPEC-programming-language.md`](SPEC-programming-language.md)). Adding a test touches no list; adding a file of tests adds one import line.
 
@@ -209,7 +210,7 @@ flowchart LR
 
 #### Where an unneeded `pub` is reported
 
-**[I0402] can be enabled for `ksmd/`, `ksagent/` and `tools/` as well as `ksplc/`, but not for the units distributed and used elsewhere (`std/`, `lib/ksdb/`, `lib/ksai/`, `lib/kscrypt/`, `lib/ksimage/`, `lib/kszip/`, `lib/ksxml/`, `lib/kssrv/`, `lib/ksgui/`, `lib/ksos/`).** Their `pub` is a contract with outside users that references inside the repository cannot judge. Read the header of `all.kspl` before adding.
+**[I0402] can be enabled for `ksmd/`, `ksagent/` and `tools/` as well as `ksplc/`, but not for the units distributed and used elsewhere (`std/`, `lib/ksdb/`, `lib/ksai/`, `lib/kscrypt/`, `lib/ksimage/`, `lib/kszip/`, `lib/ksxml/`, `lib/ksoffice/`, `lib/kssrv/`, `lib/ksgui/`, `lib/ksos/`).** Their `pub` is a contract with outside users that references inside the repository cannot judge. Read the header of `all.kspl` before adding.
 
 **Inside `tests/` itself it is the reverse.** No package imports that leaf, so a `pub` there has no user outside the unit, and the diagnostic is enabled (`tests/ksplc.toml`). A `pub` inside the materials (`negative/`, `lint/`, and forms held in `"""…"""`) is not reported, since they are written to make a visibility diagnostic fire.
 
@@ -394,7 +395,7 @@ Where else the token must not travel, and why, is "How the token gets across" in
 
 ## Why one repository
 
-Kanso holds fourteen packages (`ksagent` / `ksai` / `kscrypt` / `ksdb` / `ksgui` / `ksimage` / `ksmd` / `ksos` / `kspeg` / `ksplc` / `kssrv` / `ksxml` / `kszip` / `std`) in one repository. **This is the decision not to split.** Most changes touch more than one package, and the compiler cannot be built without the standard library.
+Kanso holds fifteen packages (`ksagent` / `ksai` / `kscrypt` / `ksdb` / `ksgui` / `ksimage` / `ksmd` / `ksoffice` / `ksos` / `kspeg` / `ksplc` / `kssrv` / `ksxml` / `kszip` / `std`) in one repository. **This is the decision not to split.** Most changes touch more than one package, and the compiler cannot be built without the standard library.
 
 ### What happens if it is split
 

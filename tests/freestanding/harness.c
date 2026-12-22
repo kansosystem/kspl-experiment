@@ -444,6 +444,27 @@ int main(void) {
         check1("cos(-x)", probe_cos(-x), cos(-x), -x);
     }
 
+    // A whole power of a whole number is exact where the result fits an F64: ksmd's page shows
+    // 15 digits, and `=3^10 = 59049` must be true there as it is on a hosted build.
+    for (int base = 2; base <= 100; base++) {
+        double want = 1.0;
+        for (int e = 0; want <= 9007199254740992.0; e++, want *= base) {
+            if (probe_pow(base, e) != want || probe_pow(-base, e) != (e % 2 ? -want : want)) {
+                printf("FAIL pow(%d,%d) got=%.17g want=%.17g\n", base, e, probe_pow(base, e), want);
+                fails++;
+            }
+        }
+    }
+    // The largest exp that is finite, and no rounding lost in taking out the multiple of ln 2.
+    double tops[] = { 709.782712893384, 700.0, 500.3, -500.3, 300.7, -700.0 };
+    for (size_t i = 0; i < sizeof(tops) / sizeof(tops[0]); i++) {
+        double got = probe_exp(tops[i]), want = exp(tops[i]);
+        if (!(rel_err(got, want) < 2e-15)) {
+            printf("FAIL exp(%.17g) got=%.17g want=%.17g\n", tops[i], got, want);
+            fails++;
+        }
+    }
+
     // RoPE's practical range: position (0..4096) * theta^(-2i/d), theta=10000 (ksai's
     // default).
     for (int pos = 0; pos < 4096; pos += 137) {

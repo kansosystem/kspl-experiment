@@ -240,7 +240,7 @@ Its limits, each with its reasons under its own heading in [`DESIGN-serving.md`]
 * **Qwen3.5 thinks before it answers.** A request turns it off with `"chat_template_kwargs": {"enable_thinking": false}`.
 * **It runs Qwen3-Instruct-2507 and Qwen3.5 models only.** It refuses a file whose chat template it does not know.
 
-Before moving or deleting an example, check these dependencies. `make test-fuzz` does not use the examples ([`tests/fuzz_main.kspl`](tests/fuzz_main.kspl)).
+**Before moving or deleting an example**, check these dependencies. `make test-fuzz` does not use the examples ([`tests/fuzz_main.kspl`](tests/fuzz_main.kspl)).
 
 | Gate | How it uses the examples |
 | :-- | :-- |

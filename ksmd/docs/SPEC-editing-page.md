@@ -24,7 +24,7 @@
 * **A draft never changes the file.** Opening the document again offers to bring the draft back, or to discard it.
 * **A draft goes when you save, discard it, or undo back to the file's text.** Drafts older than 30 days go when the page starts.
 
-**With no unsaved edits, a change another program makes to the file shows within ten seconds.** Only the blocks it changed are drawn again, so the page does not flicker and keeps its scroll. **When another program changes the file under unsaved edits, the page says so and writes nothing.** Its notice offers to replace the file with your version, or to load the file's version and keep yours as a draft.
+**With no unsaved edits, a change another program makes to the file shows within a few seconds, while the page is in sight.** Only the blocks it changed are drawn again, so the page does not flicker and keeps its scroll. **When another program changes the file under unsaved edits, the page says so and writes nothing.** Its notice offers to replace the file with your version, or to load the file's version and keep yours as a draft.
 
 **Opened from the file `ksmd.html` alone, without the local server, the page opens and saves no file.** Its File menu then holds Page setup, Print and Copy as Markdown alone. **Copy as Markdown copies the whole document as it stands, also in Read-only.** A table gives the values its cells show. The status bar then names what Markdown could not carry: the charts, diagrams and included files, and the shapes drawn on images.
 
@@ -36,7 +36,7 @@
 | Quick access bar | One row of the tools you chose. View ▸ Quick access bar… chooses them; a right-click on a command adds it or takes it off |
 | Formula bar | The chosen cell's address and its whole text, as `C2  =hex_to_dec(B2)`; a range shows `C2:D5`. Press in it to edit the cell there (The formula bar below) |
 | Status bar | One line at the foot, which says where you work (The status bar below) |
-| View ▸ Contents | The headings at the window's left; a press on one scrolls to it. The ▸/▾ before a heading folds the headings under it; with `Alt`, every heading of its level |
+| View ▸ Contents | The headings at the window's left; a press on one scrolls to it. The ▸/▾ before a heading folds the headings under it; with `Alt`, every heading of its level. The panel's edge drags to a width of 160 to 480 pixels |
 | View ▸ Full width, Reading width | The document fills the window, or keeps lines about 50 characters long |
 | View ▸ One line per cell | Every table row shows one line; a cell shows whole while it is edited |
 | View ▸ Read-only | The page takes no edit. Finding, filters, printing and links still work |
@@ -134,7 +134,7 @@
 | Go to a row's first or last cell | `Home`, `End` |
 | Go to the first data cell or the last cell | `Ctrl`+`Home`, `Ctrl`+`End` |
 | Add a row at the end | `Tab` in the last cell. `Tab` past a row's last cell goes on to the next row's first |
-| Edit a cell | Press twice, or press `F2`: the arrow keys then move the caret inside the cell. Typing on a chosen cell replaces its value, and an arrow key then moves to the next cell |
+| Edit a cell | Press twice, or press `F2`: the arrow keys then move the caret inside the cell. Typing on a chosen cell replaces its value. `↑` and `↓` then move to the next cell, and `←` and `→` do so from the edge of the text |
 | Edit a long formula | Press in the formula bar, under the quick access bar. It edits the chosen cell with the window's width |
 | Take the edit | `Enter`, `Tab`, or a press elsewhere. `Shift`+`Enter` takes it and moves up. On the last or first row, the cell stays chosen. `Esc` drops it |
 | Give back the value you typed over | `Esc` or `Ctrl`+`Z`, while the cell you typed into is still open |
@@ -220,15 +220,25 @@
 | Colour a cell's text or its ground | The quick access bar's Font colour and Fill colour, on the chosen cells |
 | Set a cell's font size | Format ▸ Font size |
 | Format numbers | Table ▸ Number format: General, Number, Thousands, Percent, Currency…, Date, and more or fewer decimal places |
-| Offer a column's values as a list | Table ▸ Choices…, such as `Open=red, Done=green`. Colours are red, yellow, green, blue, orange, purple and gray |
+| Offer a column's values as a list | Table ▸ Choices…, such as `Open=red, Done=green`. An empty line clears the list ("Choices" below) |
 | Colour each row by a column's choice | Table ▸ Look ▸ Colour rows by this column |
 | Colour cells by their value | Table ▸ Look ▸ Colour by value…: below, above, equal to, empty, or a colour scale |
 | Show a repeated value once, as merged | Table ▸ Look ▸ Merge repeated values |
 | Show a value centred across empty cells to its right | Choose the cells, then Format ▸ Centre across columns, or Table ▸ Look ▸ Centre across columns |
-| Write a note on a cell | Table ▸ Note… (`Shift`+`F2`); a red corner marks it |
-| Link a cell's text | Insert ▸ Link… on the chosen cell. `Ctrl`+press opens it |
+| Write a note on a cell | Table ▸ Note… (`Shift`+`F2`); a red corner marks it. An empty answer takes the note away |
+| Link a cell's text | Insert ▸ Link… on the chosen cell. `Ctrl`+press opens it. An empty answer takes the link away |
 
 **A number format on columns chosen by their letters becomes the column's own**, which new rows follow. On cells, it is theirs alone.
+
+**Sort ascending puts numbers first, smallest first, then dates, text from A to Z, `false` and `true`, and errors.** Descending reverses that order. Rows with equal values keep their order.
+
+#### Choices
+
+**Choices… asks for a column's list as one line**, such as `Open=red, In progress, Done=green`. An open cell of the column then offers the list while you type.
+
+* **A colour stands after `=`**: red, yellow, green, blue, orange, purple or gray. `=own` keeps colours the file gave, and `=none` gives none.
+* **Text after the last `=` that names no colour is part of the choice**, so `1+1=2` is a choice of its own.
+* **A value off the list is not taken**: put it right, or press `Esc`. A cell that already holds one shows a wavy underline.
 
 ### The table as a whole
 
@@ -456,7 +466,7 @@ A function returns `F64`, `I64`, `Bool`, `U8[]` or `Value`. It may throw a `Calc
 
 ## Limits
 
-**A document keeps the file's limits, such as a table's 256 columns.** They are "Limits" in [`SPEC-file-format.md`](SPEC-file-format.md#limits), and a diagram's are its "Diagrams" section. An edit past one of them is refused, and changes nothing. **The editor's memory holds at most 128 MiB.** Past it, the page asks you to save and open the document again.
+**A document keeps the file's limits, such as a table's 256 columns.** They are "Limits" in [`SPEC-file-format.md`](SPEC-file-format.md#limits), and a diagram's are its "Diagrams" section. An edit past one of them is refused, and changes nothing. **The editor's memory holds at most 128 MiB.** Past it, the page asks you to save and open the document again. **Opened through the local server, a document over about 4 MB may not open**, since the page then holds a second copy of the source.
 
 ## Every command and its key
 

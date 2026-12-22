@@ -397,7 +397,8 @@ $(STAGE2_EXE): $(STAGE2_GEN)
 	@echo "# BUILDING STAGE 2 EXECUTABLE..."
 	@$(ksplc_step) build WITH=$(STAGE1_EXE) FROM=$(STAGE2_OUT) RT=$(STAGE2_RT) EXE=$(STAGE2_EXE)
 
-SHIP_EXE := $(OUT_DIR)/ksplc_ship.exe
+# One per backend: shared, a build by the other backend looked up to date and was installed.
+SHIP_EXE := $(OUT_DIR)/ksplc_ship$(if $(filter 1,$(LLVM)),_llvm).exe
 
 $(SHIP_EXE): $(STAGE2_WHOLE)
 	@echo "# BUILDING THE SHIPPED EXECUTABLE (optimized)..."

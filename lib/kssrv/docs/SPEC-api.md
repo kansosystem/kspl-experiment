@@ -192,7 +192,7 @@ These hold for every connection, in both modes.
 | At the cap | **128 connections are held at once.** A new one at the cap closes the connection idle the longest. Idle means waiting for its next request, with nothing partly read or still to send, and no page holding it. **With none idle, the new one is closed at once with no response**, not queued |
 | From one address | **Facing outward, 16 at most.** At this cap the address's connection idle the longest is closed, or with none idle the new one. With `--local` only the cap of 128 applies |
 | An idle connection | **Closed once it has passed no byte either way for 30 seconds**, a page's hold (`GET /api/here`) excepted |
-| A request arriving slowly | **Closed if it has not arrived whole 30 seconds after its first byte**, however its bytes trickle in |
+| A request arriving slowly | **Closed if it has not arrived whole 30 seconds after its first byte**, however its bytes trickle in. One sent while an answer still goes out has its 30 seconds from that answer's end |
 | A TLS handshake, with `--cert` | **Closed if it has not finished 10 seconds after the connection was accepted** |
 | A large file | **Sent in chunks as the connection drains.** A file that shrinks while it is sent ends the connection before the length the head named, so the client sees the body cut short |
 

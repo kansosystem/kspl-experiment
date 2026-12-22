@@ -50,18 +50,33 @@
 
 ## Updating the seed
 
+**The order depends on one question**: does the change alter the C that ksplc writes?
+
+```mermaid
+flowchart TD
+    Q{"Does the change alter<br/>the C ksplc writes?"} -->|no| A1[make self-host]
+    A1 -->|green| A2[make commit-seed]
+    A1 -->|red| A3["It does alter it,<br/>or the compiler is broken:<br/>look at the difference"]
+    A3 -->|"the difference is the change"| B1
+    Q -->|yes| B1[make commit-seed]
+    B1 --> B2[make self-host]
+    B2 -->|green| OK[done]
+    A2 --> OK
+    B2 -->|red| B3["git checkout ksplc/seed.c,<br/>then look for the cause"]
+```
+
 1. **Prove the stages reproduce each other**:
 
    ```sh
    make self-host            # last line: RESULT: ALL PASS (self-hosting, c backend)
    ```
 
-   Where the change alters the C the compiler writes, this stays red until the seed is re-baked: run `make commit-seed`, then `make self-host` again. Still red, restore the seed with `git checkout ksplc/seed.c` and look for the cause.
-2. **Re-bake it**:
+2. **Re-bake the seed**:
 
    ```sh
    make commit-seed          # last line: Seed updated successfully.
    ```
 
+   Caution: `make commit-seed` takes Stage1's C whatever the check said. So a seed baked first is kept only once `make self-host` is green.
 3. **Some changes take the seed in a set order**: a new C runtime function that `std/` calls, and a language change a suite or `make fmt` must use. The order is "The bootstrap, and keeping the seed in step" in [`DESIGN-compiler.md`](DESIGN-compiler.md).
 4. **Run the gates**: `make ci` runs every one on Linux ([`docs/SPEC-gates.md`](../../docs/SPEC-gates.md)).

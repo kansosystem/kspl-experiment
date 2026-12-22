@@ -1,8 +1,8 @@
 # The guard and the browser window, taken alone
 
-## A page served by its own program needs two parts
+## A page served by its own program needs three parts
 
-**A program can show its screen as a browser page that it serves itself on the loopback.** Such a program needs two things: the guard of a local server, and a browser window for its page.
+**A program can show its screen as a browser page that it serves itself on the loopback.** Such a program needs the guard of a local server, a browser window for its page, and a place for that window.
 
 | Part | Where it stands | Who uses it |
 | :-- | :-- | :-- |
@@ -22,7 +22,7 @@
 
 ## What stays in kssrv's server
 
-**kssrv's connection engine is not in these two files.** It is the accept loop, the table of connections, the timers, TLS, and the routes under `/api/`. Two reasons keep it apart:
+**kssrv's connection engine is not in these files.** It is the accept loop, the table of connections, the timers, TLS, and the routes under `/api/`. Two reasons keep it apart:
 
 * **It is one server's design, not a rule.** It serves many connections on one thread, in constant memory, facing outward too. A program that serves one page to one person needs none of that.
 * **The order of the checks is the server's.** kssrv checks the host and the token as soon as a request's head arrives. Where to ask is part of each server's loop; the guard answers what it is asked.

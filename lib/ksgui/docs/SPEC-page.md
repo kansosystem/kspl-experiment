@@ -4,10 +4,12 @@
 
 **The server follows [`../../../docs/SPEC-local-server.md`](../../../docs/SPEC-local-server.md) for four things**, and this document does not repeat them. It listens on the loopback alone. It answers only to the loopback's name. It asks for the token as set there. Every answer carries the guard headers. That document is the canonical source for those rules.
 
-**It differs from that protocol in two ways.**
+**It differs from that protocol in these ways.**
 
 * **The program sends to the page.** There, only the page asks. Here, the page is the program's own screen, so the program sends each change as it happens, on one stream.
 * **A file dialog reaches any folder of the machine**, where that protocol keeps the page inside one root. The program is the person's own, with the person's own rights, and a file dialog that stayed in one folder would be of little use. The page still reaches no file by a path of its own. The program lists a folder only while a dialog stands, and only in the stream, which needs the token.
+* **More than the page goes out without the token**: the page's script, its look and nothing else. They are the library's own bytes.
+* **The page allows the server's own script**, where that protocol's page names its scripts by hashes.
 
 ## What the server answers
 
@@ -15,7 +17,7 @@
 | :-- | :-- | :-- |
 | `GET /`, `GET /index.html` | not needed | 200, the page |
 | `GET /ksgui.css` | not needed | 200, the page's look |
-| `GET /ksgui.js`, `GET /clipboard.js`, `GET /dialog.js`, `GET /image.js`, `GET /log.js`, `GET /menu.js`, `GET /split.js`, `GET /table.js`, `GET /tabs.js` | not needed | 200, the page's script: one file, and the eight it imports as modules |
+| `GET /ksgui.js`, `GET /clipboard.js`, `GET /dialog.js`, `GET /image.js`, `GET /log.js`, `GET /menu.js`, `GET /place.js`, `GET /split.js`, `GET /table.js`, `GET /tabs.js` | not needed | 200, the page's script: one file, and the nine it imports as modules |
 | `POST /api/event` | needed | 202 `{}` once the event is queued for the window |
 | `GET /api/stream` | needed | 200, a stream of frames that does not end by itself |
 
@@ -51,7 +53,7 @@
 | :-- | :-- |
 | `page` | The number this page's stream was given (below), above 0 |
 | `id` | The part's number, above 0 |
-| `kind` | `"click"`, `"down"`, `"text"`, `"check"`, `"choose"`, `"number"`, `"press"`, `"pick"`, `"select"`, `"more"`, `"answer"`, `"name"` or `"done"` |
+| `kind` | `"click"`, `"down"`, `"text"`, `"check"`, `"choose"`, `"number"`, `"press"`, `"pick"`, `"select"`, `"more"`, `"answer"`, `"name"`, `"done"` or `"bounds"` |
 | `value` | By kind, in the table below |
 | `row`, `column` | For `press` and `pick`: the row's key, above 0, and the column's place, from 0. For `select`, `row` alone |
 | `serial` | For `answer`, `name` and `done`: the number of the question or of the copy, above 0 |
@@ -93,7 +95,7 @@
 * a splitter's `number` is below 5 or above 95;
 * an `answer` or a `name` names another `serial` than the question that stands, or a button the message does not have;
 * a `done` names another `serial` than the last copy's;
-* a dialog stands, and the event is for another part. `more` and `done` are not dropped for that: no person made them.
+* a dialog stands, and the event is for another part. `more`, `done` and `bounds` are not dropped for that: no person made them. Nor are `text` and `number`: a field sends what was typed as the dialog takes its focus.
 
 **The page sends its events one after another**, so they arrive in the order the person made them.
 
@@ -298,7 +300,7 @@ data: {"n":7,"set":[{"id":9,"cells":[{"row":4,"column":2,"text":"●","tint":"gr
 | Frames are numbered one by one | A frame of changes has the number after the frame before it. A page that sees another number opens the stream again, and starts from the whole window |
 | One page shows the window | The stream that opened last. An older stream gets `data: {"moved":true}` as its last frame, and ends |
 | The program ends its window | Every stream gets `data: {"closed":true}` as its last frame, and ends |
-| A page that does not read | Once 4 MiB of frames wait for it, its stream ends with nothing said. It opens the stream again |
+| A page that does not read | Once a frame more would pass 4 MiB while others wait, its stream ends with nothing said. It opens the stream again |
 | A stream that ends with nothing said | The page says that the program has stopped, makes its parts unusable, and asks for the stream again each second |
 
 **The server knows that a page is there by its stream alone.** A page sends nothing on its stream, so the connection's end is the page going.

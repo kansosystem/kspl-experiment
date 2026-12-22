@@ -119,7 +119,7 @@ The kernel allocates no memory and needs no `malloc`: the caller supplies tasks,
 
 | Folder | What it holds |
 | :-- | :-- |
-| `lib/ksos/kernel/` | The scheduler, the synchronizing primitives and the table of steps (`Sequence`), with neither hardware nor libc |
+| `lib/ksos/kernel/` | The scheduler and the synchronizing primitives, with neither hardware nor libc |
 | `lib/ksos/port/` | One folder per architecture and OS: the context switch, the timer and the boot |
 | `lib/ksos/drivers/` | Drivers reading and writing a microcontroller's registers directly |
 | `lib/ksos/net/` | A minimal network stack (ARP, IPv4, TCP) |

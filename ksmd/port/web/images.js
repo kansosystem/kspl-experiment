@@ -73,6 +73,8 @@ function ksmdImages(ks) {
     const start = fig.querySelector(".picture").getBoundingClientRect();
     const x0 = e.clientX;
     let percent = null;
+    const sized = fig.classList.contains("sized");
+    const width = fig.style.getPropertyValue("--image-width");
     const move = (m) => {
       // The pointer moves in the window's pixels, which the zoom scales; the text's width does not.
       const px = Math.max(16, (start.width + m.clientX - x0) / ks.zoom.factor());
@@ -81,13 +83,23 @@ function ksmdImages(ks) {
       fig.style.setProperty("--image-width", `${percent}%`);
       ks.say(`Width ${percent}% of the text`);
     };
-    const up = () => {
+    const end = (e) => {
       document.removeEventListener("pointermove", move);
-      document.removeEventListener("pointerup", up);
-      if (percent !== null) set(fig, percent);
+      document.removeEventListener("pointerup", end);
+      document.removeEventListener("pointercancel", end);
+      if (percent === null) return;
+      if (e.type === "pointerup") {
+        set(fig, percent);
+        return;
+      }
+      // The browser took the pointer, as for a swipe that scrolls: the width stays as it was.
+      fig.classList.toggle("sized", sized);
+      fig.style.setProperty("--image-width", width);
+      ks.say("");
     };
     document.addEventListener("pointermove", move);
-    document.addEventListener("pointerup", up);
+    document.addEventListener("pointerup", end);
+    document.addEventListener("pointercancel", end);
   }, true);
 
   ks.images = { width: askWidth, caption: (fig) => askWords(fig, true), alt: (fig) => askWords(fig, false) };

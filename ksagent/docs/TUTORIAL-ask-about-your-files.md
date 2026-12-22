@@ -8,6 +8,8 @@ This guide sets up ksagent once, then asks questions about a folder of Word, Exc
 
 **llama.cpp runs the model on your graphics card.** Use build b6325 (August 2025) or later; winget installs the latest. Without llama.cpp, `make chat` stops and names the command that builds a slower server. That server runs on the CPU alone, and an answer takes minutes.
 
+### On Windows
+
 1. Open PowerShell, and run this command:
 
    ```sh
@@ -28,6 +30,13 @@ This guide sets up ksagent once, then asks questions about a folder of Word, Exc
    ```
 
    It prints a path that ends in `llama-server`. If it prints nothing, see "When something goes wrong" below.
+
+### On Linux and macOS
+
+**`make chat` builds ksagent and its server; ksagent needs OpenSSL and zlib.** Install them with llama.cpp, then go on with step 2.
+
+* **Linux**: install llama.cpp from your distribution, or build it, so that `llama-server` is on `PATH`. Install `libssl-dev` and `zlib1g-dev` (Debian and Ubuntu) for OpenSSL and zlib.
+* **macOS**: run `brew install llama.cpp`. It runs the model on the Mac's own graphics. For OpenSSL, run `brew install openssl@3`, then `export LIBRARY_PATH="$(brew --prefix openssl@3)/lib"` so that the linker finds it. macOS holds zlib already.
 
 ## 2. Download the model (once)
 
@@ -113,10 +122,3 @@ ls "$(cygpath "$LOCALAPPDATA")/Microsoft/WinGet/Packages" | grep -i llama
 ```
 
 Add the folder it prints to `PATH` in `~/.bashrc`, as in step 1, with `Packages/<that folder>` in place of `Links`.
-
-## On Linux and macOS
-
-**`make chat` builds ksagent and its server; ksagent needs OpenSSL and zlib.** On Windows, the MSYS2 set-up named at the top installs both. On Linux and macOS, install them as each line below says.
-
-* **Linux**: install llama.cpp from your distribution, or build it, so that `llama-server` is on `PATH`. Install `libssl-dev` and `zlib1g-dev` (Debian and Ubuntu) for OpenSSL and zlib. The other steps are the same.
-* **macOS**: run `brew install llama.cpp` in place of step 1. It runs the model on the Mac's own graphics. For OpenSSL, run `brew install openssl@3`, then `export LIBRARY_PATH="$(brew --prefix openssl@3)/lib"` so that the linker finds it. macOS holds zlib already.

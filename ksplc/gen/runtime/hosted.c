@@ -821,7 +821,7 @@ static int kspl_crash_alt_stack(void *mem, size_t size) {
 /* The main thread's stack end is its limit below this frame. Asking the OS for it reads
  * /proc/self/maps on Linux, too dear for every start (kspl_stack_floor in hosted_thread.c). What
  * stands above this frame (the arguments, the environment) moves the guess by far less than the
- * window kspl_crash_what allows. Before `main`, for the reason at kspl_sigpipe_init. */
+ * window kspl_crash_what allows. Before `main`, for the reason at kspl_signals_init. */
 __attribute__((constructor)) static void kspl_crash_init(void) {
     struct rlimit limit;
     char here = 0;

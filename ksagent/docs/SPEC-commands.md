@@ -233,6 +233,6 @@ A last line gives the totals: questions passed and failed, answers with no check
 * **A search skips every folder named `out`.** So does `watch`, for ask files. `list` and `read` reach these folders.
 * **A search and `watch` pass over a folder that cannot be read**, and walk the rest. Its files are not searched, and its ask files get no answer. Where the folder itself cannot be read, a search is refused, and `watch` tries again at its next look. A search of one named file that cannot be read is refused too, with the reason `read` would give.
 * **The certificate is the only thing checked over https.** ksagent does not check whether a CA withdrew it (revocation), and does not show a client certificate.
-* **The search matches words, not meanings.** A line matches when it holds every word of a search, in any order, so a synonym needs another search.
+* **The search matches words, not meanings.** A line matches when it holds every word of a search, in any order. Where none does, the lines that hold the most of the words come back. So a synonym needs another search.
 * **The check shows that a quote stands at its lines, not that the answer follows from it.** Read the quote.
 * **It writes no file but its own**: the chat files, the live files, the lock `watch` holds (`.ksagent.lock`) and the table that `--out` names.

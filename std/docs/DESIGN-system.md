@@ -57,6 +57,12 @@ Caution: **A next argument that starts with `-` is never taken as the value.** I
 
 **A command can take the positional arguments alone** (`command_positional`), as `tool btn OK` names a button and `tool live` takes nothing. Without a `positional` for every command, a word in the command's place that names none is `unknown_command`. `tool strat` is a misspelt `start`, not a file's name. With `positional` declared, the parser cannot tell the two apart, so the word goes to `rest`.
 
+**A positional argument's count is part of its declaration.** `p.command_positional("replace", "<in.docx> <map> <out.docx>", 3, 3)` takes three, no fewer and no more. The refusal (`wrong_count`) says how many were expected and how many came, and the exit code is 2, as for every other refusal. A program that reads `rest.get(2)` after it cannot stop there.
+
+* **Why the parser counts**: the usage line already says `<in> <out>`, and a program that forgot to check stopped at `rest.get(1)`. The programs here that did check had each its own message, and some ended with 1.
+* **Two numbers, the least and the most**, say every case in one way: `2, 2` is exact, `0, 1` is optional, and `2` alone has no upper limit. Leaving both out counts nothing, for a program whose count depends on an option.
+* **`--version` and the like are not counted**, since such a command takes the place of the work the arguments are for.
+
 **`--help` after a command's name asks for that command alone** (`help_for`, `print_command_help`): its line, its help and the options that take effect on it. A tool of many commands then answers the one question asked. The price: a scope is a string of names, separated by spaces. A name no declaration knows stops the program at the declaration, at the first run rather than at compile time.
 
 ### A program keeps its own output on an abnormal exit
@@ -227,21 +233,33 @@ The implementation is "Standard output that could not be written fails the exit"
 
 ### Three ways to start a child process, by its output
 
-`std/subproc` has one function per purpose, not one function with options: collect everything, keep it running, or talk back and forth. With this split, nobody can write the combinations that hang.
+`std/subproc` has one function per purpose, not one function with options. With this split, nobody can write the combinations that hang.
+
+**Collect everything**: the call waits for the child's end.
 
 | What is wanted | The function | Where the output goes |
 | :-- | :-- | :-- |
 | Run it and collect everything | `run_capture(argv, cwd, timeout_ms, cap, arena)` | The parent's memory (cut at the cap) |
 | Run it, collect its standard output, and fail on any exit but 0 | `run(argv, cwd, timeout_ms, cap, arena)` | The parent's memory (cut at the cap) |
-| Run it where the parent writes, and wait | `spawn_wait(argv, cwd)` | Inherited (the terminal) |
-| Start it where the parent writes, without waiting | `spawn_async(argv, cwd)` + `wait()` | Inherited (the terminal) |
 | Run many side by side and collect everything | `run_many(jobs, …)` | Files in a directory (the section above) |
+
+**Let it write where it goes**: to the parent's own output, or to files the caller named.
+
+| What is wanted | The function | Where the output goes |
+| :-- | :-- | :-- |
+| Run it, and wait | `spawn_wait(argv, cwd)` | Inherited (the terminal) |
+| Start it without waiting | `spawn_async(argv, cwd)` + `wait()` | Inherited (the terminal) |
+| Hand it input | `spawn_feed(argv, cwd, input, idle_ms)` | Inherited (the terminal) |
+| Stop it with all it started at a time limit | `spawn_limited(argv, cwd, timeout_ms)` + `wait(wait_ms)` | Inherited (the terminal) |
 | Keep it running | `spawn_redirect(argv, cwd, out_path, err_path)` | Files the caller named |
 | Run a helper only while the starter runs, stopped by the same Ctrl+C | `spawn_beside(argv, cwd, out_path, err_path)` | Files the caller named |
-| Hand it input and let it write where the parent does | `spawn_feed(argv, cwd, input, idle_ms)` | Inherited (the terminal) |
-| Let it write where the parent does, as it goes, and stop it with all it started at a time limit | `spawn_limited(argv, cwd, timeout_ms)` + `wait(wait_ms)` | Inherited (the terminal) |
-| Talk back and forth | `spawn_piped(argv, cwd)` + `read(buf, timeout_ms)` | A pipe (with a timeout) |
-| Talk back and forth with a helper that lives as long as the caller | `spawn_piped_shared_err(argv, cwd)` + `read(buf, timeout_ms)` | A pipe; standard error is inherited (the caller's log) |
+
+**Talk back and forth**: the caller reads and writes while the child runs.
+
+| What is wanted | The function | Where the output goes |
+| :-- | :-- | :-- |
+| Talk with it | `spawn_piped(argv, cwd)` + `read(buf, timeout_ms)` | A pipe (with a timeout) |
+| Talk with a helper that lives as long as the caller | `spawn_piped_shared_err(argv, cwd)` + `read(buf, timeout_ms)` | A pipe; standard error is inherited (the caller's log) |
 
 Python's `subprocess` and Java's `ProcessBuilder` take options on one function, which is easier to start writing. But **that shape cannot stop the combinations that deadlock**. A wait for the child to finish, while the parent is still attached to its pipe, stalls once the buffer fills:
 
@@ -257,7 +275,10 @@ sequenceDiagram
     Note over P,C: the parent waits for the child, the child waits for the parent
 ```
 
-**Why only the functions that use a pipe take a timeout**: only a pipe's buffer can fill. So the timeout is an argument of the read, of the write, and of `spawn_feed`, and its expiry comes back as a value. It also tells a slow child from a dead one, which returns 0. The time limit of `run_capture`, `run_many` and `spawn_limited` is another thing: it bounds the child's whole run.
+**Two limits bear on time, and they are not the same:**
+
+* **A limit on the child's whole run**: `run_capture`, `run`, `run_many` and `spawn_limited`. Past it, the child is stopped.
+* **A limit on one wait at a pipe**: the `read` and the write of a piped child, and `spawn_feed`. Only a pipe's buffer can fill, so only these need it. Its expiry comes back as a value, which also tells a slow child from a dead one, which returns 0.
 
 **A helper that lives as long as its caller shares the caller's standard error** (`spawn_piped_shared_err`). The caller waits on the answer, so nothing would read a third pipe in that time. Once full, it would stop the helper, and a helper that dies would leave its last words in it. Shared, they reach the caller's log as they come.
 
@@ -379,6 +400,8 @@ Any other code is the child's own, a negative one included. The table's copy in 
 **A KSPL program's own abnormal end is `STATUS_STACK_BUFFER_OVERRUN` on Windows, whatever the C runtime does.** A panic and the run-time checks end in `abort()`, which raises `SIGABRT` first. The runtime's handler ends the process there with that code (`kspl_end_on_abort` in `ksplc/gen/runtime/hosted.c`). Left alone, msvcrt's `abort()` exits 3, and UCRT's exits 3 or fails fast, by a setting.
 
 **Exit code 3 is not read as an abort.** A program that ends normally with 3 gives it too (robocopy's "files copied, extra files present"). The cost: a program built against msvcrt, or UCRT without fault reporting, that calls `abort()` reads as 3.
+
+**A child's code is kept even where the parent of the program ignores `SIGCHLD`.** POSIX passes an ignored signal through `exec`, and the kernel then drops every child's code. So a program puts `SIGCHLD` back to its default as it starts. A program that ignores it later gets -1 for a child it waits for, never 0. `make debug` checks both (`test_a_code_survives_an_ignored_sigchld`).
 
 **Whether the child has finished is not one of the codes.** `Piped_child.exit_code` returns an `I32?`, none while the child runs. A number set aside for "still running" is some child's exit code: Windows's `exit(-1)` ends with -1. A kill by `Child.kill` or `Piped_child.kill` reaps the child and gives no code.
 
@@ -1003,6 +1026,7 @@ Caution: **Free the stream after `connect_failed`; do not ask again.** Reading `
 | :-- | :-- |
 | `Udp_socket.bind(address, port)` | Opens a socket on a local address. Port 0 lets the OS choose, and `local_port()` tells which |
 | `send_to(data, address, port)` | Sends one datagram, whole |
+| `allow_broadcast()` | Lets `send_to` reach a broadcast address, such as `255.255.255.255` |
 | `recv_from(buf)` | Takes the next datagram and its sender at once, or throws `would_block` |
 | `recv_from_for(buf, timeout_ms)` | Waits once, at most `timeout_ms`, then takes a datagram as `recv_from` does. Past the wait it throws `timed_out` |
 | `raw_handle()` | The handle that `std/reactor` registers, beside TCP sockets |
@@ -1016,6 +1040,8 @@ Caution: **Free the stream after `connect_failed`; do not ask again.** Reading `
 **A datagram longer than the receive buffer fills it, and the result says `truncated`.** The rest of that datagram is lost; the next receive takes the next datagram. POSIX's `recvfrom` cuts the datagram with nothing said, so the runtime reads the cut from `recvmsg`'s `MSG_TRUNC` mark. Windows fails the receive with `WSAEMSGSIZE` after it fills the buffer, and the runtime turns that into the same result. **The sender's address comes back inside the result** (`Udp_received`), in a buffer of `ADDR_TEXT_MAX` bytes held inline.
 * An address in text form never exceeds `ADDR_TEXT_MAX` bytes, so the copy is small, and the answer goes back with `send_to(data, got.address(), got.port)`.
 * **The text keeps a link-local sender's scope** (`fe80::1%eth0`), written as name resolution writes it. Without the scope, `fe80::1` names no interface, and the answer cannot reach the sender. A stream's `peer` keeps the scope too.
+
+**A broadcast is refused until `allow_broadcast` is called.** An OS refuses one from a socket without `SO_BROADCAST`, so that a wrong address does not reach every machine on the network. `std/net` keeps that default, and the send fails as `io_failed`. A program that looks for devices on its network asks for it once.
 
 Caution: **Windows reports an earlier send's failure on a later receive, unless told not to.** A datagram to a port that nobody holds draws an ICMP "port unreachable" message. By default, Windows then fails the socket's next `recvfrom` with `WSAECONNRESET`. An SNTP client would read the server's answer as a failure. So the runtime turns that report off (`SIO_UDP_CONNRESET`) on each UDP socket. POSIX reports nothing to a socket with no fixed peer, so both OSes give the same answer.
 

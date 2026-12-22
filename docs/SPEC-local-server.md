@@ -90,7 +90,7 @@ A page can read and write files, watch whether a file changed, and list a folder
 
 **A program's own server may add endpoints of its own.** They pass every check here first: the token, the host, and the path under the root. Each such program's own specification sets them.
 
-**Do not add an endpoint that starts a program**, for debugging, completion or a plugin. Every one turns a request a page can make into running code. ksmd's build of a page's own functions is the one exception: closed to the one file it builds, and only for bytes the person allowed.
+**This protocol has no request that starts a program, and a server adds none**, for debugging, completion or a plugin. Every one turns a request a page can make into running code. ksmd's build of a page's own functions is the one exception: closed to the one file it builds, and only for bytes the person allowed.
 
 ### Files
 

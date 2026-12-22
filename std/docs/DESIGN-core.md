@@ -122,7 +122,7 @@ KSPL has no garbage collector. Memory that `std` hands you lives in one of four 
 
 ### An owner is freed where it is declared
 
-**Every type that owns something conforms to `Manual_free`, and its owner frees it.** In `std` these include `Str`, `File_stream`, `File_lock`, `Mutex<|T|>`, `Cond_var`, `thread.Thread`, `Reactor`, `regex`'s search state, `Scratch` and the containers on the heap. A local one is declared with `defer` in front, which frees it on every way out of its block, a propagated failure's included. No type frees itself, so a reader sees each free on the page ("Every cleanup stands in the source" in [`../../docs/DESIGN-programming-language.md`](../../docs/DESIGN-programming-language.md#every-cleanup-stands-in-the-source)).
+**Every type that owns something and has one way to end conforms to `Manual_free`, and its owner frees it.** A type with more than one way is the exception below. In `std` these include `Str`, `File_stream`, `File_lock`, `Mutex<|T|>`, `Cond_var`, `thread.Thread`, `Reactor`, `regex`'s search state, `Scratch` and the containers on the heap. A local one is declared with `defer` in front, which frees it on every way out of its block, a propagated failure's included. No type frees itself, so a reader sees each free on the page ("Every cleanup stands in the source" in [`../../docs/DESIGN-programming-language.md`](../../docs/DESIGN-programming-language.md#every-cleanup-stands-in-the-source)).
 
 * **A copy of a file, a lock or a thread primitive is refused.** `File_stream`, `File_lock`, `thread.Raw_mutex`, `Cond_var` and `thread.Thread` conform to `Move_only` too, and `Mutex<|T|>` is move-only through its lock. A copy would close or destroy one resource twice.
 * **A slice borrows.** A builder's slice becomes invalid when the builder is freed. Returning the builder hands it to the caller; returning its slice does not.
@@ -219,7 +219,7 @@ Caution: **Do not mark an arena parameter with a suffix**, least of all `_in`. `
 
 | Functions | Take an arena? | Return |
 | :-- | :-- | :-- |
-| `trim_*` / `strip_*`, `sub` / `sub_from` | No | A view into the input |
+| `trim_*` / `strip_*`, `sub` / `sub_from`, `cut` | No | A view into the input |
 | `replace` / `join` | Yes | A copy |
 | `split` / `lines` | Yes | A `List` placed in the arena, whose elements are still views |
 
@@ -360,7 +360,7 @@ Every loop over a collection is written `for x in xs`, and the type of `xs` deci
 | | Functions | Driven by |
 | :-- | :-- | :-- |
 | Eager: returns a `List` | `str.split` / `json.Value.arr_list` / `fs.read_dir`, and each chain operation that needs the whole (`order_by` / `distinct`) | Nothing: the work is done on return |
-| Lazy: a chain | Only `where` / `select` | `for x in`, `to_list(arena)` or `count()` |
+| Lazy: a chain | Only `where` / `select` | `for x in` or `to_list(arena)` |
 
 **A function that returns elements in order and can allocate them all is eager, and returns a `List`.** A `List` is walked by index, so it is not given `Iter`, which would win over the index. **A walk of a chain that a value already holds is an `Iter`** (`http.Headers.each`, `url.Query.each`, `json.Value.obj_members`). It hands out each link where it stands, so it allocates nothing and takes no arena. The eager side allocates more, so only code that tolerates a slowdown can rely on it. Which code that is, `std/` included, is said in "Where it is fine to move to a chain" in `docs/DESIGN-programming-language.md`.
 
@@ -514,7 +514,7 @@ flowchart LR
 **`std/diff` gives what Python's `difflib.SequenceMatcher` gives**, with `autojunk=False` and no junk function. A program ported from Python then shows the same diff and the same ratio. Ties go to the run that starts first in `a`, then first in `b`, as in Python.
 
 * **Why not the shortest diff**: the fewest edits (Myers, git's default) can match a common line, such as `}`, far from where it belongs. The longest common run first tends to read as a person expects. The cost is a diff that is sometimes longer than it needs to be.
-* **Why no junk rule**: Python's `autojunk` is on by default. Where `b` holds 200 elements or more, an element that fills over 1% of its places becomes junk, and never starts a match. A diff of a long file then misses equal lines, and nothing says so. `std/difflib` has no such rule, so every equal element can match.
+* **Why no junk rule**: Python's `autojunk` is on by default. Where `b` holds 200 elements or more, an element that fills over 1% of its places becomes junk, and never starts a match. A diff of a long file then misses equal lines, and nothing says so. `std/diff` has no such rule, so every equal element can match.
 * **Why a comparison, not an equality or a hash**: an equality alone allows only a search of every pair, O(n × m) per search. A hash table of elements from outside invites hash flooding. The `Map` row of "Known holes, and what would fill them" keeps that out of std. A comparison sorts `b`'s places once, and a binary search then finds each element's equals: O((n + m) log m) comparisons.
 
 ## Strings, numbers and bytes
@@ -907,12 +907,28 @@ A part keeps `seq: Sequence<|Modem, At|>`, made by `Sequence<|Modem, At|>.of(SET
 | `settle` | the pause after the step passes, before the next step's `act`, or before `.done` after the last step | 0: the next step starts in the same call |
 | `on_fail` | the step to go on at once the tries run out | the procedure stops, and `step` returns `.failed` with the step's place |
 
-| `check` returns | What happens |
-| :-- | :-- |
-| `.pending` | It waits on, calling `check` again on the next poll. At the deadline the try fails. |
-| `.passed` | The step succeeds. The next step starts in the same call, or after the step's `settle`. |
-| `.failed` | The try ends at once. The next `act` follows after `gap`, or, with no tries left, the step goes to `on_fail` or `step` returns `.failed`. |
-| `.abort` | The step fails at once, and its tries left are dropped. It goes to `on_fail`, or `step` returns `.failed`. |
+**A step goes through these states**, one at a time:
+
+```mermaid
+stateDiagram-v2
+    Act: Act - runs act
+    Check: Check - calls check on each poll
+    Gap: Gap - waits gap
+    Settle: Settle - waits settle
+    [*] --> Act: start
+    Act --> Check
+    Check --> Check: .pending
+    Check --> Settle: .passed
+    Check --> Gap: .failed or the deadline, with tries left
+    Gap --> Act
+    Check --> Failing: .abort, or no tries left
+    Settle --> Act: the next step
+    Settle --> [*]: .done after the last step
+    Failing --> Act: the step on_fail names
+    Failing --> [*]: .failed with no on_fail
+```
+
+A `gap` or a `settle` of 0 passes in the same call. `reset()` ends the run from any state.
 
 **The decisions, and why:**
 

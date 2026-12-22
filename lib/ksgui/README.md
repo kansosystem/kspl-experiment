@@ -247,5 +247,5 @@ Every document here is for a person or a model that writes a program with ksgui,
 * [`lib/ksgui/examples/panel/README.md`](examples/panel/README.md) walks through a small program and its test.
 * [`lib/ksgui/examples/bench/README.md`](examples/bench/README.md) walks through a simulator panel that uses every kind of part.
 * [`lib/ksgui/SURFACE.txt`](SURFACE.txt) records the published API. `make surface` writes it. `make test-surface` checks it. See [`docs/SPEC-gates.md`](../../docs/SPEC-gates.md).
-* [kssrv](../kssrv/README.md) holds the guard of the local server and the start of the browser; ksgui takes those two files alone. [std](../../std/README.md) is the other dependency.
+* [kssrv](../kssrv/README.md) holds the guard of the local server, the start of the browser and the window's place; ksgui takes those files alone. [std](../../std/README.md) is the other dependency.
 * [`docs/SPEC-local-server.md`](../../docs/SPEC-local-server.md) sets the rules for a server on the loopback, which ksgui's server follows.

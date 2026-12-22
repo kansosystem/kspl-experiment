@@ -2,7 +2,18 @@
 
 This document gives the reasons behind ksagent's shape: how a question is answered, and what keeps an answer honest. It is for whoever changes ksagent. How to run it is in [`ksagent/README.md`](../README.md), and what each command, option and file does is [`ksagent/docs/SPEC-commands.md`](SPEC-commands.md).
 
-Words used here: the *root* is the one folder whose files ksagent reads. A *source* is a place an answer cites: a file under the root, a first and a last line, and a quote. A *conversation* is three files that share a name under the root. Its *ask file* (`team.ask.jsonl`) holds the questions the chat page asks. Its *chat file* (`team.chat.jsonl`) records each question ksagent took and the answer it got. Its *live file* (`team.live.json`) shows the answer being written. A *pending* question is one in an ask file with no stop and no answer yet. A *text view* is the lines of text a Word or Excel file is read as.
+Words used here:
+
+| Word | What it means |
+| :-- | :-- |
+| *root* | The one folder whose files ksagent reads |
+| *source* | A place an answer cites: a file under the root, a first and a last line, and a quote |
+| *conversation* | Three files that share a name under the root: the ask, chat and live files |
+| *ask file* (`team.ask.jsonl`) | The questions the chat page asks |
+| *chat file* (`team.chat.jsonl`) | Each question ksagent took, and the answer it got |
+| *live file* (`team.live.json`) | The answer being written |
+| *pending* question | One in an ask file with no stop and no answer yet |
+| *text view* | The lines of text a Word or Excel file is read as |
 
 ## One question, one loop
 
@@ -11,7 +22,7 @@ Words used here: the *root* is the one folder whose files ksagent reads. A *sour
 | Tool | What it gives back |
 | :-- | :-- |
 | `list(path)` | The entries of one folder under the root |
-| `search(text, path)` | The lines that hold every word of the text, as `path:line: text`, at most 50 |
+| `search(text, path)` | The lines that hold every word of the text, or else those that hold the most of them, as `path:line: text`, at most 50 |
 | `read(path, from_line, to_line)` | Numbered lines of one text file, at most 400 lines or 32 KiB |
 | `answer(text, sources)` | The final answer, and the sources it comes from |
 
@@ -20,29 +31,6 @@ Words used here: the *root* is the one folder whose files ksagent reads. A *sour
 **Plain text with no `answer` call is asked once to become one** (`REMIND_ANSWER`). A small model often ends that way, with even its sources written as text, which no check can read. One reminder turns most of these into a checked answer, and a second would only cost time. **If the model answers in plain text again, that text counts as an answer with no sources.** It is marked unverified, since it can still help the person.
 
 **An end with no source, before any reading tool, is sent back once to look** (`REMIND_LOOK`). A small model often skips the files: it greets back, or copies the not-found answer of an earlier turn. An `answer` call with no sources is then refused as the call's result, and plain text gets this reminder in place of `REMIND_ANSWER`. **An answer with sources is checked at once**, since its quotes are checked against the files anyway. A second end without looking stands, so the loop never circles.
-
-## The caps
-
-**Every loop ends.** A cap that is reached ends the question with a line that names the cap.
-
-| Cap | Value | Why |
-| :-- | :-- | :-- |
-| Requests to the model per question | 12 | A small model that has not found the answer in a dozen calls rarely finds it later. Each round can take a minute |
-| Bytes of one request | 64 KiB | The whole conversation goes out on every round. This bounds what the model must read. It fits the context of 32k tokens the launcher starts llama-server with: Japanese takes about 3 bytes a token, and the rest holds the reply. A context twice as long would not fit a graphics card of 6 GB |
-| Tool calls in one reply | 64 | A model asks for one call at a time, or a few at once to read several files. A stream names each call by its number, so without a cap a reply of a few MiB could open millions of empty calls |
-| Lines or bytes of one read | 400 lines or 32 KiB | One read fills no context alone. The last line says where to read on. A first line longer than this comes cut at a character's start, with a line that says so; otherwise no read could show it |
-| Hits of one search | 50 | A longer list buries the right line. The last line says that the list was cut |
-| What one tool gives back | The room the request has left, less 4 KiB | Each result stays in every later request, so two full reads would pass the request's cap. A result stops where the room ends, with a last line that says so. With less than 1 KiB left, the call is refused with a sentence that tells the model to answer |
-| Names of one listing | 500 | The same reason |
-| An ask file's size | 1 MiB | It is read again for each question, and every 2 seconds while an answer is written. Ids are found by halving, so a read takes time in step with the file |
-| Earlier turns sent from a chat file | 4, and 16 KiB | A follow-up question refers to what was asked just before. A stopped or failed turn holds no answer, so it is not sent |
-| A text file's size, or a text view's | 8 MiB | It bounds the memory one tool call takes. Each tool call, each file a search reads, and each question works in memory of its own, so these do not add up |
-| A Word or Excel file's size | 32 MiB | Pictures make most of such a file, and only its text parts are unpacked |
-| One part unpacked, and all of one file's parts | 64 MiB, and 128 MiB | XML spends most of its bytes on markup |
-| One part unpacked, for each byte it packs | 200 times, for a part over 1 MiB | Real XML packs at most about 150 times smaller. A zip bomb packs about 1,000 times |
-| Parts in one zip, and XML nesting | 10,000 parts, 256 levels | A Word or Excel file holds tens of parts, and nests far less deep |
-| Work of reading one Word or Excel file | 32 units for each byte of its view's cap; a unit is about a byte of memory | A few bytes of XML can ask for millions of empty cells. Text alone reaches the view's cap first |
-| A list's number pattern (`lvlText`) | 256 bytes | Word's own are a few characters, and each numbered paragraph repeats its pattern |
 
 ## Search instead of a vector index
 
@@ -59,6 +47,7 @@ Words used here: the *root* is the one folder whose files ksagent reads. A *sour
 **A search matches words, not the whole phrase** (`files.tool_search`):
 
 * **A line matches when it holds every word, in any order**, ASCII case ignored. A model writes its own phrase, which a document almost never holds word for word.
+* **Where no line holds every word, the lines that hold the most of them come back, under a line that says so.** An empty answer would tell the model nothing about which word to change.
 * **A word is found inside a longer one**, so `quote` finds `quoted`. The other way round does not work, so the model is told to give each word in its shortest form.
 * **An Excel line is matched by its cells**, not by its head (`excel.cells_of`). Every line of a sheet names the sheet, so a word of the name would match each one. A sheet named `休暇一覧` would fill the list before the lines that hold `休暇`.
 * **Japanese has no spaces, so a Japanese text is one word**, matched as it is written. Words are split at the ideographic space too, the one a Japanese keyboard types.
@@ -76,7 +65,7 @@ Words used here: the *root* is the one folder whose files ksagent reads. A *sour
 
 Caution: **The check shows that the words stand at those lines, not that they back the answer.** A model can quote a real line and still draw the wrong conclusion. So the answer shows the quote beside it, for the person to read, and the check is not presented as more.
 
-**A conversation's files are never a source.** The answers in them are the model's own words, so citing one would check a claim against itself. The questions are no evidence either. The tools leave all three files out of every listing and search, and refuse to read one. A name counts whatever its ASCII case, since Windows and macOS open `team.CHAT.jsonl` as `team.chat.jsonl`. A short name such as `TEAM~1.JSO` is refused before it is opened (below). The earlier turns the model needs reach it as the conversation so far ("The caps" above), not through a tool.
+**A conversation's files are never a source.** The answers in them are the model's own words, so citing one would check a claim against itself. The questions are no evidence either. The tools leave all three files out of every listing and search, and refuse to read one. A name counts whatever its ASCII case, since Windows and macOS open `team.CHAT.jsonl` as `team.chat.jsonl`. A short name such as `TEAM~1.JSO` is refused before it is opened (below). The earlier turns the model needs reach it as the conversation so far ("The caps" below), not through a tool.
 
 **During `eval`, the questions file and the `--out` file are left out in the same way.** Either may stand in the folder: the command in [`ksagent/README.md`](../README.md) puts both there. The questions are no evidence, and a table of an earlier run holds the model's own answers. A path names one of them when it reaches the same file step by step, ASCII case ignored, so `./eval.ksmd` counts too. Only ASCII case is ignored. Windows and macOS also open `Ä.md` as `ä.md`, so that spelling of a left-out file with a non-ASCII name is not caught.
 
@@ -132,19 +121,35 @@ Caution: **The check shows that the words stand at those lines, not that they ba
 
 **A Word or Excel file can come from anyone.** So every malformed one is refused with a reason, and none can make ksagent take unbounded memory or time.
 
-* **A zip bomb is refused before anything unpacks.** kszip checks each part's declared size against the caps first ("The caps" above), and a part that declares far more than it packs. zlib then writes at most that size, so a part that lies about its size fails.
+* **A zip bomb is refused before anything unpacks.** kszip checks each part's declared size against the caps first ("The caps" below), and a part that declares far more than it packs. zlib then writes at most that size, so a part that lies about its size fails.
 * **The XML reader, ksxml, reads no DTD and expands no entity** but XML's five predefined ones and numeric references. A part that declares a DTD is refused, so no entity can grow a part, or reach a file outside it.
 * **Every damaged part is refused, never read wrong.** A part's checksum is checked after it unpacks. A part must be well-formed UTF-8 XML, and each prefix it uses must be declared.
-* **Each item is charged to one work budget before it is made** (`package.Work`). The items are paragraphs, table rows and cells, sheets, a sheet's rows and cells, lists, and the bytes of labels. A file that asks for more is refused. So the memory and time of one file stay bounded by its caps, not by what its markup asks for.
+* **Each item is charged to one work budget before it is made** (`text_view.Work`). The items are paragraphs, table rows and cells, sheets, a sheet's rows and cells, lists, and the bytes of labels. A file that asks for more is refused. So the memory and time of one file stay bounded by its caps, not by what its markup asks for.
 * **Each string a reader builds is charged its bytes before it is built** (`View.charge_text`): a paragraph's or cell's text, a row's line, a shared string. A table copies a cell's text into each row merged down, and into each table around it. So a few bytes can ask for many copies. A string longer than the view's room is refused at once, since it could never be shown.
 
-**ksagent reads the zip through kszip**, which unpacks each part with zlib ([`lib/kszip/README.md`](../../lib/kszip/README.md)). kszip checks every size, offset and cap. `ksagent/office/zip.kspl` adds only what Office needs. A part is found with ASCII case ignored, as OPC compares names. Each refusal becomes a sentence the person reads. So ksagent links zlib, as it links OpenSSL.
+**ksagent finds the parts through ksoffice** ([`lib/ksoffice/README.md`](../../lib/ksoffice/README.md)), which names the main part and each part's relationships. Below it, kszip unpacks each part with zlib and checks every size, offset and cap. So ksagent links zlib, as it links OpenSSL.
+
+* **ksoffice gives an error, not a sentence**, since another program words its own. `ksagent/office/parts.kspl` turns each into the sentence the person reads. It also sets the total a file's parts may unpack to.
+* **The work budget stays in ksagent** (`text_view.Work`). It bounds the lines ksagent builds from a file, which ksoffice does not make.
 
 **ksagent reads each part through ksxml** ([`lib/ksxml/README.md`](../../lib/ksxml/README.md)). ksxml checks well-formedness and every cap but the depth, which ksagent sets to 256. `ksagent/office/xml.kspl` adds only the shape ksagent's readers use. Each refusal becomes a sentence the person reads.
 
 ## Files are the only channel
 
-**A page in the browser and ksagent share nothing but files.** The chat page appends a question to the ask file, and ksagent records the question and its answer in the chat file. The page sees each change by asking the local server whether a file changed. While the answer grows, the live file shows it ("Watching an answer grow").
+**A page in the browser and ksagent share nothing but files.** An arrow shows where what is written or read goes.
+
+```mermaid
+flowchart LR
+    Page["chat page"] <-->|HTTP| Server["the local server<br/>(ksagent_server)"]
+    Server -->|writes a question| Ask["team.ask.jsonl"]
+    Ask -->|every 2 seconds| Watch["ksagent watch"]
+    Watch -->|the question and its answer| Chat["team.chat.jsonl"]
+    Watch -->|the answer as it grows| Live["team.live.json"]
+    Chat -->|every second| Server
+    Live -->|every second| Server
+    Watch <-->|HTTP| Model["model server"]
+    Files["the person's files"] -->|only read| Watch
+```
 
 **The local server's rules stay as they are** ([`docs/SPEC-local-server.md`](../../docs/SPEC-local-server.md)). kssrv holds no model, and ksagent's server adds no endpoint to it. The one endpoint that starts a program is ksmd's build, on a file the person allowed. An endpoint that reached a model would let any page with the token ask for work beyond files. Every guard of that protocol would then have to hold for that work too.
 
@@ -230,9 +235,34 @@ Caution: **The check shows that the words stand at those lines, not that they ba
 
 ### Opening the page
 
-**ksagent starts no server and opens no browser.** It does not know the local server, and the local server does not know it, so only a program outside both starts them together. The repository's `make chat` runs that program, which starts the model server too; [`TUTORIAL-ask-about-your-files.md`](TUTORIAL-ask-about-your-files.md) says how to run it.
+**`ksagent watch` starts no server and opens no browser.** The chat page's server is a program of its own (`ksagent/server.kspl`). It and `watch` do not know each other, so only a program outside both starts them together. The repository's `make chat` runs that program, which starts the model server too; [`TUTORIAL-ask-about-your-files.md`](TUTORIAL-ask-about-your-files.md) says how to run it.
 
 **Starting the model server belongs to that program, not to ksagent.** ksagent asks one protocol of any server, on this machine or another, so it stays free of which server runs and how. The program chooses and starts a server only on this machine, and only while the person's command runs.
+
+## The caps
+
+**Every loop ends.** A cap that is reached ends the question with a line that names the cap.
+
+| Cap | Value | Why |
+| :-- | :-- | :-- |
+| Requests to the model per question | 12 | A small model that has not found the answer in a dozen calls rarely finds it later. Each round can take a minute |
+| Bytes of one request | 64 KiB | The whole conversation goes out on every round. This bounds what the model must read. It fits the context of 32k tokens the launcher starts llama-server with: Japanese takes about 3 bytes a token, and the rest holds the reply. A context twice as long would not fit a graphics card of 6 GB |
+| Tool calls in one reply | 64 | A model asks for one call at a time, or a few at once to read several files. A stream names each call by its number, so without a cap a reply of a few MiB could open millions of empty calls |
+| Lines or bytes of one read | 400 lines or 32 KiB | One read fills no context alone. The last line says where to read on. A first line longer than this comes cut at a character's start, with a line that says so; otherwise no read could show it |
+| Hits of one search | 50 | A longer list buries the right line. The last line says that the list was cut |
+| A hit's text | 200 bytes | A long line would push the other hits out. `read` gives the line whole |
+| Lines kept that hold some of the words | 10,000 | It bounds the memory of a search for common words |
+| What one tool gives back | The room the request has left, less 4 KiB | Each result stays in every later request, so two full reads would pass the request's cap. A result stops where the room ends, with a last line that says so. With less than 1 KiB left, the call is refused with a sentence that tells the model to answer |
+| Names of one listing | 500 | The same reason |
+| An ask file's size | 1 MiB | It is read again for each question, and every 2 seconds while an answer is written. Ids are found by halving, so a read takes time in step with the file |
+| Earlier turns sent from a chat file | 4, and 16 KiB | A follow-up question refers to what was asked just before. A stopped or failed turn holds no answer, so it is not sent |
+| A text file's size, or a text view's | 8 MiB | It bounds the memory one tool call takes. Each tool call, each file a search reads, and each question works in memory of its own, so these do not add up |
+| A Word or Excel file's size | 32 MiB | Pictures make most of such a file, and only its text parts are unpacked |
+| One part unpacked, and all of one file's parts | 64 MiB, and 128 MiB | XML spends most of its bytes on markup |
+| One part unpacked, for each byte it packs | 200 times, for a part over 1 MiB | Real XML packs at most about 150 times smaller. A zip bomb packs about 1,000 times |
+| Parts in one zip, and XML nesting | 10,000 parts, 256 levels | A Word or Excel file holds tens of parts, and nests far less deep |
+| Work of reading one Word or Excel file | 32 units for each byte of its view's cap; a unit is about a byte of memory | A few bytes of XML can ask for millions of empty cells. Text alone reaches the view's cap first |
+| A list's number pattern (`lvlText`) | 256 bytes | Word's own are a few characters, and each numbered paragraph repeats its pattern |
 
 ## The model server
 

@@ -164,6 +164,7 @@ To take the passphrase off a key, run `openssl pkey -in locked.pem -out key.pem`
 | :-- | :-- |
 | [`kssrv/server.kspl`](server.kspl) | The shared options, the accept loop (the loop that takes new connections and serves the open ones) and `run`. Also the one logger that a run writes through |
 | [`kssrv/static.kspl`](static.kspl) | Every request's first step, which sends `/api/` to `api.kspl`, and static serving: which file a request names under the root, and the answer that returns it |
+| [`kssrv/cache.kspl`](cache.kspl) | What lets a client keep a file's answer: its validators (`ETag`, `Last-Modified`), and the part a range asks for |
 | [`kssrv/conn.kspl`](conn.kspl) | One connection's state, how a response is queued, and the traits a program fills: its own endpoints and HTTPS |
 | [`kssrv/link.kspl`](link.kspl) | Each connection's bytes, through TLS where it has some, without naming a TLS library |
 | [`kssrv/api.kspl`](api.kspl) | The endpoints under `/api/` and their routing table |

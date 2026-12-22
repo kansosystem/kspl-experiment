@@ -288,31 +288,41 @@ The repository has three layers. From the top:
 | Layer | Contents | Role |
 | :-- | :-- | :-- |
 | index | The root `README.md`, `docs/` | Shows where everything is. **May point downward** |
-| implementation | `ksplc/` / `std/` / `lib/ksai/` / `lib/kspeg/` / `lib/ksos/` / `lib/kssrv/` / `lib/ksdb/` / `lib/kscrypt/` / `lib/ksimage/` / `lib/kszip/` / `lib/ksxml/` / `lib/ksgui/` / `ksmd/` / `ksagent/` | References among them go **only in the direction of import** (`ksplc→std`, `ksai→std`, `kspeg→std`, `ksos→std`, `kssrv→std`, `ksdb→std`, `kscrypt→std`, `ksimage→std`, `kszip→std`, `ksxml→std`, `ksgui→std`, `ksmd→std`, `ksagent→std`, `ksplc→kspeg`, `ksos→ksai`, `kssrv→ksai`, `kssrv→kscrypt`, `ksgui→kssrv`, `ksos→ksdb`, `ksmd→kssrv`, `ksagent→kssrv`, `ksagent→kscrypt`, `ksagent→kszip`, `ksagent→ksxml`) |
+| implementation | `ksplc/` / `std/` / `lib/ksai/` / `lib/kspeg/` / `lib/ksos/` / `lib/kssrv/` / `lib/ksdb/` / `lib/kscrypt/` / `lib/ksimage/` / `lib/kszip/` / `lib/ksxml/` / `lib/ksoffice/` / `lib/ksgui/` / `ksmd/` / `ksagent/` | References among them go **only in the direction of import**, along the arrows below |
 | leaf | `tests/` / `tools/` | Point upward only |
 
-The chart shows the shape with a few of the packages; the table above is the full list of directions.
+An arrow points from a package to one it imports. Every package also points at `std`, which the chart leaves out.
 
 ```mermaid
-flowchart BT
-    L["leaf<br/>tests/, tools/"] --> IM
-    subgraph IM ["implementation: each package points only at what it imports"]
-        ksplc --> kspeg --> std
-        ksos --> ksai --> std
-        ksplc --> std
-    end
-    IM ~~~ I["index<br/>root README.md, docs/"]
-    L --> I
-    I --> IM
+flowchart LR
+    ksplc --> kspeg
+    ksos --> ksai
+    ksos --> ksdb
+    ksgui --> kssrv
+    ksmd --> kssrv
+    ksagent --> kssrv
+    ksagent --> kscrypt
+    ksagent --> ksoffice
+    ksagent --> kszip
+    ksagent --> ksxml
+    kssrv --> kscrypt
+    ksoffice --> kszip
+    ksoffice --> ksxml
+    ksimage
 ```
 
-`ksos→ksdb` exists because `ksos` keeps an append-only record inside a device. **Do not create the reverse.**
-
-`ksmd→kssrv` and `ksagent→kssrv` exist because each has a server of its own, built on kssrv. Both pages are built with kssrv's browser client for the local server. kssrv owns that protocol, and names neither program. `ksagent→kscrypt` exists because ksagent reaches an https model server through kscrypt's TLS client. `ksagent→kszip` and `ksagent→ksxml` exist because ksagent reads Word and Excel files through them.
-
-`kssrv→kscrypt` exists for HTTPS alone, in one file of kssrv (`lib/kssrv/https.kspl`). A server that does not import that file links no OpenSSL.
-
-`ksgui→kssrv` exists because a ksgui program's window is a page that it serves on the loopback. ksgui takes kssrv's guard and its browser window, and holds neither itself. It serves its own fixed files, so it does not use kssrv's server.
+| Direction | What it is for |
+| :-- | :-- |
+| `ksplc→std`, `ksai→std`, `kspeg→std`, `ksos→std`, `kssrv→std`, `ksdb→std`, `kscrypt→std`, `ksimage→std`, `kszip→std`, `ksxml→std`, `ksoffice→std`, `ksgui→std`, `ksmd→std`, `ksagent→std` | The standard library |
+| `ksplc→kspeg` | The engine of the compiler's parser |
+| `ksos→ksai` | A trained model that runs on the microcontroller, such as the car's policy |
+| `ksos→ksdb` | An append-only record inside a device |
+| `ksmd→kssrv`, `ksagent→kssrv` | The server each builds for itself, and the browser client both pages hold. kssrv owns that protocol, and names neither program |
+| `ksgui→kssrv` | kssrv's guard and its browser window. ksgui serves its own fixed files, so it does not use kssrv's server |
+| `kssrv→kscrypt` | HTTPS alone, in `lib/kssrv/https.kspl`. A server that does not import that file links no OpenSSL |
+| `ksagent→kscrypt` | The TLS client that reaches an https model server |
+| `ksoffice→kszip`, `ksoffice→ksxml` | An Office file, which is a zip of XML parts |
+| `ksagent→ksoffice`, `ksagent→kszip`, `ksagent→ksxml` | Word and Excel files, which ksagent reads |
 
 Caution: **Do not create sideways references between packages.** A pointer from `std/` to `ksplc/` or `lib/ksos/` has no dependency behind it, so moving either end goes unnoticed.
 
@@ -320,7 +330,7 @@ Caution: **Do not create sideways references between packages.** A pointer from 
 
 **Do not build a documentation signpost from implementation toward leaf.** "Which tool is built on these parts" and "which suite runs them" belong to the leaf and to the index.
 
-**When adding an edge of this shape, fix both the table and the check.** `make test-conventions` checks that they agree; the check's list is `LAYER_TO` in `tests/suite/docref_test.kspl`.
+**When adding a direction, fix the chart, the table and the check.** `make test-conventions` checks that they agree; the check's list is `LAYER_TO` in `tests/suite/docref_test.kspl`.
 
 Note: **The code is read against the same table.** `embed` (baking a file's contents into the program) is a reference between packages just as `import` is. The check "import's and embed's directions are as the convention says too" in `make test-docref` reads both in `.kspl`. A path string opened at run time and names in build files escape it. A form that escapes is still a violation (Principle 8).
 

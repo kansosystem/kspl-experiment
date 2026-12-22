@@ -319,6 +319,14 @@ function ksmdDrawings(ks) {
     send(d.fig, list, list.length - 1);
   });
 
+  // The browser took the pointer, as for a swipe that scrolls the page: nothing is drawn or moved.
+  ks.root.addEventListener("pointercancel", () => {
+    if (!drag) return;
+    const { fig } = drag;
+    drag = null;
+    paint(fig);
+  });
+
   // Delete takes the chosen shape away, and Esc lets it, or a tool, go. Where the focus stands in
   // text or in a field, Delete is that place's own.
   document.addEventListener("keydown", (e) => {

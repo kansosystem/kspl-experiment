@@ -111,7 +111,7 @@ Kssrv serves every client from one thread. It asks the operating system which so
 
 **The limits below are named by their constants.** Their values stand only in "What a client can rely on" in [`SPEC-api.md`](SPEC-api.md), which `make test-conventions` holds to the constants.
 
-One round of the loop (the accept loop in `main` in `kssrv/server.kspl`):
+One round of the loop (the accept loop in `run` in `kssrv/server.kspl`):
 
 ```mermaid
 flowchart TD
@@ -216,6 +216,7 @@ Bytes not yet read stay in the socket and come back as readable at the next `wai
 **A request still arriving `REQUEST_TIME_US` after its first byte is closed** by `sweep_done` (`request_since_us` in `kssrv/conn.kspl`). The idle timer alone does not bound it, because it restarts on every byte. A client sending one byte every few seconds would hold its slot for good (the attack called Slowloris).
 
 * **The clock starts at the request's first byte**, not at accept, so a keep-alive connection waiting between requests is the idle timer's to judge.
+* **It starts again when an answer has gone out**, for a request that came behind it. The server reads nothing while it sends, so a slow download would otherwise use up the next request's time.
 
 ### One address holds only a few connections, facing outward
 
@@ -369,7 +370,7 @@ Caution: **Do not flush per line.** A flush blocks the accepting thread and happ
 
 ### One buffered logger
 
-Every line goes through one `std/log` logger, made by `prog.log_new()` and passed on. **It writes to `io.out()`** for the flush discipline above; `io.err()` is unbuffered.
+Every line goes through one `std/log` logger, made by `server.log_new()` and passed on. **It writes to `io.out()`** for the flush discipline above; `io.err()` is unbuffered.
 
 **No logging thread is added.** `std/log` writes on the caller's thread, and kssrv has one thread, so every line is written without a lock.
 

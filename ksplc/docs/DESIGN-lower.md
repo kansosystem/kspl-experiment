@@ -172,14 +172,14 @@ ARC asks two questions that can go wrong independently:
 1. **Is the type managed?** (`type_has_arc_content` / `type_is_managed` in `sema/type/arc.kspl`)
 2. **Where do retain and release go?** (`emit_managed_op` in `lower/arc.kspl`)
 
-Both recurse over the positions that own an ARC value by value. **If the two sets drift apart, a leak always follows:**
+Both recurse over the positions that own an ARC value by value. **Two faults can hide here, and each is a leak:**
 
-| The drift | What happens |
+| The fault | What happens |
 | :-- | :-- |
-| the verdict wider than the operations | judged managed, yet no operation is emitted → **a leak** |
-| the verdict narrower than the operations | the insertion path is never entered → **a silent leak** |
+| the two disagree on the positions | judged managed, yet no operation is emitted, or not judged managed, so no operation is asked for |
+| both miss the same position | nothing is asked for and nothing is emitted. If both look only at a struct's fields, an enum's payloads and an array's elements leak entirely |
 
-Caution: **The second is the easy one to fall into.** If both look only at a struct's fields, an enum's payloads and an array's elements leak entirely.
+Caution: **The second is the easy one to fall into**, since comparing the two walks does not find it.
 
 **There are three owning positions**: a struct's fields, the active enum variant's payload, and an array's elements. A Result is an enum, so the value or the error it holds is its active payload.
 

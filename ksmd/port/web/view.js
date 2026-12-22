@@ -253,7 +253,7 @@ function ksmdView(ks) {
     return el;
   }
 
-  // The button that removes a divider or a clause, which no text selection reaches.
+  // The button that removes a clause, which no text selection reaches.
   function removeButton(title) {
     return ks.button("Remove", "block-remove", title);
   }

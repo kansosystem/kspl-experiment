@@ -6,15 +6,15 @@
 
 Sema (semantic analysis) works out what the program means, and reports the errors and warnings about the user's code.
 
-### What it answers for
+## What it answers for
 
 It walks the AST for *type inference*, *symbol resolution* (finding the declaration each name refers to) and *scope management*. It also instantiates the generics (monomorphization, [the glossary](DESIGN-compiler.md#the-glossary)), and runs the compiler's own lints and static analysis. **It knows nothing of where the output goes**; it works purely in KSPL's types.
 
-### How sema is split into folders, and their dependencies
+## How sema is split into folders, and their dependencies
 
 Sema's code sits in five folders, stacked like floors. A folder can use the folders below it, never the ones above. The `[folders]` table of `ksplc/ksplc.toml` states the floors, so a compile refuses an import that goes up. **Each folder answers one question**, named with its files in "sema/ — the Sema layer" in [`ksplc/README.md`](../README.md). This section holds why the folders are cut where they are, and which way each can import.
 
-#### The whole picture of the dependencies
+### The whole picture of the dependencies
 
 The direction is one way, from the bottom: `type` → `session` → `{decl, flow}` → `body`, and `decl` / `flow` / `body` also query `type` directly. An arrow points from a folder to the folder it imports.
 
@@ -50,7 +50,7 @@ flowchart BT
 | `sema/session` | `c_boundary`, `ctx`, `import_table` |
 | `sema/decl` | `access`, `eval`, `fold_float`, `layout`, `mono`, `mono_name`, `mono_queue`, `mono_target`, `name`, `registry`, `resolve`, `trait_check`, `trait_default` |
 | `sema/flow` | `field`, `lock`, `pointee`, `report`, `stmt`, `track`, `view` |
-| `sema/body` | `binary`, `call`, `call_args`, `dot`, `expr`, `for_in`, `lint_loop`, `postfix`, `resolve_path`, `short_result`, `stmt`, `stmt_escape`, `struct_literal`, `switch`, `write_perm` |
+| `sema/body` | `analyze`, `binary`, `call`, `call_args`, `dot`, `expr`, `for_in`, `large_value`, `lint_loop`, `lint_stack`, `lint_stmt`, `postfix`, `resolve_path`, `short_result`, `stmt`, `stmt_escape`, `struct_literal`, `switch`, `write_perm` |
 
 **To find the edge that breaks a mass, compute the strongly connected components**, not a count of edges against one chosen direction. An import with `_` (importing an extension method) is an edge too.
 
@@ -86,7 +86,7 @@ Caution: **Put `collect` outside the mass, above it.** `collect.run` drives the 
 
 **Do not repeat the folder's name in the file's name** (`type/env`, not `type/types`).
 
-### The internal flow: registration, type inference, then generic instantiation
+## The internal flow: registration, type inference, then generic instantiation
 
 Sema records every declaration of every file without looking inside any function. Then it walks each function body. Last, it checks the bodies of the generic copies it made on the way.
 
@@ -118,7 +118,7 @@ flowchart TD
 
 **Collect always runs to the end before `infer.kspl` starts**, so a forward reference across files resolves.
 
-#### A layout is computed when it is first asked for
+### A layout is computed when it is first asked for
 
 A *layout* is a type's size and where each field sits in memory. `sizeof` can be written anywhere, but the field list is complete only at Pass 3. Yet two things **need a size before Pass 3**. One is the types resolved at 2b: a top-level `var`'s / `const`'s declared type, a function's return type, an alias. The other is a field in Pass 3 pointing at a declaration behind itself.
 
@@ -146,7 +146,7 @@ The record holds the type, what was measured, the number and the node that asked
 * **A recorded type is kept by `prune_unreachable_types`** (`lower/prune.kspl`), or the check would name a type the C never declares.
 * Caution: **A new reader of a layout whose number reaches the output must call `record_folded`.** Without it, nothing compares that number with the C compiler's.
 
-#### The main walk's order, and where the helper files stand
+### The main walk's order, and where the helper files stand
 
 **One walk (`run` in `sema/body/infer.kspl`) takes the top-level declarations in the files' order, and checks each function body as it meets it.**
 
@@ -174,7 +174,7 @@ The record holds the type, what was measured, the number and the node that asked
 | `lint_unchecked.kspl` | [W0602], the places whose memory safety the compiler cannot check. `binary`, `postfix`, `struct_literal`, `call` and `coerce` call it where they have just typed such a shape, so it reads the types they chose |
 | `fixed_answer.kspl` / `value_range.kspl` | a comparison whose answer is fixed before it runs, and what an integer side can hold. `binary.kspl` calls it once both sides are typed, for [W0204]; genc asks the same function and writes the answer in place of the comparison |
 
-#### Immutability marks in a type, and the API that asks
+### Immutability marks in a type, and the API that asks
 
 In KSPL, a `$` written in a type makes that level writable, and a level without `$` is read-only (the language specification, `docs/SPEC-programming-language.md` §3.2). **A type is interned as a canonical string** (`sema/type/env.kspl`): one fixed spelling per type, stored once and compared by number. An immutability mark is a structural node, `Info.const_of(base_id)`, written as `base_core.immut_mark()` (`" immut"`) right after what it marks.
 
@@ -219,7 +219,7 @@ Four rules follow from the table:
 
 **The immutable version and the mutable version are one struct in C** (`variance_stripped` in `sema/type/env.kspl`), or C would reject the one tier of weakening KSPL allows.
 
-#### Where immutability's two axes are enforced
+### Where immutability's two axes are enforced
 
 **KSPL asks two separate questions about a write: can this name get a new value, and can the thing it points at be changed?** One function, `enforce_mutability` in `sema/body/write_perm.kspl`, answers both. The language specification (`docs/SPEC-programming-language.md` §4.2) keeps the two axes independent:
 
@@ -244,7 +244,72 @@ The pointee test asks only whether the pointee's own outermost node is an immuta
 
 **Keep the choice of `at` or `get` / `set` for an index in one place** (`index_route` in `sema/decl/access.kspl`). If the reader (`sema/body/postfix.kspl`) and the assignment (`sema/body/stmt.kspl`) decided separately, `xs[0] = 5` could produce broken C calling a two-argument `get` with three arguments, with zero diagnostics.
 
-#### Generics are instantiated through deferred work
+### A function literal's types come from its place
+
+**A function literal can leave out its parameter types and its result type** (`fn(x) { … }`, `fn(x; n: I32) { … }`). Parse lifts it as a generic over each type left out. See "A closure is synthesized as source for the same parser" in [`DESIGN-parse.md`](DESIGN-parse.md). The place it was written in names the lifted declaration with those type parameters as its type arguments: the *slots*.
+
+**Sema gives each slot the type its place expects, then instantiates the name as a written `<|…|>`** (`fill` in `sema/body/short_fn.kspl`). So no body is checked before its parameters' types are known, and none is checked twice. Each form is filled where its name is typed:
+
+| The literal | What stands at its place | Where the slots are filled |
+| :-- | :-- | :-- |
+| An anonymous function | The lifted function's name, `_anon_fn_N<\|_anon_p1, _anon_ret\|>` | `fn_value_id` in `sema/body/resolve_path.kspl`, from the expected function type |
+| A closure | The temporary that holds its environment | `bind_short_closure` in the same file, from the expected `Callable1` or `Callable2` |
+
+**A closure's temporary is declared one statement before its place, and waits for it.** `infer_var_decl` in `sema/body/stmt.kspl` declares it with no type. The place then fills the slots and types the call that builds the environment. A temporary no place typed is dropped at its block's end: its place was refused, or stood in a branch a static `if` dropped.
+
+**In a generic call the literal waits for the instance.** `infer_call_args` skips it, and `inferred_type_args` binds nothing from it. Once the other arguments have made the instance, `check_args_against_instance` types it against the instance's parameter. A bare number and a function's name wait the same way. So do `.variant` and `::{ … }`, which name no type of their own (`waits_for_instance` in `sema/body/short_fn.kspl`).
+
+**A literal's result can fix a type parameter** (`settle_literals` in `sema/body/call.kspl`). Where the arguments leave one open, each waiting literal is asked in rounds. `literal_parts` in `sema/body/generic_infer.kspl` reads its parameters' types off the parameter's written type, under the bindings so far. Once they are all fixed, the literal is typed, and its type binds as any argument's. A round that types none ends the rounds, so the arguments' order does not matter.
+
+**A parameter typed by a typedef gives the same parts.** The written type then shows no shape, so `literal_parts` resolves it and reads the parts off the type it names (`place_parts` in `sema/body/short_fn.kspl`). A typedef holds no type parameter, so each part is fixed at once. Without this the literal would stay untyped through the rounds, and `type_result_literals` would give it a `Void` result.
+
+Caution: **The result is read off a copy of the body, never off the body** (`result_of` in `sema/body/short_result.kspl`). Inference rewrites the tree it types, so a body typed twice reports errors that are not there. The copy is typed with diagnostics held back and then dropped. The instance's own body is checked once, later, with its result known.
+
+**A literal that still waits when the rounds end is reported** (`refuse_unbound` in `sema/body/generic_infer.kspl`). Its own parameter hangs on a type parameter, or its body shows no type.
+
+**A capture's type left out is filled first, where the temporary is declared** (`fill_captures` in `sema/body/stmt.kspl`). It is the type of the outer variable the capture names, and needs no expected type. So a closure that leaves out only capture types does not wait.
+
+**A result left out alone is `Void` where the place gives no function type** (`only_result_open` in `sema/body/short_fn.kspl`). The written parameters make the signature whole, as in a named function. In a generic call such a literal waits like any other. Where the other arguments leave a type parameter open, `type_result_literals` in `sema/body/call.kspl` types it with a `Void` result, and the call binds from its signature.
+
+**A name bound to such a literal with no type waits too, for its first use** (`bind_waiting` in `sema/body/resolve_path.kspl`). The first place that reads the name fills the slots from its expected type. The declaration is then typed as one with the types written. A declaration still waiting when its block ends is dropped; a name the writer bound is reported there (`drop_waiting` in `sema/body/stmt.kspl`).
+
+**A place that expects no type refuses a literal that leaves a parameter's type out, once**, at the literal (`refuse` in `sema/body/short_fn.kspl`). Its body stays unchecked, so a mistake in it shows only after the types are written. Each such report says so (`BODY_WAITS` in the same file), and the case `short_fn_body_waits` pins that no second diagnostic comes. The regressions are the three `short_fn_` cases in `tests/negative/closure.kspl`, with `tests/short_fn_test.kspl` for the passing side.
+
+### `for x in` is expanded in Sema, since its shape needs types
+
+| shape | for a collection that |
+| :-- | :-- |
+| turns on an index (the default) | holds `.len` and `[]` |
+| turns on `next()` | declares `std/lang`'s `Iter<\|T\|>` |
+
+`for item in collection` takes one of these shapes by the collection's type, so `expand_for_in` in `sema/body/for_in.kspl` (at the head of `infer_loop_stmt`) expands it. It acts only where Desugar left its mark ("Desugar: expanding the syntactic sugar that needs no types" in [`DESIGN-parse.md`](DESIGN-parse.md)).
+
+Caution: **Look at `Iter` first**, or a type satisfying both quietly loses the `Iter` the writer declared (Principle 5).
+
+**The temporary that Desugar declares points at a place, rather than copying it.** `hold_for_in_subject` in `sema/body/for_in.kspl` decides this when `infer_var_decl` types the temporary, which Desugar marks (`mark_for_in_subject`). The rules a writer sees are in "7.2 Loops" in [`../../docs/SPEC-programming-language.md`](../../docs/SPEC-programming-language.md#72-loops).
+
+* **A name or a `.field` chain of names becomes `x@`**, and a fixed-length array becomes a slice over it. The index shape then reads `.len` and `[i]` through the pointer at each step. The move check sees a borrow, so a move-only collection stays usable after the loop.
+* **The pointer is read-only unless a read needs it writable** (`index_read_needs_writable`). The flow analysis then reads that `@` as a read, not a write (`df_decl_var` in `sema/flow/track.kspl`), so a spare `$` on the place is still reported.
+* **An `Iter` stays a copy.** `next()` writes the position, and the subject must keep its own.
+
+**The shape is decided per instantiation**, since the expansion runs inside each cloned body's inference (`test_loop_in_inside_generic` in `ksplc/tests/trait_test.kspl`).
+
+The `next()` shape folds into the same `switch` as `if item: = coll.next()` (`build_option_switch` in `base/ast_ext.kspl`). **Give the synthesized `switch` a mark per source** (`synthesized_option_spelling` in `base/ast_ext.kspl`). Then the diagnostic rejecting a value that is not an `Option` names what the user wrote, not `if <name>: = <expr>`.
+
+## Generics: what is made at once, and what waits
+
+An instantiation makes its signature at once. Everything else about it waits in a queue, and each queue has its own time to drain:
+
+| What waits | Its queue | It is worked off |
+| :-- | :-- | :-- |
+| The instance's body, to be inferred | `ctx.generics.pending` | after the top-level walk in `sema/body/infer.kspl` |
+| Its method table and its trait conformance | `Mono_state.pending_methods` | at the next boundary |
+| A method table nothing has asked for yet | `Mono_state.deferred_methods` | when a method of that instance is looked up |
+| Its type arguments' constraints | the constraint queue in `sema/decl/mono_queue.kspl` | at the same boundary, once the conformances are in |
+
+So at a boundary the order is always the same: the bindings, the method table, the conformance, then the constraints.
+
+### Generics are instantiated through deferred work
 
 A *generic* is a declaration with type parameters (`List<|T|>`). Its *template* is the declaration as written. An *instantiation* is one copy with the parameters filled in (`List<|I32|>`). The values filled in are the *type-argument bindings* (`T` = `I32`).
 
@@ -260,7 +325,7 @@ Caution: **Attach a copy of that moment's type-argument bindings to all work put
 
 **An instance is a record, and its names are derived from it.** `Instance` in `sema/type/env.kspl` holds the template's FQN and the type ids it binds, in the declaration's order, and `Env.instances` maps the instance's type id to it. Its mangled name (`instance_c_name_to`) and its registration key (`instance_key_to`, `std.list.List<|I32|>`) are written from the record. What an instance is made of is asked of the record (`instance_of`, `instance_base`, `instance_args`), never read back from either name.
 
-A function's instance is a record of the same kind: `Fn_instance` in `sema/decl/mono.kspl`, named by `fn_instance_names`. It holds the template's key, the instance a method is reached through, and its own type ids. A written name gives the first two (`read_written_name`; "Value and function names are read once, from their tree" in [`DESIGN-diagnostics.md`](DESIGN-diagnostics.md)).
+A function's instance is a record of the same kind: `Fn_instance` in `sema/decl/mono.kspl`, named by `fn_instance_names`. It holds the template's key, the instance a method is reached through, and its own type ids. A written name gives the first two (`read_written_name`; "Value and function names are read once, from their tree").
 
 Caution: **Name an instance through those functions only.** A second spelling of the rule makes two names for one instance, and C fails with `redefinition of ...` or `unknown type name`.
 
@@ -270,7 +335,7 @@ Caution: **Name an instance through those functions only.** A second spelling of
 
 **Two names that C would spell alike are refused, not renamed.** The C names stay readable, so `a_b/c.Foo` meets `a/b_c.Foo`. Two checks refuse a meeting, naming both sides. `try_prepare_instance` refuses an instance whose C name another instance holds (`Env.instance_c_owners`); reusing that one would run `f<|3|>`'s body for `f<|-3|>`. `C_names.claim` in `lower/abi.kspl` refuses a global declaration whose C name another declaration holds. A length-prefixed scheme would make C names unreadable, and renaming one side silently would make a name depend on which other names exist. A minus sign before a number is spelled `Neg`, so `f<|-3|>` is `f_Neg3`.
 
-**An instantiation's name is decided by the definition's position alone, not by how a reference spells it.** Two spellings of one type (`std.map.Map_entry<|Sz, I32|>`, and `Map_entry<|Sz, I32|>` inside `std/map.kspl`) would make two bodies, and C an `unknown type name`. `generics.templates` keys a template by its FQN alone ("Name resolution with no namespace goes through one function" in [`DESIGN-diagnostics.md`](DESIGN-diagnostics.md)). Normalize to the FQN before making the record:
+**An instantiation's name is decided by the definition's position alone, not by how a reference spells it.** Two spellings of one type (`std.map.Map_entry<|Sz, I32|>`, and `Map_entry<|Sz, I32|>` inside `std/map.kspl`) would make two bodies, and C an `unknown type name`. `generics.templates` keys a template by its FQN alone ("Name resolution with no namespace goes through one function"). Normalize to the FQN before making the record:
 
 1. A caller of `instantiate_struct` / `instantiate_fn` in `sema/decl/mono.kspl` passes the template's FQN, never a short name.
 2. `impl_target_rejects` in `sema/decl/mono_target.kspl` compares an impl target's type arguments, as the source spells them, with an instance's. It rewrites them to the canonical form with `canonicalize_one_type_arg` (`sema/decl/mono_name.kspl`) first; unnormalized, `Plain` and `c_mod.Plain` are two types, and the impl attaches to neither.
@@ -283,7 +348,7 @@ Caution: **Name an instance through those functions only.** A second spelling of
 2. It rebuilds `root.children`, removing the generics' templates and swapping the instantiated nodes in.
 3. Then come the LSP-only extra resolution pass, and `check_unused_imports` / `check_unused_symbols`.
 
-#### Where the instantiation queue is drained
+### Where the instantiation queue is drained
 
 A *method table* is the list of an instantiated type's methods. The *trait conformance* records that the type implements a trait (KSPL's interface: a named set of methods). An instantiation only queues. Both are built at fixed safe points, the *boundaries* (`queue_instance_methods` and `drain_pending_instances` in `sema/decl/mono_queue.kspl`). Each item runs these steps in order, **under one binding of the type arguments**:
 
@@ -365,7 +430,7 @@ Caution: **Look it up through `lookup_method_template` in `sema/decl/mono_name.k
 
 Caution: **`instantiate_generic_methods` silently skips a method it cannot find** (the `continue` on `m_sym_res == null`), so a missing table causes no diagnostic. When changing this code, compare the generated C's counts of `typedef`s and functions before and after.
 
-#### Type-argument constraints are checked where the queue drains
+### Type-argument constraints are checked where the queue drains
 
 A *constraint* (`<|K: some.Trait|>`) limits which types can fill a type parameter. **It is written down with the bindings of the moment and decided at the next boundary.** So the check runs on every path and reports once, at the user's line.
 
@@ -398,7 +463,7 @@ Caution: **Do not re-check a type-argument constraint where the bindings are onl
 
 Caution: **For 3, call `drain_pending_constraints` before each body is checked** (at the head of `infer.kspl`'s body loop), not once outside the loop. The violation of an instantiation made inside a body is known only after that instantiation's method bodies are checked (the regression test: the case `generic_constraint_in_template_body` in `tests/negative/generic.kspl`). It returns at once on an empty queue. The drain in `compile/pipeline.kspl` handles what the last body queued.
 
-#### Impls of generic types
+### Impls of generic types
 
 An `impl` block adds methods to a type. **An impl covering one instantiation of a generic type** (`impl Checked<|I32|> { ... }`) is accepted. It has no generic arguments of its own while a `<|` appears in its target. It is handled exactly as a generic's impl is. Its methods are registered under the template name (`collect_impl_decl`'s `inst_target` branch) and queued onto `generics.impls`. `impl_target_rejects` in `sema/decl/mono_target.kspl` decides which body they attach to, matching the target's type arguments position by position:
 
@@ -431,59 +496,156 @@ Caution: **Do not add a test rejecting it.** Monomorphization has one starting p
 
 Caution: **Raise `Self`'s counterpart (`fn_ctx.impl_name`) before resolving the signature.** Otherwise the unresolved `Self` enters the parameter types before the body is checked.
 
-#### A function literal's types come from its place
+## Name resolution with no namespace goes through one function
 
-**A function literal can leave out its parameter types and its result type** (`fn(x) { … }`, `fn(x; n: I32) { … }`). Parse lifts it as a generic over each type left out. See "A closure is synthesized as source for the same parser" in [`DESIGN-parse.md`](DESIGN-parse.md). The place it was written in names the lifted declaration with those type parameters as its type arguments: the *slots*.
+**A name brought in by a selective import (`import p { A }`) becomes an FQN through one function, `Sema_ctx.imported_symbol_fqn`.** So imported types, functions and constants all work the same. Two readers resolve names, both in `sema/decl/name.kspl`:
+* a written type's (`read_written_type`, "A written type's name is read once, from its tree");
+* a written value's or function's (`read_written_name`, "Value and function names are read once, from their tree").
 
-**Sema gives each slot the type its place expects, then instantiates the name as a written `<|…|>`** (`fill` in `sema/body/short_fn.kspl`). So no body is checked before its parameters' types are known, and none is checked twice. Each form is filled where its name is typed:
+If each read the import table itself, a kind one forgot would pass the `import` line and fail at the use (Principle 5).
 
-| The literal | What stands at its place | Where the slots are filled |
-| :-- | :-- | :-- |
-| An anonymous function | The lifted function's name, `_anon_fn_N<\|_anon_p1, _anon_ret\|>` | `fn_value_id` in `sema/body/resolve_path.kspl`, from the expected function type |
-| A closure | The temporary that holds its environment | `bind_short_closure` in the same file, from the expected `Callable1` or `Callable2` |
+The lookup order for a bare name:
 
-**A closure's temporary is declared one statement before its place, and waits for it.** `infer_var_decl` in `sema/body/stmt.kspl` declares it with no type. The place then fills the slots and types the call that builds the environment. A temporary no place typed is dropped at its block's end: its place was refused, or stood in a branch a static `if` dropped.
-
-**In a generic call the literal waits for the instance.** `infer_call_args` skips it, and `inferred_type_args` binds nothing from it. Once the other arguments have made the instance, `check_args_against_instance` types it against the instance's parameter. A bare number and a function's name wait the same way. So do `.variant` and `::{ … }`, which name no type of their own (`waits_for_instance` in `sema/body/short_fn.kspl`).
-
-**A literal's result can fix a type parameter** (`settle_literals` in `sema/body/call.kspl`). Where the arguments leave one open, each waiting literal is asked in rounds. `literal_parts` in `sema/body/generic_infer.kspl` reads its parameters' types off the parameter's written type, under the bindings so far. Once they are all fixed, the literal is typed, and its type binds as any argument's. A round that types none ends the rounds, so the arguments' order does not matter.
-
-**A parameter typed by a typedef gives the same parts.** The written type then shows no shape, so `literal_parts` resolves it and reads the parts off the type it names (`place_parts` in `sema/body/short_fn.kspl`). A typedef holds no type parameter, so each part is fixed at once. Without this the literal would stay untyped through the rounds, and `type_result_literals` would give it a `Void` result.
-
-Caution: **The result is read off a copy of the body, never off the body** (`result_of` in `sema/body/short_result.kspl`). Inference rewrites the tree it types, so a body typed twice reports errors that are not there. The copy is typed with diagnostics held back and then dropped. The instance's own body is checked once, later, with its result known.
-
-**A literal that still waits when the rounds end is reported** (`refuse_unbound` in `sema/body/generic_infer.kspl`). Its own parameter hangs on a type parameter, or its body shows no type.
-
-**A capture's type left out is filled first, where the temporary is declared** (`fill_captures` in `sema/body/stmt.kspl`). It is the type of the outer variable the capture names, and needs no expected type. So a closure that leaves out only capture types does not wait.
-
-**A result left out alone is `Void` where the place gives no function type** (`only_result_open` in `sema/body/short_fn.kspl`). The written parameters make the signature whole, as in a named function. In a generic call such a literal waits like any other. Where the other arguments leave a type parameter open, `type_result_literals` in `sema/body/call.kspl` types it with a `Void` result, and the call binds from its signature.
-
-**A name bound to such a literal with no type waits too, for its first use** (`bind_waiting` in `sema/body/resolve_path.kspl`). The first place that reads the name fills the slots from its expected type. The declaration is then typed as one with the types written. A declaration still waiting when its block ends is dropped; a name the writer bound is reported there (`drop_waiting` in `sema/body/stmt.kspl`).
-
-**A place that expects no type refuses a literal that leaves a parameter's type out, once**, at the literal (`refuse` in `sema/body/short_fn.kspl`). Its body stays unchecked, so a mistake in it shows only after the types are written. Each such report says so (`BODY_WAITS` in the same file), and the case `short_fn_body_waits` pins that no second diagnostic comes. The regressions are the three `short_fn_` cases in `tests/negative/closure.kspl`, with `tests/short_fn_test.kspl` for the passing side.
-
-#### `for x in` is expanded in Sema, since its shape needs types
-
-| shape | for a collection that |
+| Order | Where it looks |
 | :-- | :-- |
-| turns on an index (the default) | holds `.len` and `[]` |
-| turns on `next()` | declares `std/lang`'s `Iter<\|T\|>` |
+| 1 | locals and generic type arguments |
+| 2 | this file's declarations |
+| 3 | the selective imports (`imported_symbol_fqn`) |
 
-`for item in collection` takes one of these shapes by the collection's type, so `expand_for_in` in `sema/body/for_in.kspl` (at the head of `infer_loop_stmt`) expands it. It acts only where Desugar left its mark ("Desugar: expanding the syntactic sugar that needs no types" in [`DESIGN-parse.md`](DESIGN-parse.md)).
+A declaration and a selective import never share a name inside one file: `add_import_symbol` and `declare_symbol` make each a redefinition of the other.
 
-Caution: **Look at `Iter` first**, or a type satisfying both quietly loses the `Iter` the writer declared (Principle 5).
+**A name found only in another file resolves to nothing, and is an error.** A template is keyed by its FQN alone (`register_template` in `sema/decl/declare.kspl`), and so is a typedef (`resolve_alias_sym` in `sema/decl/resolve.kspl`). Otherwise another file's `priv struct Box<|T|>` would answer this file's `Box`. A name reaches a template only through `read_written_type` or `read_written_name`.
 
-**The temporary that Desugar declares points at a place, rather than copying it.** `hold_for_in_subject` in `sema/body/for_in.kspl` decides this when `infer_var_decl` types the temporary, which Desugar marks (`mark_for_in_subject`). The rules a writer sees are in "7.2 Loops" in [`../../docs/SPEC-programming-language.md`](../../docs/SPEC-programming-language.md#72-loops).
+**A name another file declares, written without the alias that reaches it, is told in one wording** (`report_without_alias` in `sema/decl/name.kspl`): `missing import alias prefix. 'twice' is declared in 'p'. This file imports it as '_m'. Write '_m.twice'`. This holds for every kind of name, and for one found under an FQN written out (`by_fqn`). The question goes to this file's import aliases (`alias_reaching`), so another file's `priv` name stays undefined.
 
-* **A name or a `.field` chain of names becomes `x@`**, and a fixed-length array becomes a slice over it. The index shape then reads `.len` and `[i]` through the pointer at each step. The move check sees a borrow, so a move-only collection stays usable after the loop.
-* **The pointer is read-only unless a read needs it writable** (`index_read_needs_writable`). The flow analysis then reads that `@` as a read, not a write (`df_decl_var` in `sema/flow/track.kspl`), so a spare `$` on the place is still reported.
-* **An `Iter` stays a copy.** `next()` writes the position, and the subject must keep its own.
+Caution: **Do not ask the type table whether another file declares a short name.** Its short keys are whatever spelling registered first, so the answer would change with the order files are read in.
 
-**The shape is decided per instantiation**, since the expansion runs inside each cloned body's inference (`test_loop_in_inside_generic` in `ksplc/tests/trait_test.kspl`).
+**A selector's existence is checked at the `import` line** (`check_import_symbols` in `sema/decl/access.kspl`, which also binds the name to its declaration as a use). Checked at the use, a typo would make the `import` line look as if it works.
 
-The `next()` shape folds into the same `switch` as `if item: = coll.next()` (`build_option_switch` in `base/ast_ext.kspl`). **Give the synthesized `switch` a mark per source** (`synthesized_option_spelling` in `base/ast_ext.kspl`). Then the diagnostic rejecting a value that is not an `Option` names what the user wrote, not `if <name>: = <expr>`.
+### A written type's name is read once, from its tree
 
-### The nodes Sema creates: its contract with Lower and Genc
+**Every route to a type the source names reads the name with `read_written_type` in `sema/decl/name.kspl`.** Among them are a type position (`resolve_type`), an impl's target, and `bind_path` in `sema/body/generic_infer.kspl`. It reads the path's segments from the tree, not its spelling:
+
+| it reads | as |
+| :-- | :-- |
+| the head | through this file: `Self`, a type parameter, a selective import under its own name or another, this file's own declaration (`resolve_fqn_for_type`) |
+| the segment after an import alias | that file's name (`m.Box`) |
+| the `<\|…\|>` right after the type's name | the type's arguments, from which `instance_written` makes the instance |
+| a name after the type's | a member |
+
+**Type arguments after a type that declares none bind nothing**, and `refuse_type_args_on_plain_type` in `sema/decl/type_check.kspl` refuses them where they are written. The type check and `infer_namespace_access` ask it.
+
+Caution: **Do not read a written name from its spelling** (the text cut at `<|` or split at `.`). The spelling cannot tell where a type's arguments end and a method's begin (`Holder<|I32|>.gm<|U8|>`). A callee's own `<|…|>` is told from its type's by `named_fn`, beside the reader.
+
+### Value and function names are read once, from their tree
+
+**Every route to a value or a function the source names reads the name with `read_written_name` in `sema/decl/name.kspl`.** Among them are `infer_path_expr` in `sema/body/resolve_path.kspl`, a callee, a folded constant, and `enforce_mutability`.
+
+The reader returns a record (`Written_name`): the symbol it names, the generic template with the instance it is reached through (`Fn_instance`), and how the name was reached. A function name's type is read off the declaration found (`own_type_of_name`).
+
+| it reads | as |
+| :-- | :-- |
+| a member of a type the `.` already read (`Box<\|I64\|>.mk`, `Ints.get`, `Self.get`) | that type's generic method's template, or the instance's own method (`instance_method`) |
+| a bare name | this file's scopes, its own declarations, then a selective import ("Name resolution with no namespace goes through one function"). A generic function's template is read only where the name names a function, so a local hides one |
+| a path's head that is an import alias, or a type a selective import brought in | the rest within that file, the head under its original name (`read_name_in_file`) |
+| any other path | this file's own `Type.member`, then a member reached through the type it begins with (`member_through_type`) |
+| a `<\|…\|>` | by where it stands (`named_fn`): after the last name, the function's own; after the name before it, its type's |
+
+**What the name is not, it answers too**:
+* a head the aliased file does not hold (`absent`, so no later stage waits for it);
+* a generic type's instance written whole (`instance_type`, a type and not a value);
+* a declaration of another file, found under its FQN written out through no import of this one (`by_fqn`).
+
+Caution: **Do not look a name up by its segments in a route of its own.** A route that cut the path otherwise would answer otherwise. A typedef's method (`P.mk` after `typedef P = m.Plain`) would be refused at a call while its value passes. A write to `m.total` would check a binding `m` instead of the global `total`.
+
+## An alias prefix checks only that the next name exists
+
+**For a qualified name `mod.Name`, only `Sema_ctx.file_has_type` decides whether `Name` exists in the file `mod` names.** It looks the name up with its qualification, at type positions (`read_written_type` in `sema/decl/name.kspl`) and value positions (`read_name_in_file`, beside it).
+
+Caution: **Do not consult it with the qualification stripped.** A short name answers for this file's names, not the aliased file's. A phantom type such as `io.List<|I32|>` then fails far away at the use. At a value position any alias prefix would pass.
+
+**Do not exempt every path that carries type arguments either.** The `method` of `mod.Type<|T|>.method` is not in the table until monomorphization, so only the leading segment (the type's name) is checked.
+
+**Whether this file can see `mod.Name` is asked where it is written** (`check_and_report_type` in `sema/decl/type_check.kspl`), as no `import` line names it. `written_type_symbol` answers with every declaration of the aliased file, `priv` ones too. So a `priv` one is refused as unseeable, not passed as an unknown name.
+
+**A method reached through an instance is that instance's** (`Box<|I64|>.mk`, `Ints.get` after `typedef Ints = Box<|I64|>`, `Self.get` in `impl Box<|I64|>`). `infer_namespace_access` in `sema/body/dot.kspl` records the instance on the path's owner. `instance_method` in `sema/decl/name.kspl` takes the method from the instance's own table. **The instance is read from the path's tree** (`m.Box`), never from its last segment, which could find another file's `Box`.
+
+## The declaration decides whether a call uses a function pointer
+
+**`f()` can call a named function, or be an indirect call through a function-pointer value. The declaration the callee resolves to decides which, not the callee's type.**
+
+**The reason**: a named function's symbol holds its return type in `type_id`. Given `pub typedef Cb = fn(): I32;`, a `fn cb(): Cb` looks by type exactly like a function-pointer callee. Judged by type, `f: Cb = cb();` fails, and `f: = cb();` becomes invalid C with zero diagnostics. A call taken for an indirect one also skips the argument check.
+
+**For the same reason, a function passed as a value does not simply take the expected type.** Otherwise a `fn(x: I32): Void` goes into a `fn(x: I32): Bool` field with zero diagnostics. Only clang's `-Wincompatible-function-pointer-types` catches it, against "Failing fast through an exception or an ICE" in [`DESIGN-compiler.md`](DESIGN-compiler.md).
+
+**With no expected type (`f: = big;`), the binding takes the function type of the function the name names.** It is read off the declaration (`own_type_of_name` in `sema/decl/name.kspl`), which `infer_var_decl` in `sema/body/stmt.kspl` asks. A variadic function has no function type, and its binding is rejected in one place (`check_fn_value_binding` in `sema/body/stmt_escape.kspl`). The type is then made `Unknown`, so one error does not repeat at every use.
+
+Caution: **Decide by the mark a function's name carries, not by the declaration the node resolved to.** A call's result, `x: = f(1);`, resolves to the same declaration. Only a name standing for a function carries `generic_fn_value_type_id`. The regression is the case `fn_value_variadic_binding` in `tests/negative/fn.kspl`, with `tests/fn_value_test.kspl` for the passing side.
+
+**How it is checked**: the canonical string `fn(T1,T2):Ret` is rebuilt from the declaration and compared (`sema/decl/resolve.fn_signature_type_id`). Build both strings with that one function, or they drift and the check dies. The relaxation to `Void$@`, the opaque marker of a generic call, and variadic arguments still pass, so FFI hand-overs stay writable.
+
+**A call through a function value reads its signature off the value's type** (`fn_type` in `Info`, whose `Fn_sig` holds the types, registered by `get_or_add` in `sema/type/env.kspl`). So `fn_sig_of` reaches it wherever the value came from (`infer_value_call_args` in `sema/body/call_args.kspl`). A named function's call is matched against its declaration, which holds the defaults.
+
+Caution: **Do not take the signature from the declaration the callee's node carries.** Read that way, `pick()(21)` is a call of `pick`, and a generic's field has no declaration at all. Whether a name calls a function is judged in one place, `resolves_to_named_fn` in `sema/body/call.kspl`, which the LLVM backend asks too.
+
+**A composite of a function type brackets it**, in the canonical string and in diagnostics (`(fn():I32)@`). Unbracketed, a pointer to `fn():I32` and a function returning `I32@` would share one id.
+
+### A generic call's arguments are checked after instantiation
+
+**A generic call's arguments can be checked only once `T` is known, so the check runs right after the instantiation** (`check_args_against_instance`). Before it, the arguments are inferred with their expected types `unknown` (the `if is_generic_call` in `infer_call_args` in `sema/body/call.kspl`).
+
+**Check every argument, not only the trait upcasts.** Otherwise `take<|I32|>(1, "wrong")` passes with zero diagnostics, and the generated C fails. `apply_type_coercion` judges which differences can pass: a numeric widening, an upcast to a trait, a wrap in a Result. It reports the rest, as on the non-generic path.
+
+Caution: **A difference in write permission does not show in the generated C.** genc puts no `const` on an immutable local binding. So a `T@` passed where a `T$@` is expected escapes the C compiler too.
+
+**An argument that passes a function's name is inferred again instead.** It carries `generic_fn_value_type_id` up to here, which means nothing to compare. Inferred again against the parameter's type, its signature is checked as anywhere else. **The inference before the instantiation reads the function type off the declaration the name resolved to** (`own_type_of_name` in `sema/decl/name.kspl`). So `pass(same<|I32|>)` binds `F` to `fn(I32):I32`. A variadic function keeps the mark, and `refuses_fn_name_binding` in `sema/body/call.kspl` reports it.
+
+### A generic call's type arguments come from its arguments' structure
+
+**Each parameter's written type is walked against its argument's type id** (`bind_type` in `sema/body/generic_infer.kspl`):
+* a postfix peels a pointer, an array or a result off the argument;
+* a generic's `<|…|>` is matched position by position against the argument's instance record (or the instance of that generic trait it conforms to);
+* a function type is matched part by part.
+
+A type parameter binds where it stands bare, with the found type's immutability. So a `T$@` given an immutable place's address makes the instance refuse the write. The generic's name is read with `read_written_type` in the declaring file, so an alias names the same template.
+
+Caution: **Do not match by spelling.** A spelling does not show where a nested list starts (`Hold<|T|>[]` is `Slice<|Hold<|T|>|>`), and two spellings can name one type.
+
+Caution: **Do not fill a slot no argument bound.** A stand-in type builds an instance whose checks report mismatches the user never wrote. Left out, the parameter's name reaches the C raw. `refuse_unbound` reports it at the call instead.
+
+**A function's name binds last.** Where the other arguments fixed its parameter's type, it is checked against that type after the instantiation. It binds only what they left open.
+
+### An instantiated generic trait registers its methods by name
+
+**Method resolution (`infer_dot_access` in `sema/body/dot.kspl`) gives the call node the found symbol's `type_id`.** A trait's methods are not in the type table's `methods`, so the name table is the only source of this type. `build_trait_registry` in `sema/decl/registry.kspl` registers a non-generic trait's methods. **An instantiated generic trait registers them the same way** (`declare_inst_trait_method` in `sema/decl/mono.kspl`). Unregistered, the "not found" path lets the call through with its type `Unknown`.
+
+**No diagnostic comes out.** The generated C calls a slot not in the vtable, and LLVM gets no register for the return value. A position with an expected type hides the fault, so it shows only as, say, a comparison's operand. The regression is `traitret=` in `tests/prog/equiv.kspl`.
+
+Caution: **Set the back link from the declaration node to the symbol (`sym_ptr`) as well**, as `define_symbol` in `sema/type/scope.kspl` does. `sema/body/call.kspl` takes a declaration without `sym_ptr` as a generic method's template. The output then calls a slot `call_<type argument>` that is not in the vtable.
+
+### A call's missing defaults are filled by copies
+
+**When a call leaves out defaulted arguments, Sema adds copies of the defaults to the call.** The backends see it written out in full ([8.1.1 of `../../docs/SPEC-programming-language.md`](../../docs/SPEC-programming-language.md#811-default-arguments)). **A call can be short only by the run of defaulted parameters at the tail.** `fill_default_args` in `sema/body/call_defaults.kspl` appends the defaults to the `k_expr_args`.
+
+* **Append a copy.** One node attached to several calls leaks the `type_id` one analysis writes into the others.
+* Caution: **Do not add the `,`**: Genc emits the separators itself (`emit_comma_separated_args` in `gen/c/expr.kspl`).
+
+Caution: **Do not drop the `=` inside a parameter.** A default value is read as the child after the `=` (`get_param_default` in `base/ast_ext.kspl`), since some parameters write no type. `is_trivia_node` in `parse/normalize.kspl` treats `fn_param` like `expr_field_init` and keeps the `=`.
+
+**The rejections sit in four places, which cannot be gathered into one**:
+
+| What is rejected | Where |
+| :-- | :-- |
+| not at the tail, not a literal, a type containing a type argument | `report_bad_param_defaults` in `sema/decl/type_check.kspl` (at the declaration, so it does not repeat per instance) |
+| a trait's methods (declaration and implementation) | `sema/decl/trait_check.kspl` |
+| an `extern` function | `sema/decl/collect.kspl` |
+| a closure's parameters and captures | `reject_param_defaults` in `parse/desugar_closure.kspl`. **Sema is too late**: once lifted they look like an ordinary function's parameters |
+
+## Generic checks tell written type arguments from inferred ones
+
+**Written type arguments (`f<|I32|>()`) must match the declaration's count; inferred ones are not counted.** `check_written_generic_arity` in `sema/decl/mono.kspl` holds the verdict and its wording for both callers: `sema/decl/resolve.kspl` for type expressions and `sema/body/call.kspl` for calls. Surplus ones would bind to nothing (Principle 5). Missing ones leave type variables in the generated C (`unknown type name 'U'`). A generic's type written with no type argument (`x: W;`) is refused for the same reason.
+
+## The nodes Sema creates: its contract with Lower and Genc
 
 Sema's analysis reshapes in place (*morphs*) the general-purpose access nodes that Parse/Desugar emit (`expr_path`, `expr_postfix`) into dedicated nodes, once it knows what an access means. Lower and the backends rely on exactly the node kinds in the table below. An access to a static method or a namespace gets no dedicated node: `infer_namespace_access` in `sema/body/dot.kspl` folds it into an `expr_path` (or an `enum_init` for a variant).
 
@@ -503,7 +665,7 @@ A *fat pointer* is a pair of pointers: one to the value, one to its vtable. "The
 
 **A safety device for type inference**: the notation that omits the type (`.ok` and the like) can meet no clear expected type, inside a comparison, say. Sema then reports "type inference failed" rather than let the compiler crash.
 
-#### How to tell which kinds are unused
+### How to tell which kinds are unused
 
 **A reading branch does not mean the kind is made.** A kind nothing makes is erased, branches and all. When you suspect one:
 
@@ -513,7 +675,7 @@ A *fat pointer* is a pair of pointers: one to the value, one to its vtable. "The
 3. **Erasing a kind renumbers the enum.** The number is the kind's position in `Ast_kind`, interned up front ("Keeping the grammar and the AST node kinds in step" in [`DESIGN-compiler.md`](DESIGN-compiler.md)). The disk cache stores kinds as numbers. But ksplc's identity in its key keeps an old entry from being read under a new number ("The normalized AST's disk cache (`ksplc/parse/ast_cache.kspl`)" in [`DESIGN-parse.md`](DESIGN-parse.md)).
 4. **Erase its `builtin_name` case with it, where it has one.** Left behind, the name alone lives on, and the next reader takes it as "it is there".
 
-### The extra rules concerning the type system
+## The extra rules concerning the type system
 
 Each of these rules stops a mistake that would otherwise reach the C compiler with no KSPL diagnostic.
 
@@ -532,7 +694,7 @@ Each of these rules stops a mistake that would otherwise reach the C compiler wi
   2. **A generic's implementation still does not compile**: the constraint check at instantiation receives the trait's id under the short name (`does not explicitly implement interface 'Chain'`).
      * **`std/list`'s `where` / `select` wait on 2**: solve it before folding them into a trait (why they stay per stage is "Why the chain's stages cannot be folded" in [`../../std/docs/DESIGN-core.md`](../../std/docs/DESIGN-core.md)).
 
-### A worked example: one expression through each layer
+## A worked example: one expression through each layer
 
 This section follows one method call through Parse → Sema → Lower → Genc. It makes two node tables concrete: the one above, and "The normalized AST's nodes: the shape Parse hands downstream" in [`DESIGN-parse.md`](DESIGN-parse.md).
 
@@ -547,7 +709,7 @@ d: F64 = p.distance() // p: Point; distance is impl Point { fn distance(r: Self@
 | **Lower (the chapter "The Lower layer: a flat tree independent of backends" in [`DESIGN-lower.md`](DESIGN-lower.md))** | a flat call with the receiver as the first argument (conceptually `Point_distance(p@)`) | the ABI conversion; "The internal flow: flatten, add vtables, mangle, prune, verify" in [`DESIGN-lower.md`](DESIGN-lower.md) has the actual rules |
 | **Genc / Genllvm (the chapter "The backends (Genc / Genllvm) and the runtime ABI" in [`DESIGN-backends.md`](DESIGN-backends.md))** | `kspl_Point_distance(&p)` in C99, or the matching `call` instruction in LLVM IR | they receive a plain function call, knowing nothing of its having been a method call |
 
-### Profiling where Sema's time goes
+## Profiling where Sema's time goes
 
 `sema/session/prof.kspl` breaks Sema's time down, and only under `--stats`.
 

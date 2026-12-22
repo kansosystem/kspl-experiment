@@ -104,6 +104,21 @@ async function parts(t) {
   check(await t.d.js(`${part("Host")}.value`) === "pump7",
     "once the person leaves the field, it shows the text the program set",
     JSON.stringify(await t.d.js(`${part("Host")}.value`)));
+  // The program answers the text with a space, and the person writes on: the answer is old then.
+  await t.press("Host");
+  await t.d.js("document.activeElement.select()");
+  await t.d.type("pump8 ");
+  await t.d.until(`${textOf("status")} === 'Not connected. Ready for pump8:9000'`);
+  await t.d.type("b");
+  await t.d.until(`${textOf("status")} === 'Not connected. Ready for pump8 b:9000'`);
+  await t.press("Port");
+  check(await t.d.js(`${part("Host")}.value`) === "pump8 b",
+    "a text written after the program's stays once the person leaves the field",
+    JSON.stringify(await t.d.js(`${part("Host")}.value`)));
+  await t.press("Host");
+  await t.d.js("document.activeElement.select()");
+  await t.d.type("pump7");
+  await t.press("Port");
   await t.d.js("document.activeElement.select()");
   await t.d.type("9100");
   // Tab leaves the field, which sends the number at once, and reaches the drop-down.

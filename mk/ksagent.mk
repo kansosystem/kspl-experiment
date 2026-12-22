@@ -25,10 +25,11 @@ $(KSAGENT_PAGE): $(STAGE1_EXE) ksagent/page/chat.html ksagent/page/chat.css ksag
 	@mkdir -p "$(dir $@)"
 	./$(STAGE1_EXE) run lib/kssrv/page/bundle.kspl ksagent/page/chat.html "$@" --from=lib/kssrv/page
 
-$(KSAGENT_CHAT_EXE): $(STAGE1_EXE) tools/ksagent_chat.kspl tools/model_server.kspl \
-  ksagent/defaults.kspl $(OPENER_SRC)
+$(KSAGENT_CHAT_EXE): $(STAGE1_EXE) $(call kspl_unrecorded,$(GEN_DIR)/ksagent_chat)
 	@echo "# BUILDING the launcher that asks about a folder (out/ksagent_chat.exe)"
-	$(call kspl_build,tools/ksagent_chat.kspl,ksagent_chat,,)
+	$(call kspl_build,tools/ksagent_chat.kspl,ksagent_chat,--emit-deps=$(GEN_DIR)/ksagent_chat.deps)
+	$(call kspl_dep_rules,$@,$(GEN_DIR)/ksagent_chat)
+-include $(GEN_DIR)/ksagent_chat.d
 
 # **These run targets build their programs, then run the launcher with every option written out**
 # ("A run target writes every option out" in `docs/DESIGN-repository.md`). An empty value is a

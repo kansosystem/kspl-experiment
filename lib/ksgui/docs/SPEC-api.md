@@ -284,8 +284,8 @@ fn main(): Void!gui.Run_error
 **`win.dialog().ask(title, text, buttons, state, call)` asks the person to press one of `buttons`.** There are 1 to 4 buttons.
 
 * **`ask` returns at once.** `call` runs in a later turn of `run`, with the pressed button's place, counted from 0.
-* **The last button is the one that changes nothing.** It has the focus when the dialog opens, and Escape answers with it.
-* **While a dialog stands, the person can use no other part.** The window drops what the person does to another part.
+* **The first button has the focus when the dialog opens**, so Enter presses it. **The last is the one that changes nothing**, and Escape answers with it.
+* **While a dialog stands, the person can use no other part.** The window drops what the person does to another part. Only a text or a number the person had typed before the dialog opened still arrives.
 * **One dialog stands at a time.** A question asked meanwhile waits, and the questions stand in the order asked.
 * **A page that opens again shows the dialog that stands.**
 * **Timers, posted calls and every call on a part go on working while a dialog stands.**

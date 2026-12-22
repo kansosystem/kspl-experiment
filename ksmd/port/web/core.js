@@ -149,8 +149,10 @@ function ksmdStart(root, bar, status, wasmBytes) {
 
     function run(name, quiet, args) {
       if (ks.stopped) return null;
-      // Read-only takes every action that changes the document; showing it again is no change.
-      if (ks.readOnly && !["ksmd_web_render", "ksmd_web_render_files", "ksmd_web_selection"].includes(name)) {
+      // Read-only takes every action that changes the document; showing it again is no change. Nor
+      // are the paths that follow a copy saved in another folder: the file holds them already.
+      if (ks.readOnly && !["ksmd_web_render", "ksmd_web_render_files", "ksmd_web_selection",
+        "ksmd_web_move_paths"].includes(name)) {
         ks.sayReadOnly();
         return null;
       }
@@ -402,7 +404,7 @@ function ksmdStart(root, bar, status, wasmBytes) {
         if (!late) ks.root.textContent = "";
         ks.table.chooseCell(null);
         ks.cut.drop();
-        ks.filter.forget();
+        ks.filter.forget(late);
         ks.setPlace("text");
         // Showing a large document can use up the memory too; the page then says it stopped.
         if (!run("ksmd_web_render", late, [])) {

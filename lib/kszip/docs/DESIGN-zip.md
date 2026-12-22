@@ -4,7 +4,18 @@
 
 **A zip file is a list of entries, and a central directory at its end that names each one.** The end record says where the directory starts and how many entries it holds. Each directory entry gives a name, a method, two sizes, a CRC-32 and where the entry's local header stands. The local header repeats most of this, and the entry's packed bytes follow it.
 
-**Reading that form is a few hundred lines of KSPL.** The one hard part is deflate's decoding. zlib is on every system already, and is the decoder most programs use. So `kszip/zip` calls zlib's `inflate`, and `kszip/write` its `deflate`.
+```
+local header 1 | packed bytes 1
+local header 2 | packed bytes 2
+  ...
+central directory: entry 1 -> where local header 1 starts
+                   entry 2 -> where local header 2 starts
+end record: how many entries, where the directory starts
+```
+
+A reader starts at the end and works back.
+
+**Reading that form is a few hundred lines of KSPL.** The one hard part is deflate's decoding. Every system Kanso builds on packages zlib, so it costs one install, and it is the decoder most programs use. So `kszip/zip` calls zlib's `inflate`, and `kszip/write` its `deflate`.
 
 * **Why it stays outside `std`**: `std` needs nothing outside the toolchain. A program pays for zlib only where it imports `kszip/zip`.
 
@@ -50,6 +61,11 @@
 | Flag bit 0 or 6 | `encrypted` | Decryption is not offered. The entry is still listed, with `encrypted` set |
 | A method other than 0 (stored) or 8 (deflate) | `unsupported_method` | `Entry.method` keeps the number, and `method_name` names it. The entry is still listed |
 | Packed bytes that are not deflate, or end early | `bad_data` | zlib's own refusal |
+| More or fewer bytes than the header gives | `size_mismatch` | The header lies, or the bytes are damaged |
+| More entries than `Limits.entries` | `too_many_entries` | The caps above |
+| An entry past `Limits.entry_bytes` or `Limits.ratio`, or reads past `Limits.total_bytes` | `entry_too_large`, `ratio_too_high`, `total_too_large` | The caps above |
+| Two entries of one name | `duplicate_name` | Two readers could pick different entries |
+| zlib cannot start | `zlib_failed` | No memory, or a zlib built in an unknown way |
 | A CRC-32 other than the header's | `crc_mismatch` | The bytes were damaged after they were packed |
 
 **`unsupported_method` carries no number.** A variant that carries a value takes `==` away from the whole enum, and every caller would then need a `switch` to test one error. The number is already on the entry. **Encryption and other methods are refused by `read`, not by `open`.** A program can then list such a zip, and say which entry it cannot read, and why.

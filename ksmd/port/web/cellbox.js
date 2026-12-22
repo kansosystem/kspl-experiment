@@ -146,7 +146,7 @@ function ksmdCellBox(ks, table) {
         // A copied line or row ends with a line break, which is not part of its text.
         const body = text.replace(/\r\n?/g, "\n").replace(/\n$/, "");
         input.setRangeText(body, input.selectionStart, input.selectionEnd, "end");
-        input.dispatchEvent(new Event("input"));
+        input.dispatchEvent(new Event("input", { bubbles: true }));
         fitLines(input);
         return;
       }
@@ -376,6 +376,7 @@ function ksmdCellBox(ks, table) {
       e.preventDefault();
       const input = open.input;
       input.setRangeText(ks.now(e.key === ":"), input.selectionStart, input.selectionEnd, "end");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
       return;
     }
     if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) {
@@ -413,6 +414,7 @@ function ksmdCellBox(ks, table) {
       e.preventDefault();
       const input = open.input;
       input.setRangeText("\n", input.selectionStart, input.selectionEnd, "end");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
       fitLines(input);
       return;
     }
@@ -495,6 +497,7 @@ function ksmdCellBox(ks, table) {
       if (!open) return;
       open.input.value = text;
       open.input.setSelectionRange(from, to);
+      open.input.dispatchEvent(new Event("input", { bubbles: true })); // an edit, as typing is
     },
     editFirst: (block) => {
       const el = table.find(block, -1, 0);

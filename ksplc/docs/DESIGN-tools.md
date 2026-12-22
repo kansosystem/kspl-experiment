@@ -181,7 +181,7 @@ Caution: **A namespace alias or a type name is not a postfix node** (normalizati
 
 **A candidate carries what its declaration says of itself.** Each item's `documentation` is the declaration's description, read by the hover's own reader (`lsp/nav.linked_doc` → `base/ast_doc.kspl`) and sent as Markdown. The list is where a caller looks first; a description shown only on hover arrives after the choice. Every path in the table carries the declaration it came from.
 
-Caution: **Do not take a function's type from its symbol.** The symbol's `type_id` is the return type ("The declaration decides whether a call uses a function pointer" in [`DESIGN-diagnostics.md`](DESIGN-diagnostics.md)), so `fn f(): Sz` would read as an `Sz`.
+Caution: **Do not take a function's type from its symbol.** The symbol's `type_id` is the return type ("The declaration decides whether a call uses a function pointer" in [`DESIGN-sema.md`](DESIGN-sema.md)), so `fn f(): Sz` would read as an `Sz`.
 
 ## Only the editor's parse recovers from a syntax error
 

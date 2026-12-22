@@ -254,7 +254,7 @@ Note: **Declarations inside `{ … }` are not a comma-separated list.** A struct
 | A terminator | The `;` of declarations and statements | A newline, or the `}` of a block written on one line |
 | A separator | The `;` of a C-style loop header (`for init; cond; step`), before a closure's captures (`fn(x: I32; n: I32)`), and between two statements or declarations on one line (`a(); b()`, `import std/io; fn main() { … }`) | **Unchanged** |
 
-**Every declaration inside a block ends with `;`, the last one too**: a `struct`'s fields and an `enum`'s values alike (in `.kspl`, a newline). `,` separates only what is listed within one notation: a payload's fields, arguments, compound literals and generic arguments. A `,` between fields or values is a compile error, and so is an `enum` with no value.
+**Every declaration inside a block ends with a newline in `.kspl`, and with `;` inside braces**: a `struct`'s fields and an `enum`'s values alike. The last one before a `}` on the same line needs neither: `struct Point { x: I32; y: I32 }`. `,` separates only what is listed within one notation: a payload's fields, arguments, compound literals and generic arguments. A `,` between fields or values is a compile error, and so is an `enum` with no value.
 
 **A newline ends a statement unless the line continues.** A block's heading carries no mark (no `:` as in Python). A line continues onto the next in these cases:
 
@@ -355,48 +355,49 @@ Caution: **Do not make an expression that reads or writes a value depend on byte
 
 ### 3.2 Derived types
 
-Six kinds of type are built from a **base type** (a primitive type or a struct), and function types stand beside them. The `T!E` type is in [8.3](#83-error-handling).
+A derived type is built from a **base type** `T`, a primitive type or a declared one, by a postfix. A function type is the one built another way.
 
-The diagram shows each one's notation; each is described below it.
+The diagram shows each spelling, and the section that gives its rules.
 
 ```mermaid
 flowchart LR
     T(["base type T<br/>(I32 / U8 / struct / enum …)"])
-    T --> SL["T[]<br/>slice (ptr+len, bounds-checked)"]
-    T --> AR["T[N]<br/>fixed-length array (value type)"]
-    T --> AT["T@<br/>raw pointer (address only, unchecked)"]
-    T --> IM["T$[] / T$@<br/>mutability marker (what it points at is writable)"]
-    T --> RE["T!E<br/>success or failure: Result&lt;|T, E|&gt; (-> §8.3)"]
-    T --> OP["T?<br/>a value that can be absent: Option&lt;|T|&gt;"]
-    FN["fn(Args): Ret<br/>function type (a pointer to a function)"]
+    T --> SL["T[]<br/>slice: pointer and length, bounds-checked (3.2.1)"]
+    T --> AR["T[N]<br/>fixed-length array, a value (3.2.2)"]
+    T --> AT["T@<br/>raw pointer: an address, unchecked (3.2.3)"]
+    SL --> IM["T$[] / T$@<br/>what it points at is writable (3.2.5)"]
+    AT --> IM
+    T --> OP["T?<br/>a value that can be absent (3.2.6)"]
+    T --> RE["T!E<br/>success, or a failure E (8.3)"]
+    FN["fn(Args): Ret<br/>function type (3.2.4)"]
 ```
 
-1. **Slice (`T[]`)**:
+#### 3.2.1 Slice (`T[]`)
 
 * **Definition**: a view onto a memory region that something else owns: a *fat pointer*, a pointer and a length together. It has two read-only fields: `.ptr`, a raw pointer to the first element (`T@`), and `.len`, the element count (`Sz`). A write to either, or a writable address of either, is a compile error, since the bounds check trusts them. A new slice is made whole instead (`s = s.sub(1)`, or a literal `T[]::{ .ptr = p, .len = n }`).
 * **The only spelling**: it is `std/lang`'s `Slice<|$T|>`, but `Slice<|T|>` written as a type is a compile error naming `T[]` (`T$[]` for writable elements), an `impl`'s target included.
 * **Safety**: every read or write by index is checked against the range at run time.
 * **Constraint**: there is no slicing syntax (`arr[start .. end]`). `std/lang`'s `sub(start, len)` / `sub_from(start)` / `sub_mut(start, len)` return zero-copy views, with no import. They are generic methods on `impl<|T|> T[]`, so an `I32[]` and a `U8[][]` are sliced alike. The second number is a length, not an end: `ksplc lint` warns where it is a name like `end` (`ksplc explain W0216`).
 
-2. **Fixed-length array (`T[N]`)**:
+#### 3.2.2 Fixed-length array (`T[N]`)
 
 * **Definition**: `N` is a compile-time constant from 1 to 2147483647, the largest `I32` (`U8[10]`). **A `const` array's or `const` slice's `.len` is such a constant** where its declaration fixes it: by its type (`T[N]`), or by the run of elements its literal lists (`T[_]`, `T[]`). So `I32[OPS.len]` holds one element for each entry of `const OPS: Op[] = ::{ … }`. An array variable is the contiguous memory itself, not a pointer to its first element: a value type, copied whole when assigned or passed.
 * **Letting the compiler count the elements (`T[_]`)**: with a compound literal `::{ ... }` on the right, `_` takes the number of initial values written. With an array of fixed length on the right (a variable, a row `m[1]`, a field `s.a`), `_` takes that length. For `m: I32[3][2]`, `r: I32[_] = m[1]` is `r: I32[3] = m[1]`, whether `m` is immutable or not.
   * **Only in a variable declaration.** `T[_]` as a struct field's type is a compile error (the field layout needs the size first).
 
-3. **Raw pointer (`T@`)**:
+#### 3.2.3 Raw pointer (`T@`)
 
 * **Definition**: a value holding only a memory address, written with the postfix `@` on a type, for C interoperation and hand-written allocators. It carries no length, so no bounds check is possible.
 * `ptr[i]` is forbidden on a raw pointer; unchecked access is written `(ptr + i)$` ([6.2.1](#621-member-access-and-indexing-through-a-pointer)).
 
-4. **Function type (`fn(Args...): Ret`)**:
+#### 3.2.4 Function type (`fn(Args...): Ret`)
 
 * A pointer to a function, as in `typedef Callback = fn(val: I32): Void`.
 * **It stands wherever a type can**: a parameter, a field, a return, a local, a type argument (`List<|fn(x: I32): I32|>`), an array's element. A call through such a value is checked against the type.
 * **A postfix after a function type belongs to its result.** `fn(x: I32): I32@` returns a pointer. Bracket the function type to apply a postfix to it: `(fn(x: I32): I32)@` is a pointer to a function pointer, and `(fn(x: I32): I32)[4]` an array of four. Diagnostics spell such types the same way.
 * **A parameter writes both a name and a type.** A bare name inside `fn(...)` is the parameter's name, so `fn(T): T` is a parameter named `T` with no type (a compile error).
 
-5. **Mutability modifier (`T$[]` / `T$@`)**:
+#### 3.2.5 Mutability modifier (`T$[]` / `T$@`)
 
 * **Definition**: a `$` directly before a slice's `[]` or a pointer's `@` makes what it points at writable; unmarked is read-only (C's `const T*`). So `U8[]` is a read-only byte slice, `U8$[]` has writable elements, and `U8$@` has a writable target (axis 2 of [4.2](#42-the-two-axes-of-mutability)).
   * Note: Dereferencing's `p$` ([6.2](#62-pointer-arithmetic-and-implicit-dereferencing)) uses the same symbol in another position. In a type it stands only directly before `@` or `[`; in an expression, only directly after the expression.
@@ -404,7 +405,7 @@ flowchart LR
 * **Mutable converts to read-only** implicitly, not the reverse, and only at the outermost step ([6.4](#64-type-conversion--and-implicit-casts)).
 * **A read-only type is not a constant.** A named compile-time constant is a `const` declaration (`const PI = 3.14`).
 
-6. **Optional (`T?`)**:
+#### 3.2.6 Optional (`T?`)
 
 * **Definition**: `T?` is `std/lang`'s `Option<|T|>`, a value that can be absent ("Null safety" in [3.4](#34-enums-enum)). `Option<|T|>` written as a type is a compile error naming `T?`, an `impl`'s target included (`impl<|T|> T?`), and a diagnostic writes the short one.
 * **Marks apply from the left**, as `[]` and `@` do: `U8[]?` is an optional slice, `U8?[]` a slice of optional bytes, and `Node$@?` an optional pointer.
@@ -980,7 +981,7 @@ The columns, as written in a program:
 The rows that need more than a word:
 
 * **A string literal at a `Void@` position hands over its bytes**, not an address ([11.1](#111-types-that-cannot-cross-the-c-boundary)). A copy of its descriptor serves a reading method or trait value; it ends with the block.
-* **The outer-block row is about lifetime.** It asks whether the result may be stored into a local declared outside the place's block. A written `@` is the writer's to keep valid. The compiler refuses a pointer it makes itself ([8.4.5](#845-tracking-a-free-with-manual_free)).
+* **The outer-block row is about lifetime.** It asks whether the result may be stored into a local declared outside the place's block. A written `@` is the writer's to keep valid. The compiler refuses a pointer it makes itself ([8.4.7](#847-pointers-into-a-frame)).
 * **An `Interior_mutable` value changes through its `Self@` methods**, by design ([4.3.3](#433-the-same-rule-applies-to-method-calls)). A `const` and a binding the compiler makes cannot hold one: the refusal stands at the declaration.
 
 `make test-place` builds each cell from a copy of this table (`ksplc/tests/support/place_table.kspl`). A refused cell must fail with its message; the rest are built into one program, which must run. `make test-spec-claims` compares the two tables, so a row, a column or a cell changed on one side alone fails.
@@ -1019,7 +1020,7 @@ Anything else is refused. A run-time computation (a function call, reading anoth
 
 **An enum's zero value is its first variant, holding zeros.** So a `T?` left at zero is `.none`, never a `.some` holding a zero. A `T!E` left at zero is `.ok` holding a zero, since `ok` is declared first.
 
-Where there is no allocator, the standard shape is `priv $g: sync.Mutex` with `g.init()` called at startup. The zero value of an ARC handle (`Rc` / `Arc`, [8.4](#84-memory-management)) is a defined state, "owning nothing".
+Where there is no allocator, the standard shape is Kanso OS's: `priv $g: sync.Mutex` (`import ksos/kernel/sync`), with `g.init()` called at startup. The zero value of an ARC handle (`Rc` / `Arc`, [8.4](#84-memory-management)) is a defined state, "owning nothing".
 
 Caution: **A type holding an invariant must express the "not yet opened" state in its own API.** Publish `init`, and define the state until it is called.
 
@@ -1406,7 +1407,7 @@ Desugaring applies only to conformance to the `std/lang` trait **itself**, not t
 
 A pointer holds an address. **Only a field access with `.` and a method call need no written dereference**, and one `.` serves a value and a pointer alike (no `->`).
 
-* **Taking an address (`@`)**: a postfix operator giving the address of a "place" ([4.3](#43-places-and-the-rules-for-when-they-may-be-written)). An address into the function's own local storage cannot leave it by `return` or `throw` ([8.4.5](#845-tracking-a-free-with-manual_free)).
+* **Taking an address (`@`)**: a postfix operator giving the address of a "place" ([4.3](#43-places-and-the-rules-for-when-they-may-be-written)). An address into the function's own local storage cannot leave it by `return` or `throw` ([8.4.7](#847-pointers-into-a-frame)).
 * **Dereferencing (`$`)**: a postfix operator reaching what a pointer points at. It is written where `.` does not reach: to read or write the pointee itself.
 
 **Pointer arithmetic has only three shapes.**
@@ -1490,6 +1491,8 @@ fn send(byte: U32)
 | A pointer, a function, `null` | Allowed everywhere |
 | An integer of any width, `Sz` and an integer constant included | **Only in a function marked `#raw_address`**, or in the initializer of a top-level `const` or `var` so marked ([10](#10-compiler-directives-and-attributes)). Elsewhere it is a compile error: `an integer becomes a pointer only in a function marked '#raw_address'` |
 | Anything else (`Bool`, a float, an enum, a struct, a slice, an array) | A compile error everywhere: `only a pointer, a function or 'null' converts to a pointer` |
+
+The other way, a pointer or a function converts to an integer (`Sz::p`), and never to a float.
 
 **A step from `null` makes an address from a number too**, so it follows the integer's row. `U8@::null + 4096` names the address `U8@::4096` does, and outside `#raw_address` it is a compile error: `a step from 'null' makes an address from a number`. Only `null` written there counts; a pointer that holds null at run time is not known at compile time.
 
@@ -1662,7 +1665,7 @@ inferred_sparse: I32[_] = ::{[9] = 100 } // inferred as I32[10]
     s: = U8[]::{ .ptr = buf[0]@, .len = 4 }      // OK: a descriptor is named
     ```
 
-    **The array that results is an unnamed temporary** of the block it is written in, freed when that block ends. So a slice over it cannot leave the function or reach an outer block; the rules are in [8.4.5](#845-tracking-a-free-with-manual_free). To return a slice, point it at arena or heap memory, or have the caller pass in the memory to write to.
+    **The array that results is an unnamed temporary** of the block it is written in, freed when that block ends. So a slice over it cannot leave the function or reach an outer block; the rules are in [8.4.7](#847-pointers-into-a-frame). To return a slice, point it at arena or heap memory, or have the caller pass in the memory to write to.
 
     ```kspl
     priv fn chain(): U8[] // error: its return hands out a slice over its own array
@@ -2055,7 +2058,7 @@ impl Marker: Sited
 Two names give a function the file and line it was called from, so an error message can point at the caller's code. They can be written only as a default value: `caller_file` becomes the caller's file name (`U8[]`), and `caller_line` its line number (`Sz`, 1-based).
 
 ```kspl
-pub fn assert(cond: Bool, msg: U8$[], file: U8[] = caller_file, line: Sz = caller_line)
+pub fn assert(cond: Bool, msg: U8[], file: U8[] = caller_file, line: Sz = caller_line)
     if !cond
         panic(msg, file, line) // Caution: forward them (leaving it to the default gives this line)
 ```
@@ -2116,7 +2119,6 @@ The two kinds of nameless function differ as follows; the rules after the table 
 | Number of arguments | Any | One or two |
 | Can stand at the top level | Yes | No: only inside a function's body |
 | The enclosing type parameters (`T`) and `Self` | Cannot be written | Can be written |
-| Bound to a variable | The type must be written | Needs no type written |
 
 **The `;` fixes the type.** Without it the function is a function pointer ("Anonymous functions" above). With it, the function is a `Callable1<|argument, return|>` / `Callable2<|argument1, argument2, return|>`, carrying the place of its captured values with the function. Even with zero captures, the `;` makes it a `Callable`, for an API that takes no function pointer, such as `std/list`'s chain:
 
@@ -2137,7 +2139,7 @@ sorted: = names.order_by(fn(a: U8[]@, b: U8[]@; ): I32 {
 * **Each name stands once among the parameters and the captures**, since a capture is a parameter of the closure.
 * **A captured value is read as it stands at the call**: a capture is the entity the name refers to, not a copy. Rewrite the original variable after building the closure, and the call sees the new value. Copy the value yourself when needed (as with `defer`; [8.4.1](#841-the-defer-statement)).
 
-**A closure cannot leave its function or reach an outer block**, since its captured values end with its block ([8.4.5](#845-tracking-a-free-with-manual_free)). It can be passed down for a call. Nor can it cross the C boundary ([11.1](#111-types-that-cannot-cross-the-c-boundary)).
+**A closure cannot leave its function or reach an outer block**, since its captured values end with its block ([8.4.7](#847-pointers-into-a-frame)). It can be passed down for a call. Nor can it cross the C boundary ([11.1](#111-types-that-cannot-cross-the-c-boundary)).
 
 ```kspl
 priv fn make(): Callable1<|I32, Bool|> // error: the place of the captured values vanishes with the function
@@ -2445,26 +2447,7 @@ The record uses a free field in the header, so **an allocation takes no extra by
 
 The compiler notices when a local variable is used after it was freed. It recognizes a free by the variable's type conforming to `Manual_free`, or by a call to `dealloc`.
 
-**Touching memory whose lifetime has ended is undefined** ([14.2](#142-undefined---no-answer-is-fixed)). KSPL has no borrow check, so it refuses only what one function's code shows, and a method's signature. The one exception is a method that returns only its receiver (below).
-
-* **A pointer into the function's frame cannot leave by `return` or `throw`.** The frame holds its local variables and by-value parameters. The rule covers a written address (`x@`, `a[0]@`, `s.f@` of a local `s`, `v@` of a parameter `v`). It also covers one the compiler makes: a slice over a local array or a run ([6.6.1](#661-compound-literal-forms)), or a trait value such as a closure ([8.1.3](#813-closures)). It is refused anywhere inside the value (`.some(x@)`, a struct's field, a pointer stepped by `+`). It is refused through a local set from one (`p: = x@; return p`), or whose field or element is set from one later (`h.s = U8[]::a; return h`). **A part read out of such a local carries its pointer too**: `return h.s`, `return s.ptr` and `return s[1]@` are refused. **So does a value read through a pointer to such a local**: `return pp$` after `pp: = p@` is refused. So are `hp.p` after `hp: = h@`, `s[0]` of a slice over a local array, and `(s.ptr + 0)$`. **A name bound out of such a local carries its pointer too**: a `case .some(v)` or `if v: = o` binding, and a `for p in ps` item. **The value a `catch` gives stands for the value it replaces**: `catch x@` and `fallback x@` are refused as `x@` is. A field that no frame pointer set, and a number, pass.
-  * **A method that returns only its receiver hands back the address it was called on.** A builder's `s` ends in `return r`. So `return b.s("a")` on a local `b` is refused as `return b@` is, with no `@` written.
-  * It is refused through a chain (`b.s("a").c('b')`) and through a local set from the call. A `throw` is refused the same way.
-  * The compiler reads the method's body for this. Each `return` in it must give back the receiver by its own name. The receiver must not be declared `$`, and nothing in the body may bind its name again. Any other body passes.
-  * **A method that returns its receiver's own type gives a view of the receiver**, read from its signature alone. The receiver is no pointer and can hold one. The result is that type, an optional of it or a `T!E` of it. So `return (U8[]::a).sub(0, 2)` over a local `a` is refused as `return U8[]::a` is, and so is its store into a global.
-* **A store of a written address into a global or behind a pointer is allowed** (`g = x@`), for a place cleared before the function returns. One the compiler makes is refused there as well.
-* **A local's storage ends with its block**, and so does a temporary's, such as a closure or a run of elements. So a pointer the compiler makes cannot be stored into a local of an outer block: in `inner:`, `c = fn(x: I32; n: I32): I32 { … }` is refused where `c` is declared outside `inner`. A written address stored so is the writer's, as above, and reading through it after the block ends is a dangling pointer.
-
-* **A value handed to a container's method is stored in the container.** The method takes its receiver as `Self$@`, and the value's type is one of the container's type arguments. Two values carry a pointer the compiler made, with no `@` written:
-  * A local's trait value: `xs.push(sq)` with `xs: List<|Shape|>` keeps `sq`'s address.
-  * A value holding a slice over a local array or a run: `jobs.push(Job::{ .argv = U8[][]::{ "cc", name } })`. In a loop, each pass writes over the run's array.
-  * For a trait value, a container in a local of the value's block or a deeper block carries the mark, so returning it is refused. A slice does not mark it: a key over a local buffer handed to `remove` is kept by nothing.
-  * A container behind a pointer, in a global or in a local of an outer block is a warning, not a refusal (`ksplc explain W0110`). The method's signature does not say whether it keeps the value.
-  * Keep what it points at as long as the container. Make a trait value in the container's arena (`arena.create(…)`), or let the container hold the concrete type (`List<|Sq|>`). Copy a slice's elements into a `List` made with that arena.
-
-A pointer parameter's target (`p$@`, `p.f@`), a global's address and any other call's result are not the frame's and pass. Beyond these, the writer is responsible for not touching such memory. A pointer handed to any other call that keeps it or returns it is not followed.
-
-**Whether something was freed is tracked through the type's contract.** KSPL recognizes `x.free()` on a local whose type conforms to `Manual_free`, and the free function `dealloc(x)`, as freeing the local's resource. A path reaching that variable after the free is refused as `variable 'x' may already be freed here (use-after-free or double free)`. A free registered with `defer` counts at the point of leaving the scope.
+**Whether something was freed is tracked through the type's contract.** A path reaching that variable after the free is refused as `variable 'x' may already be freed here (use-after-free or double free)`. A free registered with `defer` counts at the point of leaving the scope.
 
 ```kspl
 pub struct Buf
@@ -2509,6 +2492,59 @@ Caution: **No row of this table stops a program at run time.** Keeping each view
 **A view that leaves the function is checked against its `defer` statements.** W0111 reports a `return` or `throw` of a view whose owner a `defer` of the same function ends: `defer $xs: = List<|I32|>(null); return xs.slice()`. A view inside `.some(…)` or a struct literal is not followed there. A method that returns its receiver, such as `Str.s`, gives no view: `return b.s("a")` on a local `b` is the frame rule's refusal ([8.4.5](#845-tracking-a-free-with-manual_free)).
 
 **std's methods say which rows they are.** A method marked `#gives_view` returns a view into its receiver, and one marked `#ends_views` ends every view into it ([10](#10-compiler-directives-and-attributes)). The lint reads these marks, so a type of your own can use them too. Two rows need no mark. A `free()` that `Manual_free` names ends the views. So does a new value given to a local `Rc<|T|>`, as the compiler releases the old one. `make test-spec-claims` holds this table and std's marks to each other.
+
+#### 8.4.7 Pointers into a frame
+
+A function's *frame* holds its local variables and by-value parameters, and is gone when the function returns. **Touching memory whose lifetime has ended is undefined** ([14.2](#142-undefined---no-answer-is-fixed)). KSPL has no borrow check. It refuses only what one function's code shows, and two shapes of method call (below).
+
+**Two kinds of pointer into the frame are told apart**:
+
+* **A written address**: `x@`, `a[0]@`, `s.f@` of a local `s`, or `v@` of a parameter `v`.
+* **One the compiler makes**, with no `@` on the page. It stands in a slice over a local array or a run ([6.6.1](#661-compound-literal-forms)), and in a trait value such as a closure ([8.1.3](#813-closures)).
+
+| How the pointer leaves | One the compiler makes | A written address |
+| :-- | :-- | :-- |
+| `return` / `throw` | Refused | Refused |
+| A store into a global or behind a pointer (`g = …`) | Refused | Allowed: clear the place before the function returns |
+| A store into a local of an outer block | Refused | Allowed: the writer keeps it valid |
+
+**A local's storage ends with its block**, and so does a temporary's, such as a closure or a run of elements. So in `inner:`, `c = fn(x: I32; n: I32): I32 { … }` is refused where `c` is declared outside `inner`. Reading a written address after its block ends is a dangling pointer.
+
+**The pointer is found anywhere inside the value**: a struct's field, `.some(x@)`, or either branch of `a if c else b`. So is one stepped by `+`, or cast between pointers or slices.
+
+**A local that holds one carries it**, and so does what is read out of that local:
+
+| In the function | Refused |
+| :-- | :-- |
+| `p: = x@` | `return p` |
+| `h.s = U8[]::a`: a field or an element set later | `return h`, `return h.s` |
+| `s: = U8[]::a` | `return s.ptr`, `return s[1]@` |
+| `s: = I32@[]::a`, where an element of `a` was set from `x@` | `return s[0]`, `return (s.ptr + 0)$` |
+| `pp: = p@` or `hp: = h@`: a pointer to such a local | `return pp$`, `return hp.p` |
+| `case .some(v)`, `if v: = o` or `for p in ps`, out of such a local | `return v`, `return p` |
+| `f() catch x@`, or `fallback x@` in its block | the value, as `x@` is |
+
+A field that no frame pointer set, and a number, pass. The mark is never cleared: a local later set to heap memory stays refused.
+
+**Two shapes of method call are followed**:
+
+* **A method that returns only its receiver hands back the address it was called on.** A builder's `s` ends in `return r`. So `return b.s("a")` on a local `b` is refused as `return b@` is, through a chain (`b.s("a").c('b')`) or a local set from the call too.
+  * The compiler reads the method's body for this. Each `return` in it must give back the receiver by its own name. The receiver must not be declared `$`, and nothing in the body may bind its name again. Any other body passes.
+* **A method that returns its receiver's own type gives a view of the receiver**, read from its signature alone. The receiver is no pointer and can hold one. The result is that type, an optional of it or a `T!E` of it. So `return (U8[]::a).sub(0, 2)` over a local `a` is refused as `return U8[]::a` is, and so is its store into a global.
+
+**A value handed to a container's method is stored in the container.** The method takes its receiver as `Self$@`, and the value's type is one of the container's type arguments. Two values carry a pointer the compiler made:
+
+* A local's trait value: `xs.push(sq)` with `xs: List<|Shape|>` keeps `sq`'s address.
+* A value holding a slice over a local array or a run: `jobs.push(Job::{ .argv = U8[][]::{ "cc", name } })`. In a loop, each pass writes over the run's array.
+
+| Where the container stands | A trait value | A slice |
+| :-- | :-- | :-- |
+| In a local of the value's block or a deeper block | The container carries the mark, so returning it is refused | Not marked: a key over a local buffer handed to `remove` is kept by nothing |
+| Behind a pointer, in a global or in a local of an outer block | The warning [W0110] | The warning [W0110] |
+
+Keep what it points at as long as the container. Make a trait value in the container's arena (`arena.create(…)`), or let the container hold the concrete type (`List<|Sq|>`). Copy a slice's elements into a `List` made with that arena.
+
+**What passes**: a pointer parameter's target (`p$@`, `p.f@`), a global's address, and any other call's result (`builder.slice()`, `arena.alloc()`). A pointer handed to any other call that keeps it or returns it is not followed. Beyond these rules, the writer is responsible for not touching such memory.
 
 ### 8.5 Tests: functions named `test_`, run by a suite
 
@@ -2996,7 +3032,7 @@ pub extern fn printf(fmt: Void@, ...): I32
 pub extern fn kai_init(model_path: Void@): llama_model@
 
 // 3. declaring an external variable (binding a C global variable): no value, so it is C's
-// (`frames_drawn` is a counter that the program's own C file defines: `long frames_drawn;`)
+// (`frames_drawn` is a counter that the program's own C file defines: `int64_t frames_drawn;`)
 pub extern frames_drawn: I64
 ```
 

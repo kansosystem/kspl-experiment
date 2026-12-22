@@ -188,7 +188,7 @@ What KSPL leaves out, and what to write instead, is "Appendix A: Features not ca
 | **A condition or a range of values in a `case`** | An `if` at the top of the case and two comparisons already write them. Few places gained ("Why a case takes no condition and no range" in [`DESIGN-programming-language.md`](DESIGN-programming-language.md)) |
 | **Another language's word for a loop or a branch** | One word for each job, spelled as C spells it ("The spelling of reserved words is taken from C" in [`DESIGN-notation.md`](DESIGN-notation.md)) |
 | **`::` as a path separator** | A member would have two spellings, and `json::Value` would read like the cast `Sz::n` ("Why `::` stays the cast, and what it costs to parse" in [`DESIGN-programming-language.md`](DESIGN-programming-language.md)) |
-| **Range syntax (`a..b`)** | A call already writes it, and the argument names of `Range.from` and `Range.stepped` show whether a bound is exclusive |
+| **Range syntax (`a..b`)** | A call already writes it (`Range.from(2, 10)`), and there is one rule to learn: every `stop` is exclusive |
 | **A rename inside an import's braces** | The name would have a spelling of its own in one file. The file's alias (`import p as q`) already renames, and keeps the origin visible |
 | **`a[i..j]` for cutting out a slice** | A method already cuts any element type |
 | **Tuples** | Each returned value gets a name, so the contents can be read |
@@ -313,7 +313,7 @@ C, C++ and Java read `0755` as octal (493), while Rust and Swift read it as deci
 
 #### Unwrapping an `Option`
 
-**There is one `if` for using the value inside an `Option`, `if name: = expression`; inside the block, `name` holds the value.** The form that declares a name in the condition with `;` (`if v: = X; v == .some`) is not carried. It binds the `Option` itself, so most uses would need another line to unwrap it. And the `v == .some` checked would not carry into the block, which is writable and ineffective (Principle 5). Scoping alone does not justify it: shadowing is rejected (lint [I0501]), and a bare block already scopes. Chaining while keeping the contents bound is the `,` form's job.
+**There is one `if` for using the value inside an `Option`, `if name: = expression`; inside the block, `name` holds the value.** The form that declares a name in the condition with `;` (`if v: = X; v == .some`) is not carried. It binds the `Option` itself, so most uses would need another line to unwrap it. And the `v == .some` checked would not carry into the block, which is writable and ineffective (Principle 5). Scoping alone does not justify it: an inner block may use the name again, and a labelled block already scopes. Chaining while keeping the contents bound is the `,` form's job.
 
 **`catch` takes an `Option`'s value, or in its place leaves or gives a substitute, as it does for a result.** Without it, each use would need a `switch` of about six lines. On an optional, a block must leave in every position:
 

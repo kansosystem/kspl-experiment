@@ -1,0 +1,514 @@
+//< The file Word, Excel and PowerPoint share: a zip of parts, and the relationships between them
+//< An Office file is a zip of XML parts (OPC, ISO/IEC 29500-2). Each part names the parts it uses
+//< in a relationships part beside it (`_rels/<name>.rels`), by a type and a target.
+//< **A file can come from anyone.** kszip and ksxml check and cap what they read, and a target is
+//< only ever a name inside the zip, never a path on the disk.
+//< **A changed file keeps every other part as it was**, byte for byte (`edit`).
+//< Why each rule is as it is: `lib/ksoffice/docs/DESIGN-office.md`.
+import ksxml/xml { ., Xml_error }
+import kszip/write
+import kszip/zip { ., Entry, Limits, Zip_error }
+import std/{chars, str, strnum}
+import std/list { List }
+import std/mem { Arena }
+
+pub const RELS_NS: U8[] = "http://schemas.openxmlformats.org/package/2006/relationships" //<
+    //< The namespace of a relationships part, the same in every Office file
+priv const TRANSITIONAL: U8[] = "http://schemas.openxmlformats.org/" //<
+    //< What the namespaces and relationship types of an ordinary Office file start with
+priv const STRICT: U8[] = "http://purl.oclc.org/ooxml/" //< what a Strict file's start with
+priv const YEAR: U8[] = "2006/" //< the step after the vocabulary that Strict's URIs leave out
+priv const PACKAGE_RELS: U8[] = "_rels/.rels" //< the part that names the main part
+priv const TYPES: U8[] = "[Content_Types].xml" //< the part that gives every part its type
+priv const TYPES_NS: U8[] = "http://schemas.openxmlformats.org/package/2006/content-types"
+priv const RELS_TYPE: U8[] = "application/vnd.openxmlformats-package.relationships+xml"
+priv const MOST_ID: Sz = 999999999 //< the largest number `rId` is read with
+priv const RELS_START: U8[] = //< a new relationships part, up to its first relationship
+    "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<Relationships xmlns=\""
+
+pub enum Office_error //< why a file could not be read, or a change could not be written
+    compound //< it is no zip but a compound file: protected by a password, or in an old format
+    zip(why: Zip_error) //< the zip or a part in it is refused, and why
+    xml(why: Xml_error) //< a relationships part is refused, and why
+    duplicate_part //< two parts have the same name but for the case of ASCII letters
+    no_main_part //< the file names no main part, so it is not an Office file
+    no_part //< there is no part of that name
+    outside_target //< a relationship points above the file's root
+    changed_twice //< one part is replaced twice, or replaced after `add` wrote into it
+    part_exists //< `add` was given a name that the file, or its list of types, already holds
+    bad_name //< `add` was given a name that no part can have (`Added.part`)
+    write(why: write.Write_error) //< the changed zip could not be written, and why
+
+pub struct Rel //< one relationship of a part
+    pub id: U8[] //< the name the part's XML uses for it, as in `r:id="rId4"`
+    pub type_uri: U8[] //< its type, a URI, as written
+    pub kind: U8[] //< the last step of its type: `officeDocument`, `styles`, `worksheet` …
+        //< It is the same word in an ordinary and in a Strict file.
+    pub target: U8[] //< the part it names, for `part`; as written where it is `external`
+    pub external: Bool //< it points outside the file, as a link to a web page does
+
+pub struct Added //< a part to add, and what must be said of it for Office to find it
+    pub part: U8[] //< its name, such as `word/media/image13.png`
+        //< ASCII letters, digits and `-._~!$&'()*+,;=@`, with `/` between folders. No folder and no
+        //< name is empty or ends with `.`. A relationships part (`.rels`) is made by `add` itself.
+    pub content_type: U8[] //< its type, such as `image/png`
+    pub data: U8[] //< its bytes, unpacked
+    pub from: U8[] //< the part that uses it, such as `word/document.xml`; `""` for the file itself
+    pub rel_type: U8[] //< what it is to that part: a URI, in the ordinary form
+        //< Such as `http://schemas.openxmlformats.org/officeDocument/2006/relationships/image`. A
+        //< Strict file gets its own form of it.
+
+priv struct Named //< a part's name in ASCII lower case, and its place in the zip
+    key: U8[]
+    at: Sz
+
+pub struct Package //< an Office file read into memory
+    pub main: U8[] //< its main part's name, such as `word/document.xml` or `xl/workbook.xml`
+    pub strict: Bool //< it is a Strict file, whose namespaces are other URIs (`ns`)
+    priv entries: Entry[]
+    priv names: List<|Named|> //< in the order of their names, each found by halving
+
+pub fn open( //< an Office file, within kszip's `DEFAULT_LIMITS`
+    data: U8[], //< the whole file; the parts are read from it, so keep it
+    arena: Arena$@, //< holds the names and relationships
+): Package!Office_error
+    return open_within(data, zip.DEFAULT_LIMITS, arena)!
+
+pub fn open_within( //< an Office file, within the caller's caps
+    data: U8[], //< the whole file; the parts are read from it, so keep it
+    limits: Limits, //< the caps; start from kszip's `DEFAULT_LIMITS` and change a field
+    arena: Arena$@, //< holds the names and relationships
+): Package!Office_error
+    // Office keeps a protected file encrypted inside the container of the old formats.
+    if data.starts_with(U8[]::{ 0xD0U8, 0xCFU8, 0x11U8, 0xE0U8 })
+        throw .compound
+    z: = zip.open_within(data, limits, arena) catch why
+        throw .zip(why)
+    $given: = List<|Named|>(arena)
+    for i in Range(z.entries.len)
+        given
+            .push(Named::{ .key = z.entries[i].name.to_lower_ascii(arena), .at = i })
+    names: = given.order_by(fn(left, right; ) { return left.key.compare(right.key) }, arena)
+    // kszip refuses a name given twice byte for byte; OPC also takes `A.XML` for `a.xml`.
+    for i in Range.from(1, names.len)
+        if names.get(i).key.equals(names.get(i - 1).key)
+            throw .duplicate_part
+    $p: = Package::{ .main = "", .strict = false, .entries = z.entries, .names = names }
+    main: = find(p.rels_of("", arena)!, "officeDocument") catch
+        throw .no_main_part
+    p.main = main.target
+    p.strict = main.type_uri.starts_with(STRICT)
+    return p
+
+pub fn find(rels: Rel[], kind: U8[]): Rel? //< the first relationship of a kind to a part inside
+    for r in rels
+        if !r.external && r.kind.equals(kind)
+            return .some(r)
+    return .none
+
+pub fn rels_name( //< the name of the part that holds a part's relationships
+    part: U8[], //< a part's name; `""` for the file itself
+    arena: Arena$@,
+): U8[]
+    if part.len == 0
+        return PACKAGE_RELS
+    cut: = part.rfind_char('/').unwrap_or(-1) + 1
+    return arena.text().s(part.sub(0, cut)).s("_rels/").s(part.sub_from(cut)).s(".rels").take()
+
+impl Package
+    pub fn has(r: Self@, part: U8[], arena: Arena$@): Bool //< whether a part of that name is there
+        return r.place_of(part, arena).is_some()
+
+    pub fn part( //< a part's bytes, unpacked and checked against its size and CRC-32
+        //< The case of ASCII letters is ignored, as OPC compares names.
+        r: Self@,
+        part: U8[], //< its name, such as `Rel.target` gives
+        arena: Arena$@, //< holds the bytes
+    ): U8[]!Office_error
+        at: = r.place_of(part, arena) catch
+            throw .no_part
+        data: = r.entries[at].read(arena) catch why
+            throw .zip(why)
+        return data
+
+    pub fn rels_of( //< a part's relationships, in the order written; none where it has no such part
+        r: Self@,
+        part: U8[], //< the part's name; `""` for the file itself
+        arena: Arena$@, //< holds them
+    ): Rel[]!Office_error
+        $out: = List<|Rel|>(arena)
+        name: = rels_name(part, arena)
+        if !r.has(name, arena)
+            return out.view()
+        dir: = part.sub(0, part.rfind_char('/').unwrap_or(-1) + 1)
+        $x: = xml.open(r.part(name, arena)!, arena)
+        for
+            ev: = x.next() catch why
+                throw .xml(why)
+            if ev == xml.Event.done
+                return out.view()
+            if ev != xml.Event.start || !x.name.is(RELS_NS, "Relationship")
+                continue
+            type_uri: = x.attr("", "Type").unwrap_or("")
+            target: = x.attr("", "Target").unwrap_or("")
+            external: = x.attr("", "TargetMode").unwrap_or("").equals("External")
+            out
+                .push(Rel::{ .id = x.attr("", "Id").unwrap_or(""), .type_uri = type_uri,
+                .kind = type_uri.sub_from(type_uri.rfind_char('/').unwrap_or(-1) + 1),
+                .target = target if external else resolve(dir, target, arena)!,
+                .external = external })
+
+    pub fn ns( //< the URI this file uses for one of Office's namespaces
+        //< **A Strict file gives the same elements other URIs.** Ask once for each namespace, and
+        //< compare names with the answer: the same code then reads both kinds of file.
+        r: Self@,
+        uri: U8[], //< the ordinary URI, such as Word's
+            //< `http://schemas.openxmlformats.org/wordprocessingml/2006/main`
+        arena: Arena$@, //< holds the answer, where it differs
+    ): U8[]
+        if !r.strict || !uri.starts_with(TRANSITIONAL)
+            return uri
+        rest: = uri.sub_from(TRANSITIONAL.len)
+        cut: = rest.find_char('/').unwrap_or(-1) + 1
+        // Only a URI with the year has a Strict form; the package's own ones stay as they are.
+        if !rest.starts_with(YEAR, cut) || rest.starts_with("package/")
+            return uri
+        name: = rest.sub_from(cut + YEAR.len)
+        $strict_name: = name
+        // Two names are spelled in another way too.
+        if name.equals("extended-properties")
+            strict_name = "extendedProperties"
+        if name.equals("custom-properties")
+            strict_name = "customProperties"
+        return arena.text().s(STRICT).s(rest.sub(0, cut)).s(strict_name).take()
+
+    pub fn edit( //< the start of a changed copy of the file
+        //< **Every part not named is copied as it stands**: not unpacked, in its own place, with
+        //< its time and attributes. The file read stays as it was.
+        r: Self@,
+        arena: Arena$@, //< holds the changes and the new file
+    ): Edit
+        $given: = List<|I32|>(arena)
+        for _e in r.entries
+            given.push(-1)
+        return Edit::{ .file = r$, .given = given, .bytes = List<|U8[]|>(arena),
+            .added = List<|Part|>(arena), .tails = List<|Tail|>(arena),
+            .types = List<|Part_type|>(arena), .arena = arena }
+
+    priv fn place_of(r: Self@, part: U8[], arena: Arena$@): Sz? //< where a part stands in the zip
+        key: = part.to_lower_ascii(arena)
+        $lo: Sz = 0
+        $hi: = r.names.len
+        for lo < hi
+            mid: = lo + (hi - lo) / 2
+            if r.names.get(mid).key.compare(key) < 0
+                lo = mid + 1
+            else
+                hi = mid
+        if lo < r.names.len && r.names.get(lo).key.equals(key)
+            return .some(r.names.get(lo).at)
+        return .none
+
+priv fn resolve(dir: U8[], target: U8[], arena: Arena$@): U8[]!Office_error //<
+    //< A target joined to the folder of the part that names it, with each `..` step taken
+    //< A target that starts with `/` is from the zip's root. A `..` above the root is refused.
+    $steps: = List<|U8[]|>(arena)
+    base: = "" if target.starts_with("/") else dir
+    for step in arena.text().s(base).s(target).take().split('/', arena)
+        if step.len == 0 || step.equals(".")
+            continue
+        if step.equals("..")
+            _up: = steps.pop() catch
+                throw .outside_target
+            continue
+        steps.push(step)
+    return "/".join(steps.view(), arena)
+
+// ==========================================
+// A changed copy
+// ==========================================
+
+priv struct Part //< a part that the file does not hold yet
+    name: U8[]
+    data: U8[]
+
+priv struct Tail //< a part that gets elements before its root's end tag, once `finish` writes it
+    name: U8[]
+    at: Sz //< its place in the zip, or -1 for a part of its own making
+    head: U8[] //< its bytes before the new elements
+    foot: U8[] //< its bytes after them
+    prefix: U8[] //< what stands before the new elements' names: empty, or `r:`
+    next: Sz //< the number of the next free `rId`; used in a relationships part alone
+    lines: List<|U8[]|> //< the new elements
+
+priv struct Part_type //< one entry of `[Content_Types].xml`
+    key: U8[] //< an extension, or `/` and a part's name; in ASCII lower case
+    content_type: U8[]
+
+priv struct Child //< one element of a relationships part, or of the list of types
+    key: U8[] //< what it speaks of: an ID, an extension, or a part's name
+    content_type: U8[]
+
+priv struct Root //< a part's root element, and where new elements go: before its end tag
+    head: U8[]
+    foot: U8[]
+    prefix: U8[]
+    children: List<|Child|>
+
+pub struct Edit //< a changed copy of a file being made; `finish` gives its bytes
+    priv file: Package
+    priv given: List<|I32|> //< for each entry, the place of its new bytes in `bytes`, or -1
+    priv bytes: List<|U8[]|>
+    priv added: List<|Part|>
+    priv tails: List<|Tail|>
+    priv types: List<|Part_type|> //< what `[Content_Types].xml` says, read at the first `add`
+    priv arena: Arena$@
+
+impl Edit
+    pub fn replace( //< gives a part new bytes
+        //< A part stored without packing stays so; any other is deflated.
+        r: Self$@,
+        part: U8[], //< its name; it must be in the file, so a mistyped name adds nothing
+        data: U8[], //< its new bytes, unpacked
+    ): Void!Office_error
+        at: = r.file.place_of(part, r.arena) catch
+            throw .no_part
+        // What `add` put into this part would be lost, and the new part never found.
+        for t in r.tails.view()
+            if t.at == at
+                throw .changed_twice
+        if r.given.get(at) >= 0
+            throw .changed_twice
+        r.given[at] = I32::r.bytes.len
+        r.bytes.push(data)
+
+    pub fn add( //< adds a part, with its type and the relationship that names it
+        //< It gives the relationship's ID, which the XML of `from` then writes, as in
+        //< `r:embed="rId9"`. **So call it before `replace` of that part.** Without the type or the
+        //< relationship, Office reports the file as damaged; so one call writes all three.
+        r: Self$@,
+        new: Added,
+    ): U8[]!Office_error
+        if !is_part_name(new.part) || new.part.ends_with(".rels")
+            throw .bad_name
+        if r.holds(new.part)
+            throw .part_exists
+        if new.from.len > 0 && !r.holds(new.from)
+            throw .no_part
+        // Refused before anything is noted, so a refused part leaves no trace.
+        rel_type: = r.attr(r.file.ns(new.rel_type, r.arena))!
+        content_type: = r.attr(new.content_type)!
+        from: = r.spelled(new.from)
+        links: = r.rels_tail(rels_name(from, r.arena))!
+        r.say_type(new.part, content_type)!
+        tail: = r.tails.at(links)
+        id: = r.arena.text().s("rId\{tail.next\}").take()
+        dir: = from.sub(0, from.rfind_char('/').unwrap_or(-1) + 1)
+        // A name in the user's own folder is written from there, as Office does.
+        target: =
+            (new.part.sub_from(dir.len) if new.part.starts_with(dir)
+            else r.arena.text().s("/").s(new.part).take())
+        line: = r.arena.text().s("<").s(tail.prefix).s("Relationship Id=\"").s(id).s("\" Type=\"")
+            .s(rel_type).s("\" Target=\"").s(r.attr(target)!).s("\"/>").take()
+        tail.lines.push(line)
+        tail.next += 1
+        r.added.push(Part::{ .name = new.part, .data = new.data })
+        return id
+
+    pub fn finish(r: Self$@): U8[]!Office_error //< the changed file's bytes
+        //< Write them with `fs.replace_file`, so a failure leaves the old file whole.
+        $w: = write.writer(r.arena)
+        entries: = r.file.entries
+        for i in Range(entries.len)
+            e: = entries[i]
+            data: = r.new_bytes(i) catch
+                w.copy(e) catch why
+                    throw .write(why)
+                continue
+            packing: = write.Packing.stored if e.method == 0U16 else write.Packing.deflate
+            w.replace(e, data, packing) catch why
+                throw .write(why)
+        for t in r.tails.view()
+            if t.at < 0
+                w.add(t.name, r.joined(t), .deflate) catch why
+                    throw .write(why)
+        for p in r.added.view()
+            w.add(p.name, p.data, .deflate) catch why
+                throw .write(why)
+        out: = w.finish() catch why
+            throw .write(why)
+        return out
+
+    priv fn new_bytes(r: Self$@, at: Sz): U8[]? //< an entry's new bytes, or none where it stays
+        for t in r.tails.view()
+            if t.at == at
+                return .some(r.joined(t))
+        if r.given.get(at) >= 0
+            return .some(r.bytes.get(r.given.get(at)))
+        return .none
+
+    priv fn joined(r: Self$@, tail: Tail): U8[] //< a part with its new elements in place
+        out: = r.arena.text().s(tail.head)
+        for line in tail.lines.view()
+            out.s(line)
+        return out.s(tail.foot).take()
+
+    priv fn holds(r: Self$@, part: U8[]): Bool //< whether the changed file has a part of that name
+        if r.file.has(part, r.arena)
+            return true
+        for p in r.added.view()
+            if p.name.equals_ignore_case(part)
+                return true
+        return false
+
+    priv fn spelled(r: Self$@, part: U8[]): U8[] //< a part's name with the letters the file has
+        if at: = r.file.place_of(part, r.arena)
+            return r.file.entries[at].name
+        for p in r.added.view()
+            if p.name.equals_ignore_case(part)
+                return p.name
+        return part
+
+    priv fn attr(r: Self$@, value: U8[]): U8[]!Office_error //< fit for an attribute's value
+        text: = xml.escape_attr(value, r.arena) catch why
+            throw .xml(why)
+        return text
+
+    priv fn current(r: Self$@, at: Sz): U8[]!Office_error //< an entry's bytes, `replace`d or not
+        if r.given.get(at) >= 0
+            return r.bytes.get(r.given.get(at))
+        data: = r.file.entries[at].read(r.arena) catch why
+            throw .zip(why)
+        return data
+
+    priv fn tail_named(r: Self$@, name: U8[]): Sz? //< the tail of that part, where one is begun
+        for i in Range(r.tails.len)
+            if r.tails.at(i).name.equals_ignore_case(name)
+                return .some(i)
+        return .none
+
+    priv fn rels_tail(r: Self$@, name: U8[]): Sz!Office_error //<
+        //< The place in `tails` of a relationships part, begun where it is not yet
+        if i: = r.tail_named(name)
+            return i
+        $tail: = Tail::{ .name = name, .at = -1, .head = "", .foot = "</Relationships>",
+            .prefix = "", .next = 1, .lines = List<|U8[]|>(r.arena) }
+        if at: = r.file.place_of(name, r.arena)
+            data: = r.current(at)!
+            root: = root_of(data, RELS_NS, r.arena)!
+            for c in root.children.view()
+                tail.next = past_id(c.key, tail.next)
+            tail.at = at
+            tail.head = root.head
+            tail.foot = root.foot
+            tail.prefix = root.prefix
+        else
+            tail.head = r.arena.text().s(RELS_START).s(RELS_NS).s("\">").take()
+            r.say_type(name, RELS_TYPE)!
+        r.tails.push(tail)
+        return r.tails.len - 1
+
+    priv fn say_type( //< gives a new part its type in `[Content_Types].xml`
+        r: Self$@,
+        part: U8[],
+        content_type: U8[], //< as an attribute's value holds it
+    ): Void!Office_error //<
+        //< Nothing is written where the list gives that type already. **An extension's `Default` speaks for every part with it**, so `xml`, which holds many
+        //< types, gets an `Override` for the one part instead.
+        at: = r.types_tail()!
+        key: = r.arena.text().s("/").s(part.to_lower_ascii(r.arena)).take()
+        dot: = key.rfind_char('.').unwrap_or(-1)
+        ext: =
+            key.sub_from(dot + 1) if dot > key.rfind_char('/').unwrap_or(0) else ""
+        if said: = r.type_of(key)
+            if said.equals_ignore_case(content_type)
+                return
+            throw .part_exists
+        $alone: = ext.len == 0 || ext.equals("xml")
+        if ext.len > 0
+            if said: = r.type_of(ext)
+                if said.equals_ignore_case(content_type)
+                    return
+                alone = true
+        tail: = r.tails.at(at)
+        line: = r.arena.text().s("<").s(tail.prefix)
+        if alone
+            line.s("Override PartName=\"/").s(r.attr(part)!)
+        else
+            line.s("Default Extension=\"").s(r.attr(ext)!)
+        line.s("\" ContentType=\"").s(content_type).s("\"/>")
+        tail.lines.push(line.take())
+        r.types.push(Part_type::{ .key = key if alone else ext, .content_type = content_type })
+
+    priv fn type_of(r: Self$@, key: U8[]): U8[]? //< the type said of an extension or a part
+        for t in r.types.view()
+            if t.key.equals(key)
+                return .some(t.content_type)
+        return .none
+
+    priv fn types_tail(r: Self$@): Sz!Office_error //<
+        //< The place in `tails` of the list of types, read where it is not yet
+        if i: = r.tail_named(TYPES)
+            return i
+        at: = r.file.place_of(TYPES, r.arena) catch
+            throw .no_part
+        root: = root_of(r.current(at)!, TYPES_NS, r.arena)!
+        for c in root.children.view()
+            r.types
+                .push(Part_type::{ .key = c.key.to_lower_ascii(r.arena),
+                .content_type = c.content_type })
+        r.tails
+            .push(Tail::{ .name = TYPES, .at = at, .head = root.head, .foot = root.foot,
+            .prefix = root.prefix, .next = 0, .lines = List<|U8[]|>(r.arena) })
+        return r.tails.len - 1
+
+priv fn root_of(data: U8[], uri: U8[], arena: Arena$@): Root!Office_error //<
+    //< Reads a relationships part or the list of types, whose elements stand right in the root
+    $children: = List<|Child|>(arena)
+    $prefix: U8[] = ""
+    $tag: U8[] = "" // the root's name as written
+    $empty: = false
+    $x: = xml.open(data, arena)
+    for
+        ev: = x.next() catch why
+            throw .xml(why)
+        if ev == xml.Event.start && x.depth() == 1
+            tag = x.name.qname
+            empty = x.empty
+            if x.name.prefix.len > 0
+                prefix = arena.text().s(x.name.prefix).s(":").take()
+        else if ev == xml.Event.start && x.name.uri.equals(uri)
+            named: = ("PartName" if x.name.local.equals("Override") else "Extension")
+            key: = x.attr("", "Id" if uri.equals(RELS_NS) else named).unwrap_or("")
+            children
+                .push(Child::{ .key = key,
+                .content_type = x.attr("", "ContentType").unwrap_or("") })
+        else if ev == xml.Event.end && x.depth() == 0
+            at: = x.span()
+            if !empty
+                return Root::{ .head = data.sub(0, at.start),
+                    .foot = data.sub_from(at.start), .prefix = prefix, .children = children }
+            // `<Relationships/>` holds nothing yet, so its one tag is opened.
+            return Root::{ .head = arena.text().s(data.sub(0, at.end - 2)).s(">").take(),
+                .foot = arena.text().s("</").s(tag).s(">").s(data.sub_from(at.end)).take(),
+                .prefix = prefix, .children = children }
+
+priv fn past_id(id: U8[], next: Sz): Sz //< the least number past `next` that `rId` leaves free
+    //< An ID of another form, or with a number past `MOST_ID`, can never be the one made.
+    if !id.starts_with("rId")
+        return next
+    n: = id.sub_from(3).to_count(MOST_ID) catch
+        return next
+    return n + 1 if n >= next else next
+
+priv fn is_part_name(name: U8[]): Bool //< whether a part can be named so (`Added.part`)
+    //< A name outside ASCII would have to be written `%`-encoded in the relationship, and as it is
+    //< in the zip; so it is refused, rather than written in a form only some readers join.
+    $last: U8 = '/'
+    for c in name
+        if c == '/' && (last == '/' || last == '.')
+            return false
+        if c != '/' && !c.is_alnum() && "-._~!$&'()*+,;=@".find_char(c).is_none()
+            return false
+        last = c
+    return last != '/' && last != '.'

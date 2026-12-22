@@ -333,8 +333,10 @@ KSPL_LINK I32 kspl_proc_wait(I64 handle) {
     kspl_proc_t *h = (kspl_proc_t *)(intptr_t)handle;
     if (!h->reaped) {
         int st = 0;
-        while (waitpid(h->pid, &st, 0) < 0 && errno == EINTR) {}
-        kspl_proc_reaped(h, st, 1);
+        pid_t r;
+        while ((r = waitpid(h->pid, &st, 0)) < 0 && errno == EINTR) {}
+        /* A program that ignores SIGCHLD itself has the kernel drop the number: never answer 0. */
+        kspl_proc_reaped(h, st, r > 0);
     }
     I32 code = (I32)h->code;
     kspl_proc_free(h);

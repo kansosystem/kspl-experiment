@@ -88,7 +88,7 @@ Its steps, and how to take them apart, are in [`ksplc/docs/SPEC-tools.md`](../ks
 
 1. **Install the extension**
 
-  Install `kspl-*.vsix` from the Releases page. It bundles the LSP server for Linux and Windows on x64, and macOS on Apple silicon. On another machine, the extension says so; build `ksplc` there and set `kspl.serverPath` to it.
+  Install `kspl-*.vsix` from the Releases page. It bundles the LSP server for Linux and Windows on x64. On another machine, a Mac among them, the extension says so; build `ksplc` there and set `kspl.serverPath` to it.
 
   ```sh
   code --install-extension kspl-x.y.z.vsix

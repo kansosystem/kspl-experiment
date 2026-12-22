@@ -440,6 +440,14 @@ function ksmdDiagram(ks) {
     send(dr.fig, next, keep);
   });
 
+  // The browser took the pointer, as for a swipe that scrolls the page: nothing is drawn or moved.
+  ks.root.addEventListener("pointercancel", () => {
+    if (!drag) return;
+    const { fig } = drag;
+    drag = null;
+    paint(fig);
+  });
+
   function stopTool() {
     tool = null;
     for (const f of ks.root.querySelectorAll(".diagram.drawing-now")) f.classList.remove("drawing-now");
@@ -469,7 +477,8 @@ function ksmdDiagram(ks) {
     const finish = (take) => {
       if (done) return;
       done = true;
-      const text = isFig ? box.value.replace(/\r/g, "") : box.value.replace(/\s+/g, " ").trim();
+      // A shape's words hold no control character but a line break; a tab pasted becomes spaces.
+      const text = isFig ? box.value.replace(/\t/g, "    ").replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, "") : box.value.replace(/\s+/g, " ").trim();
       box.remove();
       if (!take || text === part.text) return;
       const next = isFig ? { ...d, figs: d.figs.map((f, i) => (i === keep.index ? { ...f, text } : f)) } :

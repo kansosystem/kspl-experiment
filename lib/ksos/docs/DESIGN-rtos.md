@@ -11,7 +11,9 @@ flowchart TD
     demo["lib/ksos/demo/<br/>the programs you run"] --> boards["lib/ksos/boards/<br/>what is attached to one board"]
     demo --> net["lib/ksos/net/<br/>the network stack"]
     boards --> drivers["lib/ksos/drivers/<br/>a chip's peripheral registers"]
-    demo --> kernel["lib/ksos/kernel/<br/>tasks, the scheduler, Sem, Mutex, Queue, Event, Sequence"]
+    demo --> kernel["lib/ksos/kernel/<br/>tasks, the scheduler, Sem, Mutex, Queue, Event"]
+    drivers --> kernel
+    demo -->|picks one by importing it| port
     kernel -->|ten C functions, chosen at link time| port["lib/ksos/port/<br/>posix, cortex_m, cortex_m0, rp2040, nrf51"]
 ```
 
@@ -111,9 +113,9 @@ flowchart TD
 
 ### Waiting and waking
 
-* **Blocking**: every primitive shares `block_current`/`wake`. By an argument, `wake` wakes the highest-priority waiter or every waiter. Checking the condition and blocking happen indivisibly inside a critical section, and a woken task checks again (*wake-and-recheck*).
+* **Blocking**: every primitive shares `block_current`/`wake`. `wake` wakes the highest-priority waiter. `Event.set` wakes each waiter whose condition it meets, and leaves the others blocked. Checking the condition and blocking happen indivisibly inside a critical section, and a woken task checks again (*wake-and-recheck*).
   * Caution: **Do not pick by registration order when waking one.** A low-priority waiter that registered earlier would take the resource while the high-priority one keeps waiting: priority inversion again. Among equal priorities, the waiter earlier in the table would take every `give` while the other *starves*. So `wake` takes the longest waiter among the highest priority. `block_current` stamps each wait with a running count, and the lowest stamp wins a tie (`make ksos-kernel-check`).
-  * **A wake one waiter has not acted on passes to the next if that waiter stops first.** Waking only makes the waiter ready; it takes the resource when it runs and rechecks. If it is deleted or suspended before then, the resource would stay given while the next waiter waits for ever. So the waiter keeps what it was woken from until its recheck runs (`woken_from` in `lib/ksos/kernel/task.kspl`). `Task.delete` and `Task.suspend` then wake the next waiter in its place. This covers `Sem`, `Queue` in both directions and `Mutex`. `Event.set` hands each waiter its answer as it wakes it, so it has nothing to pass on (`make ksos-wake-pass-on`).
+  * **A wake one waiter has not acted on passes to the next if that waiter stops first.** Waking only makes the waiter ready; it takes the resource when it runs and rechecks. If it is deleted or suspended before then, the resource would stay given while the next waiter waits for ever. So the waiter keeps what it was woken from until its recheck runs (`woken_from` in `lib/ksos/kernel/task.kspl`). `Task.delete` and `Task.suspend` then wake the next waiter in its place. The end of a lent priority that the waiter was picked for does the same. Otherwise a lower task would run while a higher one waits for a free mutex. This covers `Sem`, `Queue` in both directions and `Mutex`. `Event.set` hands each waiter its answer as it wakes it, so it has nothing to pass on (`make ksos-wake-pass-on`).
 * **The critical section** is code during which no interrupt can run (`irq_save`/`irq_restore`). On Cortex-M it is `cpsid/cpsie i`. On POSIX it blocks `SIGALRM` and `SIGUSR1` (the tick and the stand-in interrupt) through `sigprocmask`. Blocking releases it so the switch can happen, and waking takes it again. So the primitives are safe under preemption (`make ksos-cm-mq`, `ksos-cm-event` and `ksos-preempt`).
 * **Hold something exclusively with `Mutex`, never with `Sem`.** Inheritance assumes one known holder, so it cannot apply to a counting semaphore, and a binary semaphore used as a lock is open to inversion. `Sem` and `Mutex` are two types so that whether there is an owner is forced through the type.
 
@@ -560,7 +562,7 @@ A composite device that offers **two functions** on one USB cable:
 
 **A buffer goes to the controller in two writes**: the length and the PID first, then AVAILABLE a few cycles later (`hand_over` in `lib/ksos/drivers/rp2040/usb_hw.kspl`). The controller runs on clk_usb (48 MHz), slower than the CPU's 125 MHz. In one write it could see AVAILABLE before the other fields, and send a packet with the old length or PID. The RP2040 datasheet asks for this order ("Concurrent access" in its USB chapter). It is not yet confirmed on the real chip.
 
-**Each data endpoint starts again at DATA0 where the USB rules say so** (USB 2.0, 9.1.1.5 and 9.4.5). A bus reset and SET_CONFIGURATION reset every data endpoint. CLEAR_FEATURE(ENDPOINT_HALT) resets the one it names. The host resets its own side then. A toggle left as it was makes the host drop the next packet without a word. An OUT endpoint is armed again for DATA0. `toggles_reset_by` in `lib/ksos/drivers/rp2040/usb_cdc.kspl` decides which endpoints, so a host test checks it (`make debug-ksos`). The bus itself is not yet confirmed on the real chip.
+**Each data endpoint starts again at DATA0 where the USB rules say so** (USB 2.0, 9.1.1.5 and 9.4.5). A bus reset and SET_CONFIGURATION reset every data endpoint. CLEAR_FEATURE(ENDPOINT_HALT) resets the one it names, and SET_INTERFACE those of its interface. The host resets its own side then. A toggle left as it was makes the host drop the next packet without a word. An OUT endpoint is armed again for DATA0. A packet that waits to be sent is handed over again as DATA0, and a bus reset takes it back. `toggles_reset_by` in `lib/ksos/drivers/rp2040/usb_cdc.kspl` decides which endpoints, so a host test checks it (`make debug-ksos`). The bus itself is not yet confirmed on the real chip.
 
 Caution: **Always run ksos's `make test` after touching a descriptor** (`make debug-ksos` from the repository's root). One byte out of place makes enumeration fail without a word. Each descriptor is a `U8[_]` array, whose length is its element count; a length written out pads silently. `lib/ksos/tests/usb_descriptors.kspl` checks their length bytes.
 
@@ -840,9 +842,7 @@ There is no DHCP, so **the addresses are fixed** (`net_client.init_addrs`).
 
 ### What the car does not learn on board
 
-**The car trains no net while it drives.** Each kind of learning on the car was weighed, and none pays its way:
-
-* **Training the policy on its own record learns nothing.** The record's manoeuvres are that net's choices, so the loss falls and the driving does not change.
+**The car trains no net while it drives.** Training the policy on its own record learns nothing. The record's manoeuvres are that net's choices, so the loss falls and the driving does not change.
 
 Training on a microcontroller is checked apart from the car: `make ksos-cm-ai-train-probe` trains a LoRA adapter on bare metal and saves and restores it.
 

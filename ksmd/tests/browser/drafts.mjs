@@ -5,7 +5,7 @@
 // `drafts(t)` takes `served.mjs`'s helpers, and returns its sections.
 import fs from "fs";
 import path from "path";
-import { CTRL, H, check, waitFor } from "./drive.mjs";
+import { ALT, CTRL, H, check, waitFor } from "./drive.mjs";
 
 const CELLS = `${H}Text.\n\n:::table name="t"\n| "a" | "b" |\n| 1 | 2 |\n:::\n`;
 // A browser whose settings keep no site data: its IndexedDB refuses to open.
@@ -46,7 +46,112 @@ export function drafts({ tab, withTab, idle, said, noticed, choose, typeAtEnd, s
           "text typed in the formula bar is unsaved at once, and a pause holds it as a draft",
           await state(d));
       });
+      // **A paste and Alt+Enter are edits too.** They sent the page no event it heard, so the text
+      // was neither marked unsaved nor held.
+      for (const [how, act] of [["pasted", (d) => d.js(`(() => { const data = new DataTransfer();
+        data.setData("text/plain", "PASTED");
+        document.activeElement.dispatchEvent(new ClipboardEvent("paste",
+          { clipboardData: data, bubbles: true, cancelable: true })); })()`)],
+      ["typed as a line break", (d) => d.press("Enter", ALT)]]) {
+        fs.writeFileSync(path.join(ctx.root, "cells.ksmd"), CELLS);
+        await withTab(ctx, "?doc=cells.ksmd", async (d) => {
+          await d.openCell('#doc td[data-r="0"][data-c="0"]');
+          await act(d);
+          check((await state(d)).startsWith("Not saved") && await held(d),
+            `text ${how} in an open cell is unsaved at once, and a pause holds it`, await state(d));
+          await d.press("Escape");
+          await d.until("document.querySelector('.menubar .state').textContent === ''");
+        });
+      }
       fs.rmSync(path.join(ctx.root, "cells.ksmd"), { force: true });
+    },
+
+    // **Read-only takes no cell's text, so a draft holding one stays.** Brought back, the text was
+    // refused without a word, and the draft was dropped.
+    async draftInReadOnly(ctx) {
+      fs.writeFileSync(path.join(ctx.root, "look.ksmd"), CELLS);
+      await withTab(ctx, "?doc=look.ksmd", async (d) => {
+        await d.openCell('#doc td[data-r="0"][data-c="0"]');
+        await d.type("9");
+        await held(d);
+      });
+      await withTab(ctx, "?doc=look.ksmd", async (e) => {
+        await e.menu("read-only");
+        await choose(e, "Bring them back");
+        check((await said(e)).includes("Turn Read-only off first") && await e.js("ksmd.source()") === CELLS,
+          "in Read-only a draft with a cell's text is not brought back, and the page says why", await said(e));
+        await e.menu("read-only");
+        await choose(e, "Bring them back");
+        check(await e.js("ksmd.source()") === CELLS.replace("| 1 |", "| 19 |"),
+          "and with Read-only off it comes back whole", await e.js("ksmd.source()"));
+        await e.press("s", CTRL);
+        await idle(e);
+      });
+      fs.rmSync(path.join(ctx.root, "look.ksmd"), { force: true });
+    },
+
+    // **A copy saved in Read-only to another folder keeps its paths right on the page too.** The
+    // page's own paths stayed as they were, so the next Save wrote them, wrong, into the copy.
+    async copyInReadOnly(ctx) {
+      const image = (src) => `${H}Text.\n\n:::image src="${src}" alt="p"\n:::\n`;
+      fs.writeFileSync(path.join(ctx.root, "copied.ksmd"), image("dot.png"));
+      await withTab(ctx, "?doc=copied.ksmd", async (d) => {
+        await d.menu("read-only");
+        await d.menu("file-save-as");
+        await d.until("document.querySelector('#browse .browse-list button') !== null");
+        await d.js("(() => { const n = document.querySelector('#browse .browse-name'); " +
+          "n.value = 'parts/copied.ksmd'; n.focus(); })()");
+        // Enter in the name box chooses, as the button does.
+        await d.press("Enter");
+        const closed = await d.until("!document.getElementById('browse').open");
+        await idle(d);
+        check(closed, "Enter in Save As's name box saves");
+        check(ctx.disk("parts/copied.ksmd") === image("../dot.png") &&
+          await d.js("ksmd.source()") === image("../dot.png"),
+        "in Read-only a copy saved to another folder has its paths moved, in the file and on the page",
+        JSON.stringify([ctx.disk("parts/copied.ksmd"), await d.js("ksmd.source()")]));
+        await d.menu("read-only");
+      });
+      for (const f of ["copied.ksmd", "parts/copied.ksmd"]) fs.rmSync(path.join(ctx.root, f), { force: true });
+    },
+
+    // **A viewer's filter belongs to the document it was set on**, and to the columns it still has.
+    async viewersFilter(ctx) {
+      const file = path.join(ctx.root, "viewed.ksmd");
+      const two = CELLS.replace("| 1 | 2 |", "| 1 | 2 |\n| 3 | 4 |");
+      fs.writeFileSync(file, two);
+      fs.writeFileSync(path.join(ctx.root, "other.ksmd"), CELLS.replace("| 1 | 2 |", "| 7 | 8 |"));
+      const shown = (d) => d.js("Array.from(document.querySelectorAll('#doc tbody tr:not([hidden]) " +
+        "td[data-c=\"0\"]'), (el) => el.textContent.trim()).join()");
+      await withTab(ctx, "?doc=viewed.ksmd", async (d) => {
+        const only = async () => { // shows only the row whose b is 2
+          await d.click('#doc th.name[data-c="1"] .filter-arrow');
+          await d.js("Array.from(document.querySelectorAll('.filter-values input')).forEach((b) => { " +
+            "b.checked = b.value === '2'; b.dispatchEvent(new Event('change', { bubbles: true })); })");
+          await d.click(".filter-panel .filter-ok");
+        };
+        await d.menu("read-only");
+        await only();
+        const filtered = await shown(d);
+        // The file changes on disk and loses the column the viewer filtered.
+        fs.writeFileSync(file, `${H}Text.\n\n:::table name="t"\n| "a" |\n| 5 |\n| 6 |\n:::\n`);
+        await d.js("window.dispatchEvent(new Event('focus'))");
+        await d.until("document.querySelectorAll('#doc th.name').length === 1");
+        await idle(d);
+        check(filtered === "1" && await shown(d) === "5,6",
+          "a file read again without the column a viewer filtered shows its rows",
+          JSON.stringify([filtered, await shown(d), await said(d)]));
+        fs.writeFileSync(file, two);
+        await d.js("window.dispatchEvent(new Event('focus'))");
+        await d.until("document.querySelectorAll('#doc th.name').length === 2");
+        await idle(d);
+        await openInDialog(d, ["other.ksmd"]);
+        await idle(d);
+        check(await shown(d) === "7", "and a viewer's filter does not reach another document's table",
+          await shown(d));
+        await d.menu("read-only");
+      });
+      for (const f of ["viewed.ksmd", "other.ksmd"]) fs.rmSync(path.join(ctx.root, f), { force: true });
     },
 
     async bringBack(ctx) {

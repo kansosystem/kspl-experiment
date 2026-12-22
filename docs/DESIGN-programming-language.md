@@ -307,7 +307,7 @@ Caution: **This is not only about the marker.** A method's type arguments belong
 
 **What is inferred is a function's own type arguments, however it is reached**: `f(x)`, `h.to(x)` and `Holder<|I32|>.to(h, x)` alike. **A generic type's are not inferred from a call through it**: `Holder.mk(1)` is an error asking for `Holder<|I32|>.mk(1)`. Many of a type's functions take nothing that would fix it (`List<|I32|>(null)`), so inference would work for only some (Principle 6).
 
-**The price is that instantiation comes after the arguments' inference.** The compiler must then check the arguments again against the substituted parameter types, or broken C comes out silently. The check is ["A generic call's arguments are checked after instantiation"](../ksplc/docs/DESIGN-diagnostics.md#a-generic-calls-arguments-are-checked-after-instantiation) in [`../ksplc/docs/DESIGN-diagnostics.md`](../ksplc/docs/DESIGN-diagnostics.md).
+**The price is that instantiation comes after the arguments' inference.** The compiler must then check the arguments again against the substituted parameter types, or broken C comes out silently. The check is ["A generic call's arguments are checked after instantiation"](../ksplc/docs/DESIGN-sema.md#a-generic-calls-arguments-are-checked-after-instantiation) in [`../ksplc/docs/DESIGN-diagnostics.md`](../ksplc/docs/DESIGN-diagnostics.md).
 
 #### A generic function used as a value names its specialization
 
@@ -364,6 +364,11 @@ One function, `sub_count(count, start, len)` (`std/lang`), decides how many elem
 | **Not** comparing with `start + len` | An enormous `len` wraps the addition itself and slips past the clamp |
 
 **Out of range returns empty; it does not panic.** Indexing (`xs[i]`) panics, since the caller can compute the range from `len`. Slicing asks whether a range exists.
+
+**`std/list`'s `sub_exact` and `sub_mut_exact` are for the other question: exactly this many.** They stop the program where the elements are not there, as `xs[i]` does. "As much as there is" and "exactly this much" are two purposes, so they are two calls. With `sub` alone, a program that packed a record of 640 bytes into a buffer of 576 wrote a file with its end missing, and nothing said so.
+
+* **Why not a panic in `sub`**: most callers read text to its end and count on the cut. A length check at each of them would be the longer way to write the common case.
+* **Why no lint**: whether a short view is wrong depends on what the caller meant, which the code does not say.
 
 ### Where permission lives changes with whether it is owned
 
@@ -608,9 +613,8 @@ Caution: Mixed into a general-purpose file, a name whose renaming silently disab
 | `put` | What string interpolation desugars to; a free function in `std/lang`, so **its unqualified name is taken in every file** | If missing, "undefined identifier" |
 | `len` | `for`-`in`, and slices | As above |
 | `get` / `at` / `set` | Indexing | Reached through `Index` / `Index_place` |
-| `free` / `dealloc` | Detecting use-after-free | **Nothing. A pure name-match heuristic** |
-
-The last can misfire on an unrelated method named `free`. Moving it onto a trait would mean a conformance on every freeing type, so it stays, stated as a heuristic.
+| `free` | Detecting use-after-free | `Manual_free`'s conformance. A `free` on a type without it is warned about ([W0107]), and not tracked |
+| `dealloc` | Detecting use-after-free | **Nothing: it is matched by its name alone**, so a function of your own named `dealloc` is taken for one |
 
 #### Why a suite finds a test by its name
 
@@ -629,7 +633,7 @@ KSPL has nothing like C++20's concepts (named requirements on a template's type 
 | What concepts gave | Where KSPL stands |
 | :-- | :-- |
 | (1) Constraints checked before instantiation, ending diagnostics reported from the depths | **Present.** A violation of `<\|T: Trait\|>` is rejected naming the instantiated type, and **the violating instantiation's body is not type-checked**. `EXPECT-NOT` in the case `generic_constraint_via_static_call` in `ksplc/tests/negative/generic.kspl` pins this |
-| (2) Choosing an overload by constraint | **Not needed.** KSPL has no overloading, and an impl targeting a bare type argument is rejected, so **there is nothing to choose between** |
+| (2) Choosing an overload by constraint | **Not needed.** KSPL has no overloading. The one choice, between a specific method and a generic one, is made by the type alone ("A specific method beside a generic one") |
 | (3) The requirements shown in the signature | Partly: `<\|T: Trait\|>` can be written but is **not required** |
 
 **Measured**: a method the type lacks, called three levels deep in generics, gives exactly one message, naming the concrete type and pointing into the body. A body failing for several types gives one per type.
@@ -709,11 +713,11 @@ A closure lists the outer variables it uses after a `;`, with their types. It ca
 
 ### Where it is fine to move to a chain
 
-A chain such as `xs.where(…).select(…)` from `std/list` can replace a hand-written loop over a `List` in ordinary code. **A chain adds no allocation** ("Iteration" in [`DESIGN-principles.md`](DESIGN-principles.md)); only `to_list` allocates, and `order_by` / `distinct` stay eager.
+A chain such as `xs.where(…).select(…)` from `std/list` can replace a hand-written loop in ordinary code. **A chain adds no allocation** ("Iteration" in [`DESIGN-principles.md`](DESIGN-principles.md)); only `to_list` allocates, and `order_by` / `distinct` stay eager.
 
 Keep hand-written loops in `ksplc`'s inner loops (tens of thousands of runs per compilation), and in `std/`, `lib/ksos/` and `lib/ksai/`. `lib/ksai/`, with `lib/ksai/examples/chat_server` and `lib/ksai/examples/llama_engine`, works per layer, token and element throughout.
 
-**Only a loop that filters, maps or counts a `List` is replaced.** A loop over a slice stays. So does one that uses the index itself, since the chain has no variant passing a position.
+**Only two kinds of loop over a `List` or a slice are replaced**: one that filters or maps, and one that asks whether elements pass (`any`, `all`). A loop that uses the index itself stays, since the chain has no variant passing a position.
 
 ### Why a closure is not written after the call
 
@@ -893,15 +897,9 @@ b.s("...")             // allocates and grows the internal buffer (the original 
 
 ### Which pointers into a frame are stopped from leaving it
 
-A pointer *dangles* when what it points at is gone, such as a local after its function returns. Two ways out are checked: `return` / `throw`, and a store into a place that outlives the frame. A pointer is refused only where the code shows the danger, so the refusal is always right. That code is one function's, with one exception: a method that returns only its receiver (below).
+**What is refused, and where, is "8.4.7 Pointers into a frame" in [`SPEC-programming-language.md`](SPEC-programming-language.md#847-pointers-into-a-frame).** This section says why the line stands there. A pointer is refused only where the code shows the danger, so the refusal is always right.
 
-| How the pointer leaves | A pointer the compiler makes unseen: a trait value, a slice over a local array | An address written with `@`: `x@`, `a[0]@`, `s.f@` |
-| :-- | :-- | :-- |
-| `return` / `throw` | Refused | Refused |
-| A store into a global or behind a pointer | Refused | The writer's |
-| A store into a local of an outer block | Refused | The writer's |
-
-**A pointer the compiler makes has no `@` in the source.** Upcasting a value to a trait makes the compiler synthesize `&value`.
+**A pointer the compiler makes has no `@` in the source, so it is refused wherever it leaves.** Upcasting a value to a trait makes the compiler synthesize `&value`.
 
 ```kspl
 priv fn make(): Shape
@@ -909,66 +907,39 @@ priv fn make(): Shape
     return s // <- not one pointer operation is written
 ```
 
-It lowers to `return (Shape){ .obj = (void*)&s, … };`, with no `@` written. **Responsibility can only be assigned for what the writer can see.** A slice cast over a fixed-length array, or built from a run of elements, is the same. So both are refused wherever they leave.
+It lowers to `return (Shape){ .obj = (void*)&s, … };`. **Responsibility can only be assigned for what the writer can see.** A slice over a fixed-length array, or over a run of elements, is the same.
 
 **At `return` / `throw`, a written `@` is refused too.** `return x@` hands the caller the address of folded storage, so no caller can use it. Left to the C compiler, it would be a warning (Principle 2), then garbage read from a dead frame.
 
-**A store of a written `@` stays the writer's.** Keeping a local's address in a longer-lived place is right when the place is cleared before the function returns. A compiler pass points a shared context at its own local cache. A kernel links a waiting function's queue entry into a shared wait queue. Whether the place is cleared is control flow, which a check following names cannot see. The `@` on the page shows the danger, and the one who wrote it clears the place. An invisible pointer is refused at a store all the same: nobody wrote it there, so nobody knows to clear it.
+**A store of a written `@` stays the writer's.** Keeping a local's address in a longer-lived place is right when the place is cleared before the function returns. A compiler pass points a shared context at its own local cache. A kernel links a waiting function's queue entry into a shared wait queue. Whether the place is cleared is control flow, which a check following names cannot see. The `@` on the page shows the danger, and the one who wrote it clears the place.
 
-**A method that returns only its receiver hands back the address it was called on.** A builder's `s` ends in `return r`, so `$b: = Str(); return b.s("a")` returns `b@` with no `@` written. Every builder chain has this shape, and it compiled into garbage read from a dead frame.
+**Why a method that returns only its receiver is followed**: every builder chain has this shape (`$b: = Str(); return b.s("a")`). It compiled into garbage read from a dead frame.
 
 * **The callee's body is read, which no other part of the rule does.** The signature `fn s(r: Self$@, …): Self$@` cannot tell the receiver from other memory the method returns, such as a pointer parameter's target.
-* **Only a body that surely returns its receiver counts.** Each `return` gives back the receiver by its own name, the receiver is not `$`, and nothing binds that name again. Any other body passes, so the refusal stays always right.
-* **The call counts as a written `@`, so only `return` and `throw` refuse it.** The receiver's name stands on the page, as the local stands before an `@`. A store of the call (`ctx.out = b.s("a")`) is the writer's, for the same reason as a store of `b@`.
+* **The call counts as a written `@`.** The receiver's name stands on the page, as the local stands before an `@`. So a store of the call (`ctx.out = b.s("a")`) is the writer's, for the same reason as a store of `b@`.
 
-**A method that returns its receiver's own type gives a view of the receiver.** `(U8[]::a).sub(0, 2)` points into `a` as `U8[]::a` does. Without this rule, such a view passes every check, since the cast no longer stands at the top of the value.
+**Why a method that returns its receiver's own type is a view**: `(U8[]::a).sub(0, 2)` points into `a` as `U8[]::a` does. Without this rule, such a view passes every check, since the cast no longer stands at the top of the value. **Why only that shape:** a method returning another type, or a function taking a slice, often returns memory it allocated (`run(argv)`, `arena.dup_str(s)`). Reading every call's result as a view of its arguments refused more than ten correct functions in this repository. A method returning its receiver's own type rarely allocates.
 
-* **The signature alone decides, with no body read.** The receiver is not a pointer, it can hold one, and the result is its type, an optional of it or a `T!E` of it. `sub`, `sub_from`, `trim_spaces` and a type's own view methods all have that shape.
-* **Why only that shape:** a method returning another type, or a function taking a slice, often returns memory it allocated (`run(argv)`, `arena.dup_str(s)`). Reading every call's result as a view of its arguments refused more than ten correct functions in this repository. A method returning its receiver's own type rarely allocates.
+Caution: **Do not reject other calls' results, or widen the check to "do not return a slice" or "do not return a pointer".** Returning allocated memory, or what a pointer parameter points at, is legitimate.
 
-**A slice method takes a fixed-length array with no cast only where the array outlives the frame**: behind a pointer, or in a global. There `d.state.sub(0, n)` reads as `(U8[]::d.state).sub(0, n)` ("6.4 Type conversion (`::`) and implicit casts" in [`SPEC-programming-language.md`](SPEC-programming-language.md)).
+**A slice method takes a fixed-length array with no cast only where the array outlives the frame** ("6.4 Type conversion (`::`) and implicit casts" in [`SPEC-programming-language.md`](SPEC-programming-language.md)).
 
 * **Why there:** the view the compiler makes cannot point into the frame, so it can leave like any slice. Writing the cast bought nothing there, and a struct holding a buffer behind `r: Self@` needed it at every read.
-* **Why not over a local array:** the view would point into the frame with no `@` and no cast on the page. This section refuses that shape. The written cast keeps it in sight, and the check above follows it through the method's result.
+* **Why not over a local array:** the view would point into the frame with no `@` and no cast on the page. The written cast keeps it in sight, and the check follows it through the method's result.
 * **A writable view asks of the array what the written cast asks.** `sub_mut` needs a `T$@` or a `$` global. Behind a `T@` the array is read-only, and `U8$[]::d.state` is refused there too; it once passed.
 
-| Returned or thrown | Stopped? | Why |
-| :-- | :-- | :-- |
-| `s`, a local value, as a trait (`Shape`) | Yes | The compiler would write `&s` unseen |
-| `U8[]::a` or `U8[]::{ … }` over a local array | Yes | The compiler would write the descriptor's pointer unseen |
-| `x@`, `a[0]@` or `s.f@` of a local, `v@` of a parameter passed by value | Yes | The address is of storage folded at the return |
-| `U8[]::{ .ptr = a[0]@, .len = 4 }`, `.some(x@)`, `a[0]@ + 1`, `U8@::x@` | Yes | The value carries such an address inside it |
-| `x@` of a local as a trait (`Shape`) | Yes | The trait value keeps the pointer it was made of |
-| A local set from any of those forms | Yes | The mark follows the name (below) |
-| `pp$`, `hp.p` or `s[0]`, read through a pointer or a slice to such a local | Yes | The value read is that local's, so it carries the local's mark |
-| `b.s("a")` of a local `b`, where `s` returns only its receiver | Yes | The call gives back `b@` (above) |
-| `(U8[]::a).sub(0, 2)`, or another method returning its receiver's type, over a local array | Yes | The result is a view of the receiver (above) |
-| `builder.slice()`, `arena.alloc()` | No | The compiler does not know where any other call's result points |
-| A global or its address, a pointer parameter as a trait, `p$@`, `p.f@` through a pointer `p` | No | None of them points into the frame |
+**Why the limit is a block's end, and not the function's**: the C backend writes a block as a C block. C ends that storage there. Keeping every local alive to the function's end would move every declaration in the C to the function's start. The block that decides is the storage's, not the statement's: `s = U8[]::a` in an inner block passes when `a` is declared as far out as `s`. A parameter and a local of the function's own block both live until the function returns, so they count as one block. A loop's step counts as a block inside the loop's, since a step that needs temporaries runs at the end of the body.
 
-Caution: **Do not reject other calls' results, or widen the check to "do not return a slice" or "do not return a pointer".** Only the two shapes above are followed through a call. Returning allocated memory, or what a pointer parameter points at, is legitimate.
+**Why a container's method is read as a store**: the upcast in `xs.push(sq)` is as unseen as in `return sq`. So is a slice over a run in a loop: every job then holds the last pass's arguments. C's compound literals carry the same trap with no warning; languages that put such data on the heap have none.
 
-**The forms are found anywhere inside the value** (`g = .some(c)`, `return .some(x@)`):
+* **A container that outlives the block gets a warning, not a refusal.** The signature does not say which methods keep what they are handed, and refusing on a guess would stop correct code (Principle 8).
+* **The type argument makes the guess good.** A `List<|Shape|>` exists to hold `Shape` values. A `Self$@` method of a type that holds no `Shape` mostly only reads one.
 
-* a struct's field, an enum's payload, or a `T!E`'s value;
-* either branch of `a if c else b`;
-* a pointer stepped by an integer;
-* a cast between pointers or slices.
+**What is given up:**
 
-A store's place outlives the frame when it is a global, or when it lies behind a pointer (a field through a `T$@`, `p$`, a slice's element).
-
-**A local of an outer block outlives an inner block's storage too.** A local, and a temporary such as a closure's captured values or a run of elements, lives until its block ends. The C backend writes a block as a C block, and C ends that storage there. So a closure made in an inner block and stored into an outer local would point at a dead block. Keeping every local alive to the function's end would move every declaration in the C to the function's start. So the block's end stays the limit. The block that decides is the storage's, not the statement's: `s = U8[]::a` in an inner block passes when `a` is declared as far out as `s`. A parameter and a local of the function's own block both live until the function returns, so they count as one block. A loop's step counts as a block inside the loop's, since a step that needs temporaries runs at the end of the body.
-
-**A container's method that takes a trait value, or a value holding a made slice, is read as a store into the container.** The method takes `Self$@`, and the value's type is one of the container's type arguments (`xs.push(sq)`, `xs: List<|Shape|>`). The upcast is as unseen there as in `return sq`. So is a slice over a run: `jobs.push(Job::{ .argv = U8[][]::{ "cc", name } })` in a loop keeps one array. Each pass writes over it, and every job then holds the last pass's arguments. C's compound literals carry the same trap with no warning; languages that put such data on the heap have none. A container in a local of `sq`'s block or a deeper one takes the mark (below), so returning it is refused. A container that outlives the block gets a warning, `[W0110]`, not a refusal. The signature does not say which methods keep what they are handed, and refusing on a guess would stop correct code (Principle 8). The type argument makes the guess good. A `List<|Shape|>` exists to hold `Shape` values. A `Self$@` method of a type that holds no `Shape` mostly only reads one.
-
-**What is not checked** needs real escape analysis, and stays the writer's:
-
-* **A value handed to any other call that stores it or returns it** (`return id(x@)`).
-* **A written `@` stored** (`g = x@`), for the reason above.
-
-**What is given up: a pointer into this very frame counts as outliving it.** `q: = h@; q.c = …` is refused, as is a callback installed through a pointer and removed before the function returns. A closure that has to reach a callee is passed to it as an argument.
-
-**A local variable carries the mark along names.** `t: Shape = s; return t` hides the upcast, and `p: = x@; return p` hides the `@`. So a local set from one of the forms is refused where that form is. Setting a field or an element of the local sets the local (`h.s = U8[]::a; return h`). The mark follows names, not control flow, and is never cleared. So a marked local later set to heap memory is still refused: the safe side of a check that cannot see which assignment ran last.
+* **A pointer into this very frame counts as outliving it.** `q: = h@; q.c = …` is refused, as is a callback installed through a pointer and removed before the function returns. A closure that has to reach a callee is passed to it as an argument.
+* **The mark follows names, not control flow, and is never cleared.** So a marked local later set to heap memory is still refused: the safe side of a check that cannot see which assignment ran last.
+* **A value handed to any other call that stores it or returns it** (`return id(x@)`) is not checked. That needs real escape analysis.
 
 ### Why a struct has no layout attribute
 
@@ -1176,7 +1147,7 @@ Three kinds of C type have no KSPL spelling. In an `extern` declaration, the tab
 | `size_t` | Kanso's size type `Sz` is signed (`ptrdiff_t`; "Why the size and index type `Sz` is signed") | As `Sz`: the width, and so the ABI, always match, and only the sign differs. Do not pass a negative value |
 | `long` / `clock_t` / `time_t` | Its width varies per target (64-bit on LP64 Linux, **32-bit on LLP64 Windows**), and Kanso has only fixed-width types | **Where every value fits in 32 bits, as `Sz` going in and `I32` coming out** (below). Otherwise convert the width inside a small function on the C side |
 
-Caution: **A function the C headers already declare cannot be declared again with `Sz` or `Void@`.** The generated C includes `<stdlib.h>`, `<string.h>` and `<stdio.h>`, so `extern fn strlen(text: Void@): Sz` gives the C compiler two types for one name, and it refuses the program. Use std's own function where one exists (a slice's `len`, `List.order_by`), or a small C wrapper under a name of its own.
+**A function the C headers declare can be declared with these types**, as `extern fn strlen(text: Void@): Sz`. The generated C declares it under a name of its own, tied to C's symbol. So the C compiler sees no second type for one name. **Every KSPL declaration of one C symbol must agree**, though: one that differs from std's (`std/libc`) is an error. Import that file instead.
 
 Caution: **Writing `long` as `I64` breaks silently on Windows.** The 32-bit return value is read as 64 bits, so `-1L` (failure) becomes `4294967295`. It slips past a "negative means failure" check.
 

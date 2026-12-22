@@ -4,7 +4,7 @@ This file says what CI runs, what every gate promises, and what the checks count
 
 ## How CI runs
 
-CI runs the gates in one job for each of Linux and Windows (`.github/workflows/ci.yml`). **No job runs macOS, and no release ships for it**: nobody maintains it now. `make ci-macos` stays, so a person on a Mac can run its set by hand, and the macOS column below says what that set holds. "What each platform runs" below says which job runs which gate. It is written from the gates' table, so it names every gate.
+CI runs the gates on Linux and Windows (`.github/workflows/ci.yml`): four jobs on Linux, and two on Windows. Each job runs one *section* of the gates, and the chart in "How the gates are arranged" below shows them. **No job runs macOS, and no release ships for it**: nobody maintains it now. `make ci-macos` stays, so a person on a Mac can run its set by hand, and the macOS column below says what that set holds. "What each platform runs" below says which job runs which gate. It is written from the gates' table, so it names every gate.
 
 **CI runs only once a week, on Saturday evening in UTC (`cron` in `.github/workflows/ci.yml`), and when someone launches it by hand from the Actions screen.** So "CI is green" does not mean a given commit is green. After 60 days with no activity, GitHub stops the scheduled run; re-enable it from the Actions screen.
 
@@ -140,8 +140,8 @@ The chart shows one run, from the workflow down to the logs.
 
 ```mermaid
 flowchart TD
-    W["ci.yml<br/>one job per platform"] --> LX["linux: four sections in parallel<br/>ci-shard-a<br/>ci-shard-b<br/>ci-shard-linux<br/>ci-shard-linux-race"]
-    W --> WN["windows-ucrt64: two sections in parallel<br/>ci-shard-a<br/>ci-shard-b"]
+    W["ci.yml"] --> LX["linux: four jobs in parallel, a section each<br/>ci-shard-a<br/>ci-shard-b<br/>ci-shard-linux<br/>ci-shard-linux-race"]
+    W --> WN["windows-ucrt64: two jobs in parallel, a section each<br/>ci-shard-a<br/>ci-shard-b"]
     LX --> T["the seed reads the table<br/>gates in tools/ci_gates.kspl"]
     WN --> T
     T --> G["the gates run one after another;<br/>each ends with one RESULT line"]
@@ -215,7 +215,7 @@ flowchart TD
 
 **A suite runs where the gate that holds it runs.** `test-suites-a`, `test-suites-b` and `test-suites-text` deal out `SUITES` in `mk/test.mk`. So every suite runs on Linux and Windows, except those of `SUITES_TEXT`, which run on Linux alone (note 26).
 
-* **`test-extract` is one of those suites.** It tests every package with a `Makefile` from a copy of its folder alone: its own `make test`, and its `test-fuzz` on a fixed seed. kscrypt's, ksimage's and kszip's tests run only there (note 27).
+* **`test-extract` is one of those suites.** It tests every package with a `Makefile` from a copy of its folder alone: its own `make test`, and its `test-fuzz` on a fixed seed. kscrypt's, ksimage's, kszip's and ksoffice's tests run only there (note 27).
 * **The compiler's own suites run from copies.** On Linux and ucrt64, the two compiler extraction shares copy ksplc's folder alone, rebuild the compiler there, and split `SUITES` in `ksplc/Makefile` between them. The core share also runs the copy's unit tests and fuzzing. It checks that the copy does not build without its `ksplc.toml`.
 * **On a Mac, `ci-macos` runs only the suites with a gate of their own** (`test-lsp`, `test-negative`, `test-equiv` and `test-emit-runtime`), from the repository.
 * **Some suites check less on one platform.** The notes say where: `debug-line` (note 10), `split` (note 11), `ast-cache` (note 12), `broken-pipe` (note 14), kscrypt's tests (note 18), `ship` (note 19), the fuzzers (note 21), `cli` (note 22), `layout-targets` (note 24) and `server-claims` (note 36).
@@ -225,7 +225,7 @@ flowchart TD
 
 ### Gates that pass silently where a tool is missing
 
-**Some gates need a tool or a library that not every machine has. Without it, the gate says `SKIP` and passes silently.** **A SKIP that its platform does not expect fails its gate**: `EXPECTED_SKIPS` in `tools/ci_gates.kspl` holds, per platform, the reasons a round can skip for. So a runner that loses a tool fails rather than going green. **`make test-conventions` holds every reason the tree can print against those rows** (`tests/support/conventions_skip.kspl`), before a platform meets it. The devcontainer holds every tool below.
+**Some gates need a tool or a library that not every machine has. Without it, the gate says `SKIP` and passes silently.** **In a CI job, a SKIP that its platform does not expect fails its gate.** `make ci` on your machine passes it, and lists it last. `EXPECTED_SKIPS` in `tools/ci_gates.kspl` holds, per platform, the reasons a round can skip for. So a runner that loses a tool fails rather than going green. **`make test-conventions` holds every reason the tree can print against those rows** (`tests/support/conventions_skip.kspl`), before a platform meets it. The devcontainer holds every tool below.
 
 | Gate | What it needs | Required on Linux by | Without it, unchecked |
 | :-- | :-- | :-- | :-- |
@@ -258,7 +258,7 @@ A tool with no switch and no Linux row of `EXPECTED_SKIPS` (`wasm-ld` and `node`
 
 ### The notes
 
-The suite a note names says what it checks in its opening comment; a note adds why a platform runs it or not.
+The suite a note names says what it checks in its opening comment; a note adds why a platform runs it or not. A number that is missing belonged to a gate that is gone.
 
 * **note 1**: `test-equiv` has no platform branch, so macOS runs it too, beside `self-host` / `debug` under `LLVM=1`.
 * **note 2**: `ci-macos` runs only what is worth running on real macOS hardware (`Gate.macos` in `tools/ci_gates.kspl`); the rest is judged not to depend on the platform.
@@ -275,7 +275,7 @@ The suite a note names says what it checks in its opening comment; a note adds w
 * **note 14**: `test-broken-pipe` checks POSIX's handling of SIGPIPE. **Windows has nothing to check**: a write to a closed named pipe merely fails. The suite reads the C compiler's target triple (`-dumpmachine`) and prints a `SKIP` line there. Only its check "a launched child holds SIGPIPE's default" reads `/proc/self/status`, so it runs only on Linux.
 * **note 15**: `make test-blas` runs ksai's unit tests with `BLAS=1`; ksai is the one package holding `#cfg(blas)`. It needs libopenblas, which the windows-ucrt64 runner lacks; `ci-macos` leaves it out too. **`make lint` cannot replace it**, since only a real build shows whether the FFI is right: argument order, types, the library linked. So this is also where a library named by `##link` is seen linked.
 * **note 16**: `tests/checkers/perf_baseline.json` holds baselines (with tolerance factors) taken on the Linux CI's hardware, which would mislead elsewhere.
-  * The verdict rests on the peak memory, the exact sizes of `Ast_node` and its list of children, and three counts of instructions. The build time is only recorded, as a ratio to the baseline (`tests/checkers/perf_guard.kspl` says why).
+  * The verdict rests on the peak memory, the exact sizes of `Ast_node` and its list of children, and four counts of instructions. The build time is only recorded, as a ratio to the baseline (`tests/checkers/perf_guard.kspl` says why).
   * **The counts stand in for speed.** Cachegrind counts the instructions of `tests/checkers/perf_work.kspl`, a fixed workload: once as stage1 translates it on an empty cache, once as the program built from it runs. The third count is kssrv's tests' server, built as a shipped server is, answering the fixed requests of `lib/kssrv/tests/workload.kspl`. Only the server runs under Cachegrind, and the workload stops it with `POST /api/stop`. The fourth count is stage1's language server worker, started directly, answering the fixed editor session of `tests/checkers/perf_lsp.kspl`. The worker holds all the analysis. The supervisor is left out: it kills the worker right after `shutdown`, so the worker's count would be lost at random. Each count may be at most 1.1 times its baseline. GitHub's runners give no hardware counter to `perf stat`, so the gate needs `valgrind`, which the image holds. Without it, the gate fails.
   * **Re-taking the baseline**: where a change costs more on purpose, run `make perf-log PERF_UPDATE=1` and commit the file with the change. It rewrites every value, the times among them, so take it on CI's image where you can. A change to `perf_work.kspl`, `lib/kssrv/tests/workload.kspl` or `perf_lsp.kspl` itself needs a new baseline too. To add one key alone, write it into the file by hand.
 * **note 17**: `test-race` builds the programs that start threads with clang's `-fsanitize=thread` and runs their tests (`tests/suite/race_test.kspl`). **Only Linux runs it**: Windows has no ThreadSanitizer, and `ci-macos` keeps to what depends on a Mac's hardware (note 2).
@@ -292,7 +292,7 @@ The suite a note names says what it checks in its opening comment; a note adds w
 * **note 19**: `test-ship` builds both forms with the host's own toolchain, natively on ucrt64. **Elsewhere it also cross-builds them for Windows where `x86_64-w64-mingw32-gcc` is installed**, and runs them only under Wine.
   * **No CI job runs the check "the Windows programs run under Wine".** The Linux image leaves Wine out for its size. The Windows job builds natively, and macOS runs no `test-ship`.
   * **To run it by hand, put Wine on a Linux machine or in the dev container (the `wine` package on Debian and Ubuntu), then run `make test-ship`.** The check's two `pass` lines then stand where its `SKIP` line stood.
-* **note 20**: **CI does not run `self-host-ship`.** `make install` runs it before it installs anything, and the release runs it on each of its three platforms (`.github/workflows/release.yml`). Why it is not a CI gate is "Where CI's time goes, and what shrinks it" in [`DESIGN-repository.md`](DESIGN-repository.md).
+* **note 20**: **CI does not run `self-host-ship`.** `make install` runs it before it installs anything, and the release runs it on each of its two platforms (`.github/workflows/release.yml`). Why it is not a CI gate is "Where CI's time goes, and what shrinks it" in [`DESIGN-repository.md`](DESIGN-repository.md).
 * **note 21**: these fuzz with the address sanitizer where the C compiler holds it: std, kssrv, ksai, ksos, ksmd, kspeg, ksdb, kscrypt, kszip and ksxml. Each prints which build it made. ksplc's fuzz runs the compiler unsanitized, and builds the reader of its settings file (`ksplc.toml`) with the sanitizer where it can.
 * **note 22**: two of `cli`'s cases check that ksplc refuses a cache folder that others could plant entries in. Windows's permissions are an ACL, which ksplc does not read, so neither case runs there.
 * **note 23**: `test-ksmd-desktop` writes the entry and its MIME declaration, building nothing, and installs them into a scratch data folder as `make install-desktop` does. It also writes an entry for a probe program in a folder whose name holds a space, and starts it. `desktop-file-validate` accepts an Exec that splits at that space. macOS and Windows associate a file with a program another way.
@@ -300,7 +300,7 @@ The suite a note names says what it checks in its opening comment; a note adds w
 * **note 25**: Linux and Windows run the same check through `test-extract`, where ksai's own `make test` trains `llama_engine` (`lib/ksai/tests/examples_main.kspl`). macOS runs `make run` instead.
 * **note 26**: these read the tree's text, or the C it translates to, so the answer cannot differ by platform, and a Windows minute costs double. So they run on Linux alone: in `ci-shard-linux` (`Shard.linux` in `tools/ci_gates.kspl`), in job b's Linux run (`Gate.linux_only`), or, for the suites among them (`SUITES_TEXT` in `mk/test.mk`), in `ci-shard-linux-race`. Windows keeps building, linking and running, `lsp-tree` and `c-warnings`.
   * **`lint` and `test-seed-sum` leave macOS too.** The tree holds no `#cfg` branch for an operating system, and `.gitattributes` keeps every text file's line ends LF.
-* **note 27**: `make debug` runs the tests of every package but kscrypt, ksimage, kszip and ksagent in one program, and kssrv's unit tests without its server's. Three of them link OpenSSL, and ksimage, kszip and ksagent link zlib, so they run only as their package's own `make test`. Linux and Windows run every package's own `make test` from a copy (`test-extract`), which also proves it stands alone. So there `make debug-tools` runs only `tools/`, which has no `Makefile`. macOS runs `make debug` instead, leaving kssrv's, kscrypt's, ksimage's, kszip's and ksagent's tests unrun.
+* **note 27**: `make debug` runs the tests of every package but kscrypt, ksimage, kszip, ksoffice and ksagent in one program, and kssrv's unit tests without its server's. Three of them link OpenSSL, and ksimage, kszip, ksoffice and ksagent link zlib, so they run only as their package's own `make test`. Linux and Windows run every package's own `make test` from a copy (`test-extract`), which also proves it stands alone. So there `make debug-tools` runs only `tools/`, which has no `Makefile`. macOS runs `make debug` instead, leaving kssrv's, kscrypt's, ksimage's, kszip's, ksoffice's and ksagent's tests unrun.
   * **Windows leaves `debug-tools` out**: `make LLVM=1 debug` runs the same tests of `tools/` there, against the same Windows calls. Only the backend differs, and the C backend is checked on Windows on every package's copy. Linux runs `debug-tools` alone (note 28).
 * **note 28**: **Linux leaves `make LLVM=1 debug` out.** There `test-sanitize` builds every package's tests through LLVM, kssrv's, kscrypt's and ksagent's included (note 29). Only `tools/` is left, whose tests `debug-tools` runs on the C backend. `make ci` on Linux leaves it out too.
 * **note 29**: `test-sanitize` builds the tests of every package in `PKG_TESTS` (`tests/suite/sanitize_test.kspl`) with clang's address, leak and undefined-behaviour sanitizers. kssrv's tests start a server built the same way. In this build, std frees or marks the memory that a container or an arena leaves. A test that reads through a stale view is then reported. ucrt64's clang holds no address sanitizer. macOS's runtime has no leak sanitizer on Apple silicon, and refuses to start when asked for one. So the suite says `SKIP` on both.
@@ -310,23 +310,23 @@ The suite a note names says what it checks in its opening comment; a note adds w
     * **Its failure case runs first**: a button with no name, planted in the page, must be named by its rule and its element.
   * **The Windows job runs it in the Chrome that GitHub's runner image installs**, in Program Files. Its version moves with the image, while Linux's Chromium is pinned. `make ci` on a person's Windows takes Chrome from Program Files or the user's own folder.
 * **note 32**: `test-ksmd-open` runs the cases its driver's header lists (`tools/tests/ksmd_launch.kspl`), with `--show`, so no browser starts. The launcher's lock is `flock` on Linux and macOS, and `LockFileEx` on Windows (`open_or_start` in `tools/opener.kspl`). **Only Linux runs the gate**, so launching and that lock are unchecked on Windows and macOS. The file association is checked on no platform.
+* **note 33**: `test-ksagent-chat` checks the launcher's model server with no browser (`tools/tests/chat_launch.mjs`), then drives ksagent's chat page in a headless Chromium (`tools/tests/chat_page.mjs`). Without a browser, only the second half is skipped. **Linux and Windows run the gate**, in the browser of note 31; macOS does not.
+  * axe-core runs on the chat page as on ksmd's (note 31): with its planted failure first, then empty, then with a checked answer and its source.
+  * **On Windows, the launcher's cases that start a model server say `SKIP`**: their stand-in is a shell script, which Windows does not start as a program. A real `llama-server` checks them by hand.
 * **note 34**: `test-holes` checks that each known way to break memory or threads keeps its verdict today (`tests/suite/holes_test.kspl`). It needs the same sanitizers as `test-sanitize` and `test-race`, so only Linux runs it.
 * **note 35**: `make test-random-equiv` builds programs written from fixed seeds with clang, gcc and LLVM, and checks that every build runs alike (`ksplc/tests/suite/random_equiv_test.kspl`).
   * **No CI job runs it, and neither does `make ci`: it is run by hand**, as `make fuzz-long` is.
   * **Where gcc is missing**, as in an ucrt64 setup with clang alone, gcc's builds give a `SKIP` line, as in `test-equiv`.
-* **note 33**: `test-ksagent-chat` checks the launcher's model server with no browser (`tools/tests/chat_launch.mjs`), then drives ksagent's chat page in a headless Chromium (`tools/tests/chat_page.mjs`). Without a browser, only the second half is skipped. **Linux and Windows run the gate**, in the browser of note 31; macOS does not.
-  * axe-core runs on the chat page as on ksmd's (note 31): with its planted failure first, then empty, then with a checked answer and its source.
-  * **On Windows, the launcher's cases that start a model server say `SKIP`**: their stand-in is a shell script, which Windows does not start as a program. A real `llama-server` checks them by hand.
-* **note 37**: `test-ksgui-browser` builds ksgui's two examples and a fixture, runs each as a program, and uses its window in a headless Chromium. `tools/tests/ksgui_page.mjs` uses the panel. `tools/tests/ksgui_bench.mjs` uses the valve bench, and the fixture `lib/ksgui/tests/flood.kspl` for a full log and a large table. `tools/tests/ksgui_commands.mjs` holds the bench's checks of tabs, menus, dialogs and the clipboard. Each program prints its URL and starts no browser of its own (`KSGUI_SHOW`). **Linux and Windows run the gate**, in the browser of note 31; macOS does not.
-  * **Every part is used by the browser's own presses and keys.** An input method's composition is made through the DevTools protocol, since no real input method runs there.
-  * axe-core runs on the window's page as on ksmd's (note 31), with its planted failure first.
-  * **It waits once for the grace time**: the program must end by itself once its last page has gone.
 * **note 36**: `test-server-claims` builds kssrv's tests' server, and starts the run `claims` (`kssrv/tests/claims.kspl`) on `docs/SPEC-local-server.md`, then on kssrv's own specification ("kssrv — what a client can ask for").
   * **That run reads the specification's tables and sentences**, so neither side keeps a copy of the other. The specification also says which mode its rows start from: for local use, or facing outward. The run goes only with `--spec=`, since a copy of kssrv's folder alone does not hold the local server's specification (note 27).
   * **Its failure case is a copy of each specification with one answer changed**, on which the run must fail and name that line.
   * **ksmd, ksagent and ksos have runs of the same kind inside their own tests** (`ksmd/tests/claims.kspl`, `ksagent/tests/claims_test.kspl`, `lib/ksos/tests/board_claims_test.kspl`), so they need no gate of their own. Each reads the rows of its package's specification, and runs wherever that package's tests run. Each failure case judges one row of each form again with its answer changed.
   * **The address it listens on is checked through `127.0.0.2`**, a second loopback address. A server for every address takes that connection, and one for `127.0.0.1` alone refuses it.
   * Where kssrv does not link, it says `SKIP`, unless `KSCRYPT_REQUIRE_LIBS` is 1 (note 18).
+* **note 37**: `test-ksgui-browser` builds ksgui's two examples and a fixture, runs each as a program, and uses its window in a headless Chromium. `tools/tests/ksgui_page.mjs` uses the panel. `tools/tests/ksgui_bench.mjs` uses the valve bench, and the fixture `lib/ksgui/tests/flood.kspl` for a full log and a large table. `tools/tests/ksgui_commands.mjs` holds the bench's checks of tabs, menus, dialogs and the clipboard. Each program prints its URL and starts no browser of its own (`KSGUI_SHOW`). **Linux and Windows run the gate**, in the browser of note 31; macOS does not.
+  * **Every part is used by the browser's own presses and keys.** An input method's composition is made through the DevTools protocol, since no real input method runs there.
+  * axe-core runs on the window's page as on ksmd's (note 31), with its planted failure first.
+  * **It waits once for the grace time**: the program must end by itself once its last page has gone.
 
 ## What every gate and test holds
 

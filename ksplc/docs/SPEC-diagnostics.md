@@ -113,7 +113,7 @@ A value that points into a block is handed to a method that takes its receiver a
 * **A value holding a slice over a local array or a run of elements**: `jobs.push(Job::{ .argv = U8[][]::{ "cc", name } })` in a loop. The run's array ends with its block, and each pass writes over it. So every job holds the last pass's arguments.
 
 It is reported where the container is behind a pointer, in a global, or in a local of an outer block.
-* **A container in a local of the same block or a deeper one is not reported.** It dies no later than the value. For a trait value, returning it, or storing it where it outlives the frame, is a compile error instead ("8.4.5 Tracking a free with `Manual_free`" in [`../../docs/SPEC-programming-language.md`](../../docs/SPEC-programming-language.md#845-tracking-a-free-with-manual_free)).
+* **A container in a local of the same block or a deeper one is not reported.** It dies no later than the value. For a trait value, returning it, or storing it where it outlives the frame, is a compile error instead ("8.4.7 Pointers into a frame" in [`../../docs/SPEC-programming-language.md`](../../docs/SPEC-programming-language.md#847-pointers-into-a-frame)).
 * **It is a warning, not an error**: the signature does not say whether the method keeps what it is handed. **Every compile prints it**, `ksplc run` and a compile to an executable included, not `ksplc lint` alone: what it warns of reads freed memory at run time.
 * **Fix**: keep what it points at as long as the container. For a trait value, make it in the container's arena (`arena.create(Sq::{ … })`) and pass that pointer, or let the container hold the concrete type (`List<|Sq|>`). For a slice, push the elements into a `List` made with the container's arena, and keep its `slice()`.
 
@@ -590,7 +590,7 @@ A function or method exceeds 300 lines. The limit is defined in "Principle 3 - w
 * **Fix**: split it into small helpers by task.
 
 ### [H0805] A function nests blocks past 8 levels
-A function's blocks nest deeper than 8 levels. The limit is defined in "Principle 3 - what is counted, and how" in [`../../docs/SPEC-gates.md`](../../docs/SPEC-gates.md). The body is level 0, and each `if`, `for`, `switch` case or bare block opens one more. It is reported once per function, with the depth reached.
+A function's blocks nest deeper than 8 levels. The limit is defined in "Principle 3 - what is counted, and how" in [`../../docs/SPEC-gates.md`](../../docs/SPEC-gates.md). The body is level 0, and each `if`, `for`, `switch` case or bare block opens one more. An `else if` stays at its `if`'s level. It is reported once per function, with the depth reached.
 * **Fix**: move the innermost part into a helper, or reject first and leave ([H0801]).
 
 ### [H0806] A comment past its cap
