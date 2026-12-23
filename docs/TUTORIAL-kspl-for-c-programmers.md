@@ -1,3 +1,5 @@
+<!-- Do not edit this page: `make tutorial` writes it from ksplc/tests/notation/tutorial_for_c.kspl -->
+
 # KSPL for C programmers
 
 **This page teaches KSPL to a programmer who knows C well, by what C already does.** A step shows the C you would write, then the KSPL, then what differs and why. The C is there to compare; nothing compiles it. Each section shows one piece of the program and says what that piece teaches. At the end, `main` puts the pieces together, and the page shows what the program prints. Joined in order, the KSPL code blocks are the whole program, which the gates compile and run; it is also one file, [`../ksplc/tests/notation/tutorial_for_c.kspl`](../ksplc/tests/notation/tutorial_for_c.kspl).
@@ -6,19 +8,17 @@
 
 **A word the page uses without explaining it**, such as *arena* or *generic*, is in "Words used throughout" in [`SPEC-documents.md`](SPEC-documents.md).
 
-**Do not edit this page.** It is written by `make tutorial` from the program and the program's own output, and `make test-docs` refuses a page older than its program.
-
 ## The types you will meet
 
 **A type is written after a name, with a colon**: `n: I32`. These are the ones the walk uses before it explains them.
 
 | Written | What it is |
 | :-- | :-- |
-| `I32` | A 32-bit signed integer |
+| `I32`, `F64` | A 32-bit signed integer; a 64-bit floating-point number |
 | `Sz` | A size or an index: a signed integer as wide as a pointer |
 | `Bool` | `true` or `false` |
-| `U8[]` | A string: a read-only slice (a view onto memory) of bytes |
-| `T@` / `T$@` | A pointer to a `T` that only reads / that can write |
+| `U8[]` | A string: a read-only slice (a view onto memory) of bytes. One byte is a `U8`, written `'a'` |
+| `T@` / `T$@` | A pointer to a `T` that only reads / that can write. `x@` points at `x`, and `p$` is the value `p` points at |
 | `T!E` | A `T`, or the error `E` when the function fails |
 
 ## The steps
@@ -50,7 +50,7 @@
 
 ## Bringing in what the program uses
 
-**An `import` names another file by its path, and the program reaches that file's names through the path's last part**: after `import std/io`, it writes `io.out()`. A name listed in braces (`{ List }`) is written bare instead.
+**An `import` names another file by its path, and the program reaches that file's names through the path's last part**: after `import std/io`, it writes `io.out()`. A name listed in braces (`{ List }`) is written bare instead. **A file can also add methods to a type it does not own**: after `import std/strnum`, a string has `line.to_f64()`.
 
 ```kspl
 import std/{chars, io}
@@ -554,6 +554,8 @@ quiet: 0
 
 | You want to | Read |
 | :-- | :-- |
+| Write a small tool: strings, lists, dictionaries, files and the command line, each beside its Python form | [`HOWTO-port-a-python-tool.md`](HOWTO-port-a-python-tool.md) |
+| Find what replaces a habit from another language, such as `while` or `a[0:3]` | Appendix A of [`SPEC-programming-language.md`](SPEC-programming-language.md) |
 | Look a rule up: the language rule by rule, not for reading through | [`SPEC-programming-language.md`](SPEC-programming-language.md) |
 | Set a project of your own up. That covers an executable to hand out and a program split over files. It also covers VS Code with the language server and the debugger | [`HOWTO-set-up-a-project.md`](HOWTO-set-up-a-project.md) |
 | Find what the standard library offers: every file, then one file's names | `ksplc doc std`, then `ksplc doc std/io` |

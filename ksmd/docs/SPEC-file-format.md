@@ -1613,6 +1613,7 @@ It is refused at line 3, column 19.
 * **A column holds at most 50 choices**, and no two that are equal without regard to case.
 * **A choice can take colours after `;`**, written as a colour rule writes them: `Done;fill:#c6efce`.
 * **`color_rows="C"` colours each whole row by the choice its column C holds.** It names a column that has choices.
+* **A cell holds a choice as text, or as the number or the date that the choice writes.** With `choices="1|2"`, both `2` and `"2"` are on the list.
 * **A cell that holds a value off its column's list still reads.** The editor keeps a typed value to the list, as "Choices" in [`SPEC-editing-page.md`](SPEC-editing-page.md) says.
 
 ```ksmd

@@ -17,7 +17,7 @@
 **`deflate` takes a `z_stream`, a struct whose layout follows C's `unsigned long`**: 8 bytes on Linux and macOS, 4 on Windows. KSPL has no type that follows C's `long`. It crosses this way:
 
 * **zlib says the size itself**: `zlibCompileFlags()` gives it in bits 2 and 3.
-* **Two structs are declared**, one for each size, with zlib's fields in zlib's order. The one that matches is used, and zlib checks its size in `deflateInit_`.
+* **One struct is declared**, with zlib's fields in zlib's order, and it takes the number type that `unsigned long` is as its type parameter: `Z_stream<|U64|>` or `Z_stream<|U32|>`. The one that matches is used, and zlib checks its size in `deflateInit_`.
 * **`deflateBound` is not called**: its result is an `unsigned long` too. Its formula for zlib's default window is worked out in KSPL instead.
 
 ## How an image past 4 GiB is written
@@ -44,6 +44,8 @@
 **A `tRNS` chunk on a grey or RGB image is ignored.** It names one colour as transparent. A caller that needs that can compare the pixels with it. A `tRNS` chunk on a palette image gives the alpha, so that image comes back as RGBA.
 
 **The reader is tested against files another encoder made**: small images from Pillow, one of each colour type and depth. It is also tested against ksimage's own writer, and with each of the five filters.
+
+**The fuzzing damages an image before its CRCs are written, too.** A changed byte in a finished file fails its chunk's CRC, so damaged files alone never reach the palette or the filters. So the second kind of input is a short form: the header's values, the palette and the rows. The program under test builds the PNG around it (`tests/make_png.kspl`). An image that reads must have pixels of the length its size gives. A grey or RGB one is written again, and must read back as the same image.
 
 ## Why the package is named for images, not for PNG
 

@@ -50,9 +50,7 @@ flowchart TD
 
 A stage that reads what it does not know yet breaks the one-way flow. **Flowing backwards (an earlier layer importing a later layer's file) is strictly forbidden.**
 
-**Where the order is written.** `main.run_compiler` drives it through `pipeline.Compiler` in `compile/`: `Compiler.parse_file` → `run_semantic_analysis` (Desugar, Collect over the declarations, Infer over the bodies) → `run_lower_and_codegen` (Lower, Genc/Genllvm).
-
-"A worked example: one expression through each layer" in [`DESIGN-sema.md`](DESIGN-sema.md) follows `p.distance()` through every layer.
+**Where the order is written** is "The idea" in [`ksplc/README.md`](../README.md).
 
 ### The bootstrap, and keeping the seed in step
 

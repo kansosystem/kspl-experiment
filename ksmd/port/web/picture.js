@@ -100,9 +100,21 @@ function ksmdPicture(ks) {
   });
 
   // On a chosen picture, Shift+F10 or the menu key opens its menu, and Esc goes back to the text.
+  // Delete and Backspace remove it, as in Word. A shape chosen in it goes instead, and its key
+  // never comes here (`diagram.js`, `drawings.js`).
+  // Caution: **A key held down removes no picture.** Held on a chosen shape, it repeats after the
+  // shape is gone, and would take the whole picture next.
   ks.root.addEventListener("keydown", (e) => {
     const fig = pictureOf(e.target);
-    if (!fig || e.target !== fig) return;
+    if (!fig) return;
+    const erases = (e.key === "Delete" || e.key === "Backspace") &&
+      !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey;
+    if (erases && !e.target.closest("input, textarea, select, button, a, .table")) {
+      e.preventDefault();
+      if (!e.repeat) ks.command("pic-remove");
+      return;
+    }
+    if (e.target !== fig) return;
     if ((e.key === "F10" && e.shiftKey) || e.key === "ContextMenu") {
       e.preventDefault();
       e.stopPropagation();

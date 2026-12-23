@@ -6,15 +6,15 @@
 
 | Part | Where it stands | Who uses it |
 | :-- | :-- | :-- |
-| The guard: the token, its comparison, the `Bearer` header, the host check, the answer's headers | [`kssrv/guard.kspl`](../guard.kspl) | kssrv's own server, and ksgui's server |
-| The window: each system's browsers, the `--app` command, the tab's tool, the handed page | [`kssrv/window.kspl`](../window.kspl) | The launchers under `tools/`, and ksgui |
-| The window's place: the system's folder for state, the file that keeps the place, and the page's script | [`kssrv/place.kspl`](../place.kspl), [`kssrv/page/place.js`](../page/place.js) | ksmd, through its launcher, and ksgui |
+| The guard: the token, its comparison, the `Bearer` header, the host check, the answer's headers | [`kssrv/guard.kspl`](../guard.kspl) | kssrv's own server, and kspanel's server |
+| The window: each system's browsers, the `--app` command, the tab's tool, the handed page | [`kssrv/window.kspl`](../window.kspl) | The launchers under `tools/`, and kspanel |
+| The window's place: the system's folder for state, the file that keeps the place, and the page's script | [`kssrv/place.kspl`](../place.kspl), [`kssrv/page/place.js`](../page/place.js) | ksmd, through its launcher, and kspanel |
 
-**None imports kssrv's server.** `guard.kspl`, `window.kspl` and `place.kspl` import `std` and each other alone. So ksgui, which serves its own fixed files on a simple loop, takes them without kssrv's connection engine, and links nothing more. A second copy would drift from the first, and the guard is where a difference becomes a hole.
+**None imports kssrv's server.** `guard.kspl`, `window.kspl` and `place.kspl` import `std` and each other alone. So kspanel, which serves its own fixed files on a simple loop, takes them without kssrv's connection engine, and links nothing more. A second copy would drift from the first, and the guard is where a difference becomes a hole.
 
 ## What the guard holds
 
-**The guard is a set of rules over `std/http` values.** Each function takes a request, a token or a header builder, and answers. None holds a socket or a connection's state. So kssrv calls them from its loop over many connections, and ksgui from a simple loop of its own.
+**The guard is a set of rules over `std/http` values.** Each function takes a request, a token or a header builder, and answers. None holds a socket or a connection's state. So kssrv calls them from its loop over many connections, and kspanel from a simple loop of its own.
 
 **The rules themselves are not the guard's.** "Where it listens", "How the token gets across" and "What guards the page in the browser" in [`../../../docs/SPEC-local-server.md`](../../../docs/SPEC-local-server.md) set them, with their reasons. This document does not repeat them.
 
@@ -41,7 +41,7 @@
 
 **The lists of browsers and tools, and both commands, take the system as a parameter.** A test on Linux then checks Windows's and macOS's answers too.
 
-**The page is here because the token must stay off every command line.** Each caller hands the browser a page's path. The page's text is one rule, so the launchers and ksgui share it.
+**The page is here because the token must stay off every command line.** Each caller hands the browser a page's path. The page's text is one rule, so the launchers and kspanel share it.
 
 **What the caller does next stays with the caller.** It chooses the window or the tab, and the folder the handed page goes in. It prints how to open the page by hand. The launchers under `tools/` also keep the note of running servers.
 
@@ -61,4 +61,4 @@
 * **`state_dir` names the folder each system sets aside for such state**: `%LOCALAPPDATA%\<app>` on Windows, `$HOME/Library/Application Support/<app>` on macOS, and `$XDG_STATE_HOME/<app>` or `$HOME/.local/state/<app>` elsewhere. A place is state, not a setting: losing it costs one drag.
 * **The page reports a place once the window settles.** That is half a second after the last resize, within a second of a move, and as the page goes. So a drag writes the file once, not at each step.
 * **The page sets the place once per load.** A stream that opens again would otherwise undo the person's own resizing.
-* **How the report reaches the program is the program's.** ksgui sends it as an event on its stream; ksmd's page sends it to an endpoint of ksmd's server.
+* **How the report reaches the program is the program's.** kspanel sends it as an event on its stream; ksmd's page sends it to an endpoint of ksmd's server.

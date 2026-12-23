@@ -288,7 +288,7 @@ The repository has three layers. From the top:
 | Layer | Contents | Role |
 | :-- | :-- | :-- |
 | index | The root `README.md`, `docs/` | Shows where everything is. **May point downward** |
-| implementation | `ksplc/` / `std/` / `lib/ksai/` / `lib/kspeg/` / `lib/ksos/` / `lib/kssrv/` / `lib/ksdb/` / `lib/kscrypt/` / `lib/ksimage/` / `lib/kszip/` / `lib/ksxml/` / `lib/ksoffice/` / `lib/ksgui/` / `ksmd/` / `ksagent/` | References among them go **only in the direction of import**, along the arrows below |
+| implementation | `ksplc/` / `std/` / `lib/ksai/` / `lib/kspeg/` / `lib/ksos/` / `lib/kssrv/` / `lib/ksdb/` / `lib/kscrypt/` / `lib/ksimage/` / `lib/kszip/` / `lib/ksxml/` / `lib/ksoffice/` / `lib/kspanel/` / `ksmd/` / `ksagent/` | References among them go **only in the direction of import**, along the arrows below |
 | leaf | `tests/` / `tools/` | Point upward only |
 
 An arrow points from a package to one it imports. Every package also points at `std`, which the chart leaves out.
@@ -298,7 +298,7 @@ flowchart LR
     ksplc --> kspeg
     ksos --> ksai
     ksos --> ksdb
-    ksgui --> kssrv
+    kspanel --> kssrv
     ksmd --> kssrv
     ksagent --> kssrv
     ksagent --> kscrypt
@@ -313,12 +313,12 @@ flowchart LR
 
 | Direction | What it is for |
 | :-- | :-- |
-| `ksplc→std`, `ksai→std`, `kspeg→std`, `ksos→std`, `kssrv→std`, `ksdb→std`, `kscrypt→std`, `ksimage→std`, `kszip→std`, `ksxml→std`, `ksoffice→std`, `ksgui→std`, `ksmd→std`, `ksagent→std` | The standard library |
+| `ksplc→std`, `ksai→std`, `kspeg→std`, `ksos→std`, `kssrv→std`, `ksdb→std`, `kscrypt→std`, `ksimage→std`, `kszip→std`, `ksxml→std`, `ksoffice→std`, `kspanel→std`, `ksmd→std`, `ksagent→std` | The standard library |
 | `ksplc→kspeg` | The engine of the compiler's parser |
 | `ksos→ksai` | A trained model that runs on the microcontroller, such as the car's policy |
 | `ksos→ksdb` | An append-only record inside a device |
 | `ksmd→kssrv`, `ksagent→kssrv` | The server each builds for itself, and the browser client both pages hold. kssrv owns that protocol, and names neither program |
-| `ksgui→kssrv` | kssrv's guard and its browser window. ksgui serves its own fixed files, so it does not use kssrv's server |
+| `kspanel→kssrv` | kssrv's guard and its browser window. kspanel serves its own fixed files, so it does not use kssrv's server |
 | `kssrv→kscrypt` | HTTPS alone, in `lib/kssrv/https.kspl`. A server that does not import that file links no OpenSSL |
 | `ksagent→kscrypt` | The TLS client that reaches an https model server |
 | `ksoffice→kszip`, `ksoffice→ksxml` | An Office file, which is a zip of XML parts |
@@ -355,7 +355,7 @@ Note: `make test-docref` checks that what is named exists, so a deleted name can
 
 ### What a SPEC can point at
 
-**A specification states every rule its reader needs**, with the conditions, limits, errors and exceptions. Design documents hold the reasons and tradeoffs.
+**A specification states every rule its reader needs**, with the conditions, limits, errors and exceptions. Design documents hold the reasons and tradeoffs. **A refusal that stops an attack states the attack beside it**, as the tables in [`SPEC-local-server.md`](SPEC-local-server.md) do. Otherwise an implementer can take the refusal for a needless one, and leave it out.
 
 **A specification does not reference a DESIGN document**, including in the same folder or a higher layer. A DESIGN document may reference a specification.
 

@@ -35,7 +35,7 @@ How the token is made, passed on and compared is "How the token gets across" in 
 
 **The server checks the Host and token as soon as the request head arrives**, so a refused request never waits for its declared body. `http.parse_request_head` shares the complete reader's validation. The page needs no token only for GET or HEAD with no body.
 
-**The checks themselves stand in one file**, `kssrv/guard.kspl`, which imports `std` alone ([`DESIGN-local.md`](DESIGN-local.md)). It makes the token, compares it, and judges the host. It also adds the headers that guard an answer. ksgui, which serves its own page on a loop of its own, then runs the same code. kssrv's server decides where each check is asked.
+**The checks themselves stand in one file**, `kssrv/guard.kspl`, which imports `std` alone ([`DESIGN-local.md`](DESIGN-local.md)). It makes the token, compares it, and judges the host. It also adds the headers that guard an answer. kspanel, which serves its own page on a loop of its own, then runs the same code. kssrv's server decides where each check is asked.
 
 ### Every page speaks the protocol through one client
 

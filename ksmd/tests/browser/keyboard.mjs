@@ -5,9 +5,9 @@
 // What a screen reader says is checked by the names, roles and states the page gives; no screen
 // reader runs here.
 // `keyboard(t)` takes the driver's calls and `main.mjs`'s helpers, and returns its sections.
-import { CTRL, H, SHIFT, cellAt, check, focusOf } from "./drive.mjs";
+import { ALT, CTRL, H, SHIFT, cellAt, check, focusOf } from "./drive.mjs";
 
-export function keyboard({ js, until, press, type, click, menu, load, saves, openCell, rightClick }) {
+export function keyboard({ js, page, until, press, type, click, menu, load, saves, openCell, rightClick, select, settle }) {
   const table = `${H}Text.\n\n:::table name="stock"\n| "item" | "n" | "price" |\n| "pear" | 3 | =B1*2 |\n` +
     `| "fig" | | 4 |\n| | | |\n| "plum" | 5 | 6 |\n:::\n`;
   const focus = () => focusOf(js);
@@ -343,6 +343,155 @@ export function keyboard({ js, until, press, type, click, menu, load, saves, ope
       await type("fig");
       await press("Enter");
       await saves("a cell Find ends on takes what is typed", table.replace('"pear"', '"fig"'));
+    },
+
+    // Tab from selected text into a table lets the text go. Left selected, it took the next key
+    // from the page alone, and the document kept what the page had lost.
+    async tabOutOfSelection() {
+      // The text and the cells: a table with the focus shows its column letters too.
+      const text = "Array.from(document.querySelectorAll('#doc p.u, #doc td')).map((el) => el.innerText).join('|')";
+      const keys = {
+        "a letter": () => type("new"),
+        Backspace: () => press("Backspace"),
+        "an input method": async () => {
+          await page("Input.dispatchKeyEvent", { type: "keyDown", key: "Process", windowsVirtualKeyCode: 229 });
+          await page("Input.imeSetComposition", { text: "か", selectionStart: 1, selectionEnd: 1 });
+          await page("Input.insertText", { text: "化" });
+        },
+      };
+      for (const [name, act] of Object.entries(keys)) {
+        await load(table);
+        await click("#doc p.u");
+        await press("a", CTRL);
+        const before = await js(text);
+        await press("Tab");
+        await act();
+        await saves(`${name} after Ctrl+A and Tab changes nothing in the document`, table);
+        check(await js(text) === before, `and ${name} takes nothing from the page`, await js(text));
+      }
+    },
+
+    // Delete and Backspace remove the chosen picture, and no text selected before it.
+    async pictureErased() {
+      const box = 'box id="a" at="20,20" size="50,50" text="q"\n';
+      const diagram = (parts) => `:::diagram size="300,200"\n${parts}:::\n`;
+      const kinds = { diagram: diagram(box), image: ':::image src="a.png" alt=""\n:::\n',
+        include: ':::include path="notes.ksmd"\n:::\n' };
+      const over = async (block) => {
+        await load(`${H}First words.\n\n${block}`);
+        await click("#doc p.u");
+        await press("a", CTRL);
+        await click("#doc > [data-picture]");
+      };
+      for (const [kind, block] of Object.entries(kinds)) {
+        for (const key of ["Delete", "Backspace"]) {
+          await over(block);
+          await press(key);
+          await saves(`${key} on a chosen ${kind} removes it, and leaves the text selected before it`, `${H}First words.\n`);
+          await press("z", CTRL);
+          await saves("and Ctrl+Z brings it back", `${H}First words.\n\n${block}`);
+        }
+      }
+      await over(kinds.diagram);
+      await press("b", CTRL);
+      await saves("Ctrl+B on a chosen picture leaves that text too", `${H}First words.\n\n${kinds.diagram}`);
+      // A shape chosen in the picture goes alone, and the same key held down takes nothing more.
+      await click("#doc .diagram-svg g rect");
+      const held = (type, autoRepeat = false) => page("Input.dispatchKeyEvent",
+        { type, key: "Delete", code: "Delete", windowsVirtualKeyCode: 46, autoRepeat });
+      await held("rawKeyDown");
+      await held("rawKeyDown", true);
+      await held("keyUp");
+      await saves("Delete held on a chosen shape takes the shape alone", `${H}First words.\n\n${diagram("")}`);
+      await over(kinds.image);
+      await menu("read-only");
+      await press("Delete");
+      await saves("and while the page is read-only, Delete removes no picture", `${H}First words.\n\n${kinds.image}`);
+      await menu("read-only");
+    },
+
+    // What goes into the text goes below a chosen picture, not to the words written last.
+    async belowPicture() {
+      const image = ':::image src="a.png" alt=""\n:::\n';
+      const typed = { "a heading": () => press("1", CTRL | ALT), "a paste": () => js(`(() => {
+        const data = new DataTransfer();
+        data.setData("text/plain", "New");
+        document.activeElement.dispatchEvent(new ClipboardEvent("paste",
+          { clipboardData: data, bubbles: true, cancelable: true }));
+      })()`) };
+      for (const [name, act] of Object.entries(typed)) {
+        await load(`${H}First words.\n\n${image}`);
+        await click("#doc p.u");
+        await click("#doc .figure");
+        await act();
+        await saves(`${name} on a chosen picture leaves the text before it`,
+          `${H}First words.\n\n${image}${name === "a paste" ? "\nNew\n" : ""}`);
+      }
+    },
+
+    // Three presses select one block. The browser ends the selection at the next block's start.
+    async tripleClick() {
+      const text = `${H}# Head\n\nBody.\n\n- one\n- two\n`;
+      const blocks = [["#doc h1", "# Head", "# X"], ["#doc p", "Body.", "X"], ["#doc .li", "- one", "- X"]];
+      for (const [at, was, now] of blocks) {
+        await load(text);
+        const [x, y] = await js(`(() => { const r = document.querySelector('${at}').getBoundingClientRect();
+          return [r.left + 25, r.top + r.height / 2]; })()`);
+        for (let clickCount = 1; clickCount <= 3; clickCount++) {
+          for (const type of ["mousePressed", "mouseReleased"]) {
+            await page("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount });
+          }
+        }
+        await type("X");
+        await saves(`three presses on "${was}" and a letter replace that block alone`, text.replace(was, now));
+      }
+    },
+
+    // An input method's text goes where the caret stood, also where it repeats the text behind it,
+    // and a composition given up leaves the text and the caret as they were.
+    async composedAtCaret() {
+      const compose = async (text) => {
+        await page("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Process", windowsVirtualKeyCode: 229 });
+        await page("Input.imeSetComposition", { text: "あ", selectionStart: 1, selectionEnd: 1 });
+        if (text) await page("Input.insertText", { text });
+        else await page("Input.imeSetComposition", { text: "", selectionStart: 0, selectionEnd: 0 });
+        await settle();
+        await type("X");
+      };
+      await load(`${H}ああいう\n`);
+      await select(0, 0, 0);
+      await compose("あ");
+      await saves("a composed letter equal to the next one leaves the caret behind it", `${H}あXああいう\n`);
+      await load(`${H}Hello world\n`);
+      await select(0, 0, 5);
+      await compose("");
+      await saves("a composition given up keeps the caret", `${H}HelloX world\n`);
+      await load(`${H}Hello\n`);
+      await select(0, 0, 5);
+      await press("Enter", SHIFT);
+      await compose("");
+      await saves("and keeps it on a new line too", `${H}Hello\\\nX\n`);
+    },
+
+    // Keys still reach the table once a filter's OK closes its panel, or a group hides the cell.
+    async keysAfterHiding() {
+      const grid = (attr) => `${H}:::table name="t"${attr}\n| "a" | "b" | "c" |\n| 1 | 2 | 3 |\n| 4 | 5 | 6 |\n:::\n`;
+      await load(grid(""));
+      await click('#doc th.name[data-c="0"] .filter-arrow');
+      await click(".filter-values label:nth-of-type(2) input");
+      await click(".filter-panel .filter-ok");
+      check(await focus() === "-1:0", "a filter's OK gives the focus back to the heading cell", await focus());
+      await press("z", CTRL);
+      await saves("so Ctrl+Z takes the filter back", grid(""));
+      for (const [group, at, to] of [["rows 2", "1:2", "0:2"], ["columns B-C", "1:2", "1:0"]]) {
+        await load(grid(` groups="${group}"`));
+        const [r, c] = at.split(":");
+        await click(`#doc td[data-r="${r}"][data-c="${c}"]`);
+        await click("#doc .outline-toggle");
+        check(await focus() === to, `hiding ${group} moves the choice to a cell in sight`, await focus());
+        await menu(group.startsWith("rows") ? "group-show" : "column-group-show");
+        await saves("and Show detail from there shows it again", grid(` groups="${group}"`));
+      }
     },
 
     // A picture by keys alone: Tab reaches it and chooses it, Shift+F10 opens its Picture menu,

@@ -93,7 +93,7 @@ A reader starts at the end and works back.
 **`inflate` takes a `z_stream`, a struct whose layout follows C's `unsigned long`**: 8 bytes on Linux and macOS, 4 on Windows. KSPL has no type that follows C's `long`.
 
 * **zlib says the size itself**: `zlibCompileFlags()` gives it in bits 2 and 3. Its result is an `unsigned long` too, but every flag is in its low 4 bytes, which both sizes return.
-* **Two structs are declared**, one for each size, with zlib's fields in zlib's order. The one that matches is used. The size passed to `inflateInit2_` is that struct's, and zlib checks it.
+* **One struct is declared**, with zlib's fields in zlib's order, and it takes the number type that `unsigned long` is as its type parameter: `Z_stream<|U64|>` or `Z_stream<|U32|>`. The one that matches is used. The size passed to `inflateInit2_` is that struct's, and zlib checks it.
 * **`inflateInit2` is a macro**, so its function `inflateInit2_` is called, with `zlibVersion()` as the version. zlib checks only its first character.
 * **Window bits of -15 read raw deflate**, with no zlib header, as a zip entry holds it.
 

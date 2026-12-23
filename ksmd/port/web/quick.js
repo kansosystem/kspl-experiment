@@ -180,16 +180,7 @@ function ksmdQuick(ks) {
   bar.addEventListener("keydown", (e) => {
     if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
     const list = tools();
-    const at = list.indexOf(e.target);
-    if (at < 0) return;
-    let next = null;
-    if (e.key === "ArrowRight") next = list[(at + 1) % list.length];
-    else if (e.key === "ArrowLeft") next = list[(at - 1 + list.length) % list.length];
-    else if (e.key === "Home") next = list[0];
-    else if (e.key === "End") next = list[list.length - 1];
-    if (!next) return;
-    e.preventDefault();
-    next.focus();
+    if (list.includes(e.target)) ks.popup.move(e, list, "ArrowLeft", "ArrowRight");
   });
 
   bar.addEventListener("mousedown", (e) => {

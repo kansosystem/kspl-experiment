@@ -150,6 +150,7 @@ The type a position calls for is the *expected type*: a variable declaration's a
 | Where a type is expected | The expected type, if the literal is within its range | `b: U8 = 255`, `for $i: Sz = 0; i < len; i += 1` |
 | An integer operand where the two sides would have no common type | The other operand's integer type | `u < 1` with `u: U32` compares at `U32`, so `u < -1` is out of range |
 | An integer operand, and the outer expected type is the other operand's type | That type | For `x: U8`, the `1` of `y: U8 = x + 1` is a `U8` |
+| An operation written in literals alone, where a number's type is expected | The expected type, for every literal in it but a shift's amount | `x: I64 = 1 + (1 << 31)` is 2147483649, `f: F32 = 1.0 / 3.0` |
 | Any other operand of a numeric binary operation | Its default; then the operands are promoted to the side holding the other | `x + 100` with `x: I8` (below) |
 | The operand of a cast (`T::`) | `I32` if it holds the value written, else `I64`, else `U64`; the cast then converts that value | `U64::0xFFFFFFFF` is 4294967295, `F64::3000000000` is 3000000000.0, `U8::300` is 44 |
 | Nowhere a type is expected | `I32` for an integer, `F64` for a floating-point number | `x: = 1` |
@@ -179,7 +180,7 @@ An infinity is the result of arithmetic (`1.0e308 * 10.0`, `1.0 / 0.0`), never a
 
 **The expected type is not propagated into a numeric binary operation**, as a rule: operands of differing types are promoted to the wider one ([6.4](#64-type-conversion--and-implicit-casts)). With `x: I8` holding `100`, `y: I32 = x + 100` keeps the `100` at `I32` and gives `200`, not an 8-bit `-56`.
 
-The exception is an integer literal with no fixed type (the third and fourth rows of the table). It takes the outer expected type only when that type is the other operand's, so in `y: I32 = x + 100` the `100` stays `I32`. Such a literal then has a fixed type, so the range check applies (`y: U8 = x + 300` is a compile error). **Shifts are outside the exception** (the right side is a shift amount, whose type is independent of the left side's).
+**Two shapes are the exception.** An operation in literals alone has no width of its own, so all of it takes the expected type (the table's fifth row). The other is an integer literal with no fixed type (the third and fourth rows). It takes the outer expected type only when that type is the other operand's, so in `y: I32 = x + 100` the `100` stays `I32`. Such a literal then has a fixed type, so the range check applies (`y: U8 = x + 300` is a compile error). **Shifts are outside the exception** (the right side is a shift amount, whose type is independent of the left side's).
 
 **To write the type, use a suffix** (`x + 300U8`). A prefix cast (`x + U8::300`) gives the same type, but skips the range check and truncates silently. Use it only when truncation is the intent.
 
@@ -424,7 +425,7 @@ Caution: The alignment changes with the target, and no attribute changes a struc
 
 **A `struct` has at least one field.** `struct S` is a compile error without `extern`. `extern struct S` declares a C type held by pointer ([11.2](#112-external-functions-and-opaque-structs)). `struct S {}` cannot be written either.
 
-**It cannot hold itself directly** as a field (a compile error); it can hold a raw pointer to itself (`Self@`).
+**It cannot hold itself directly** as a field (a compile error); it can hold a raw pointer to its own type, by its name (`next: Node@` in `struct Node`).
 
 **Visibility**: a field is reachable only from files in the same package unless it carries `pub`. Fields do not inherit the struct's own visibility, so a field without `pub` in a `pub struct` stays in the package.
 
@@ -1006,7 +1007,7 @@ The initialization rules differ with where a variable is declared:
 
 Anything else is refused. A run-time computation (a function call, reading another variable, dereferencing a pointer) is refused as `top-level variable initializer is not a compile-time constant`; for run-time initialization, call an initialization function from `main`. **Nor can an initializer read a part of another value**: an element (`a[2]`, `"abc"[1]`), a field (`p.x`) or a slice's `.len` or `.ptr`, even of a `const`. That is `a top-level initializer cannot read a part of another value`; write the value itself. An array's `.len` is no read: it comes from the type. Nor is the `.len` of a `const` slice over a run of elements (`const OPS: Op[] = ::{ … }`), which the run fixes. An address reached through a pointer or a computed index is `a top-level initializer can take only a fixed address`. Any other form that does not fold is `this cannot stand in a top-level initializer`.
 
-**Top-level declarations are not bound by their order.** Code can refer to a function, type or constant defined later in the file, and so can an initializer, an array's length and `sizeof` ([6.7](#67-built-in-operators)). Only constants referring to each other are refused, as `circular constant definition detected`.
+**Top-level declarations are not bound by their order.** Code can refer to a function, type or constant defined later in the file, and so can an initializer, an array's length and `sizeof` ([6.7](#67-built-in-operators)). Only constants referring to each other, in a value or in an array's length, are refused, as `circular constant definition detected`.
 
 **The order of initialization is not observable.** Every initializer is computed at compile time, and reads only a `const` or an address, never another top-level variable's value. So no expression can depend on which variable was initialized first.
 
@@ -1281,9 +1282,9 @@ stateDiagram-v2
   | A `struct` | Its fields |
   | An `enum` | The payloads of all its variants |
   | An array | Its elements |
-  | A Result (`T!E`) | The success value. `Handle!E` moves as `Handle?` does; the error side is an error enum's tag |
+  | A Result (`T!E`) | The success value and the error. `Handle!E` moves as `Handle?` does |
 
-* **The limit**: paths across branches and loops are tracked. Duplication by way of a pointer (`p$` elsewhere, a field reached through a pointer) and reading an element by index (`take(a[i])`) are not detected. So passing the check does not prove that no copy exists.
+* **The limit**: paths across branches and loops are tracked. Duplication by way of a pointer (`p$` elsewhere, a field reached through a pointer) and reading an element by index (`take(a[i])`) are not detected. Nor is a move inside a closure of a value it captures, which each call repeats. So passing the check does not prove that no copy exists.
 
 Only `std.lang.Move_only` **itself** is derived structurally. A trait of the same name declared in your own file needs an explicit `impl`, like any ordinary trait (as with `Ref_counted`; §8.4.2).
 
@@ -2161,7 +2162,13 @@ impl<|T|> Holder<|T|>
         })
 ```
 
-**A closure cannot be captured.** To combine closures, pass one as an argument: make the receiving function take a `Callable2`, and take the inner result as its second argument.
+**A closure can capture another closure, by its name alone.** Its own type has no spelling, so a type written there (`add: Callable1<|I32, I32|>`) is an error. A *parameter* of a `Callable` type can be captured with its type or without it.
+
+```kspl
+n: = 3
+add: = fn(x: I32; n: I32): I32 { return x + n }
+twice: = fn(x: I32; add): I32 { return add.call(add.call(x)) }
+```
 
 #### 8.1.4 A function is defined where it is declared
 
@@ -2401,7 +2408,7 @@ Caution: **Do not call `retain` / `release` by hand.** Such a call doubles up wi
 * a `struct`'s fields
 * an `enum`'s variant payload (the run-time tag is inspected, and only the live variant's payload counts)
 * an array's elements
-* a `Result`'s (`T!E`'s) success payload (freed even when discarded without `catch`/`!`)
+* a `Result`'s (`T!E`'s) success value, and its error (freed even when discarded without `catch`/`!`)
 
 Held through a pointer or a slice (a field of `Rc<|T|>$@` and the like), it is borrowed, not owned, and not counted. Nesting is walked to any depth (an enum wrapping a struct holding an array, and so on).
 
@@ -2520,6 +2527,8 @@ A function's *frame* holds its local variables and by-value parameters, and is g
 | `h.s = U8[]::a`: a field or an element set later | `return h`, `return h.s` |
 | `s: = U8[]::a` | `return s.ptr`, `return s[1]@` |
 | `s: = I32@[]::a`, where an element of `a` was set from `x@` | `return s[0]`, `return (s.ptr + 0)$` |
+| `s: = U8[][]::{ U8[]::a }`: a run holding one | `return s[0]` |
+| `r: T!E = .err(e)` or `.ok(v)`, where `e` or `v` holds one | `return r!`, for the error it throws too |
 | `pp: = p@` or `hp: = h@`: a pointer to such a local | `return pp$`, `return hp.p` |
 | `case .some(v)`, `if v: = o` or `for p in ps`, out of such a local | `return v`, `return p` |
 | `f() catch x@`, or `fallback x@` in its block | the value, as `x@` is |
@@ -2860,7 +2869,15 @@ From narrowest to widest, the levels are `priv`, unmarked, `pub`.
 
 ## 10. Compiler directives and attributes
 
-A notation beginning with `#` speaks to the compiler: it checks something at compile time, chooses what is compiled, or gives an optimization hint. **Deleting every line carrying a `#` leaves the program's logic unchanged**, without exception. So nothing that makes a definition (an `import`, an `embed`) is written in this form.
+A notation beginning with `#` speaks to the compiler. It checks something at compile time, chooses what is compiled and linked, or says how a declaration is built. **None of them makes a name.** So nothing that makes a definition (an `import`, an `embed`) is written in this form.
+
+**Deleting every line carrying a `#` leaves the program's logic unchanged, with these exceptions:**
+
+| Notation | What its deletion changes |
+| :-- | :-- |
+| `#cfg(flag)` | The declaration or statement after it is always compiled, so two versions of one function clash |
+| `##link(…)`, `##compile(…)` | The C code the file calls is no longer linked in |
+| `#section(…)`, `#naked` | Code tied to the hardware, such as a context switch, no longer has the place or the frame it needs |
 
 There are two kinds, told apart only by the number of `#`s. Both are written before their target.
 
@@ -3298,7 +3315,7 @@ KSPL leaves these features out on purpose. The table names each one and what to 
 | **`::` as a path separator** (`Arena::new(1024)`, `io::out()`, `Shade::dark`) | `.`, for an imported file's member, a type's own and a value's alike: `io.out()`, `Shade.dark`, and `Arena(1024)` for `new` ([6.3](#63-method-calls-and-namespaces)). Written as a path, `::` is an error naming the `.` spelling. |
 | **Range syntax (`a..b`)** | `for x in` over `std/lang`'s `Range` (`Range(n)` / `Range.from(start, stop)` / `Range.stepped(start, stop, step)` / `.rev()`; `stop` is exclusive). |
 | **A rename inside an import's braces** (Python's `from p import a as b`, JavaScript's `import { a as b }`) | The file under a name of its own (`import p as q`, then `q.a`), or `typedef B = A` for a type ([9.2](#92-which-names-an-import-brings-in)). `{ A as B }` is a syntax error whose note says so. |
-| **`a[i..j]` for cutting out a slice** | `s.sub(start, len)` / `s.sub_from(start)` / `sub_mut` from `std/lang`: a view, not a copy, for any element type ([3.2](#32-derived-types)). `std/list`'s `take` / `skip` copy into a `List`. |
+| **`a[i..j]` for cutting out a slice** (Python's `a[i:j]`) | `s.sub(start, len)` / `s.sub_from(start)` / `sub_mut` from `std/lang`: a view, not a copy, for any element type ([3.2](#32-derived-types)). `std/list`'s `take` / `skip` copy into a `List`. |
 | **Tuples** (unnamed groups of values, such as `(1, "a")`) | A struct (`struct`). |
 | **A named local function** | Bind a closure ([8.1](#81-definitions)), or write a non-public method or a top-level function. |
 | **A closure that can be taken outside its function** | A `struct` holding the values to capture, passed as an argument. |

@@ -10,18 +10,12 @@
 "use strict";
 
 function ksmdOutline(ks) {
-  // Draws the groups `g` names into a rendered table, and notes which rows they hide.
-  function draw(wrap, groups) {
-    wrap.groups = groups;
-    const rows = Array.from(wrap.querySelector("tbody").rows);
-    wrap.folded = rows.map(() => false);
-    if (groups.length === 0) return;
+  // Puts an outline of class `cls` first in each heading of `heads`, and returns each one's slots:
+  // one per level `groups` reach, from the outermost group in.
+  function slotsFor(heads, cls, groups) {
     const deepest = Math.max(...groups.map((g) => g[3])) + 1;
-    const names = wrap.querySelector("thead tr:last-child > th:first-child");
-    const heads = [names, ...rows.map((tr) => tr.cells[0])];
-    // Each row's outline: one slot per level, from the outermost group in.
-    const slots = heads.map((th) => {
-      const bar = ks.el("span", "outline");
+    return heads.map((th) => {
+      const bar = ks.el("span", cls);
       const own = [];
       for (let d = 0; d < deepest; d++) {
         const slot = ks.el("span", "outline-slot");
@@ -31,6 +25,16 @@ function ksmdOutline(ks) {
       th.insertBefore(bar, th.firstChild);
       return own;
     });
+  }
+
+  // Draws the groups `groups` names into a rendered table, and notes which rows they hide.
+  function draw(wrap, groups) {
+    wrap.groups = groups;
+    const rows = Array.from(wrap.querySelector("tbody").rows);
+    wrap.folded = rows.map(() => false);
+    if (groups.length === 0) return;
+    const names = wrap.querySelector("thead tr:last-child > th:first-child");
+    const slots = slotsFor([names, ...rows.map((tr) => tr.cells[0])], "outline", groups);
     for (const [first, last, closed, depth] of groups) {
       const span = first === last ? `row ${first + 1}` : `rows ${first + 1} to ${last + 1}`;
       const b = toggle(first, last, closed, `${closed ? "Show" : "Hide"} ${span}`);
@@ -62,19 +66,7 @@ function ksmdOutline(ks) {
       }
     }
     if (cg.length === 0) return;
-    const deepest = Math.max(...cg.map((g) => g[3])) + 1;
-    // Each heading's outline: one slot per level, from the outermost group down.
-    const slots = Array.from(table.tHead.rows[0].cells).map((th) => {
-      const bar = ks.el("span", "outline-cols");
-      const own = [];
-      for (let d = 0; d < deepest; d++) {
-        const slot = ks.el("span", "outline-slot");
-        bar.appendChild(slot);
-        own.push(slot);
-      }
-      th.insertBefore(bar, th.firstChild);
-      return own;
-    });
+    const slots = slotsFor(Array.from(table.tHead.rows[0].cells), "outline-cols", cg);
     for (const [first, last, closed, depth] of cg) {
       const name = ks.table.letters;
       const span = first === last ? `column ${name(first)}` : `columns ${name(first)} to ${name(last)}`;
@@ -105,12 +97,21 @@ function ksmdOutline(ks) {
     const at = ks.w.ksmd_web_group_around(block, columns ? 1 : 0, line);
     return at < 0 ? null : (columns ? wrap.columnGroups : wrap.groups)[at];
   }
+  // The hidden group that holds a line or stands right beside it, or null. **Show detail reaches it
+  // from the cell in sight**: hiding a group moves the choice there, off the lines hidden.
+  function hiddenBy(block, wrap, columns, line) {
+    const g = around(block, wrap, columns, line);
+    if (g && g[2]) return g;
+    return (columns ? wrap.columnGroups : wrap.groups)
+      .find(([first, last, closed]) => closed && (first === line + 1 || last === line - 1)) || null;
+  }
 
   ks.root.addEventListener("click", (e) => {
     const b = e.target.closest && e.target.closest(".outline-toggle");
     if (!b) return;
     e.preventDefault();
-    ks.table.take();
+    // A cell whose text the editor refuses stays open, so its row must stay in sight.
+    if (!ks.table.take()) return;
     const block = ks.view.blocks().indexOf(b.closest(".table"));
     ks.act("ksmd_web_group", block, b.dataset.closed === "1" ? 3 : 2, b.dataset.columns ? 1 : 0,
       Number(b.dataset.from), Number(b.dataset.to));
@@ -129,7 +130,9 @@ function ksmdOutline(ks) {
     const r = ks.table.range();
     const wrap = r && ks.view.blocks()[r.block];
     if (!wrap) return false;
-    const g = around(r.block, wrap, columns, columns ? r.c1 : Math.max(r.r1, 0));
+    const line = columns ? r.c1 : Math.max(r.r1, 0);
+    if (closed) return !!hiddenBy(r.block, wrap, columns, line);
+    const g = around(r.block, wrap, columns, line);
     return !!g && (closed === null || !!g[2] === closed);
   };
   // **Whole lines say what is grouped, as in Excel.** With whole columns chosen by their letters,
@@ -182,13 +185,13 @@ function ksmdOutline(ks) {
         return ks.act("ksmd_web_group", r.block, 1, flag, first, last);
       }
       const wrap = ks.view.blocks()[r.block];
-      const g = around(r.block, wrap, columns, first);
+      const show = name === "group-show" || name === "column-group-show";
+      const g = (show ? hiddenBy : around)(r.block, wrap, columns, first);
       if (!g) {
         ks.say(columns ? "No group holds this column. Choose a column inside a group." :
           "No group holds this row. Choose a row inside a group.");
         return null;
       }
-      const show = name === "group-show" || name === "column-group-show";
       return ks.act("ksmd_web_group", r.block, show ? 3 : 2, flag, g[0], g[1]);
     },
   };

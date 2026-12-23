@@ -8,7 +8,8 @@
 
 function ksmdInput(ks) {
   const root = ks.root;
-  // A composition that has ended and waits to be taken: { el, before, spot }.
+  // A composition that has ended and waits to be taken: { el, before, at, spot, data }. `at` is
+  // where the caret stood in `before`, in UTF-16 units, and `data` what was composed.
   let ended = null;
 
   // Takes an ended composition into the model as one action.
@@ -18,8 +19,18 @@ function ksmdInput(ks) {
     ended = null;
     const after = ks.view.unitText(c.el);
     const before = c.before;
+    // A composition given up changes no text, though the browser can leave a line break of its own
+    // at the end. The block is drawn again as it was, with the caret where it stood.
+    if (c.data === "" && (after === before || after === `${before}\n`)) {
+      const block = ks.view.closest(c.el, ".b");
+      if (block) block.drawnFrom = "";
+      ks.redraw("ksmd_web_render");
+      return;
+    }
+    // **What is alike before the change ends at the caret.** The text composed can repeat the text
+    // behind it, as `あ` before `ああいう`, and the two texts alone do not say which one is new.
     let s = 0;
-    while (s < before.length && s < after.length && before[s] === after[s]) s++;
+    while (s < c.at && s < before.length && s < after.length && before[s] === after[s]) s++;
     let e = 0;
     while (e < before.length - s && e < after.length - s &&
       before[before.length - 1 - e] === after[after.length - 1 - e]) e++;
@@ -55,15 +66,20 @@ function ksmdInput(ks) {
     return s.rangeCount === 0 || s.isCollapsed;
   }
 
+  // The first target range of a `beforeinput`, as its two spots, or null where it holds no text.
+  function targetOf(e) {
+    const [range] = e.getTargetRanges ? e.getTargetRanges() : [];
+    if (!range || range.collapsed) return null;
+    const a = ks.view.spotAt(range.startContainer, range.startOffset);
+    const f = ks.view.spotAt(range.endContainer, range.endOffset);
+    return a && f ? [a, f] : null;
+  }
+
   // Selects what a `beforeinput` targets: its first target range, or the selection.
   function syncTarget(e) {
-    const ranges = e.getTargetRanges ? e.getTargetRanges() : [];
-    if (ranges.length > 0 && !ranges[0].collapsed) {
-      const a = ks.view.spotAt(ranges[0].startContainer, ranges[0].startOffset);
-      const f = ks.view.spotAt(ranges[0].endContainer, ranges[0].endOffset);
-      if (a && f) return ks.select(a, f);
-    }
-    ks.sync();
+    const target = targetOf(e);
+    if (target) ks.select(...target);
+    else ks.sync();
   }
 
   function erase(e, backward) {
@@ -71,15 +87,42 @@ function ksmdInput(ks) {
     if (collapsed()) {
       // A character or a word: the browser's target range knows where it ends. At a unit's edge
       // the model decides, as it lifts a list item before joining blocks.
-      const ranges = e.getTargetRanges ? e.getTargetRanges() : [];
-      if (ranges.length > 0 && !ranges[0].collapsed) {
-        const a = ks.view.spotAt(ranges[0].startContainer, ranges[0].startOffset);
-        const f = ks.view.spotAt(ranges[0].endContainer, ranges[0].endOffset);
-        if (a && f && a[0] === ks.SPOT.TEXT && f[0] === ks.SPOT.TEXT && a[1] === f[1] && a[2] === f[2]) ks.select(a, f);
-      }
+      const [a, f] = targetOf(e) || [];
+      if (a && a[0] === ks.SPOT.TEXT && f[0] === ks.SPOT.TEXT && a[1] === f[1] && a[2] === f[2]) ks.select(a, f);
     }
     ks.act("ksmd_web_erase", backward ? 1 : 0);
   }
+
+  // Going from selected text to a table's button or a picture would leave the text selected, and
+  // the browser gives the next key to that selection: Delete on a chosen picture took the text.
+  // The editor keeps a caret at the selection's end, or Ctrl+B there would mark the text still.
+  root.addEventListener("focusin", (e) => {
+    const away = ks.table.owns(e.target) || e.target.closest("[data-picture]");
+    if (!away || field(e.target) || collapsed()) return;
+    const s = window.getSelection();
+    const end = ks.view.spotAt(s.focusNode, s.focusOffset);
+    if (end) ks.select(end, end);
+    s.removeAllRanges();
+  });
+
+  // **A press three times on a paragraph selects that paragraph alone.** The browser ends the
+  // selection at the start of the next block, and so does a press twice behind a line's end. The
+  // next key then joined the two, and a heading command changed both.
+  document.addEventListener("mouseup", (e) => {
+    const s = window.getSelection();
+    if (e.detail < 2 || s.isCollapsed || s.rangeCount === 0 || ks.table.owns(e.target)) return;
+    const r = s.getRangeAt(0);
+    const next = ks.view.closest(r.endContainer, ".u");
+    if (!ks.view.closest(r.startContainer, ".u") || next === ks.view.closest(r.startContainer, ".u")) return;
+    if (next) {
+      const head = document.createRange();
+      head.setStart(next, 0);
+      head.setEnd(r.endContainer, r.endOffset);
+      if (ks.view.unitText(head.cloneContents()) !== "") return;
+    }
+    const last = Array.from(root.querySelectorAll(".u")).filter((u) => u !== next && r.intersectsNode(u)).pop();
+    if (last) s.setBaseAndExtent(r.startContainer, r.startOffset, last, last.childNodes.length);
+  });
 
   root.addEventListener("beforeinput", (e) => {
     if (ks.table.owns(e.target)) return;
@@ -121,12 +164,21 @@ function ksmdInput(ks) {
     ks.sync();
     const s = window.getSelection();
     const el = s.rangeCount > 0 ? unitAt(s.focusNode) : null;
-    ks.composing = el ? { el, before: ks.view.unitText(el), spot: startOf(el) } : null;
+    if (!el) {
+      ks.composing = null;
+      return;
+    }
+    const head = document.createRange();
+    head.setStart(el, 0);
+    const from = s.getRangeAt(0);
+    head.setEnd(...(el.contains(from.startContainer) ? [from.startContainer, from.startOffset] : [el, 0]));
+    ks.composing = { el, before: ks.view.unitText(el), at: ks.view.unitText(head.cloneContents()).length,
+      spot: startOf(el) };
   });
 
-  root.addEventListener("compositionend", () => {
+  root.addEventListener("compositionend", (e) => {
     if (!ks.composing) return;
-    ended = ks.composing;
+    ended = { ...ks.composing, data: e.data };
     ks.composing = null;
     // The commit waits a turn: a browser that changes the text after `compositionend` has done so
     // by then. Any other input takes it first (`flush`).
@@ -255,7 +307,7 @@ function ksmdInput(ks) {
   function image(files) {
     const file = Array.from(files || []).find((f) => f.type.startsWith("image/"));
     if (!file) return false;
-    ks.sync();
+    ks.syncText();
     if (ks.imagesHere()) ks.addImage(file);
     return true;
   }
@@ -284,11 +336,11 @@ function ksmdInput(ks) {
     // Text alone makes a table from two rows up.
     const html = data ? data.getData("text/html") : "";
     if (rows > 0 && (html ? /<table[\s>]/i.test(html) : rows >= 2)) {
-      ks.sync();
+      ks.syncText();
       ks.act("ksmd_web_paste_table", ks.put(JSON.stringify(g)));
       return;
     }
-    ks.sync();
+    ks.syncText();
     if (text) ks.act("ksmd_web_type", ks.put(text), 1);
     if (data && Array.from(data.types).includes("text/html")) {
       ks.say("Pasted as plain text. Formatting from the clipboard is not kept.");

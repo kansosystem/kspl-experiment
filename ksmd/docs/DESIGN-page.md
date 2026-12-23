@@ -524,6 +524,7 @@ sequenceDiagram
 * **A menu, a bar or a panel keeps the picture chosen**, so its command acts on it.
 * **Tab reaches each picture in turn.** A screen reader then names the picture, and says where its commands are.
 * **A command the chosen picture cannot take is greyed, not hidden**, so the menu keeps its shape.
+* **Delete and Backspace remove the chosen picture, as in Word.** A shape chosen in it goes first. A key held down removes no picture: it repeats once the shape is gone, and would take the picture too.
 
 ### Drawing on an image or a chart
 

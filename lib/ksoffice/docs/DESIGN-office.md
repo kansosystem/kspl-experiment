@@ -72,7 +72,14 @@ flowchart LR
 * **An extension's type is written once** (`Default`), as Office does for pictures. A part gets an entry of its own (`Override`) where its extension has another type already, or where it has none. So does an `.xml` part, since `.xml` holds many types.
 * **What was in those two parts stays as it stands.** The new elements go before the root's end tag, with the root's own prefix, so another program's comments and spacing are kept.
 * **`replace` of a relationships part after `add` wrote into it is refused** (`changed_twice`). One of the two would be lost.
+* **A root that no reader reads is refused** (`bad_root`). The relationships or the list of types can have a root of another name or namespace. An element added there would never be found, though `add` had given its ID. **Such a file still opens**, and `rels_of` gives no relationships, so its other parts can be read.
 * **A part's name is ASCII.** Another name has one form in the zip and a `%`-encoded one in the relationship. Programs do not agree on how to join the two.
+
+## The fuzzing changes each file it opens
+
+**The fuzzing damages a whole Word file, and its two XML parts apart.** A changed byte in a zip mostly fails a part's CRC-32, so damaged files alone rarely reach the XML. So the relationships and the list of types are damaged on their own too, and the file is built around them.
+
+**Each file that opens is then changed**: one part added, one replaced. The changed copy must open. It must hold both parts, every relationship it had, and one more under the ID `add` gave.
 
 ## What is left out
 

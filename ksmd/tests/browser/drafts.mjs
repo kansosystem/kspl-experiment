@@ -60,7 +60,8 @@ export function drafts({ tab, withTab, idle, said, noticed, choose, typeAtEnd, s
           check((await state(d)).startsWith("Not saved") && await held(d),
             `text ${how} in an open cell is unsaved at once, and a pause holds it`, await state(d));
           await d.press("Escape");
-          await d.until("document.querySelector('.menubar .state').textContent === ''");
+          check(await d.until("document.querySelector('.menubar .state').textContent === ''"),
+            `Esc drops the text ${how}, and nothing is left unsaved`, await state(d));
         });
       }
       fs.rmSync(path.join(ctx.root, "cells.ksmd"), { force: true });

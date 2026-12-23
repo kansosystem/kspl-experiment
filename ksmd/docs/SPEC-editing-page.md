@@ -238,6 +238,7 @@
 
 * **A colour stands after `=`**: red, yellow, green, blue, orange, purple or gray. `=own` keeps colours the file gave, and `=none` gives none.
 * **Text after the last `=` that names no colour is part of the choice**, so `1+1=2` is a choice of its own.
+* **A number on the list is a number in the cell, and a date is a date.** So `sum` counts them. In quotes, as `"2"`, it is text.
 * **A value off the list is not taken**: put it right, or press `Esc`. A cell that already holds one shows a wavy underline.
 
 ### The table as a whole
@@ -414,7 +415,8 @@ A function returns `F64`, `I64`, `Bool`, `U8[]` or `Value`. It may throw a `Calc
 * **Press a picture to choose it.** A frame shows round it. `Tab` also reaches each picture in turn.
 * **On a chosen picture, `Shift`+`F10` or the menu key opens its menu.** `Esc` goes back to the text.
 * **A command the chosen picture cannot take is greyed.** With no picture chosen, every one is.
-* **Picture ▸ Remove takes the picture out, and Leave out of print keeps it off paper.**
+* **`Delete`, `Backspace` or Picture ▸ Remove takes the picture out**, and `Ctrl`+`Z` brings it back. With a shape chosen in the picture, the keys take that shape alone.
+* **Leave out of print keeps the picture off paper.**
 
 **Table ▸ Table ▸ Insert chart puts a bar chart of the table after it.** Picture ▸ Edit chart… sets bars or lines, series in columns or rows, the labels, the columns drawn and a title.
 
@@ -667,6 +669,6 @@ A function returns `F64`, `I64`, `Bool`, `U8[]` or `Value`. It may throw a `Calc
 | Alt text… |  |
 | Edit the included file |  |
 | Leave out of print |  |
-| Remove |  |
+| Remove | `Delete` |
 
 **A table's right-click menu holds Cut, Copy, Copy formula, Paste and Paste values, then the Table menu's groups.** They are Rows, Columns, Look, Size, Fill, Sort, Filter, Number format, Group, AutoSum, Note, Table.

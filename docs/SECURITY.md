@@ -20,7 +20,19 @@
 
 **Nothing of a document's own code is built or run until you allow that exact file.** A build or a run of bytes not allowed is in scope, whatever asked for it.
 
-**A compiler crash on corrupted input is not by itself a vulnerability.** It is an ordinary defect, so an Issue is fine.
+**A compiler crash on corrupted input is not by itself a vulnerability.** It is an ordinary defect, so an Issue is fine. So is a program that announces a stop, or runs for very long, on a crafted input: it takes over nothing.
+
+## What Kanso does not promise
+
+**Know these limits before you give Kanso something from a stranger.**
+
+| What you do | What Kanso does not do |
+| :-- | :-- |
+| Run a stranger's KSPL program, with `ksplc run` or as an executable | Confine it. It can do whatever you can do on the machine |
+| Write a program in KSPL | Prove that every program keeps its memory safe. Pointer arithmetic, a hand-built slice and a call into C are not checked. `ksplc lint --lint=W0602=on <file>` lists those places |
+| Put a program of your own on the network | Bound its cost for you beyond each reader's caps on size. Set a limit on time and memory outside it |
+
+**The readers cap what one input can cost, and the caps are part of each package's API** (`Limits` in `ksxml`, `kszip` and `ksimage`). Within those caps, an input can still take seconds.
 
 ## Out of scope, and what goes upstream
 

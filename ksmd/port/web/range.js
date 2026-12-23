@@ -74,6 +74,21 @@ function ksmdRange(ks) {
       at: { block: c.block, row: c.row, column: c.column } };
   }
 
+  // The cell at a place, or the nearest one where a filter or a closed group hides it.
+  // **A hidden cell takes no focus**, and no key would then reach the table. The row below comes
+  // first, then the row above, then the names; the column to the right, then the one to the left.
+  function inSight(block, row, column) {
+    if (row >= 0 && hiddenRows(block, row, row).length > 0) {
+      const below = ks.table.step(block, row, 1);
+      row = below < size(block).rows ? below : ks.table.step(block, row, -1);
+    }
+    if (wrapOf(block).foldedColumns[column]) {
+      const right = ks.table.stepColumn(block, column, 1);
+      column = right !== column ? right : ks.table.stepColumn(block, column, -1);
+    }
+    return { block, row, column };
+  }
+
   // After the page shows an action's result: the range finds its rows and columns again.
   function follow() {
     const c = ks.cell;
@@ -89,23 +104,18 @@ function ksmdRange(ks) {
       };
       const a = wrap && place(kept.a);
       if (a) {
-        ks.table.chooseCell({ block, row: a.row, column: a.column });
-        end = kept.f ? place(kept.f) : null;
+        // A group hidden with its button can hold the chosen cell.
+        const seen = inSight(block, a.row, a.column);
+        ks.table.chooseCell(seen);
+        end = kept.f && seen.row === a.row && seen.column === a.column ? place(kept.f) : null;
       } else {
         end = null;
         // The chosen cell's row or column went, as Remove row takes the last row. **The cell that
         // stands nearest takes the choice**: with none chosen the focus fell on the page, and no
         // key reached the table, Ctrl+Z among them. A table left with no data row keeps its names.
-        // **The cell is in a row in sight**: a row a filter or a closed group hides takes no focus.
-        // The row below comes first, then the row above, then the names.
         if (wrap) {
           const s = size(block);
-          let row = Math.min(c.row, s.rows - 1);
-          if (row >= 0 && hiddenRows(block, row, row).length > 0) {
-            const below = ks.table.step(block, row, 1);
-            row = below < s.rows ? below : ks.table.step(block, row, -1);
-          }
-          ks.table.chooseCell({ block, row, column: Math.min(c.column, s.columns - 1) });
+          ks.table.chooseCell(inSight(block, Math.min(c.row, s.rows - 1), Math.min(c.column, s.columns - 1)));
         }
       }
       // A table that went, as an undo of its insert takes it, holds no chosen cell.

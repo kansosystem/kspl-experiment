@@ -41,6 +41,21 @@ ci ci-macos: $(SEED_EXE)
 ci-shard-%: $(SEED_EXE)
 	@$(ci_run) $@
 
+# --- `make quick`: the quick checks, then what is left to run ---
+# **The gates that find a slip in about a minute, side by side**, on any change: names and links in
+# documents, conventions, layout, lint, and each generated page or record not made again. Then
+# `tools/quick.kspl` prints the other gates the changed files reach (`tools/gate_rows.kspl`), also
+# where one of these fell. `QUICK_BASE` is the commit the change is counted from. A clone's own make
+# file adds its folders to `QUICK_ROWS`, as `<folder>/:<gate>`.
+QUICK_GATES := test-docref test-conventions test-fmt-tree lint test-docs test-surface test-seed-sum
+QUICK_BASE ?= origin/main
+## Gates|quick|The quick checks side by side, then the names of the gates the changed files still need (`QUICK_BASE=`)
+quick: $(STAGE1_EXE) $(SEED_EXE)
+	@$(ci_make) --no-print-directory -k -j$(TEST_JOBS) --output-sync=target $(QUICK_GATES); r=$$?; \
+	  ./$(SEED_EXE) run tools/quick.kspl --base='$(QUICK_BASE)' $(QUICK_ROWS) || r=$$?; \
+	  if [ $$r -eq 0 ]; then echo "# quick: every quick gate passed"; \
+	  else echo "# quick: FAILED (the gates that fell are above)"; fi; exit $$r
+
 # Caution: **With no seed, say so and return 0**: the step runs after a fall, whose cause is the
 # step above.
 ## Measure-and-inspect|ci-summary|Emit the previous round's gate listing again
@@ -55,4 +70,4 @@ ci-summary:
 ci-table: $(SEED_EXE)
 	@./$(SEED_EXE) run tools/ci.kspl table
 
-.PHONY: ci ci-macos ci-summary ci-table
+.PHONY: ci ci-macos ci-summary ci-table quick

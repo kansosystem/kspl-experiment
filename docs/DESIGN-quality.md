@@ -40,7 +40,7 @@
 | Functional suitability | self-host, `test-equiv`, `test-property`, `test-spec-claims`, `test-server-claims`, the claims runs of ksmd, ksagent and ksos, `test-negative`, `test-extract`, the package tests; `test-random-equiv` by hand | Strong: every specification's rows are checked against its code. Partial where no row can show a claim |
 | Performance efficiency | `perf-log`, `test-simd` | Partial |
 | Compatibility | `test-llvm-abi`, `test-emit-runtime`, `test-ship`, `test-lsp`, `test-layout-targets` | Strong; partial off Linux |
-| Interaction capability | `ksplc explain`, `ksplc doc`, `test-ksmd-browser`, `test-ksagent-chat` and `test-ksgui-browser` with axe-core, the CLI comparison in `test-conventions` | Strong for ksplc and for the two pages' markup, partial elsewhere |
+| Interaction capability | `ksplc explain`, `ksplc doc`, `test-ksmd-browser`, `test-ksagent-chat` and `test-kspanel-browser` with axe-core, the CLI comparison in `test-conventions` | Strong for ksplc and for the two pages' markup, partial elsewhere |
 | Reliability | `T!E` results, `lint`, `test-fuzz`, `test-sanitize`, `test-race`, `test-holes`, `test-lsp` | Strong on Linux; one thread schedule per run |
 | Security | the language's checks, `test-holes`, `test-sanitize`, the local server's tests, both pages' policy checks, the pin check | Partial: with no borrow check, a use after free is undefined |
 | Maintainability | `lint`, `test-conventions`, `test-docref`, `test-surface`, `test-fmt-tree` | Strong |
@@ -71,7 +71,7 @@
 
 **Memory and counted work are gated; time is recorded.** `perf-log` judges the compiler's peak memory during its own build, and the sizes of its tree types. It also counts the instructions of a fixed workload, `tests/checkers/perf_work.kspl`, under Cachegrind. One count is the compiler translating it, the other the program built from it. A third count is kssrv answering the plain HTTP requests of `lib/kssrv/tests/workload.kspl`, 200 times each. They are a file, a missing file, a range, a conditional request, a path out of the root and a JSON call. A fourth count is the language server's worker playing a fixed editor session, `tests/checkers/perf_lsp.kspl`. It opens three documents of about 400 lines that import each other, asks hovers and jumps to definitions, and changes one document three times. Each count may grow by a tenth over its baseline. The build time is only logged, since a time differs from machine to machine ("No fixed time bound in a test" in [`SPEC-gates.md`](SPEC-gates.md)). `test-simd` checks that ksai's marked loops are vectorized.
 
-**What is not covered**: the compiler's count is taken on a small program, not on its own build, which takes several minutes under Cachegrind. kssrv is counted over plain HTTP on one connection at a time: HTTPS, many clients at once and large files are not counted. The language server's latency is not measured. ksai's benchmarks, ksmd's `make measure` and ksgui's `make measure-ksgui` run by hand, with no baseline to judge against.
+**What is not covered**: the compiler's count is taken on a small program, not on its own build, which takes several minutes under Cachegrind. kssrv is counted over plain HTTP on one connection at a time: HTTPS, many clients at once and large files are not counted. The language server's latency is not measured. ksai's benchmarks, ksmd's `make measure` and kspanel's `make measure-kspanel` run by hand, with no baseline to judge against.
 
 ### Compatibility
 

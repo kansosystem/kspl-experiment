@@ -237,10 +237,11 @@ An expression with a call inside (`f().x`) must not be a place expression: it re
 | `x`, `a.b`, `xs[i]`, `p$`, `(p + i)$` | yes | yes |
 | `f().x`, `f()[i]` (a part of a fresh value) | no clone can be made, but once lowered it reads the temporary holding `f()` | yes, once lowered, where something takes it |
 | `b.get().v`, `f()$` (through a pointer a call returns) | no clone can be made, but it reads existing memory | yes, once lowered |
+| `xs.view()[i]`, `xs[g()]` (an element of a list a call gives, or at an index one gives) | no clone can be made, but it reads existing memory | yes, once lowered |
 
 **A read through a pointer a call returns is a copy of existing memory, not a fresh value** (`arc_read_once_lowered`). Taken as fresh, `x: = b.get().v` would get no retain, and `x`'s release would free a value the box still holds. A clone would run the call twice, so:
 1. `Operand_order` fixes the operands' order.
-2. Lowering moves the pointer into a temporary (`arc_needs_pointer_hoist` in `lower_expr_postfix`).
+2. Lowering moves the pointer into a temporary (`arc_needs_pointer_hoist` in `lower_expr_postfix`). For an element, that is the pointer `at` gives (`arc_needs_place_hold`), or the index of an array.
 3. The retain clones the lowered read (`arc_retain_lowered`).
 
 **A Result built around a place, or unwrapped from one by `!`, reads that place.** `return e.value` in a `V!E` function wraps `e.value`, and `r!` takes `r`'s payload while `r` still owns it. The verdict looks through the wrap and the `!` and retains the place.

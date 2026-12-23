@@ -244,7 +244,7 @@ function ksmdCommands(ks) {
 
   // The commands on text, which act at the model's selection, so the page's own is read first.
   const synced = (f) => (name) => {
-    ks.sync();
+    ks.syncText();
     return f(name);
   };
   // A list or a quote pressed where it stands already turns back into paragraphs, as in Word.

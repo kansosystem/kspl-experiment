@@ -74,6 +74,8 @@ make debug                         # every test main.kspl calls
 make debug-std                     # std only (an order of magnitude less to build)
 ```
 
+**`make quick` answers first, on any change.** In about a minute it checks layout, lint, links and the generated pages. Then it prints the gates your changed files still need.
+
 Note: After changing one package, `make debug-<name>` answers sooner. **It does not narrow what must be confirmed**: every package builds on `std/`, so run `make ci` before pushing ("How the gates are arranged" in [`SPEC-gates.md`](SPEC-gates.md)).
 
 ### Putting `ksplc` on the PATH (`make install`, optional)
@@ -169,7 +171,7 @@ Caution: **Do not install `mingw-w64-ucrt-x86_64-make`.** UCRT64's PATH would pi
 | `make BLAS=1` | OpenBLAS (`-openblas`) |
 | Kanso OS for bare metal (`ksos-cm*` / `ksos-rp*`), for a real microcontroller | `llvm-objcopy` and `llvm-objdump` (`-llvm`), and `arm-none-eabi-gcc` for libgcc's soft-float and 64-bit division (`-arm-none-eabi-gcc`), with `ld.lld` (`-lld`) from the first list; QEMU runs the demos. **`clang`'s package holds none of these.** Without them the build reaches the link and stops with `command not found`, or with `ARM_TOOLCHAIN_HINT`'s guidance |
 
-**ksmd's page (`make ksmd-web`) needs only the first list**: `wasm-ld` (`-lld`) and clang's wasm32 builtins (`-wasi-compiler-rt`). The browser checks (`make test-ksmd-browser`, `make test-ksagent-chat`, `make test-ksgui-browser`) also need `node` (`-nodejs`), from the same list, and Google Chrome, installed as any Windows program.
+**ksmd's page (`make ksmd-web`) needs only the first list**: `wasm-ld` (`-lld`) and clang's wasm32 builtins (`-wasi-compiler-rt`). The browser checks (`make test-ksmd-browser`, `make test-ksagent-chat`, `make test-kspanel-browser`) also need `node` (`-nodejs`), from the same list, and Google Chrome, installed as any Windows program.
 
 **The `-wasi-compiler-rt` package supplies the arithmetic helpers clang emits for wasm32**; the page stays freestanding, with no WASI system calls. Keep it at clang's version with `pacman -Syu`. Check that the file this prints exists, using the clang from `/ucrt64/bin` (`type -a clang`):
 

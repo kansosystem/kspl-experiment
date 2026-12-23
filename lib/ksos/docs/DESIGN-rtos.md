@@ -704,6 +704,7 @@ flowchart TD
 **What it receives it acknowledges, and the peer's close reaches the caller** (`lib/ksos/net/tcp_conn.kspl`, tested in `lib/ksos/tests/net_test.kspl`):
 
 * **An ACK goes once a segment has been handed over whole**, and again for a segment at a seq already passed. The peer's resend recovers a lost ACK, so the ACK is not retried.
+  * **The peer's FIN is acknowledged once.** After it, `tcp_stream_recv` returns 0 and reads no more frames. If that ACK is lost, the peer resends its FIN until it gives up. No data is lost, since the FIN comes after all of it.
 * **The peer's FIN reads as 0**, the end of the stream in `mbedtls_ssl_recv_t`'s contract. **Its RST reads as `mbedtls_err_net_conn_reset`.** Either holds on every later call.
 * **An RST counts only at the expected seq.** At any other, a third party could guess one into the window and cut the connection.
 

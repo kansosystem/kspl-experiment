@@ -1,3 +1,5 @@
+<!-- Do not edit this page: `make tutorial` writes it from ksplc/tests/notation/tutorial.kspl -->
+
 # A tutorial of KSPL
 
 **This page teaches KSPL by walking through one small program, one declaration at a time.** It is for programmers who know another language, such as Python, JavaScript or C. If you know C well, [`TUTORIAL-kspl-for-c-programmers.md`](TUTORIAL-kspl-for-c-programmers.md) teaches the same language by what C already does. Each section shows one piece of the program and says what that piece teaches. At the end, `main` puts the pieces together, and the page shows what the program prints. Joined in order, the KSPL code blocks are the whole program, which the gates compile and run; it is also one file, [`../ksplc/tests/notation/tutorial.kspl`](../ksplc/tests/notation/tutorial.kspl).
@@ -6,19 +8,17 @@
 
 **A word the page uses without explaining it**, such as *arena* or *generic*, is in "Words used throughout" in [`SPEC-documents.md`](SPEC-documents.md).
 
-**Do not edit this page.** It is written by `make tutorial` from the program and the program's own output, and `make test-docs` refuses a page older than its program.
-
 ## The types you will meet
 
 **A type is written after a name, with a colon**: `n: I32`. These are the ones the walk uses before it explains them.
 
 | Written | What it is |
 | :-- | :-- |
-| `I32` | A 32-bit signed integer |
+| `I32`, `F64` | A 32-bit signed integer; a 64-bit floating-point number |
 | `Sz` | A size or an index: a signed integer as wide as a pointer |
 | `Bool` | `true` or `false` |
-| `U8[]` | A string: a read-only slice (a view onto memory) of bytes |
-| `T@` / `T$@` | A pointer to a `T` that only reads / that can write |
+| `U8[]` | A string: a read-only slice (a view onto memory) of bytes. One byte is a `U8`, written `'a'` |
+| `T@` / `T$@` | A pointer to a `T` that only reads / that can write. `x@` points at `x`, and `p$` is the value `p` points at |
 | `T!E` | A `T`, or the error `E` when the function fails |
 
 ## The steps
@@ -48,7 +48,7 @@
 
 ## Bringing in what the program uses
 
-**An `import` names another file by its path, and the program reaches that file's names through the path's last part**: after `import std/io`, it writes `io.out()`. A name listed in braces (`{ List }`) is written bare instead.
+**An `import` names another file by its path, and the program reaches that file's names through the path's last part**: after `import std/io`, it writes `io.out()`. A name listed in braces (`{ List }`) is written bare instead. **A file can also add methods to a type it does not own**: after `import std/strnum`, a string has `line.to_f64()`.
 
 ```kspl
 import std/io
@@ -169,7 +169,7 @@ impl Shade
 
 ## A generic, and a function handed over
 
-**`<|T|>` is a type the caller chooses**, so one definition serves every type (a generic). The type is chosen at the call (`twice_of<|I32|>`). The second parameter is a function value: its type is its signature, so any function of that shape can be passed.
+**`<|T|>` is a type the caller chooses**, so one definition serves every type (a generic). The type is chosen at the call (`twice_of<|I32|>`). The second parameter is a function value: its type is its signature, so any function of that shape can be passed. **A `Callable1` or a `Callable2` takes a function whose parameters end with `;`**, as in `names.order_by(fn(left, right; ) { … }, arena)`. Behind the `;` stand the locals it reads.
 
 ```kspl
 priv fn twice_of<|T|>(value: T, add: fn(a: T, b: T): T): T
@@ -285,7 +285,7 @@ priv $seen: Sz = 0
 
 ## Where memory comes from, and leaving two loops
 
-**An arena hands out memory and takes it all back at once.** So a `List` (a list that grows) built on one is let go with it, and nothing is freed one by one. A label on a `for` (`outer:`) lets `break` name which loop it leaves.
+**An arena hands out memory and takes it all back at once.** So a `List` (a list that grows) built on one is let go with it, and nothing is freed one by one. A label on a `for` (`outer:`) lets `break` name which loop it leaves. The size in `Arena(1024 * 1024)` is no limit: an arena takes its memory in chunks, and this is the largest one.
 
 ```kspl
 priv fn gather(arena: Arena$@): List<|U8[]|>
@@ -369,6 +369,8 @@ defer comes out last.
 
 | You want to | Read |
 | :-- | :-- |
+| Write a small tool: strings, lists, dictionaries, files and the command line, each beside its Python form | [`HOWTO-port-a-python-tool.md`](HOWTO-port-a-python-tool.md) |
+| Find what replaces a habit from another language, such as `while` or `a[0:3]` | Appendix A of [`SPEC-programming-language.md`](SPEC-programming-language.md) |
 | Look a rule up: the language rule by rule, not for reading through | [`SPEC-programming-language.md`](SPEC-programming-language.md) |
 | Set a project of your own up. That covers an executable to hand out and a program split over files. It also covers VS Code with the language server and the debugger | [`HOWTO-set-up-a-project.md`](HOWTO-set-up-a-project.md) |
 | Find what the standard library offers: every file, then one file's names | `ksplc doc std`, then `ksplc doc std/io` |

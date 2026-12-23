@@ -1115,7 +1115,7 @@ extern fn on_ready(status: I32)                  // published: it has a body
 
 **Why no string**: every machine KSPL builds for has one C calling convention (the machine list in `ksplc/base/target.kspl`). A string would only repeat `"C"`, or name a convention that is not so (Principle 5). **Where a second convention would go**: on such a machine (32-bit Windows has `stdcall`), an attribute such as `#stdcall` would mark the few declarations that use it. No such attribute exists until such a machine does.
 
-**Why not an attribute**: deleting every `#` line leaves the program's logic unchanged ("10. Compiler directives and attributes" in [`SPEC-programming-language.md`](SPEC-programming-language.md)). Deleting the mark that publishes a function takes away the name C links to, so the program no longer links. That mark makes a symbol, as `import` makes a name, so it is not written with `#`.
+**Why not an attribute**: a notation with `#` makes no name ("10. Compiler directives and attributes" in [`SPEC-programming-language.md`](SPEC-programming-language.md)). Deleting the mark that publishes a function takes away the name C links to, so the program no longer links. That mark makes a symbol, as `import` makes a name, so it is not written with `#`.
 
 **Where each form stands**:
 

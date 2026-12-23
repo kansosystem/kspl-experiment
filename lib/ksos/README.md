@@ -239,7 +239,7 @@ This table is the canonical record of checks on the real car: a Freenove 4WD car
 | The Arduino sample (`06.2_Multi_Functional_Car`) | ✅ (the car moves) |
 | `make ksos-rp2040`'s build, link and objdump | ✅ |
 | `make ksos-rp2040-buzzer`'s UF2 | ✅ (with the format's own self-check) |
-| The bundled firmware (`make ksos-rp2040-board` / `make ksos-rp2040-net`) | **not confirmed** (each ✅ below is from per-feature firmware) |
+| The bundled firmware (`make ksos-rp2040-board` / `make ksos-rp2040-net`) | **not confirmed** as a whole. Each ✅ below is from per-feature firmware, except a row that names one of these two |
 | **ksos running** | ✅ (stage 1: the buzzer sounded, from boot ROM to GPIO output) |
 | GPIO output (`ksos/drivers/rp2040/gpio`) | ✅ |
 | The clock tree (`ksos/drivers/rp2040/clocks`) and µs timer (`rp2040/timer`) | ✅ (pitch and interval matched; stage 2a) |

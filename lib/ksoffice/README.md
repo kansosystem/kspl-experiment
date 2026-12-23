@@ -104,12 +104,14 @@ fn main(): I32
 
 Run `make test` from this folder with `ksplc`, a C compiler and zlib installed ([`lib/ksoffice/Makefile`](Makefile)). [`lib/ksoffice/ksplc.toml`](ksplc.toml) declares the package's name and the packages it uses.
 
+`make test-ksoffice-fuzz` from the root, or `make test-fuzz` here, reads damaged Office files on a fixed seed ([`lib/ksoffice/tests/fuzz_main.kspl`](tests/fuzz_main.kspl)). The reader is built with the address sanitizer where the C compiler holds its runtime.
+
 ## What is here
 
 | File | Content |
 | :-- | :-- |
 | [`lib/ksoffice/package.kspl`](package.kspl) | The parts, their relationships, the namespaces of a Strict file, and the changed file |
-| [`lib/ksoffice/tests/`](tests/) | Files read, changed and added to, both kinds of namespace, and each refusal |
+| [`lib/ksoffice/tests/`](tests/) | Files read, changed and added to, both kinds of namespace, each refusal, and the fuzz target |
 
 Run `ksplc doc lib/ksoffice/package.kspl` to list the published API.
 

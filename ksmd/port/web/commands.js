@@ -77,7 +77,7 @@ const COMMANDS = [
   ["pic-text", "Text…"], ["pic-mono", "Mono"], ["pic-delete", "Delete shape"],
   ["pic-chart", "Edit chart…"], ["pic-width", "Width…"], ["pic-caption", "Caption…"],
   ["pic-alt", "Alt text…"], ["pic-open", "Edit the included file"],
-  ["pic-print", "Leave out of print"], ["pic-remove", "Remove"],
+  ["pic-print", "Leave out of print"], ["pic-remove", "Remove", "Delete"],
 ];
 // The clipboard type that carries a whole table as ksmd's own source, so ksmd pastes it whole.
 const KSMD_TYPE = "application/x-ksmd";

@@ -494,7 +494,7 @@ include mk/install.mk
 include mk/programs.mk
 include mk/ksmd.mk
 include mk/ksagent.mk
-include mk/ksgui.mk
+include mk/kspanel.mk
 
 # **Last**: `make help` lists the `##` lines read before it (the reason is in mk/help.mk's header).
 include mk/help.mk

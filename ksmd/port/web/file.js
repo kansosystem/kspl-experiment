@@ -803,10 +803,19 @@ function ksmdFiles(ks, api) {
   ks.changed.push(edited);
   // **The formula bar's box stands outside the document**, so the whole page is listened to: typed
   // there, a cell's text held no draft, and a reload lost it.
+  let typed = false; // whether a cell was typed in since the last one closed
   document.addEventListener("input", (e) => {
     const open = ks.table.editing();
     const cell = e.target.classList && e.target.classList.contains("cell-input");
-    if (cell || (open && e.target === open.input)) edited();
+    if (!cell && !(open && e.target === open.input)) return;
+    typed = true;
+    edited();
+  });
+  // Esc drops what was typed, and that is no edit of the document: the draft goes, or is written
+  // again without it. The page went on saying "Not saved", and offered the dropped text later.
+  ks.cellShut.push(() => {
+    if (typed) one(holdAside);
+    typed = false;
   });
   // Picture ▸ Edit the included file (`picture.js`). The included file opens in a tab of its own:
   // its own history, its own save, its own draft.

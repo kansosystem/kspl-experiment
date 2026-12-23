@@ -28,6 +28,15 @@ function ksmdChoices(ks) {
     el.classList.add("looked");
   }
 
+  // The choice a cell's value is, or undefined. A number is the choice of the same number, however
+  // the list spells it (`1.50`).
+  function choiceOf(list, byName, v) {
+    if (v[0] === ks.CELL.NUMBER) {
+      return list.find(([text]) => /^-?\d/.test(text) && ks.compareNumbers(v[1], Number(text)) === 0);
+    }
+    return v[0] === ks.CELL.TEXT || v[0] === ks.CELL.DATE ? byName.get(lower(String(v[1]))) : undefined;
+  }
+
   // Notes each column's choices on a rendered table, marks the cells off their list, and paints
   // the choices' colours on their cells, or on their whole rows. Only the cells `only(row,
   // column)` names are marked and painted (`dress` in `table.js`).
@@ -42,7 +51,7 @@ function ksmdChoices(ks) {
       const byName = new Map(list.map((one) => [lower(one[0]), one]));
       wrap.values.forEach((row, r) => {
         const v = row[c];
-        const one = v && v[0] === ks.CELL.TEXT ? byName.get(lower(String(v[1]))) : undefined;
+        const one = v && v.length > 1 ? choiceOf(list, byName, v) : undefined;
         const off = v && v.length > 1 && !one;
         const el = ks.table.cellAt(wrap, r, c);
         if (!el) return;

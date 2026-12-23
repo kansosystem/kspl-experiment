@@ -59,14 +59,14 @@ function ksmdPopup(ks) {
     fit(el, part);
   }
 
-  // Moves the focus through a menu's items, `list`, by Up, Down, Home and End, and says whether
-  // the key was one of them. Up and Down go round from one end to the other.
-  function move(e, list) {
+  // Moves the focus through a menu's items, or a bar's tools, `list`, and says whether the key was
+  // one that does: `back` and `on`, which go round from one end to the other, Home or End.
+  function move(e, list, back = "ArrowUp", on = "ArrowDown") {
     if (list.length === 0) return false;
     const at = list.indexOf(document.activeElement);
     let next = null;
-    if (e.key === "ArrowDown") next = list[at < 0 ? 0 : (at + 1) % list.length];
-    else if (e.key === "ArrowUp") next = list[at < 0 ? list.length - 1 : (at - 1 + list.length) % list.length];
+    if (e.key === on) next = list[at < 0 ? 0 : (at + 1) % list.length];
+    else if (e.key === back) next = list[at < 0 ? list.length - 1 : (at - 1 + list.length) % list.length];
     else if (e.key === "Home") next = list[0];
     else if (e.key === "End") next = list[list.length - 1];
     if (!next) return false;

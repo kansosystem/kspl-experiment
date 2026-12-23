@@ -26,9 +26,10 @@ function ksmdStart(root, bar, status, wasmBytes) {
   return WebAssembly.instantiate(wasmBytes, imports).then((made) => {
     const w = made.instance.exports;
     mem = w.memory;
-    // `changed` and `rendered` hold what runs after an action changed the document, or showed one.
+    // `changed` and `rendered` hold what runs after an action changed the document, or showed one,
+    // and `cellShut` what runs after a cell's box closed with the cell shown as it was.
     const ks = { root, bar, w, enc, composing: null, stopped: false, sel: null, cell: null,
-      changed: [], rendered: [] };
+      changed: [], rendered: [], cellShut: [] };
 
     // The numbers and letters the editor's JSON uses, by name. Caution: **Change these and the
     // editor together**: `ksmd/port/web/view.kspl` writes the kinds, places and letters
@@ -198,6 +199,13 @@ function ksmdStart(root, bar, status, wasmBytes) {
       const a = ks.view.spotAt(s.anchorNode, s.anchorOffset);
       const f = ks.view.spotAt(s.focusNode, s.focusOffset);
       if (a && f) ks.select(a, f);
+    };
+    // The same for what goes into the text. With a picture chosen, that is the gap below it: the
+    // editor's caret still stands where the person wrote last, out of sight.
+    ks.syncText = () => {
+      const p = ks.picture.chosen();
+      if (p) ks.place([ks.SPOT.BLOCK_GAP, p.block + 1, 0, 0]);
+      else ks.sync();
     };
     // Puts the caret on a spot, such as a gap, or the selection from one spot to another, in the
     // text, and shows it there. It leaves a table.

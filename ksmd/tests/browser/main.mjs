@@ -799,7 +799,7 @@ Object.assign(sections, documents({ page, js, press, type, click, menu, load, sa
 Object.assign(sections, diagrams({ page, js, settle, press, type, click, menu, load, saves, source }));
 Object.assign(sections, formulaHelp({ page, js, settle, until, press, type, click, menu, load, saves }));
 Object.assign(sections, pasting({ page, js, press, type, click, menu, load, saves }));
-Object.assign(sections, keyboard({ js, until, press, type, click, menu, load, saves, openCell, rightClick }));
+Object.assign(sections, keyboard({ js, page, until, press, type, click, menu, load, saves, openCell, rightClick, select, settle }));
 Object.assign(sections, formulaBar({ js, settle, until, press, type, click, menu, load, saves, openCell,
   rightClick }));
 Object.assign(sections, hostile({ page, browser, js, settle, load }));

@@ -337,6 +337,24 @@ export function sizes({ page, media, js, settle, until, press, type, click, drag
     await menu("undo");
     await saves("each is one step of undo", t(' {bold="on" italic="on" underline="on" strike="on"}',
       ' {bold="on" italic="on" underline="on" strike="on"}'));
+
+    // A column with no width fits its bold text, and the first cell's own font moves no column.
+    // DejaVu Sans's bold is much wider than its plain; where it is missing, the page's own font does.
+    await js("document.querySelector('#doc').style.fontFamily = 'DejaVu Sans'");
+    const first = () => js("[...document.querySelectorAll('#doc col')].map((c) => c.style.width).join(' ')");
+    const wide = (one, two) => `${H}:::table name="t"\n| "a" | "b" | "c" |\n| "x"${one} | 1 | 1 |\n` +
+      `| "Total for the whole first quarter"${two} | 1234567890123.45${two} | 1 |\n:::\n`;
+    const cut = () => js(`[0, 1].map((c) => { const cell = document.querySelector('#doc td[data-r="1"][data-c="' + c + '"]');
+      const range = document.createRange(); range.selectNodeContents(cell);
+      return range.getBoundingClientRect().width > cell.getBoundingClientRect().width - 2; }).join(' ')`);
+    await load(wide("", ' {bold="on"}'));
+    check(await cut() === "false false", "a column with no width fits its bold text and number", await cut());
+    await load(wide("", ""));
+    const plain = await first();
+    await load(wide(' {size=24 bold="on"}', ""));
+    check(await first() === plain, "a size and bold on the first cell leave each column as wide as it was",
+      `${plain} | ${await first()}`);
+    await js("document.querySelector('#doc').style.fontFamily = ''");
   },
 
   // Centre across columns, as Excel's Center Across Selection: a value shows centred over the

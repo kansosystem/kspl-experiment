@@ -278,7 +278,7 @@ export function tools({ browser, page, media, js, settle, until, press, type, se
         "in a group that shows, Hide detail can be pressed and Show detail cannot");
       await menu("group-hide");
       await saves("Hide detail hides the group of the chosen row", table("rows 2-4, rows 5-6 closed"));
-      check(await can("group-show") && !await can("group-hide"), "and once it is hidden, the other way round");
+      check(await can("group-show"), "and once it is hidden, Show detail can, from the row beside it");
       check(await hidden() === "5 6", "and its rows go out of sight", await hidden());
       await click('#doc td[data-r="2"][data-c="0"]');
       await press("ArrowLeft", ALT | SHIFT);

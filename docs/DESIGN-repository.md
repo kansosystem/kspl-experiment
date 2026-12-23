@@ -160,7 +160,7 @@ flowchart LR
 | Where | What stands there |
 | :-- | :-- |
 | The top | The programs (`ksplc/`, `ksmd/`, `ksagent/`), `std/`, and the folders that serve the whole repository (`docs/`, `tests/`, `tools/`, `mk/`, `data/`) |
-| `lib/` | The libraries (`lib/ksai/`, `lib/ksdb/`, `lib/kspeg/`, `lib/kscrypt/`, `lib/ksimage/`, `lib/kszip/`, `lib/ksxml/`, `lib/ksoffice/`, `lib/kssrv/`, `lib/ksgui/`, `lib/ksos/`) |
+| `lib/` | The libraries (`lib/ksai/`, `lib/ksdb/`, `lib/kspeg/`, `lib/kscrypt/`, `lib/ksimage/`, `lib/kszip/`, `lib/ksxml/`, `lib/ksoffice/`, `lib/kssrv/`, `lib/kspanel/`, `lib/ksos/`) |
 
 **The folder does not change a name.** A library's files are still imported as `ksai/…`, since a package names itself ("A package names itself, and names what it uses" below). The compiler finds a library in the `lib/` beside `std`'s folder with nothing set. `make install` puts the same `lib/` beside the installed `std/`, so a program outside the repository imports `ksai/…` the same way. The release zip carries `std/`, and of `lib/` only ksmd's server library `kssrv`, built into ksmd's programs. A file in `lib/ksai/` owes a notice, and the zip holds no such file ("What recipients are owed: one table, held by a gate" below).
 
@@ -168,12 +168,12 @@ flowchart LR
 
 ### What stands in `std`, and what under `lib/`
 
-**`std` holds plain KSPL that many packages use, and what the compiler itself needs.** `std/json` serves the compiler's diagnostics and language server, and five packages besides. `std/http` serves ksgui, kssrv and ksai.
+**`std` holds plain KSPL that many packages use, and what the compiler itself needs.** `std/json` serves the compiler's diagnostics and language server, and five packages besides. `std/http` serves kspanel, kssrv and ksai.
 
 **`lib/` holds four kinds of library:**
 
 * **A binding to a library from outside the toolchain**: `kscrypt`, `ksimage` and `kszip` ("The standard library reaches only itself" below).
-* **A large field of work of its own**: AI (`ksai`), a GUI (`ksgui`), an OS (`ksos`), a server (`kssrv`) and a database (`ksdb`).
+* **A large field of work of its own**: AI (`ksai`), a GUI (`kspanel`), an OS (`ksos`), a server (`kssrv`) and a database (`ksdb`).
 * **Plain KSPL that few packages use so far**: `kspeg` and `ksxml`.
 * **A layer over two of these**: `ksoffice`, the parts of Word and Excel files, over `kszip` and `ksxml`.
 
@@ -210,7 +210,7 @@ flowchart LR
 
 #### Where an unneeded `pub` is reported
 
-**[I0402] can be enabled for `ksmd/`, `ksagent/` and `tools/` as well as `ksplc/`, but not for the units distributed and used elsewhere (`std/`, `lib/ksdb/`, `lib/ksai/`, `lib/kscrypt/`, `lib/ksimage/`, `lib/kszip/`, `lib/ksxml/`, `lib/ksoffice/`, `lib/kssrv/`, `lib/ksgui/`, `lib/ksos/`).** Their `pub` is a contract with outside users that references inside the repository cannot judge. Read the header of `all.kspl` before adding.
+**[I0402] can be enabled for `ksmd/`, `ksagent/` and `tools/` as well as `ksplc/`, but not for the units distributed and used elsewhere (`std/`, `lib/ksdb/`, `lib/ksai/`, `lib/kscrypt/`, `lib/ksimage/`, `lib/kszip/`, `lib/ksxml/`, `lib/ksoffice/`, `lib/kssrv/`, `lib/kspanel/`, `lib/ksos/`).** Their `pub` is a contract with outside users that references inside the repository cannot judge. Read the header of `all.kspl` before adding.
 
 **Inside `tests/` itself it is the reverse.** No package imports that leaf, so a `pub` there has no user outside the unit, and the diagnostic is enabled (`tests/ksplc.toml`). A `pub` inside the materials (`negative/`, `lint/`, and forms held in `"""…"""`) is not reported, since they are written to make a visibility diagnostic fire.
 
@@ -292,7 +292,7 @@ flowchart LR
 
 **Why `std` and not a package of test helpers**: such a package would need a test-only `uses`, and `std`'s own tests could not use it. A harness in the standard library gives every package's tests the one shape the gates read. This repository's own suites run on it, so it does not stay too thin to use.
 
-**The helpers for a test's scratch files stay in `std/tests/` and are shared from there: `std/tests/scratch.kspl`.** It shows a file's permissions as `ls -l` does, sets them with `chmod`, makes a symbolic link with `ln -s`, and removes a scratch tree without following a link. Every package's tests import it, as std's own do. It knows no repository, so the root `tests/` is the wrong place for it. It does not join `std`'s published API either. It asks the system's own tools, so its answers are their text. On Windows it shows no permissions and makes no link. Published, that text would become `std`'s API to keep, for names only a test calls. Removing a tree stays out of `std/fs` for a second reason. It checks a folder, then enters it, and that race is harmless only in a tree the test made. It holds no test, so a test of another package imports it without taking std's tests in.
+**The helpers for a test's scratch files stay in `std/tests/` and are shared from there: `std/tests/scratch.kspl`.** It shows a file's permissions as `ls -l` does, sets them with `chmod`, makes a symbolic link with `ln -s`, and removes a scratch tree without following a link. Every package's tests import it, as std's own do. It knows no repository, so the root `tests/` is the wrong place for it. It does not join `std`'s published API either. It asks the system's own tools, so its answers are their text. On Windows it shows no permissions and makes no link. Published, that text would become `std`'s API to keep, for names only a test calls. Removing a tree stays out of `std/fs` for a second reason. It checks a folder, then enters it, and that race is harmless only in a tree the test made. It holds no test, so a test of another package imports it without taking std's tests in. `std/tests/md_table.kspl` stands beside it for the same reasons. It reads the rows of a Markdown table, for the tests that hold a program to its specification's rows.
 
 ### A path's `..` is resolved by its spelling
 
@@ -395,7 +395,7 @@ Where else the token must not travel, and why, is "How the token gets across" in
 
 ## Why one repository
 
-Kanso holds fifteen packages (`ksagent` / `ksai` / `kscrypt` / `ksdb` / `ksgui` / `ksimage` / `ksmd` / `ksoffice` / `ksos` / `kspeg` / `ksplc` / `kssrv` / `ksxml` / `kszip` / `std`) in one repository. **This is the decision not to split.** Most changes touch more than one package, and the compiler cannot be built without the standard library.
+Kanso holds fifteen packages (`ksagent` / `ksai` / `kscrypt` / `ksdb` / `ksimage` / `ksmd` / `ksoffice` / `ksos` / `kspanel` / `kspeg` / `ksplc` / `kssrv` / `ksxml` / `kszip` / `std`) in one repository. **This is the decision not to split.** Most changes touch more than one package, and the compiler cannot be built without the standard library.
 
 ### What happens if it is split
 

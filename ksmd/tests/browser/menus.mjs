@@ -9,6 +9,25 @@ import { ALT, CTRL, H, SHIFT, cellAt, check } from "./drive.mjs";
 export function menus({ browser, js, until, press, type, select, click, clickBelow, menu, point,
   rightClick, doubleClickAt, dragTo, load, saves, source, openCell }) {
   return {
+  // A group's button takes the open cell first, as a menu's command does: where the column refuses
+  // its text, the group stays open, so the cell is never out of sight.
+  async groupOverRefusedCell() {
+    const hidden = () => js("Array.from(document.querySelectorAll('#doc tbody tr'))" +
+      ".map((tr, r) => (tr.hidden ? r + 1 : '')).filter(String).join(' ')");
+    const picky = `${H}:::table name="t" choices="Open|Done" groups="rows 2-3"\n| "a" |\n| "Open" |\n| "Open" |\n| "Done" |\n:::\n`;
+    await load(picky);
+    await click('#doc td[data-r="1"][data-c="0"]');
+    await type("Opem");
+    await click("#doc .outline-toggle");
+    check(await hidden() === "" && await js("document.activeElement.value") === "Opem",
+      "a group stays open over a cell whose text the column refuses", await hidden());
+    // The browser's own list of the choices can take the first Esc to close itself.
+    await press("Escape");
+    if (await js("!!document.querySelector('#doc .cell-input')")) await press("Escape");
+    await click("#doc .outline-toggle");
+    check(await hidden() === "2 3", "and hides once the text is dropped", await hidden());
+  },
+
   // The menu bar: a press opens a menu, pointing switches while one is open, a flyout opens on
   // pointing, and Esc, a press outside and a chosen command close it. The keys work it too.
   async menus() {

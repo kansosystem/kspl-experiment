@@ -36,6 +36,8 @@ Arguments after the script name go to the program:
 ./ksplc run hello.kspl --name=Kanso    # --name=Kanso is received by hello.kspl
 ```
 
+The program reads them with `sys.args()`, after `import std/sys`. `sys.args()[0]` is the program's own name, and `sys.args()[1]` is the first argument.
+
 **A first line `#!/usr/bin/env -S ksplc run` makes the script executable** as `./hello.kspl`, once `ksplc` is on the PATH. That *shebang* does nothing in Windows's native shell, so write `ksplc run <script.kspl>` there.
 
 ## Working in another folder

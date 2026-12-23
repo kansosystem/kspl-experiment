@@ -240,6 +240,8 @@ What each text function gives is "Functions by name" in [`SPEC-editing-page.md`]
 * **A column takes only the values on its list**, so the filter and `count_if` see "Done", never "done".
 * **A typed value equals a choice without regard to case, and the cell holds the choice as the list spells it.** Any other value is refused, typed, pasted, filled or copied; an empty cell is allowed.
   * **Only the letters A to Z ignore case.** "äpfel" does not equal the choice "Äpfel". Folding every letter would need Unicode's case tables, which `std` does not hold; it waits until a person meets the need. The page marks a cell by the same rule, so it never marks a value the editor takes.
+* **A choice keeps the kind that its text has when typed**: from the list `1|2|3`, a cell holds the number 2. Kept as text, a column of scores would total 0, with no sign of why. Excel's list gives numbers too.
+  * Text on the list that reads as a value off it stays text. So `11/6` is chosen as it stands, and does not become a date.
 * **A list belongs to a column**, as a format does. A cell that already holds another value keeps it, and the page marks it.
 * **Only a list.** Number ranges, dates and formula conditions are left out, and so is a list taken from another table.
 * **`color_rows` shows the rows of an issue list in their state at a glance.** A column's colour rule stands over a row's colours.

@@ -45,6 +45,14 @@ flowchart LR
 | **Lower** | Flattens the checked tree into a simple shape that suits either output | `lower/` |
 | **Genc / Genllvm** (the *backends*) | Write the C99 or the LLVM IR | `gen/c/`, `gen/llvm/` |
 
+**To follow one compile through the source, start at `run_compiler` in [`main.kspl`](main.kspl).** It drives `Compiler` in [`compile/pipeline.kspl`](compile/pipeline.kspl), which calls these in order:
+
+1. `parse_file`: Parse.
+2. `run_semantic_analysis`: Desugar, then Sema over the declarations, then over the bodies.
+3. `run_lower_and_codegen`: Lower, then Genc or Genllvm.
+
+"A worked example: one expression through each layer" in [`ksplc/docs/DESIGN-sema.md`](docs/DESIGN-sema.md) shows what each stage makes of one line, `p.distance()`.
+
 ## What is here
 
 The pipeline's folders come first, in the order the data flows, and `compile/`, which runs them. Then come `base/`, `lsp/`, `fmt/` and `tools/`, the grammar and the seed, and the suites under `tests/`. Each section names its folder's files and ends with its design chapter.
@@ -62,7 +70,7 @@ Directly in this folder:
 **It reads the source text, builds the AST and normalizes it**, so that every kind of node has one fixed layout.
 
 * [`load.kspl`](parse/load.kspl) — `load_and_parse_file`, the one function that runs the loading, and follows the `import`s itself.
-* [`normalize.kspl`](parse/normalize.kspl), with [`normalize_decl.kspl`](parse/normalize_decl.kspl) and [`normalize_stmt.kspl`](parse/normalize_stmt.kspl) — normalizing the tree, with declarations and statements apart.
+* [`normalize.kspl`](parse/normalize.kspl), with [`normalize_decl.kspl`](parse/normalize_decl.kspl) and [`normalize_stmt.kspl`](parse/normalize_stmt.kspl) — normalizing the tree, with declarations and statements apart. `treeify_expr` in the last folds `a + b + c` into nodes of two operands, of the kind `k_expr`.
 * [`layout.kspl`](parse/layout.kspl) — turns the indentation notation (`.kspl`) into the brace shape; [`line_cont.kspl`](parse/line_cont.kspl) decides what joins a line to the next, for the formatter too.
 * [`source_fix.kspl`](parse/source_fix.kspl) — fixes the source's spelling before analysis.
 * [`desugar.kspl`](parse/desugar.kspl), with [`desugar_slice.kspl`](parse/desugar_slice.kspl) and [`desugar_closure.kspl`](parse/desugar_closure.kspl) — the sugar that needs no types; [`format_spec.kspl`](parse/format_spec.kspl) reads a string interpolation's format specifier (the `6` in `\{x:6\}`).
@@ -141,8 +149,6 @@ Both backends' design, and what each refuses, is "The backends (Genc / Genllvm) 
 
 * [`pipeline.kspl`](compile/pipeline.kspl) — the `Compiler` that runs the stages in order.
 * [`source_checks.kspl`](compile/source_checks.kspl) — the checks on the source's own spelling (the indentation, the comments), run once the declarations are collected.
-
-Where the order is written is "From source code to a binary" in [`ksplc/docs/DESIGN-compiler.md`](docs/DESIGN-compiler.md).
 
 ### base/ — the foundation every layer stands on
 

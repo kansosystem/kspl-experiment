@@ -28,6 +28,12 @@ fn main()
 
 **Every file builds with the toolchain alone**: the compiler and a C compiler. `std/net`, `std/http`, `std/reactor`, `std/subproc` and `std/fs` reach the operating system through the C runtime that every program links. No file binds a C library from outside the toolchain ("The standard library reaches only itself" in [`../docs/DESIGN-repository.md`](../docs/DESIGN-repository.md)).
 
+### `std/tests/`
+
+std's own tests live here, in no listing above. Their entry point is `run_std` in `std/tests/all.kspl`, which `make debug` calls. Where a test goes is "A test of a unit's inside goes inside that unit" in [`docs/DESIGN-repository.md`](../docs/DESIGN-repository.md). **`make test` runs them from this folder** with nothing but a `ksplc`, so a copy of the folder tests itself ([`std/Makefile`](Makefile)).
+
+**`make test-fuzz` feeds broken input to std's readers** through `std/tests/read_prog.kspl`, and checks a round trip where std has a writer ("Fuzzing watches the program from outside" in [`std/docs/DESIGN-system.md`](docs/DESIGN-system.md)). The broken inputs are made from seeds: std's own writers, and the JSON files in the folder `FUZZ_SEEDS` names. That folder is this one unless `FUZZ_SEEDS` is set; the repository passes its root (`make test-std-fuzz`).
+
 ### How many files one import brings along
 
 Importing one file of `std` also compiles the files it imports. **`std/lang` and `std/libc` go into every program**: `std/lang` as "9.2 Which names an import brings in" in [`../docs/SPEC-programming-language.md`](../docs/SPEC-programming-language.md#92-which-names-an-import-brings-in) says, and `libc` because `panic` writes its message and stops the program through it. Above those two, the files form tiers by how many files one import compiles.
@@ -50,12 +56,6 @@ Caution: **Do not add line counts to this table**: every edit changes them, and 
 | `filepath` `sys` `json` `fs` `subproc` `http` `http_body` `jsonrpc` `argparse` `verdict` `fuzz`, which use those above | 9+ |
 
 Why the tiers hold is "Why one import brings few files along" in [`std/docs/DESIGN-core.md`](docs/DESIGN-core.md).
-
-### `std/tests/`
-
-std's own tests live here, in no listing above. Their entry point is `run_std` in `std/tests/all.kspl`, which `make debug` calls. Where a test goes is "A test of a unit's inside goes inside that unit" in [`docs/DESIGN-repository.md`](../docs/DESIGN-repository.md). **`make test` runs them from this folder** with nothing but a `ksplc`, so a copy of the folder tests itself ([`std/Makefile`](Makefile)).
-
-**`make test-fuzz` feeds broken input to std's readers** through `std/tests/read_prog.kspl`, and checks a round trip where std has a writer ("Fuzzing watches the program from outside" in [`std/docs/DESIGN-system.md`](docs/DESIGN-system.md)). The broken inputs are made from seeds: std's own writers, and the JSON files in the folder `FUZZ_SEEDS` names. That folder is this one unless `FUZZ_SEEDS` is set; the repository passes its root (`make test-std-fuzz`).
 
 ## Pitfalls
 

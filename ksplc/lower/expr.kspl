@@ -54,6 +54,18 @@ fn build_linked_method_call(recv: Ast_node$@, method_node: Ast_node$@, args: Ast
     m_acc.def_node = method_node
     m_acc.get_child(1).def_node = method_node
     return call_node
+
+priv fn retain_result(lctx: Lowering_ctx$@, unwrap: Unwrap_ctx, loc: base_ast.Loc) //<
+    //< A count of its own for the error branch, where the Result belongs to a binding
+    if unwrap.err_type_id <= 0 || !lctx.sema.env.type_is_managed(unwrap.err_type_id)
+        return
+    ops: = base_ast.new_ast_node_list()
+    lower_arc.emit_managed_op(lctx,
+        Ast_node.build_ident(unwrap.res_name, unwrap.res_type_id, loc), unwrap.res_type_id, "retain",
+        ops, 0)
+    for op in ops
+        unwrap.then_block.add_child(op)
+
 priv fn gen_result_placeholder(lctx: Lowering_ctx$@, type_id: I32, is_void: Bool,
     loc: base_ast.Loc): U8$[] //<
         //< It declares the temporary that holds the expression's result
@@ -160,7 +172,11 @@ impl Ast_node
 
     priv fn lower_try_op(r: Self$@, lctx: Lowering_ctx$@)
         loc: = r.loc
+        recv_owned: = r.get_postfix_receiver().is_arc_fresh(lctx)
         u: = setup_result_unwrap(r.get_postfix_receiver(), r.type_id, lctx, loc)
+        // The error of a Result a binding keeps is a copy, so the caller gets a count of its own.
+        if !recv_owned
+            retain_result(lctx, u, loc)
 
         if lctx.has_cleanups(0)
             start_defer: = lctx.pre_stmts.len
@@ -226,6 +242,10 @@ impl Ast_node
                     id_node.def_node = err_id_node.def_node
             u.then_block.add_child(err_decl)
 
+        // The branch owns the error until any way out of it (`arc_scope` below), as a `switch`
+        // arm owns its bindings.
+        if !recv_owned
+            retain_result(lctx, u, loc)
         start_catch: = lctx.pre_stmts.len
         label_catch: = lctx.gen_label_name()
         old_fb: = lctx.fb
@@ -238,6 +258,13 @@ impl Ast_node
         outer_lasting: = lctx.lasting_decls
         lasting: = lctx.open_lasting(!u.is_void)
         lctx.fb.lasting = lasting
+
+        branch_depth: = lctx.cleanup_stack.len
+        arc_scope: = base_ast.new_ast_node_list()
+        if u.err_type_id > 0 && lctx.sema.env.type_is_managed(u.err_type_id)
+            res_ref: = Ast_node.build_ident(u.res_name, u.res_type_id, loc)
+            lower_arc.emit_managed_op(lctx, res_ref, u.res_type_id, "release", arc_scope, 0)
+        lctx.cleanup_stack.push(arc_scope)
 
         lctx.relocating += 1
         if target_block != null
@@ -256,6 +283,12 @@ impl Ast_node
                 u.then_block.add_child(child)
         else if target_expr != null && !discard
             append_result_or_expr(u.then_block, val_name, u.val_type_id, target_expr, u.is_void, loc)
+
+        // The end of the branch releases as `lower_block` does, a jump before it or not.
+        start_release: = lctx.pre_stmts.len
+        lctx.inject_cleanups(branch_depth)
+        lctx.flush_pre_stmts_to_node(start_release, u.then_block)
+        lctx.cleanup_stack.truncate(branch_depth)
 
         if is_label_used
             u.then_block.add_child(Ast_node.build_label_stmt(label_catch, loc))
@@ -280,14 +313,18 @@ impl Ast_node
                 for op in ops
                     else_block.add_child(op)
 
+        // A statement throwing a fresh Result's success away (`maybe(2) catch {}`,
+        // lower_stmt_expr): the Result still owns it. One a binding owns keeps it.
+        if u.is_void && recv_owned && lctx.sema.env.type_is_managed(u.res_type_id)
+            else_block = Ast_node.build_block(loc)
+            res_ref: = Ast_node.build_ident(u.res_name, u.res_type_id, loc)
+            ops: = base_ast.new_ast_node_list()
+            lower_arc.emit_managed_op(lctx, res_ref, u.res_type_id, "release", ops, 0)
+            for op in ops
+                else_block.add_child(op)
+
         if_node: = Ast_node.build_if_stmt(u.is_err_expr, u.then_block, else_block, loc)
         lctx.pre_stmts.push(if_node)
-        // A statement throwing a fresh Result's success away (`maybe(2) catch {}`,
-        // lower_stmt_expr): the Result still owns it, and its release frees it on success. A Result
-        // a binding owns keeps it.
-        if u.is_void && recv_owned && lctx.sema.env.type_is_managed(u.res_type_id)
-            res_ref: = Ast_node.build_ident(u.res_name, u.res_type_id, loc)
-            lower_arc.emit_managed_op(lctx, res_ref, u.res_type_id, "release", lctx.pre_stmts, 0)
         r.finalize_or_void(val_name, u.val_type_id, u.is_void)
 
     fn lower_result_wrap(r: Ast_node$@, lctx: Lowering_ctx$@) //<
@@ -474,6 +511,7 @@ impl Ast_node
         op_text: = r.get_child(1).text
         // Read before the operands are lowered: each of them can name a place of its own.
         taken_fresh: = lctx.building == r
+        held: = r.arc_needs_place_hold(lctx)
         // A part read off a fresh value holds the value first, which also fixes the order.
         if r.lower_arc_part_of_fresh(lctx)
             return
@@ -488,7 +526,14 @@ impl Ast_node
             r.set_child(0, r.get_postfix_receiver().hoist_complex_expr(lctx, true))
         if op_text.equals("[") && r.def_node.is_fn_decl()
             r.lower_postfix_index_operator(lctx, ops@)
+            if held
+                // Typed as the method declares it: `at_ref` gives a read-only pointer.
+                place: = r.get_child(0).with_type(r.def_node.get_decl_type_node().type_id)
+                r.set_child(0, place.hoist_to_tmp(lctx, r.loc))
             return
+        if lctx.in_fn_body && lctx.sema.env.type_is_managed(r.type_id) &&
+            r.arc_index_runs(lctx, 0)
+            r.set_child(2, r.get_postfix_member().hoist_complex_expr(lctx, true))
         if op_text.equals("(")
             r.order_call_operands(lctx, ops@)
             r.hoist_method_receiver(lctx)
@@ -624,10 +669,10 @@ impl Ast_node
     fn lower_expr_upcast(r: Self$@, lctx: Lowering_ctx$@)
         if r.children.len > 0
             inner: = r.get_upcast_inner()
-            if !inner.is_path_or_ident()
-                new_inner: = inner.hoist_complex_expr(lctx)
-                if new_inner != null
-                    r.set_child(0, new_inner)
+            // A place is lowered where it stands: the trait value keeps its address, so a copy
+            // would take the writes. Only a slice's value (`s.sub(1)`) needs a slot of its own.
+            if inner.has_side_effect() && !lctx.sema.env.is_place_expr(inner)
+                r.set_child(0, inner.hoist_complex_expr(lctx))
             else
                 inner.lower(lctx)
 

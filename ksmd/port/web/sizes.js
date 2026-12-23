@@ -41,15 +41,19 @@ function ksmdSizes(ks) {
 
   // The fonts and spaces a table's cells are drawn with: `ch` is the width of one character, the
   // digit 0, as CSS's unit `ch` and Excel's column width take it.
+  // Caution: **Read the cells' font from the table, not from a cell.** The first cell can have a
+  // size, bold or italic of its own, and every column's width would follow it.
   function metrics(wrap) {
     const td = wrap.querySelector("tbody td") || wrap.querySelector("th.name");
     const name = wrap.querySelector("th.name");
     const number = wrap.querySelector("thead tr > th:first-child");
     const style = getComputedStyle(td);
-    const font = fontOf(style);
+    const plain = getComputedStyle(wrap.querySelector("table"));
+    const font = fontOf(plain);
     return {
       font,
-      size: parseFloat(style.fontSize),
+      plain,
+      size: parseFloat(plain.fontSize),
       nameFont: name ? fontOf(getComputedStyle(name)) : font,
       numberFont: number ? fontOf(getComputedStyle(number)) : font,
       ch: textWidth("0", font),
@@ -57,8 +61,18 @@ function ksmdSizes(ks) {
     };
   }
 
-  // The font a data cell's text is drawn in: the table's, at the cell's own size where it has one.
-  const cellFont = (td, m) => (td.style.fontSize ? m.font.replace(/\d+(\.\d+)?px/, td.style.fontSize) : m.font);
+  // The font a data cell's text is drawn in: the table's, with the cell's own size, bold and italic.
+  const cellFont = (td, m) => fontOf({
+    fontStyle: td.classList.contains("font-i") ? "italic" : m.plain.fontStyle,
+    fontWeight: td.classList.contains("font-b") ? "bold" : m.plain.fontWeight,
+    fontSize: td.style.fontSize || m.plain.fontSize,
+    fontFamily: m.plain.fontFamily,
+  });
+
+  // The text a cell's width is measured by: a number's or a date's digits are drawn all of one
+  // width (`tabular-nums`), which a canvas does not do, so each counts as a 0.
+  const measuredText = (td) => (td.classList.contains("number") || td.classList.contains("date")
+    ? td.textContent.replace(/\d/g, "0") : td.textContent);
 
   // The width of a data cell's text in pixels; the text of its box while it is open. A cell's
   // text stays until it is drawn again, so its width is kept on it, by its font: a column laid
@@ -68,7 +82,7 @@ function ksmdSizes(ks) {
     if (input) return textWidth(input.value, cellFont(td, m));
     const font = cellFont(td, m);
     if (!td.measured || td.measured.font !== font) {
-      td.measured = { font, px: td.textContent === "" ? 0 : textWidth(td.textContent, font) };
+      td.measured = { font, px: td.textContent === "" ? 0 : textWidth(measuredText(td), font) };
     }
     return td.measured.px;
   }

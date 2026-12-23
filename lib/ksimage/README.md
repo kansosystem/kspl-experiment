@@ -52,13 +52,15 @@ fn main(): I32
 
 Run `make test` from this folder with `ksplc`, a C compiler, and zlib installed ([`lib/ksimage/Makefile`](Makefile)). [`lib/ksimage/ksplc.toml`](ksplc.toml) declares the package name. A copy of this folder runs the same tests independently.
 
+`make test-ksimage-fuzz` from the root, or `make test-fuzz` here, reads damaged PNG files on a fixed seed ([`lib/ksimage/tests/fuzz_main.kspl`](tests/fuzz_main.kspl)). The reader is built with the address sanitizer where the C compiler holds its runtime.
+
 ## What is here
 
 | File | Content | What it needs installed |
 | :-- | :-- | :-- |
 | [`lib/ksimage/png.kspl`](png.kspl) | The writer: the signature, the chunks with their CRCs, and the rows compressed by zlib | zlib (`zlib1g-dev`; on MSYS2 UCRT64, `mingw-w64-ucrt-x86_64-zlib`; in macOS already) |
 | [`lib/ksimage/png_read.kspl`](png_read.kspl) | The reader: the chunks and CRCs checked, the rows unpacked by zlib, the filters undone | zlib |
-| [`lib/ksimage/tests/`](tests/) | Each chunk and CRC checked, and the rows read back through zlib; files made by another encoder read, and damaged ones refused | zlib |
+| [`lib/ksimage/tests/`](tests/) | Each chunk and CRC checked, and the rows read back through zlib. Files made by another encoder read, and damaged ones refused. The fuzz target | zlib |
 
 Run `ksplc doc lib/ksimage/png.kspl` and `ksplc doc lib/ksimage/png_read.kspl` to list the published API.
 

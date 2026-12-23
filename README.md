@@ -132,7 +132,7 @@ A package is a folder built and shipped as one unit, and its row links to its `R
 | Directory / file | Description |
 | :--- | :--- |
 | **`ksplc/`** | The self-hosting compiler, the bootstrap seed (`seed.c`) and the canonical grammar `kspl.kspeg` ([entry point](ksplc/README.md) / [internal design](ksplc/docs/DESIGN-compiler.md)). |
-| **`std/`** | The standard library, which the compiler itself depends on; flat, with no folders ([file list](std/README.md) / [design policy](std/docs/DESIGN-core.md)). |
+| **`std/`** | The standard library, which the compiler itself depends on; flat, with no folders ([introduction](std/README.md) / [design policy](std/docs/DESIGN-core.md)). |
 | **`ksmd/`** | The document editor: prose, calculating tables and included documents in its own `.ksmd` language, edited and saved through its own server, built on kssrv ([ksmd](ksmd/README.md)). |
 | **`ksagent/`** | Answers questions about the files in one folder through a model server on your machine, citing and checking its lines ([introduction](ksagent/README.md) / [design](ksagent/docs/DESIGN-agent.md)). |
 | **`lib/`** | The libraries: packages a program imports, one folder each. The compiler finds a library here with no setting ("The source of a package other than `std`" in [`ksplc/docs/SPEC-tools.md`](ksplc/docs/SPEC-tools.md)). |
@@ -145,7 +145,7 @@ A package is a folder built and shipped as one unit, and its row links to its `R
 | **`lib/ksxml/`** | XML read from memory, one event at a time or as a tree, with namespaces resolved, as Word's and Excel's parts need. The places it reports let a program change a part and copy the rest. It reads no DTD, so no entity can grow a document ([introduction](lib/ksxml/README.md) / [design](lib/ksxml/docs/DESIGN-xml.md)). |
 | **`lib/ksoffice/`** | The parts of a Word or Excel file, found by their relationships, over kszip and ksxml. A program changes one part and keeps every other as it was ([introduction](lib/ksoffice/README.md) / [design](lib/ksoffice/docs/DESIGN-office.md)). |
 | **`lib/kssrv/`** | Kanso Server, a server library on `std/net` and `std/http`. A program serves a folder, or its own page on this machine, through it. HTTPS stands in one file, so only a program that asks for it links OpenSSL ([introduction](lib/kssrv/README.md) / [design](lib/kssrv/docs/DESIGN-server.md)). |
-| **`lib/ksgui/`** | A window for a native program, shown as a page in a browser that the program starts. It holds labels, buttons, fields, an image, a table, a log, tabs, menus and dialogs, and a test drives it with no browser ([introduction](lib/ksgui/README.md) / [design](lib/ksgui/docs/DESIGN-gui.md)). |
+| **`lib/kspanel/`** | A window for a native program, shown as a page in a browser that the program starts. It holds labels, buttons, fields, an image, a table, a log, tabs, menus and dialogs, and a test drives it with no browser ([introduction](lib/kspanel/README.md) / [design](lib/kspanel/docs/DESIGN-gui.md)). |
 | **`lib/ksos/`** | Kanso OS, a lightweight real-time OS: one kernel on bare-metal microcontrollers and on Linux hosts ([introduction](lib/ksos/README.md) / [design](lib/ksos/docs/DESIGN-rtos.md)). |
 | **`data/`** | The large files that Git ignores and `make clean` keeps: the downloaded models, and the weights made here that take long to make again ([entry point](data/README.md)). |
 | **`docs/`** | Documents that cover the whole project, such as the [design rationale](docs/DESIGN-principles.md), [document rules](docs/SPEC-documents.md) and [remaining work](docs/PLAN.md). [`docs/README.md`](docs/README.md) lists their readers. |
@@ -171,6 +171,7 @@ A document’s name identifies its kind: `TUTORIAL-` teaches, `HOWTO-` gives tas
 | :-- | :-- | :-- |
 | [`docs/TUTORIAL-programming-language.md`](docs/TUTORIAL-programming-language.md) | Learning KSPL by walking through one small program, one declaration at a time | Whoever knows another language and starts with KSPL |
 | [`docs/TUTORIAL-kspl-for-c-programmers.md`](docs/TUTORIAL-kspl-for-c-programmers.md) | Learning KSPL by what C already does: each step shows the C, then the KSPL, then what differs | Whoever knows C well and starts with KSPL |
+| [`docs/HOWTO-port-a-python-tool.md`](docs/HOWTO-port-a-python-tool.md) | Writing a small tool: strings, lists, dictionaries, files and the command line, each beside its Python form | Whoever has read a tutorial and writes a first program |
 | [`docs/SPEC-programming-language.md`](docs/SPEC-programming-language.md) | The language, rule by rule. Its Appendix A lists the habits from other languages that KSPL refuses | Whoever writes KSPL and needs a rule exactly |
 | [`ksagent/docs/TUTORIAL-ask-about-your-files.md`](ksagent/docs/TUTORIAL-ask-about-your-files.md) | Asking questions about a folder of Word, Excel and text files, with a model on your own computer | Whoever wants answers from their own documents, with the sources checked |
 | [`docs/README.md`](docs/README.md) | Every document that belongs to no single package, and who each is for: the tutorial, the language specification, building from source and changing Kanso | Whoever writes KSPL, builds it or changes Kanso |

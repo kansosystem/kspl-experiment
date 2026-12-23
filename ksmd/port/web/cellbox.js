@@ -207,6 +207,7 @@ function ksmdCellBox(ks, table) {
       el.append(...o.nodes);
       // The row kept in sight while it was edited goes, if the filter does not show it.
       ks.filter.apply(el.closest(".table"));
+      for (const f of ks.cellShut) f();
     };
     if (o.input.value === o.before) {
       shut();

@@ -201,7 +201,7 @@ function ksmdFilter(ks) {
     ks.table.take();
     const wrap = ks.view.blocks()[block];
     const heading = wrap.querySelector(`th.name[data-c="${column}"]`);
-    ks.table.chooseCell({ block, row: -1, column });
+    ks.range.set(block, -1, column, null);
     const conds = condsOf(wrap);
     const cond = conds && conds.get(column);
     const el = ks.el("div", "filter-panel");
@@ -369,13 +369,16 @@ function ksmdFilter(ks) {
     };
     up.addEventListener("click", () => sortBy(false));
     down.addEventListener("click", () => sortBy(true));
+    // The focus goes back to the heading cell first: the panel takes it away with it, and in
+    // Read-only no action gives it back.
     clear.addEventListener("click", () => {
-      close();
+      ks.popup.close(el, true);
       set(block, column, null);
     });
     cancel.addEventListener("click", () => ks.popup.close(el, true));
     const take = () => {
       if (!takes()) return;
+      ks.popup.close(el, true);
       if (condition()) {
         set(block, column, { op: op.value, arg: arg.value });
       } else {
@@ -387,7 +390,6 @@ function ksmdFilter(ks) {
         else if (values.length <= FILTER_LIST_CAP || on.length <= off.length) set(block, column, { values: new Set(on) });
         else set(block, column, { out: new Set(off) });
       }
-      close();
     };
     ok.addEventListener("click", take);
     el.addEventListener("keydown", (e) => {

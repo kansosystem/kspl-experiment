@@ -753,6 +753,11 @@ export function tables({ page, media, js, settle, press, type, select, click, me
       await click('#doc td[data-r="0"][data-c="1"]');
       await menu("column-rows");
       await saves("pressed again, the rows lose their colours", table(""));
+      // A number is the choice of the same number, however the list spells it.
+      await load(`${H}:::table name="t" choices="1;fill:#ffc7ce|1.50;fill:#c6efce"\n| "n" |\n| 1 |\n| 1.50 |\n| 2 |\n:::\n`);
+      const off = await js("Array.from(document.querySelectorAll('#doc td[data-c=\"0\"]'), (t) => t.classList.contains('off-list')).join()");
+      check(await fill(0, 0) === "rgb(255, 199, 206)" && await fill(1, 0) === "rgb(198, 239, 206)" &&
+        off === "false,false,true", "a number on the list shows its colours, and one off it is marked", off);
     },
 
     // A text cell's link: written in its braces, shown as a link, and set from Insert, Link.
