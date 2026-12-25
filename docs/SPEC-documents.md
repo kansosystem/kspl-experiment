@@ -288,7 +288,7 @@ The repository has three layers. From the top:
 | Layer | Contents | Role |
 | :-- | :-- | :-- |
 | index | The root `README.md`, `docs/` | Shows where everything is. **May point downward** |
-| implementation | `ksplc/` / `std/` / `lib/ksai/` / `lib/kspeg/` / `lib/ksos/` / `lib/kssrv/` / `lib/ksdb/` / `lib/kscrypt/` / `lib/ksimage/` / `lib/kszip/` / `lib/ksxml/` / `lib/ksoffice/` / `lib/kspanel/` / `ksmd/` / `ksagent/` | References among them go **only in the direction of import**, along the arrows below |
+| implementation | `ksplc/` / `std/` / `lib/ksai/` / `lib/kspeg/` / `lib/ksos/` / `lib/kssrv/` / `lib/ksdb/` / `lib/kscrypt/` / `lib/ksimage/` / `lib/kssound/` / `lib/kszip/` / `lib/ksxml/` / `lib/ksoffice/` / `lib/kspanel/` / `ksmd/` / `ksagent/` | References among them go **only in the direction of import**, along the arrows below |
 | leaf | `tests/` / `tools/` | Point upward only |
 
 An arrow points from a package to one it imports. Every package also points at `std`, which the chart leaves out.
@@ -309,11 +309,12 @@ flowchart LR
     ksoffice --> kszip
     ksoffice --> ksxml
     ksimage
+    kssound
 ```
 
 | Direction | What it is for |
 | :-- | :-- |
-| `ksplc→std`, `ksai→std`, `kspeg→std`, `ksos→std`, `kssrv→std`, `ksdb→std`, `kscrypt→std`, `ksimage→std`, `kszip→std`, `ksxml→std`, `ksoffice→std`, `kspanel→std`, `ksmd→std`, `ksagent→std` | The standard library |
+| `ksplc→std`, `ksai→std`, `kspeg→std`, `ksos→std`, `kssrv→std`, `ksdb→std`, `kscrypt→std`, `ksimage→std`, `kssound→std`, `kszip→std`, `ksxml→std`, `ksoffice→std`, `kspanel→std`, `ksmd→std`, `ksagent→std` | The standard library |
 | `ksplc→kspeg` | The engine of the compiler's parser |
 | `ksos→ksai` | A trained model that runs on the microcontroller, such as the car's policy |
 | `ksos→ksdb` | An append-only record inside a device |

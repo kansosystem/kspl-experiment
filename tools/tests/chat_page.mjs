@@ -129,6 +129,13 @@ const RENDER_CASES = [
   ["1. one\n   - sub", "<ol><li>one<ul><li>sub</li></ul></li></ol>"],
   ["| A | B |\n| -- | -- |\n| 1", "<table><thead><tr><th>A</th><th>B</th></tr></thead><tbody><tr>" +
     "<td>1</td><td></td></tr></tbody></table>"],
+  // A table right under a line of text, and code in a numbered step, as models write them.
+  ["Here:\n| A |\n| -- |\n| 1 |", "<p>Here:</p><table><thead><tr><th>A</th></tr></thead><tbody><tr>" +
+    "<td>1</td></tr></tbody></table>"],
+  ["1. Run:\n   ```py\n   def f():\n       return 1\n   ```",
+    "<ol><li>Run:<pre><code>def f():\n    return 1</code></pre></li></ol>"],
+  ["***both*** and *a **b** c* and **a *b***", "<p><strong><em>both</em></strong> and <em>a <strong>b</strong> c</em>" +
+    " and <strong>a <em>b</em></strong></p>"],
   ["有給は**10日**です。\n- 一\n- 二", "<p>有給は<strong>10日</strong>です。</p><ul><li>一</li><li>二</li></ul>"],
 ];
 
@@ -691,6 +698,8 @@ async function main() {
     check(browser.page.errors.length === errorsBefore, "New conversation leaves no error unhandled",
       browser.page.errors.slice(errorsBefore).join("; "));
     await d.js("window.fetch = window.liveFetch");
+    check(await d.until(`${notice} === ''`),
+      "once it answers, the new conversation says nothing of the save the old one lost", await d.js(notice));
 
     // An ask file past its cap is not answered, and the page says why.
     fs.writeFileSync(path.join(root, "big.ask.jsonl"),
@@ -699,6 +708,53 @@ async function main() {
     check(await d.until("document.getElementById('notice').textContent.includes('larger than 1 MiB')"),
       "a conversation whose ask file is past its cap says so on the page",
       await d.js("document.getElementById('notice').textContent"));
+    // The turns stand as they were asked, though the chat file holds a stopped one last.
+    const line = (r) => `${JSON.stringify(r)}\n`;
+    const question = (id) => line({ type: "question", id, text: `Asked as ${id}` });
+    const answered = (id, state) => question(id) +
+      line({ type: "answer", id, state, text: "", sources: [], removed: [], notes: [] });
+    fs.writeFileSync(path.join(root, "order.chat.jsonl"),
+      answered("gone", "not_found") + answered("a", "not_found") + answered("c", "not_found") + answered("b", "stopped"));
+    fs.writeFileSync(path.join(root, "order.ask.jsonl"),
+      question("a") + question("b") + question("c") + line({ type: "stop", id: "b" }));
+    await browser.page("Page.navigate", { url: `${child.base}?chat=order` });
+    check(await d.until(`${shownIds} === "gone,a,b,c"`),
+      "the turns stand in the order they were asked", await d.js(shownIds));
+    // A question sent just before the person opens another conversation stays in its own.
+    await browser.page("Page.navigate", { url: `${child.base}?chat=left` });
+    check(await d.until("document.documentElement.dataset.chat === 'ready'"), "a new conversation opens by its address");
+    await d.js(UNANSWERED);
+    await d.js("window.fetch = window.slowly(window.fetch.bind(window)); " +
+      "document.getElementById('text').value = 'Asked in left'; " +
+      "document.getElementById('ask').requestSubmit(); document.getElementById('new').click()");
+    const left = path.join(root, "left.ask.jsonl");
+    const askedIn = () => fs.readdirSync(root).filter((f) => f.endsWith(".ask.jsonl") &&
+      fs.readFileSync(path.join(root, f), "utf8").includes("Asked in left"));
+    check(await waitFor(() => askedIn().length > 0) && askedIn().join() === path.basename(left),
+      "a question whose save outlasts its conversation on the page is saved in that conversation", askedIn().join());
+
+    // On a phone's width, a long conversation scrolls in its own place, with the box under it.
+    fs.writeFileSync(path.join(root, "long.chat.jsonl"),
+      Array.from({ length: 40 }, (_, i) => answered(`q${i}`, "not_found")).join(""));
+    fs.writeFileSync(path.join(root, "long.ask.jsonl"), "");
+    await browser.page("Page.navigate", { url: `${child.base}?chat=long` });
+    check(await d.until("document.querySelectorAll('.turn').length === 40"), "a long conversation opens");
+    await d.resize(375, 700);
+    const boxEnd = "Math.round(document.getElementById('text').getBoundingClientRect().bottom)";
+    check(await d.js(boxEnd) <= 700, "in a narrow window the question box stays in sight", await d.js(boxEnd));
+    await d.resize();
+    // The middle button on a conversation opens it in a new tab, which the server lets in.
+    const [x, y] = await d.js("(() => { const r = [...document.querySelectorAll('#chats a')]" +
+      ".find((a) => a.href.endsWith('chat=order')).getBoundingClientRect(); " +
+      "return [r.left + 5, r.top + r.height / 2]; })()");
+    for (const type of ["mousePressed", "mouseReleased"]) {
+      await browser.page("Input.dispatchMouseEvent", { type, x, y, button: "middle", clickCount: 1 });
+    }
+    const tab = await browser.opened();
+    const beside = tab && driver(tab);
+    check(tab !== null && await beside.until(`${shownIds} === "gone,a,b,c"`),
+      "the middle button opens a conversation in a new tab, with its turns", tab && await beside.js(shownIds));
+    if (tab) await browser.closeTab(tab);
 
     // A live file that stops changing, as one that a ksagent stopped by Ctrl+C leaves: the turn
     // asks the person to check that ksagent watch runs. The ask file holds a byte that is not
@@ -723,6 +779,19 @@ async function main() {
     fs.utimesSync(quietLive, later, later);
     check(await d.until(`!${quietTurn}.textContent.includes('written nothing')`),
       "a live file written again takes the line away", await d.js(`${quietTurn}.textContent`));
+    // A question that waits behind the one being answered: the live file says that ksagent runs.
+    fs.writeFileSync(path.join(root, "quiet.ask.jsonl"), Buffer.concat([
+      Buffer.from('{"type": "question", "id": "quiet-1", "text": "Asked as ksagent stops"}\n' +
+        '{"type": "question", "id": "quiet-2", "text": "Asked meanwhile"}\n'), Buffer.from([0xff, 0x0a])]));
+    const waits = "((document.querySelectorAll('.turn')[1] || { textContent: '' }).textContent)";
+    check(await d.until(`${waits}.includes('Asked meanwhile')`), "a second question shows as waiting");
+    await d.js("Date.now = () => window.realNow.call(Date) + 40000");
+    check(await d.until(`${waits}.includes('Check that ksagent watch runs')`),
+      "while the live file is old, it says to check ksagent watch", await d.js(waits));
+    const again = new Date(later.getTime() + 60000);
+    fs.utimesSync(quietLive, again, again);
+    check(await d.until(`!${waits}.includes('Check that ksagent watch runs')`),
+      "while ksagent writes the earlier answer, it does not", await d.js(waits));
     await d.js("Date.now = window.realNow");
     check(browser.page.errors.length === 0, "the page threw nothing", browser.page.errors.join("; "));
     verdict.part = "policy";

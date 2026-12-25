@@ -82,9 +82,15 @@ function ksmdFind(ks) {
     const exact = matchCase.checked;
     const text = (block, item, el) => {
       const shown = ks.view.unitText(el);
+      // Caution: **Count each piece of the text once.** Counted from the start for each match, a
+      // long block with many matches stopped the page.
+      let past = 0;
+      let bytes = 0;
       for (const [a, b] of places(shown, query, exact)) {
-        found.push({ kind: "t", block, item, el, from: ks.view.u8len(shown.slice(0, a)),
-          to: ks.view.u8len(shown.slice(0, b)) });
+        const from = bytes + ks.view.u8len(shown.slice(past, a));
+        bytes = from + ks.view.u8len(shown.slice(a, b));
+        past = b;
+        found.push({ kind: "t", block, item, el, from, to: bytes, from16: a, to16: b });
       }
     };
     ks.view.blocks().forEach((el, block) => {
@@ -113,14 +119,39 @@ function ksmdFind(ks) {
     return wrap ? wrap.querySelector(`[data-r="${m.row}"][data-c="${m.column}"]`) : null;
   };
 
-  function rangeOf(m) {
-    const a = ks.view.pointIn(m.el, m.from);
-    const b = ks.view.pointIn(m.el, m.to);
-    const r = document.createRange();
-    r.setStart(a.node, a.offset);
-    r.setEnd(b.node, b.offset);
-    return r;
+  // Each text match's place on the page, in one pass over each block's text.
+  function rangesOf(matches) {
+    const out = [];
+    let el = null;
+    let walk, n, start;
+    // Moves to the text node that holds the place `at16`, in the order of the matches.
+    const reach = (at16) => {
+      while (n && at16 > start + size(n)) {
+        start += size(n);
+        n = walk.nextNode();
+      }
+      return n && n.nodeType === Node.TEXT_NODE ? [n, at16 - start] : null;
+    };
+    for (const m of matches) {
+      if (m.el !== el) {
+        el = m.el;
+        walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+        n = walk.nextNode();
+        start = 0;
+      }
+      // One past the start stands in the node of the match's first character, never before it.
+      const a = reach(m.from16 + 1);
+      const b = a && reach(m.to16);
+      if (!b) continue;
+      const r = document.createRange();
+      r.setStart(a[0], a[1] - 1);
+      r.setEnd(b[0], b[1]);
+      out.push(r);
+    }
+    return out;
   }
+  // How much of `unitText` a node gives.
+  const size = (n) => (n.nodeType === Node.TEXT_NODE ? n.data.length : n.nodeName === "BR" && !n.dataset.ph ? 1 : 0);
 
   // Shows the matches, the current one apart, and how many there are.
   function show() {
@@ -132,19 +163,18 @@ function ksmdFind(ks) {
     count.textContent = found.length > 0 ? `${at + 1} of ${found.length}` :
       box.value === "" ? "" : "No matches";
     if (bar.hidden) return;
-    const all = marks ? new Highlight() : null;
-    const now = marks ? new Highlight() : null;
     found.forEach((m, k) => {
-      if (m.kind === "c") {
-        const el = cellOf(m);
-        if (el) el.classList.add(k === at ? "found-now" : "found");
-      } else if (marks) {
-        (k === at ? now : all).add(rangeOf(m));
-      }
+      const el = m.kind === "c" && cellOf(m);
+      if (el) el.classList.add(k === at ? "found-now" : "found");
     });
     if (marks) {
-      CSS.highlights.set("ksmd-found", all);
-      CSS.highlights.set("ksmd-found-now", now);
+      const shown = (name, those) => {
+        const all = new Highlight();
+        for (const r of rangesOf(those.filter((m) => m.kind === "t"))) all.add(r);
+        CSS.highlights.set(name, all);
+      };
+      shown("ksmd-found", found.filter((_, k) => k !== at));
+      shown("ksmd-found-now", found.slice(at, at + 1));
     }
   }
 
@@ -158,7 +188,9 @@ function ksmdFind(ks) {
       el.scrollIntoView({ block: "nearest", inline: "nearest" });
       return;
     }
-    const r = rangeOf(m).getBoundingClientRect();
+    const [range] = rangesOf([m]);
+    if (!range) return;
+    const r = range.getBoundingClientRect();
     if (r.top < bar.getBoundingClientRect().bottom || r.bottom > window.innerHeight - 40) {
       el.scrollIntoView({ block: "center" });
     }

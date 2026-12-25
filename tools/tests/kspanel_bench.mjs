@@ -339,6 +339,22 @@ async function floodLog(t) {
   check(await t.d.until(`${textOf("said")} === 'added 6600' && ${lines("Lines shown")}[4999].startsWith("line 6599:")`) &&
     await t.d.until(atEnd("Lines shown")), "and from the bottom the log follows the new lines again");
 
+  // **The browser scrolls smoothly, to the end as it stood at the key**, so the lines that arrive
+  // meanwhile put the end lower.
+  await t.write("Lines", "1");
+  await t.page("Input.dispatchMouseEvent", { type: "mouseWheel", x, y, deltaX: 0, deltaY: -2000 });
+  check(await t.d.until(`!${atEnd("Lines shown")}`), "the wheel scrolls the log up once more");
+  await t.d.quiet();
+  await t.d.js(`window.adding = setInterval(() => ${part("More")}.click(), 30); ${part("Lines shown")}.focus()`);
+  // The fixed waits keep lines coming before the key, while the log scrolls, and after.
+  await wait(200);
+  await t.d.press("End");
+  await wait(1200);
+  await t.d.js("clearInterval(window.adding)");
+  await t.d.quiet();
+  check(await t.d.js(atEnd("Lines shown")), "End pressed while lines arrive makes the log follow them again",
+    await t.d.js(`String(${part("Lines shown")}.scrollHeight - ${part("Lines shown")}.scrollTop - ${part("Lines shown")}.clientHeight)`));
+
   verdict.part = "log: selection";
   // A drag with the mouse from one line to the line two below it.
   const box = await t.d.js(`(() => { const r = ${part("Lines shown")}.getBoundingClientRect();
@@ -353,9 +369,10 @@ async function floodLog(t) {
     JSON.stringify(chosen.slice(0, 120)));
 
   verdict.part = "log: reload";
+  const newest = await t.d.js(`${lines("Lines shown")}[4999]`);
   check(await t.d.reload(`${part("Lines shown")} !== null`), "the page loads again");
   check(await t.d.until(`${lineCount("Lines shown")} === 5000`) &&
-    (await t.d.js(`${lines("Lines shown")}[4999]`)).startsWith("line 6599:") &&
+    await t.d.js(`${lines("Lines shown")}[4999]`) === newest &&
     await t.d.until(atEnd("Lines shown")),
   "after a reload the log holds its 5000 lines again, with the newest in sight");
   await t.watchEvents();
@@ -422,6 +439,34 @@ async function floodTable(t) {
   await t.press(part("Blink"));
   check(await t.d.js(`${inCell("Grid", 0, 3)} === window.firstOpen`),
     "a button cell set again at every tick stays the same button in the page");
+  // The chosen row stays in sight under the headers, which stand still over the rows.
+  verdict.part = "table: up by the keys";
+  await t.d.js(`(() => { const e = ${part("Grid")}; e.scrollTop = 4000; e.focus(); })()`);
+  const chosen = `${part("Grid")}.querySelector('tbody tr[aria-selected="true"]')`;
+  for (let i = 0; i < 40; i++) await t.d.press("ArrowUp");
+  check(await t.d.js(`(() => { const row = ${chosen}.getBoundingClientRect();
+    const head = ${part("Grid")}.querySelector("thead th").getBoundingClientRect();
+    return ${part("Grid")}.scrollTop > 0 && row.top >= head.bottom - 1; })()`),
+  "Up keeps the chosen row in sight, below the headers", await t.d.js(`(() => {
+    const row = ${chosen}.getBoundingClientRect(); const head = ${part("Grid")}.querySelector("thead th").getBoundingClientRect();
+    return JSON.stringify([row.top, head.bottom, ${part("Grid")}.scrollTop]); })()`));
+  // A finger that scrolls the table chooses nothing, and one that taps a row chooses it.
+  verdict.part = "table: a finger";
+  const had = await t.d.js(`${chosen}.rowIndex`);
+  const [fx, fy, fromTop] = await t.d.js(`(() => { const e = ${part("Grid")}; const r = e.getBoundingClientRect();
+    return [r.left + 20, r.top + r.height / 2, e.scrollTop]; })()`);
+  const finger = (type, ...points) => t.page("Input.dispatchTouchEvent", { type, touchPoints: points });
+  await finger("touchStart", { x: fx, y: fy });
+  for (let i = 1; i <= 8; i++) await finger("touchMove", { x: fx, y: fy - i * 10 });
+  await finger("touchEnd");
+  check(await t.d.until(`${part("Grid")}.scrollTop > ${fromTop}`), "a finger's swipe scrolls the table");
+  await t.d.quiet();
+  check(await t.d.js(`${chosen}.rowIndex`) === had, "and chooses no row", `${await t.d.js(`${chosen}.rowIndex`)}, not ${had}`);
+  // The fixed wait lets the swipe run out: a tap before that only stops it.
+  await wait(1000);
+  await finger("touchStart", { x: fx, y: fy });
+  await finger("touchEnd");
+  check(await t.d.until(`${chosen}.rowIndex !== ${had}`), "a finger's tap on a row chooses it");
   // A key that a long press holds: a short press is a press, a long one holds it, and the
   // program hides the table's last column while it is held.
   verdict.part = "table: a held key";

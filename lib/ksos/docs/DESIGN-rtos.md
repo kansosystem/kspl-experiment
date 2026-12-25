@@ -552,7 +552,7 @@ A composite device that offers **two functions** on one USB cable:
 
 **It runs by polling, not by interrupt**: a task calls `poll_once()` on a schedule, which keeps the scheduler out of interrupt priorities. Keep calling it while waiting too, since the host drops a device that does not answer.
 
-**`write(data)` only queues**, and `poll_once()` sends 64-byte packets. A line that does not fit the 512-byte queue is not queued at all (`false`), since part of a line would tear the log. `has_room(n)` asks first.
+**`write(data)` only queues**, and `poll_once()` sends 64-byte packets. A line that does not fit the 512-byte queue is not queued at all (`false`), since part of a line would tear the log. `has_room(n)` asks first. A zero-length packet follows a last packet of exactly 64 bytes. Otherwise the host waits for more, and the line stays unseen until the next one.
 
 **EP0's control transfer does not end in one round trip.** Enumeration needs three things from it (the procedures follow pico-examples' `usb/device/dev_lowlevel`):
 
@@ -751,12 +751,13 @@ Caution: **Do not throw the outcome away.** A polling link (`rp2040/usb_cdc`) ho
 link: = netlink.Link::{
     .send_frame = eth.send_frame, .rx_available = eth.rx_available, .recv_frame = eth.recv_frame,
 }
-conn: = tcpconn.make(link, ...)
+$conn: tcpconn.Tcp_conn
+conn.init(link, ...)
 ```
 
 **Only a link that moves raw 802.3 frames fills `Link`.** A chip that runs TCP/IP itself would stand in place of `ksos/net`, not beneath it.
 
-**`net/mini_ipv4.kspl` holds not one import.** Only the three calls through `Link` in `net/tcp_conn.kspl` touch the hardware, so all of `ksos/net` is independent of the NIC.
+**`net/mini_ipv4.kspl` imports no driver**, only `std/bytes`. Only the three calls through `Link` in `net/tcp_conn.kspl` touch the hardware, so all of `ksos/net` is independent of the NIC.
 
 ## The board: Freenove's 4WD car with a Pico W
 

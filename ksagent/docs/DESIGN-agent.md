@@ -76,6 +76,7 @@ Caution: **The check shows that the words stand at those lines, not that they ba
 * **The path must stay under the root, in a form every OS reads alike.** `fs.join_under` refuses an absolute path, a `..` step and a link anywhere on the path. It also refuses every form Windows reads as another name, such as a `\`, a name shaped like a short name (`PROGRA~1`) or a wildcard. The refusal names its reason, so the model can give the path again. kssrv's static serving uses the same check. The forms are "A path from outside goes through one door" in `std/docs/DESIGN-system.md`.
 * **A name that starts with a dot is hidden.** A root that is a checkout holds `.git/` and `.env`. `fs.join_under` checks each segment, by its long name too, because Windows opens `.git` by its short name `GIT~1`.
 * **Only text is read.** A file with a NUL byte, or one that is not valid UTF-8, is skipped by a search and refused by a read. A Word or Excel file is read as its text view ("Word and Excel files" below).
+* **The answer names each document that could not be read, and why** (`files.Unread`). An old Shift_JIS text, a `.doc` or a PDF can hold the answer, and "not found" alone would hide that. A binary file, such as a picture, is skipped without a line, since a folder can hold many.
 
 ## Word and Excel files
 
@@ -220,7 +221,7 @@ flowchart LR
 
 | State | What the page shows |
 | :-- | :-- |
-| Waiting | The question, "Waiting for ksagent", and a Stop button. After 15 seconds, a line asks the person to check that `ksagent watch` runs |
+| Waiting | The question, "Waiting for ksagent", and a Stop button. After 15 seconds, a line asks the person to check that `ksagent watch` runs. It does not show while ksagent writes an earlier answer of this conversation |
 | Being written | The growing text, set apart by a dashed border, under a line saying its sources are not checked yet. What the model is doing, and a Stop button. Once the live file has not changed for 15 seconds, a line asks the person to check that `ksagent watch` runs |
 | `checked` | The answer, its checked sources with their quotes, and the lines ksagent adds |
 | `unverified`, `not_found` | The answer or the not-found line, under its state, and ksagent's lines |

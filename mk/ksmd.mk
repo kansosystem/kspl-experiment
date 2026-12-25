@@ -53,6 +53,8 @@ measure-ksmd: $(STAGE1_EXE) $(KSMD_SERVER_EXE)
 # **The association points at this executable**, not `ksplc run`: a double-click stands elsewhere.
 # It looks for the server and the page beside itself (`KSMD` in `tools/opener_aim.kspl`).
 KSMD_EXE := $(OUT_DIR)/ksmd.exe
+# What a document opens with: the launcher, its server, and the builder of a page's own functions.
+KSMD_PROGRAMS := $(KSMD_EXE) $(KSMD_SERVER_EXE) $(KSMD_BUILDER_EXE)
 KSMD_ICON_DIR := ksmd/port/desktop
 
 # **On Windows the icon is built into the launcher**: a file associated with a program shows that
@@ -86,7 +88,7 @@ $(KSMD_BUILDER_EXE): $(STAGE1_EXE) $(KSMD_BUILDER_SRCS)
 # **It writes only into a folder that does not exist yet**, so it never mixes with or removes
 # earlier files.
 ## Build-and-install|ksmd-bundle|Copy ksmd's folder, as `make install` lays it out, into a new folder `KSMD_BUNDLE=<dir>` (the release zip's `ksmd/`)
-ksmd-bundle: ksmd-web $(KSMD_SERVER_EXE) $(KSMD_EXE) $(KSMD_BUILDER_EXE)
+ksmd-bundle: ksmd-web $(KSMD_PROGRAMS)
 	@test -n "$(KSMD_BUNDLE)" || { echo "usage: make ksmd-bundle KSMD_BUNDLE=<new folder>"; exit 1; }
 	@test ! -e "$(KSMD_BUNDLE)" || { echo "$(KSMD_BUNDLE) exists already; name a new folder"; exit 1; }
 	@set -e; mkdir -p "$(KSMD_BUNDLE)"; $(call ksmd_copy,$(KSMD_BUNDLE))
@@ -95,7 +97,7 @@ ksmd-bundle: ksmd-web $(KSMD_SERVER_EXE) $(KSMD_EXE) $(KSMD_BUILDER_EXE)
 .PHONY: ksmd-bundle
 
 ## Run|ksmd-open|Open one `.ksmd` document in a browser (`FILE=` is wanted)
-ksmd-open: ksmd-web $(KSMD_SERVER_EXE) $(KSMD_EXE) $(KSMD_BUILDER_EXE)
+ksmd-open: ksmd-web $(KSMD_PROGRAMS)
 	@test -n $(call shq,$(FILE)) || { echo "usage: make ksmd-open FILE=<path to a .ksmd document>"; exit 1; }
 	./$(KSMD_EXE) $(call shq,$(FILE))
 
@@ -104,7 +106,7 @@ ksmd-open: ksmd-web $(KSMD_SERVER_EXE) $(KSMD_EXE) $(KSMD_BUILDER_EXE)
 KSMD_LAUNCH_WORK := $(TMP_DIR)/ksmd_launch_test
 
 ## Gates|test-ksmd-open|Start the ksmd launcher on scratch workspaces: the workspace, its port, reuse, a taken port, two opens at once, the refusals and `--check`
-test-ksmd-open: $(KSMD_SERVER_EXE) $(KSMD_EXE) $(KSMD_BUILDER_EXE)
+test-ksmd-open: $(KSMD_PROGRAMS)
 	rm -rf "$(KSMD_LAUNCH_WORK)"
 	./$(STAGE1_EXE) run tools/tests/ksmd_launch.kspl $(KSMD_EXE) $(KSMD_SERVER_EXE) $(KSMD_BUILDER_EXE) \
 		"$(KSMD_LAUNCH_WORK)"
@@ -177,7 +179,7 @@ test-ksmd-desktop: | $(OUT_DIR)
 	$(call desktop_check,$(KSMD_DESKTOP),$(KSMD_MIME),$(KSMD_ICON),$(KSMD_MIME_TYPE),ksmd,$(KSMD_REQUIRE_DESKTOP))
 
 ## Run|ksmd|Build the page, the server and the launcher, and make a `.ksmd` open on a double-click
-ksmd: ksmd-web $(KSMD_SERVER_EXE) $(KSMD_EXE) $(KSMD_BUILDER_EXE) test-ksmd-desktop
+ksmd: ksmd-web $(KSMD_PROGRAMS) test-ksmd-desktop
 	@echo "# built -> $(KSMD_DESKTOP)"
 	@echo "# built -> $(KSMD_MIME)"
 	@echo "# $(KSMD_ASSOC_LEAD)"
@@ -199,7 +201,7 @@ KSMD_TIED_ENTRY := $(if $(KSMD_TIE_DIR),$(GEN_DIR)/installed/$(notdir $(KSMD_DES
 ifeq ($(PLATFORM),linux)
 ## Build-and-install|install-desktop|Make `.ksmd` files open on a double-click, with their icon (Linux; `make install` does it too)
 install-desktop: export ABS_HELP := $(install_abs_help)
-install-desktop: ksmd-web $(KSMD_SERVER_EXE) $(KSMD_EXE) test-ksmd-desktop
+install-desktop: ksmd-web $(KSMD_PROGRAMS) test-ksmd-desktop
 	@echo "# TYING .ksmd TO ITS LAUNCHER under $(DESKTOP_DATA)"
 	@case '$(DESKTOP_DATA)' in /*) ;; *) printf '%s\n' "$$ABS_HELP"; exit 1;; esac
 	$(if $(KSMD_TIE_DIR),$(call desktop_entry,$(KSMD_TIED_ENTRY),ksmd,$(notdir $(KSMD_EXE)),$(notdir $(KSMD_ICON)),$(KSMD_MIME_TYPE);,$(KSMD_REQUIRE_DESKTOP),"$(KSMD_TIE_DIR)"))

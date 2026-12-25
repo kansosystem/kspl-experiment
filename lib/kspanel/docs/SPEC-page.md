@@ -113,7 +113,7 @@
 | At once | At Enter, when the person leaves the field, and when the page closes |
 | Never during a composition | From `compositionstart` to `compositionend`, and for an input event that says `isComposing` |
 | Only a changed text | A text equal to the last one sent is not sent again |
-| Only a whole number, for a spin box | Not empty, a whole number, within the bounds |
+| Only a whole number, for a spin box | Not empty, a whole number, within the bounds, and at most 2^53 - 1 either side of 0. JavaScript changes a larger one |
 
 ## What the program sends: frames
 

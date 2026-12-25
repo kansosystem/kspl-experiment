@@ -205,6 +205,20 @@ export async function benchMenus(t) {
   check(await t.d.js(`${open("Help")} && !${open("Edit")}`), "with a menu open, the pointer over another name opens that one");
   await t.press(part("status"));
   check(await t.d.js(`!${open("Help")}`), "a press elsewhere closes the menu");
+  // A finger enters a name as it presses it, and its click comes after.
+  const tap = async (menu) => {
+    const [x, y] = await t.d.js(`(() => { const r = ${barName(menu)}.getBoundingClientRect();
+      return [r.left + r.width / 2, r.top + r.height / 2]; })()`);
+    await t.page("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+    await t.page("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  };
+  await tap("File");
+  check(await t.d.until(open("File")), "a finger's tap opens a menu");
+  await tap("Edit");
+  // The fixed wait lets the tap's click come, which once closed the menu again.
+  await wait(500);
+  check(await t.d.js(`${open("Edit")} && !${open("File")}`), "a tap on another name opens that menu");
+  await t.press(part("status"));
 }
 
 // The keyboard's menu key, by the browser's own key event.

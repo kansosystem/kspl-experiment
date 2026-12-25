@@ -384,5 +384,27 @@ export function pasting({ page, js, press, type, click, menu, load, saves }) {
       await click(".filter-panel .filter-ok");
       check(await shown() === "10000", "OK in the filter's panel applies the filter to those rows again", await shown());
     },
+
+    // Text with tabs pasted in code stays the code's text. Cells whose clipboard also holds their
+    // picture, as Excel's does, still make a table.
+    async pasteBesideOthers() {
+      const put = (plain, html, picture) => js(`(() => {
+        const data = new DataTransfer();
+        data.setData("text/plain", ${JSON.stringify(plain)});
+        if (${JSON.stringify(html)}) data.setData("text/html", ${JSON.stringify(html)});
+        if (${picture}) data.items.add(new File([new Uint8Array([137, 80, 78, 71])], "image.png", { type: "image/png" }));
+        document.querySelector('#doc').dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+      })()`);
+      await load(`${H}\`\`\`\nx\n\`\`\`\n`);
+      await js("(() => { const t = document.querySelector('#doc .code').firstChild; getSelection().collapse(t.firstChild || t, 1); })()");
+      await put("\tif a:\n\t\tb", "", false);
+      await saves("lines with tabs pasted in code are its text", `${H}\`\`\`\nx\tif a:\n\t\tb\n\`\`\`\n`);
+      await load(`${H}Text\n`);
+      await js("getSelection().collapse(document.querySelector('#doc p').firstChild, 4)");
+      await put("a\tb\r\n1\t2\r\n", "<table><tr><td>a</td></tr></table>", true);
+      const got = await js("ksmd.source()");
+      check(got.includes(':::table') && got.includes('| "a" | "b" |') && !got.includes(":::image"),
+        "cells with their picture beside them on the clipboard paste as a table", got);
+    },
   };
 }

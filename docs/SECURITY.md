@@ -15,6 +15,7 @@
 | kssrv (the server library), on a crafted request | Serve or list a file outside its root, or read or write out of range |
 | A local server built on kssrv, such as ksmd's | Answer `/api/` without the token |
 | `ksagent` (the folder assistant), on a crafted `.docx` or `.xlsx`, `ksoffice` or `kszip` on a crafted zip, `ksxml` on a crafted XML document, or `ksimage` on a crafted PNG | Read or write out of range |
+| `kssound` (the sound library), on a crafted WAV file | Read or write out of range |
 | `ksagent`'s chat page | Run a script in the page from a file's or an answer's contents, or give another site its token, which reads and writes the folder |
 | A document's own functions (ksmd's server with `--builder`, and ksmd's worker) | Build or run any of a document's own code before the person allows that exact file: its path and its bytes. Read a file outside the closed build, or run anything on the machine but the build. Or, from the worker, reach the page, the files or the network |
 

@@ -185,8 +185,14 @@ function flushPendingChanges() {
     }
 }
 
+// The first opened folder's path; undefined with none (a workspace can be open and hold none).
+function workspaceFolder() {
+    return vsc.workspace.workspaceFolders?.[0]?.uri.fsPath;
+}
+
 function resolveUri(uriStr) {
     for (const doc of vsc.workspace.textDocuments) {
+        if (!isKsplDoc(doc)) continue;
         if (getRelativeUri(doc.uri) === uriStr || doc.uri.toString() === uriStr) {
             return doc.uri;
         }
@@ -194,13 +200,13 @@ function resolveUri(uriStr) {
     if (uriStr.startsWith("file://")) {
         return vsc.Uri.parse(uriStr);
     }
-    const workspacePath = vsc.workspace.workspaceFolders ? vsc.workspace.workspaceFolders[0].uri.fsPath : "";
+    const workspacePath = workspaceFolder() ?? "";
     return vsc.Uri.file(path.isAbsolute(uriStr) ? uriStr : path.join(workspacePath, uriStr));
 }
 
 function getRelativeUri(documentUri) {
-    if (!vsc.workspace.workspaceFolders) return documentUri.fsPath;
-    const workspacePath = vsc.workspace.workspaceFolders[0].uri.fsPath;
+    const workspacePath = workspaceFolder();
+    if (workspacePath === undefined) return documentUri.fsPath;
     return path.relative(workspacePath, documentUri.fsPath).replace(/\\/g, '/');
 }
 
@@ -249,7 +255,7 @@ function startLspServer(context) {
     }
 
     let args = ['lsp'];
-    const workspacePath = vsc.workspace.workspaceFolders ? vsc.workspace.workspaceFolders[0].uri.fsPath : context.extensionPath;
+    const workspacePath = workspaceFolder() ?? context.extensionPath;
     // The #cfg() flags for analysis (the compiler's --define): a declaration under an unset flag is
     // dropped, so hover and jump-to-definition go blank there. They go by environment variable, as
     // --std-dir does, since the analysis worker is a separate process the CLI does not reach.

@@ -51,7 +51,8 @@ function ksmdChart(ks) {
     const marks = JSON.parse(ks.out(ks.w.ksmd_web_chart_marks(lo, hi)));
     const top = marks[marks.length - 1][0];
     const bottom = marks[0][0];
-    const y = (v) => PAD.top + (H - PAD.top - PAD.bottom) * (top - v) / (top - bottom || 1);
+    const y = (v) => PAD.top + (H - PAD.top - PAD.bottom) * 
+      ((top / 2 - v / 2) / (top / 2 - bottom / 2)); // halves, as the whole difference can overflow
     // The left edge makes room for the widest mark, so 12,000,000 keeps its first digits.
     const texts = marks.map((m) => m[1]);
     const left = Math.max(56, 12 + Math.max(...texts.map(textWidth)));

@@ -124,15 +124,18 @@ typedef float F32;
 typedef double F64;
 typedef bool Bool;
 
-/* What is recorded is the `?` propagation route one error followed, **one route per thread**
- * (the storage is core.c's, as each target spells KSPL_PER_THREAD). std/sys.kspl reads it back.
- * Caution: **Begin the chain at a `throw` and extend it by `?` alone.** Guessed by "did it return
+/* What is recorded is the `!` propagation route one error followed, **one route per thread**
+ * (the storage is core.c's, as each target spells KSPL_PER_THREAD). std/lang.kspl reads it back.
+ * func is the name a person reads (`ksxml.tree.read`), not `__func__`, the C name.
+ * Caution: **Begin the chain at a `throw` and extend it by `!` alone.** Guessed by "did it return
  * a success", it keeps the frames of failures that `catch` handled. A later route rides on them. */
 KSPL_LINK void kspl_trace_start(const char* file, const char* func, int line);
 KSPL_LINK void kspl_trace_record(const char* file, const char* func, int line);
+KSPL_LINK int kspl_trace_keep(void);
+KSPL_LINK void kspl_trace_resume(int before);
 
-#define KSPL_RECORD_TRACE() kspl_trace_record(__FILE__, __func__, __LINE__)
-#define KSPL_START_TRACE() kspl_trace_start(__FILE__, __func__, __LINE__)
+#define KSPL_RECORD_TRACE(func) kspl_trace_record(__FILE__, func, __LINE__)
+#define KSPL_START_TRACE(func) kspl_trace_start(__FILE__, func, __LINE__)
 
 /* What a breach does is each target's, defined after this file: hosted.h reports it and ends the
  * program, freestanding.h panics through std/lang (the hook runs, then it stops). */

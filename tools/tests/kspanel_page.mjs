@@ -118,6 +118,16 @@ async function parts(t) {
   await t.press("Host");
   await t.d.js("document.activeElement.select()");
   await t.d.type("pump7");
+  // JavaScript reads 9007199254740995 as another number, so the page takes none past 2^53 - 1.
+  await t.d.js(`${part("Port")}.max = "9223372036854775807"; true`);
+  await t.press("Port");
+  await t.d.js("document.activeElement.select()");
+  await t.d.type("9007199254740995");
+  await t.press("Host");
+  check(await t.d.js(`${part("Port")}.value`) === "9000",
+    "a number JavaScript cannot hold goes back to the last one, and is not sent changed",
+    await t.d.js(`${part("Port")}.value`));
+  await t.d.js(`${part("Port")}.max = "65535"; true`);
   await t.press("Port");
   await t.d.js("document.activeElement.select()");
   await t.d.type("9100");

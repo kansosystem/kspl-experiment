@@ -25,6 +25,10 @@ function ksmdTouch(ks) {
       ks.table.choose(p.block, p.row, p.column);
       ks.menus.openContext(held.x, held.y);
     }, HOLD_MS) };
+    // **The end of the press is heard at the element pressed.** Opening the menu takes an open
+    // cell's box out of the page, and an event there never reaches the document: the menu then
+    // closed as the finger lifted.
+    e.target.addEventListener("touchend", lifted, { once: true });
   }, { passive: true });
 
   ks.root.addEventListener("touchmove", (e) => {
@@ -36,7 +40,7 @@ function ksmdTouch(ks) {
     }
   }, { passive: true });
 
-  ks.root.addEventListener("touchend", (e) => {
+  function lifted(e) {
     if (!held) return;
     const h = held;
     held = null;
@@ -57,7 +61,7 @@ function ksmdTouch(ks) {
       return;
     }
     tapped = { el: h.el, at: now };
-  });
+  }
 
   ks.root.addEventListener("touchcancel", () => {
     if (held) clearTimeout(held.timer);

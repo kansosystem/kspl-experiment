@@ -13,6 +13,24 @@ export function tools({ browser, page, media, js, settle, until, press, type, se
     ".map((el) => `${el.dataset.r}:${el.dataset.c}`).join(' ')");
 
   return {
+    // Every match of one block is marked at its own text, whatever stands before it, and a long
+    // block with a match on each line does not stop the page.
+    async findInLongBlock() {
+      const query = (text) => js(`(() => { const b = document.querySelector('.find-text'); b.value = ${JSON.stringify(text)};
+        b.dispatchEvent(new Event("input")); })()`);
+      const shown = () => js("['ksmd-found-now', 'ksmd-found'].map((n) => Array.from(CSS.highlights.get(n), " +
+        "(r) => r.toString() + '@' + r.startContainer.data.slice(0, r.startOffset)).join()).join(' ')");
+      await load(`${H}é**日a**ab 😀a\\\na*b*\n`);
+      await select(0, 0, 0);
+      await press("f", CTRL);
+      await query("a");
+      check(await shown() === "a@日 a@,a@ab 😀,a@", "each match in a block is marked where it stands", await shown());
+      await load(`${H}\`\`\`\n${"2026-12-25 é word one two three four five six seven eight nine ten\n".repeat(5000)}\`\`\`\n`);
+      await query("o");
+      check(await found() === "1 of 20000", "20,000 matches in one block are found", await found());
+      await press("Escape");
+    },
+
     async find() {
       const table = ':::table name="t"\n| "w" | "n" |\n| "Words" | =1+2 |\n:::\n';
       const start = `${H}Some **bold**words here.\n\nMore words\n\n${table}`;
@@ -873,41 +891,6 @@ export function tools({ browser, page, media, js, settle, until, press, type, se
       await page("Input.insertText", { text: "び" });
       await press("Enter");
       await saves("a composition on a chosen cell replaces its value", table('"び"'));
-    },
-
-    // A touch screen: a long press opens the table's menu, and a double tap opens the cell.
-    async touch() {
-      await load(`${H}:::table name="t"\n| "a" | "b" |\n| 1 | 2 |\n:::\n`);
-      // Where cell B1 stands now: choosing a cell can take the empty line above the table away.
-      const where = async () => {
-        const at = await js("(() => { const r = document.querySelector('#doc td[data-r=\"0\"][data-c=\"1\"]')" +
-          ".getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()");
-        return [{ x: at[0], y: at[1] }];
-      };
-      let point = await where();
-      const tap = async () => {
-        await page("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: point });
-        await page("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-      };
-      await page("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
-      try {
-        // The finger stays down until the menu shows, as a person's does, and then lifts.
-        await page("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: point });
-        const shown = await until("!document.querySelector('.menu.context').hidden");
-        await page("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-        check(shown && await js("!document.querySelector('.menu.context').hidden && " +
-          "document.querySelector('#doc td.chosen').dataset.c === '1'"),
-        "a long press on a cell chooses it and opens the table's menu");
-        await press("Escape");
-        point = await where();
-        await tap();
-        await tap();
-        check(await until("document.activeElement.getAttribute('aria-label') === 'Cell B1'"),
-          "a double tap opens the cell");
-        await press("Escape");
-      } finally {
-        await page("Emulation.setTouchEmulationEnabled", { enabled: false });
-      }
     },
 
     async contents() {

@@ -1,14 +1,39 @@
 // The page's menus and quick access bar, and the table's own tools: moving between cells, sorting,
-// filtering, the right-click menu, fitting a column, looks, copying and pasting, and removing a
-// whole block. Each is driven through the browser's own input events, as `main.mjs` drives the
-// rest, and checked by the saved source and its undo.
+// filtering, the right-click menu, a touch screen's presses, fitting a column, looks, copying and
+// pasting, and removing a whole block. Each is driven through the browser's own input events, as
+// `main.mjs` drives the rest, and checked by the saved source and its undo.
 // `menus(t)` takes the driver's calls and `main.mjs`'s helpers, and returns its sections.
-import { ALT, CTRL, H, SHIFT, cellAt, check } from "./drive.mjs";
+import { ALT, CTRL, H, SHIFT, cellAt, check, rowsShown, wait } from "./drive.mjs";
 
-
-export function menus({ browser, js, until, press, type, select, click, clickBelow, menu, point,
+export function menus({ browser, page, js, until, press, type, select, click, clickBelow, menu, point,
   rightClick, doubleClickAt, dragTo, load, saves, source, openCell }) {
   return {
+  // A filter's condition reads its value as a cell shows one.
+  // Compared as text, `2026/2/1` stood after every `2026-10-23`, and `5` after `1,000`.
+  async filterCondition() {
+    const above = async (cells, format, value) => {
+      await load(`${H}:::table name="d"${format}\n| "v" |\n${cells.map((c) => `| ${c} |\n`).join("")}:::\n`);
+      await click('#doc th.name[data-c="0"] .filter-arrow');
+      await click(".filter-panel summary");
+      await js(`(() => {
+        document.querySelector(".filter-panel select").value = "above";
+        const b = document.querySelector(".filter-panel details input");
+        b.value = ${JSON.stringify(value)};
+        b.dispatchEvent(new Event("input"));
+      })()`);
+      await click(".filter-panel .filter-ok");
+      return rowsShown(js);
+    };
+    const days = ["2026-01-15", "2026-10-23"];
+    check(await above(days, "", "2026/2/1") === "01", "a date typed as 2026/2/1 compares as that day");
+    check(await above(days, ' formats="date:yyyy/mm/dd"', "2026-02-01") === "01",
+      "and one typed as 2026-02-01 does in a column that shows 2026/02/01");
+    check(await above(["5", "1500"], ' formats="grouped:0"', "1,000") === "01",
+      "and 1,000 compares as the number the column shows so");
+    check(await above(["0.1", "0.75"], ' formats="percent:0"', "50%") === "01",
+      "and 50% as the number a column of percent shows so");
+  },
+
   // A group's button takes the open cell first, as a menu's command does: where the column refuses
   // its text, the group stays open, so the cell is never out of sight.
   async groupOverRefusedCell() {
@@ -656,6 +681,54 @@ export function menus({ browser, js, until, press, type, select, click, clickBel
     check(!!look && look.fill, "the cell's fill shows through the box", JSON.stringify(look));
     check(!!look && look.line, "and its underline stays", JSON.stringify(look));
     await press("Escape");
+  },
+
+  // A touch screen: a long press opens the table's menu, and a double tap opens the cell.
+  async touch() {
+    await load(`${H}:::table name="t"\n| "a" | "b" |\n| 1 | 2 |\n:::\n`);
+    // Where cell B1 stands now: choosing a cell can take the empty line above the table away.
+    const where = async () => {
+      const at = await js("(() => { const r = document.querySelector('#doc td[data-r=\"0\"][data-c=\"1\"]')" +
+        ".getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()");
+      return [{ x: at[0], y: at[1] }];
+    };
+    let finger = await where();
+    const tap = async () => {
+      await page("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: finger });
+      await page("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    };
+    await page("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
+    try {
+      // The finger stays down until the menu shows, as a person's does, and then lifts.
+      await page("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: finger });
+      const shown = await until("!document.querySelector('.menu.context').hidden");
+      await page("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      check(shown && await js("!document.querySelector('.menu.context').hidden && " +
+        "document.querySelector('#doc td.chosen').dataset.c === '1'"),
+      "a long press on a cell chooses it and opens the table's menu");
+      await press("Escape");
+      finger = await where();
+      await tap();
+      await tap();
+      check(await until("document.activeElement.getAttribute('aria-label') === 'Cell B1'"),
+        "a double tap opens the cell");
+      // The menu takes the open cell's text, and its box goes: the finger lifts from a box that
+      // stands in the page no more. The press a browser makes of a tap must still not follow: it
+      // closed the menu, or landed on it.
+      await type("5");
+      finger = await where();
+      await js("window.taps = 0; document.addEventListener('mousedown', () => { window.taps += 1; }, { capture: true, once: true })");
+      await page("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: finger });
+      const over = await until("!document.querySelector('.menu.context').hidden");
+      await page("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      // The fixed wait proves that no press comes.
+      await wait(300);
+      check(over && await js("window.taps === 0 && !document.querySelector('.menu.context').hidden"),
+        "a long press in an open cell opens the table's menu, and no tap follows as the finger lifts");
+      await press("Escape");
+    } finally {
+      await page("Emulation.setTouchEmulationEnabled", { enabled: false });
+    }
   },
   };
 }

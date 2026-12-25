@@ -55,7 +55,7 @@ onmessage = (e) => {
   const stopped = new Set(); // the files whose allow the person took back in this opening
   const todo = []; // the person's answers, each done in turn by `run`
   const bar = document.querySelector(".own-ask");
-  let sent = ""; // what the editor holds: the unknown names' state, the names, which are ready
+  let sent = ""; // what the editor holds: the unknown names' state, the names, which are ready; "" for no file
   let owner = new Map(); // each name, and the path of the file whose function it calls
   let busy = false;
   let again = false;
@@ -111,6 +111,7 @@ onmessage = (e) => {
   async function build(path, f) {
     f.state = "building";
     end(f);
+    tell();
     const got = await ks.local.build(path);
     if (got.status === 403) {
       f.state = "asking";
@@ -187,39 +188,21 @@ onmessage = (e) => {
     .map((el) => el.dataset.to))];
 
   // What a call to a name no file gives shows while a file's names are unknown: 2 while the
-  // person has not allowed one (#BLOCKED!), 1 while one builds (`…`), else 0
-  // (`ksmd_web_own_names`).
+  // person has not allowed one, or one does not build or cannot be used, as where no file stands at
+  // its path (#BLOCKED!), 1 while one is fetched or builds (`…`), else 0 (`ksmd_web_own_names`).
   function unknownState() {
     const states = [...files.values()].map((f) => f.state);
-    if (states.includes("asking")) return 2;
-    return states.includes("building") || states.includes("checking") ? 1 : 0;
+    if (states.includes("asking") || states.includes("broken") ||
+      ks.root.querySelector(".functions[data-said]")) return 2;
+    if (states.includes("building") || states.includes("checking")) return 1;
+    return ks.root.querySelector(".functions:not([data-to])") ? 1 : 0;
   }
 
-  // Asks about what is new or changed on disk, forgets what no clause names, and hands the editor
-  // the names. True where the names changed, so the document shows again.
-  async function follow() {
-    const paths = named();
-    for (const [path, f] of files) {
-      if (paths.includes(path)) continue;
-      end(f);
-      files.delete(path);
-      later.delete(path);
-      stopped.delete(path);
-    }
-    for (const path of paths) {
-      const bytes = ks.fetchedBytes(path);
-      let f = files.get(path);
-      if (f && same(f.bytes, bytes)) continue;
-      if (!f) {
-        f = { state: "checking", why: "", names: [], help: [], module: null, worker: null };
-        files.set(path, f);
-      }
-      f.bytes = bytes;
-      stopped.delete(path);
-      end(f);
-      show();
-      await check(path, f);
-    }
+  // Hands the editor the names the files give now, and shows the document again where they or
+  // what a call to an unknown name shows have changed. **Call it as a build starts, not only after
+  // it**: a build takes seconds, and the calls show `…` meanwhile.
+  function tell() {
+    const paths = named().filter((path) => files.has(path));
     // **A file that is not ready keeps its names**, and a call to one shows #BLOCKED!. A file that
     // waits for its allow or builds may give any name, so the files below it give none yet.
     owner = new Map();
@@ -234,10 +217,43 @@ onmessage = (e) => {
     const text = [...owner.keys()].join("\n");
     // A file that turns ready, or stops being ready, changes the answers, so the old ones go.
     const ready = [...owner.values()].map((p) => (files.get(p).state === "ready" ? "1" : "0")).join("");
-    if (`${state}\n${text}\n${ready}` === sent) return false;
-    sent = `${state}\n${text}\n${ready}`;
+    const now = state === 0 && text === "" ? "" : `${state}\n${text}\n${ready}`;
+    if (now === sent) return;
+    sent = now;
     ks.call("ksmd_web_own_names", ks.put(text), state);
-    return true;
+    ks.redraw("ksmd_web_render");
+  }
+
+  // Asks about what is new or changed on disk, and forgets what no clause names.
+  async function follow() {
+    const paths = named();
+    for (const [path, f] of files) {
+      if (paths.includes(path)) continue;
+      end(f);
+      files.delete(path);
+      later.delete(path);
+      stopped.delete(path);
+    }
+    const fresh = [];
+    for (const path of paths) {
+      const bytes = ks.fetchedBytes(path);
+      let f = files.get(path);
+      if (f && same(f.bytes, bytes)) continue;
+      if (!f) {
+        f = { state: "checking", why: "", names: [], help: [], module: null, worker: null };
+        files.set(path, f);
+      }
+      f.bytes = bytes;
+      stopped.delete(path);
+      end(f);
+      f.state = "checking";
+      fresh.push([path, f]);
+    }
+    tell();
+    for (const [path, f] of fresh) {
+      await check(path, f);
+      tell();
+    }
   }
 
   // What the functions menu says of each clause's file, each file once: { path, said, warn,
@@ -422,7 +438,7 @@ onmessage = (e) => {
       do {
         again = false;
         while (todo.length > 0) await todo.shift()();
-        if (await follow()) ks.redraw("ksmd_web_render");
+        await follow();
         await answer();
       } while ((again || todo.length > 0) && !ks.stopped);
     } finally {
@@ -485,7 +501,6 @@ onmessage = (e) => {
   });
   ks.rendered.push(() => {
     show();
-    if (ks.local
- && (files.size > 0 || ks.root.querySelector(".functions[data-to]"))) run();
+    if (files.size > 0 || sent !== "" || ks.root.querySelector(".functions")) run();
   });
 }

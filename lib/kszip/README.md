@@ -7,24 +7,24 @@ The file's form is read and written in KSPL, and the deflate packing and unpacki
 ## Use it
 
 ```kspl
-import kszip/zip
+import kszip/zip { ., Zip_error }
 import std/io
 import std/mem { Arena }
 
-fn main(): I32
+priv enum Failure // `!` puts each error in the variant that holds its type
+    io(why: io.Io_error)
+    zip(why: Zip_error)
+    no_document
+
+fn main(): Void!Failure
     defer arena: = Arena(1 << 20)
-    data: = io.read_file("report.docx", arena) catch
-        return 1
-    z: = zip.open(data, arena) catch
-        return 2
+    data: = io.read_file("report.docx", arena)!
+    z: = zip.open(data, arena)!
     for e in z.entries
         io.out().s(e.name).s("\n")
     part: = z.find("word/document.xml") catch
-        return 3
-    xml: = part.read(arena) catch
-        return 4
-    io.out().s(xml)
-    return 0
+        throw .no_document
+    io.out().s(part.read(arena)!)
 ```
 
 | Call | What it gives |
@@ -39,31 +39,28 @@ fn main(): I32
 ### Change one part, and keep the rest
 
 ```kspl
-import kszip/write
-import kszip/zip
+import kszip/write { ., Write_error }
+import kszip/zip { ., Zip_error }
 import std/io
 import std/list
 import std/mem { Arena }
 
-fn main(): I32
+priv enum Failure
+    io(why: io.Io_error)
+    zip(why: Zip_error)
+    write(why: Write_error)
+
+fn main(): Void!Failure
     defer arena: = Arena(1 << 20)
-    data: = io.read_file("report.docx", arena) catch
-        return 1
-    z: = zip.open(data, arena) catch
-        return 2
+    data: = io.read_file("report.docx", arena)!
+    z: = zip.open(data, arena)!
     $w: = write.writer(arena)
     for e in z.entries
         if e.name.equals("word/media/image1.png")
-            w.replace(e, "(the new picture's bytes)", .stored) catch
-                return 3
+            w.replace(e, "(the new picture's bytes)", .stored)!
         else
-            w.copy(e) catch
-                return 3
-    out: = w.finish() catch
-        return 4
-    io.write_file("report-new.docx", out) catch
-        return 5
-    return 0
+            w.copy(e)!
+    io.write_file("report-new.docx", w.finish()!)!
 ```
 
 | Call | What it does |

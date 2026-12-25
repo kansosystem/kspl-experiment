@@ -845,7 +845,10 @@ export function tables({ page, media, js, settle, press, type, select, click, me
       })())`);
       for (const [kind, values, marks] of [["bar", [12, 3], "0 5 10 15"], ["bar", [120, 40], "0 50 100 150"],
         ["line", [0.12, 0.01], "0 0.05 0.1 0.15"], ["bar", [-12, 3], "-15 -10 -5 0 5"],
-        ["bar", [1.1, 0.2], "0 0.5 1 1.5"], ["bar", [10, 2], "0 2 4 6 8 10"]]) {
+        ["bar", [1.1, 0.2], "0 0.5 1 1.5"], ["bar", [10, 2], "0 2 4 6 8 10"],
+        // Nothing but zeros stands on the lowest mark, and no size of number stops the page.
+        ["bar", [0, 0], "0 0.2 0.4 0.6 0.8 1"], ["line", ["2e-12", 0], "0 5e-13 1e-12 1.5e-12 2e-12"],
+        ["bar", ["1e308", "-1e308"], "-1e+308 -5e+307 0 5e+307 1e+308"]]) {
         await shown(kind, values);
         const got = await drawn();
         check(got === JSON.stringify([true, marks]), `a ${kind} chart of ${values} stays between its marks ${marks}`, got);

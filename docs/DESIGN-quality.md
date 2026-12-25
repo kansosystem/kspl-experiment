@@ -137,7 +137,7 @@
 
 ### Observability
 
-**A failed round says why in its last lines.** Each gate ends with one verdict line, and the round lists each cause with the path of its log ("How a run is read" in [`SPEC-gates.md`](SPEC-gates.md)). The logs are uploaded with every run. A panic names its file and line, and a failing `main` prints the path its error came through. `tools/kspl_lldb.py` shows KSPL values in lldb, and has a self-test.
+**A failed round says why in its last lines.** Each gate ends with one verdict line, and the round lists each cause with the path of its log ("How a run is read" in [`SPEC-gates.md`](SPEC-gates.md)). The logs are uploaded with every run. A panic names its file and line, and a failing `main` prints the path its error came through. `tools/kspl_lldb.py` shows KSPL values in lldb, and `tools/tests/lldb_selftest.py` checks it.
 
 ### Documentation
 

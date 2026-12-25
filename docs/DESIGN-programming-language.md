@@ -408,6 +408,8 @@ Caution: **Do not choose `at` when the receiver is read-only.** `at` takes `Self
 
 **Ordering stays** because `false < true` has one fixed meaning, and sorting on a boolean key is needed.
 
+**Comparisons do not chain.** Python reads `1 < x < 10` as a range. C reads it as `(1 < x) < 10`, which is true for every `x`. KSPL refuses a `Bool` beside a number, so neither reading is taken in silence.
+
 **No number casts to `Bool`.** C's `_Bool` makes every non-zero value true, while keeping the low bit makes `2` false. `x != 0` says the one meant (Principle 6).
 
 ### Why an unsigned minus and a fixed-answer comparison are refused
@@ -466,6 +468,19 @@ A result is written `T!E`, folded in the parse into `std/lang`'s enum `Result<|T
 * **A built-in kind would stand apart from every other value.** It could not be stored, passed through a generic or switched on, so a failure that has to wait would need a second type. Its layout and counting would be written a third time.
 
 **A result nobody takes apart is refused because the type says the call can fail.** A warning would compile clean on a machine that turns warnings off. A binding whose name opens with `_` counts as dropping it. `f() catch {}` drops a failure on purpose, where the reader sees it.
+
+### `!` wraps an error in the one variant that holds it
+
+**A function that calls several kinds of code meets several error types, and returns one.** Its own enum holds them, one variant each, and `!` puts each error in its variant ("8.3.4 Error propagation (`!`)" in [`SPEC-programming-language.md`](SPEC-programming-language.md)).
+
+* **Without it, every call needed its own handler** (`catch e` and `throw .io(e)`). The steps of the work were then lost among the handlers. Example programs gave up on it, and returned a number after each call.
+* **The enum is the whole declaration.** Its variants already say which errors it holds, so nothing else has to be written. A conversion trait, one `impl` for each pair of types, would state the same fact again, and could do work the reader does not see.
+* **Exactly one variant, or a compile error.** With two, the compiler would have to guess which one the writer means (Principle 5).
+* **Only `!` wraps.** `throw .io(e)` stays the way to name the variant, so `throw e` never means something other than `e`.
+* **There is no block that catches the failures of all its calls** (`try { … } catch`). A function already is that block: its `!` leave it, and its caller has one `catch`. A second form would do the same job (Principle 6), and its `return` would raise the question of what it leaves.
+* **There is no type for "either error"** (`T!(A | B)`). It would need a second kind of enum with no names, and a `switch` needs the names.
+
+**A failing `main` prints the variants' names and no other payload.** The names are constants. A text can stand in an arena that `main` freed on its way out, and the start-up code must not read freed memory. The names say which call failed and how; the backtrace says where.
 
 ## Traits and markers
 
@@ -625,6 +640,15 @@ Caution: Mixed into a general-purpose file, a name whose renaming silently disab
 **The suite is a trait**, by (2): the compiler requires `run` of it and writes that body. Its file, `std/suite`, holds that trait alone ("When it can sit outside `std/lang`").
 
 **The order is fixed, never random.** Tests share one process, so a random order would make a failure come and go. The suite's own file comes first, then the files it imports in import order, each file's tests in the order declared. A test that must run first is placed by that order alone: its file's name sorts its import first.
+
+#### Why a test can end with a failure
+
+**A test calls steps that can fail, such as reading a file.** Held to return nothing, it needed a `catch` and a `panic` with a text of its own on every step. The text said "it could not be read", and the error that said why was lost. So a test can be `Void!E`, and each step ends with `!`.
+
+* **The report gives the way the error came.** The usual complaint about tests that return an error is that the report cannot say which step failed. Here the runtime records every `throw` and `!` already ("Error handling" in [`SPEC-programming-language.md`](SPEC-programming-language.md)).
+* **The tests left still run.** The failure left the test through its `defer`s, as it leaves any function, so nothing is half done. A failed `assert` stops in the middle of the work, so it still ends the program.
+* **`run` stops the program after the last test**, instead of returning an answer. A `main` that ignored the answer would exit 0 with a failed test.
+* **No other value is allowed.** Nothing would read it.
 
 ### No syntax equivalent to concepts is added
 

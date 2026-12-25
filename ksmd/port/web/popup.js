@@ -182,7 +182,7 @@ function ksmdPanels(ks) {
     p.apply = ks.button("Apply", cls.replace(/-panel$/, "-apply"), null, () => { back(); onApply(); });
     const cancel = ks.button("Cancel", null, null, back);
     el.addEventListener("keydown", (e) => {
-      if (e.key !== "Escape") return;
+      if (e.key !== "Escape" || ks.imeKey(e)) return;
       e.preventDefault();
       e.stopPropagation();
       back();

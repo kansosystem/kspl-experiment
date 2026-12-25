@@ -81,21 +81,42 @@ function ksmdFilter(ks) {
   const OPS = [["is", "is"], ["not", "is not"], ["contains", "contains"], ["above", "is greater than"],
     ["below", "is less than"], ["empty", "is empty"], ["filled", "is not empty"]];
 
+  // The number a condition's value means, as JavaScript reads it or as a number format shows it
+  // (`1,000`, `$5`, `50%`); NaN for none.
+  function numberOf(typed) {
+    const t = typed.trim().replace(/^([-+]?)[$¥€£₩]/, "$1").replace(/,(?=\d{3}(?!\d))/g, "");
+    if (t.endsWith("%")) return numberOf(t.slice(0, -1)) / 100;
+    return t === "" ? NaN : Number(t);
+  }
+
+  // The day a condition's value names, as the file writes it (`2026-02-01`), or "" for none. A
+  // cell takes `2026/2/1` as that day too (`typed_date` in `ksmd/base/dates.kspl`).
+  function dayOf(typed) {
+    const m = /^(\d{4})([-/])(\d\d?)\2(\d\d?)$/.exec(typed.trim());
+    return m ? `${m[1]}-${m[3].padStart(2, "0")}-${m[4].padStart(2, "0")}` : "";
+  }
+
   function meets(cond, v) {
     const text = shownText(v).toLowerCase();
     if (cond.values) return cond.values.has(text);
     if (cond.out) return !cond.out.has(text);
     const arg = cond.arg.toLowerCase();
-    const number = Number(cond.arg);
-    const numeric = v[0] === ks.CELL.NUMBER && cond.arg.trim() !== "" && Number.isFinite(number);
+    // A number compares by its value and a date by its day, however the condition's was typed.
+    const sign = (left, right) => Number(left > right) - Number(left < right);
+    const order = () => {
+      const number = v[0] === ks.CELL.NUMBER ? numberOf(cond.arg) : NaN;
+      if (Number.isFinite(number)) return ks.compareNumbers(v[1], number);
+      const day = v[0] === ks.CELL.DATE ? dayOf(cond.arg) : "";
+      return day ? sign(v[1], day) : sign(text, arg);
+    };
     switch (cond.op) {
       case "is": return text === arg;
       case "not": return text !== arg;
       case "contains": return text.includes(arg);
       // A number compares as a formula does, at the digits it shows (`ks.compareNumbers`). An
       // empty cell is neither greater nor less, as in Excel, so "is less than 100" hides it.
-      case "above": return text !== "" && (numeric ? ks.compareNumbers(v[1], number) > 0 : text > arg);
-      case "below": return text !== "" && (numeric ? ks.compareNumbers(v[1], number) < 0 : text < arg);
+      case "above": return text !== "" && order() > 0;
+      case "below": return text !== "" && order() < 0;
       case "empty": return text === "";
       default: return text !== "";
     }

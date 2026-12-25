@@ -38,6 +38,7 @@
 1. **An error is a value, and it is listed** — `Step_error`
 1. **Failing, and a return type that says so** — `step`
 1. **Passing a failure on with `!`** — `step_twice`
+1. **Failures of several kinds, in one enum** — `Total_error`
 1. **A value that may be missing** — `even_score`
 1. **`defer`, in front of what it frees** — `joined_len`
 1. **Leaving early** — `note`
@@ -208,6 +209,23 @@ priv fn step_twice(value: I32): I32!Step_error
     return step(once)!
 ```
 
+## Failures of several kinds, in one enum
+
+**A function that fails in several ways of its own lists them in its own enum.** `step_total` can find nothing to add, or meet a `Step_error`. The variant `step` holds the second, so the `!` puts it there. A caller that wants the reason reads it in a `switch`.
+
+```kspl
+priv enum Total_error
+    empty
+    step(why: Step_error)
+priv fn step_total(values: I32[]): I32!Total_error
+    if values.len == 0
+        throw .empty
+    $sum: I32 = 0
+    for v in values
+        sum += step(v)!
+    return sum
+```
+
 ## A value that may be missing
 
 **`I32?` reads "an `I32`, or nothing"**: `first_even` returns `.some(v)` or `.none`. Nothing is an answer, not a failure, so `!` does not take it. The value comes out in one of three ways. **`catch` with a block takes the value or leaves.** The block runs on nothing and must leave, with `return`, `throw`, `break` or `continue`. So `first` below is an `I32`. **An `if` that binds a name uses the value inside its block**, and `else` runs on nothing. **`unwrap_or(v)` gives `v` in place of nothing.**
@@ -341,6 +359,8 @@ fn main(): I32
     io.out().s("count=\{count_up(6)\} words=\{words.len\} seen=\{seen\} b=\{b.slice()\}\n")
     io.out().s("tallied=\{tallied\} joined=\{joined_len(U8[][]::{ "ab", "c" })\}\n")
     io.out().s("twice=\{step_twice(1) catch -1\}/\{step_twice(999) catch -1\}\n")
+    io.out()
+        .s("total=\{step_total(I32[]::{ 1, 2 }) catch -1\}/\{step_total(I32[]::{ 999 }) catch -1\}\n")
     io.out().s("evens=\{even_score(I32[]::{ 3, 4 }, I32[]::{ 6 })\}")
     io.out()
         .s("/\{even_score(I32[]::{ 4 }, I32[]::{ 5 })\}/\{even_score(I32[]::{ 1 }, I32[]::{ 2 })\}\n")
@@ -361,6 +381,7 @@ step=10/-1/-2 twice=10
 count=16 words=3 seen=5 b=held
 tallied=4 joined=3
 twice=3/-1
+total=5/-1
 evens=1010/1104/-1
 defer comes out last.
 ```

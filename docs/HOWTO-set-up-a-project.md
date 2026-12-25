@@ -168,7 +168,7 @@ ie4uinit.exe -show
 
 ### Linux (a desktop environment)
 
-**On Linux, `make install` ties `.ksmd` to the launcher it installs for your user**, given clang's wasm32 tools to build the page and OpenSSL for the local server. `make install-desktop` alone ties it to this folder's `out/ksmd.exe` instead.
+**On Linux, `make install` ties `.ksmd` to the launcher it installs for your user**, given clang's wasm32 tools to build the page. `make install-desktop` alone ties it to this folder's `out/ksmd.exe` instead.
 
 1. **Build everything and tie it:**
 

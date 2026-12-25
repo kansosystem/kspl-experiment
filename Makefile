@@ -62,6 +62,8 @@ ifndef LOGGING
 logging_goals := $(filter-out clean,$(if $(MAKECMDGOALS),$(MAKECMDGOALS),$(.DEFAULT_GOAL)))
 clean:
 	@$(MAKE) --no-print-directory clean LOGGING=1
+# **`-j` is for the build it starts**: here `clean` ends before the build begins, as typed.
+.NOTPARALLEL:
 # Phony goals run even when a folder has their name; the first forwards all build goals once.
 .PHONY: $(logging_goals)
 ifneq ($(logging_goals),)

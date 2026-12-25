@@ -50,6 +50,10 @@ const ksagentMarkdown = (() => {
   }
   const isDelimiter = (line) => line.includes("-") &&
     cells(line).every((c) => /^:?-+:?$/.test(c));
+  // The header and the delimiter row of a table. A model often writes them right under a line of
+  // text, with no blank line between, so a table ends a paragraph too.
+  const startsTable = (lines, i) => lines[i].includes("|") && i + 1 < lines.length &&
+    isDelimiter(lines[i + 1]) && cells(lines[i]).length <= MAX_COLUMNS;
   const startsBlock = (line) => FENCE.test(line) || HEADING.test(line) || RULE.test(line) ||
     QUOTE.test(line) || item(line) !== null;
 
@@ -63,8 +67,12 @@ const ksagentMarkdown = (() => {
       if (blank(line)) { i++; continue; }
       if ((m = FENCE.exec(line))) {
         const body = [];
+        // The spaces before the fence are the list's, not the code's.
+        const lead = indentOf(line);
         const close = new RegExp(`^ {0,3}${m[1][0] === "`" ? "`" : "~"}{${m[1].length},}[ \\t]*$`);
-        for (i++; i < lines.length && !close.test(lines[i]); i++) body.push(lines[i]);
+        for (i++; i < lines.length && !close.test(lines[i]); i++) {
+          body.push(lines[i].slice(Math.min(indentOf(lines[i]), lead)));
+        }
         i++;
         out.push({ t: "pre", c: [{ t: "code", c: [body.join("\n")] }] });
       } else if ((m = HEADING.exec(line))) {
@@ -79,12 +87,12 @@ const ksagentMarkdown = (() => {
         out.push({ t: "blockquote", c: blocks(inner, depth + 1) });
       } else if (item(line)) {
         i = list(lines, i, out, depth);
-      } else if (line.includes("|") && i + 1 < lines.length && isDelimiter(lines[i + 1]) &&
-        cells(line).length <= MAX_COLUMNS) {
+      } else if (startsTable(lines, i)) {
         i = table(lines, i, out);
       } else {
         const c = [];
-        for (; i < lines.length && !blank(lines[i]) && (c.length === 0 || !startsBlock(lines[i])); i++) {
+        for (; i < lines.length && !blank(lines[i]) && (c.length === 0 || !(startsBlock(lines[i]) ||
+          (startsTable(lines, i) && lines[i + 1].includes("|")))); i++) {
           if (c.length > 0) c.push({ t: "br", c: [] });
           c.push(...inline(lines[i].trim()));
         }
@@ -191,11 +199,14 @@ const ksagentMarkdown = (() => {
       k = (end > 0 ? end + e - k : e) - 1;
     }
     // A closing mark is preceded by a character that is not a space, and stands outside code.
+    // **It is the last of a run of its character**, so `***both***` and `**a *b***` close inside
+    // out, and a run of exactly two is never the end of a single one, as in `*a **b** c*`.
     const can = Object.fromEntries(MARKS.map((m) => [m, []]));
     for (let k = 1; k < s.length; k++) {
       if (inCode[k] || /\s/.test(s[k - 1])) continue;
       for (const m of MARKS) {
-        if (s.startsWith(m, k) && !(m.length === 1 && s[k + 1] === m) &&
+        if (s.startsWith(m, k) && s[k + m.length] !== m[0] &&
+          !(m.length === 1 && s[k - 1] === m && s[k - 2] !== m) &&
           !(m[0] === "_" && word(s[k + m.length]))) can[m].push(k);
       }
     }

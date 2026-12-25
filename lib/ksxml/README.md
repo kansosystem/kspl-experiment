@@ -7,24 +7,27 @@ ksxml is plain KSPL, with no C library. It reads no DTD, so no entity can grow a
 ## Use it
 
 ```kspl
-import ksxml/xml
+import ksxml/xml { ., Xml_error }
 import std/io
 import std/mem { Arena }
 import std/strfmt as _strfmt
 
 priv const W: U8[] = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 
-fn main(): I32
+priv enum Failure // `!` puts each error in the variant that holds its type
+    io(why: io.Io_error)
+    xml(why: Xml_error)
+
+fn main(): Void!Failure
     defer arena: = Arena(1 << 20)
-    data: = io.read_file("document.xml", arena) catch
-        return 1
+    data: = io.read_file("document.xml", arena)!
     $r: = xml.open(data, arena)
     $in_text: = false
     for
-        ev: = r.next() catch
+        ev: = r.next() catch why // `catch`, to say where before it leaves
             p: = r.position()
             io.err().s("not well-formed at line \{p.line\}, column \{p.column\}\n")
-            return 2
+            throw .xml(why)
         if ev == xml.Event.done
             break
         if ev == xml.Event.start
@@ -33,7 +36,6 @@ fn main(): I32
             in_text = false
         else if in_text
             io.out().s(r.text)
-    return 0
 ```
 
 | Call | What it gives |
@@ -61,25 +63,27 @@ A tree suits a document already in memory, such as a Word part. The program then
 
 ```kspl
 import ksxml/tree
+import ksxml/xml { Xml_error }
 import std/io
 import std/mem { Arena }
 import std/strfmt as _strfmt
 
 priv const W: U8[] = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 
-fn main(): I32
+priv enum Failure
+    io(why: io.Io_error)
+    xml(why: Xml_error)
+
+fn main(): Void!Failure
     defer arena: = Arena(1 << 20)
-    data: = io.read_file("document.xml", arena) catch
-        return 1
-    root: = tree.read(data, arena) catch
-        return 2
+    data: = io.read_file("document.xml", arena)!
+    root: = tree.read(data, arena)!
     for p in root.iter(W, "p")
         style: = p.find(W, "pPr").find(W, "pStyle").attr(W, "val").unwrap_or("")
         io.out().s(style).s(": ")
         for t in p.iter(W, "t").not_inside(W, "del")
             io.out().s(t.text())
         io.out().s("\n")
-    return 0
 ```
 
 | Call | What it gives |
@@ -110,27 +114,27 @@ Give `read_next` an arena of its own. It clears that arena before each row, so m
 
 ```kspl
 import ksxml/tree
-import ksxml/xml
+import ksxml/xml { ., Xml_error }
 import std/io
 import std/mem { Arena }
 
 priv const S: U8[] = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 
-fn main(): I32
+priv enum Failure
+    io(why: io.Io_error)
+    xml(why: Xml_error)
+
+fn main(): Void!Failure
     defer arena: = Arena(1 << 20)
     defer rows: = Arena(1 << 16)
-    data: = io.read_file("sheet1.xml", arena) catch
-        return 1
+    data: = io.read_file("sheet1.xml", arena)!
     $r: = xml.open(data, arena)
     for
-        got: = tree.read_next(r@, S, "row", rows) catch
-            return 2
-        row: = got catch
+        row: = tree.read_next(r@, S, "row", rows)! catch // none: the document has ended
             break
         for v in row.iter(S, "v")
             io.out().s(v.text()).s(" ")
         io.out().s("\n")
-    return 0
 ```
 
 * **What outlives the next `read_next`**: names, attribute values and text the tree gave. They lie in the document's bytes or the reader's arena (`arena` here), which the reader never reuses.
@@ -143,27 +147,28 @@ ksxml writes no document. A program that changes one value copies the document's
 
 ```kspl
 import ksxml/tree
-import ksxml/xml
+import ksxml/xml { ., Xml_error }
 import std/io
 import std/mem { Arena }
 
 priv const S: U8[] = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 
-fn main(): I32
+priv enum Failure
+    io(why: io.Io_error)
+    xml(why: Xml_error)
+    no_sheet
+
+fn main(): Void!Failure
     defer arena: = Arena(1 << 20)
-    data: = io.read_file("workbook.xml", arena) catch
-        return 1
-    root: = tree.read(data, arena) catch
-        return 2
+    data: = io.read_file("workbook.xml", arena)!
+    root: = tree.read(data, arena)!
     sheet: = root.find(S, "sheets").find(S, "sheet") catch
-        return 3
-    name: = xml.escape_attr("Q1 & Q2", arena) catch
-        return 4
+        throw .no_sheet
+    name: = xml.escape_attr("Q1 & Q2", arena)!
     for a in sheet.attributes()
         if a.name.is("", "name")
             io.out().s(data.sub(0, a.value_span.start)).s(name)
                 .s(data.sub_from(a.value_span.end))
-    return 0
 ```
 
 | Call | What it gives |

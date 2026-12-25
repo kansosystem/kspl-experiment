@@ -256,7 +256,7 @@ The columns read as follows:
 | :-- | :-- | :-- | :-- | :-- |
 | `GET /api/file?path=note.txt` | the token | — | — | 200 `note` |
 | `GET /api/file?path=sub/deep.txt` | the token | — | — | 200 `deep` |
-| `GET /api/file?path=../outside.txt` | the token | — | — | 403 |
+| `GET /api/file?path=../outside.txt` | the token | — | — | 403 with `Connection: keep-alive` |
 | `GET /api/file?path=%2e%2e/outside.txt` | the token | — | — | 403 |
 | `GET /api/file?path=sub/../../outside.txt` | the token | — | — | 403 |
 | `GET /api/file?path=/etc/passwd` | the token | — | — | 403 |
@@ -266,7 +266,7 @@ The columns read as follows:
 | `GET /api/file?path=CON` | the token | — | — | 403 |
 | `GET /api/file?path=%252e%252e/note.txt` | the token | — | — | 404 |
 | `GET /api/file?path=%zz` | the token | — | — | 400 |
-| `GET /api/file?path=missing.txt` | the token | — | — | 404 |
+| `GET /api/file?path=missing.txt` | the token | — | — | 404 with `Connection: keep-alive` |
 | `GET /api/file?path=.env` | the token | — | — | 404 |
 | `HEAD /api/file?path=note.txt` | the token | — | — | 405 |
 | `DELETE /api/file?path=note.txt` | the token | — | — | 405 |
@@ -301,11 +301,11 @@ The digest in two rows is the SHA-256 of `note`, the bytes `note.txt` holds at t
 | Request | Token | Headers | Body | Answer |
 | :-- | :-- | :-- | :-- | :-- |
 | `GET /api/stat?path=note.txt` | the token | — | — | 200 holding `"size":3` |
-| `GET /api/stat?path=missing.txt` | the token | — | — | 404 |
+| `GET /api/stat?path=missing.txt` | the token | — | — | 404 with `Connection: keep-alive` |
 | `GET /api/list?path=sub` | the token | — | — | 200 `{"folders":["made"],"files":["deep.txt"],"more":false}` |
-| `GET /api/list?path=note.txt` | the token | — | — | 404 |
+| `GET /api/list?path=note.txt` | the token | — | — | 404 with `Connection: keep-alive` |
 | `GET /api/list?path=.git` | the token | — | — | 403 |
-| `GET /api/list?path=..` | the token | — | — | 403 |
+| `GET /api/list?path=..` | the token | — | — | 403 with `Connection: keep-alive` |
 
 ### Nothing else
 

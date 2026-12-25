@@ -40,6 +40,8 @@ fn run(root: Ast_node$@, cg: Genllvm_ctx$@, file_name: U8[]) //< runs the LLVM b
     // The failure route lives in the C runtime's common half (`runtime/core.c`), on bare metal too.
     cg.s("declare void @kspl_trace_start(ptr, ptr, i32)\n")
     cg.s("declare void @kspl_trace_record(ptr, ptr, i32)\n")
+    cg.s("declare i32 @kspl_trace_keep()\n")
+    cg.s("declare void @kspl_trace_resume(i32)\n")
     emit_saturating_casts(cg)
     emit_runtime_and_main(cg)
     // Before the strings: an array's elements can add string literals to the pool.
@@ -297,11 +299,6 @@ priv fn emit_main_wrapper(cg: Genllvm_ctx$@, abi_sym: U8[]) //<
     // The plan, the startup calls and the messages are shared with the C backend
     // (`gen/entry.kspl`).
     plan: = gen_entry.plan_of(cg.env, main_sym.type_id)
-    if plan.err_variants != null
-        emit_private_name(cg, "main_err_name_none", "")
-        for i in Range(plan.err_variants.len)
-            name: = base_core.arena.text().s("main_err_name_\{i\}").take()
-            emit_private_name(cg, name, plan.err_variants.get(i).name)
     // `argc` / `argv` live in the C runtime (hosted.c).
     cg.s("define i32 @main(i32 %argc, ptr %argv) ")
     cg.emit_sanitize_attrs()
@@ -361,10 +358,6 @@ priv fn emit_main_wrapper(cg: Genllvm_ctx$@, abi_sym: U8[]) //<
         cg.s("    ret i32 0\n")
     cg.s("}\n\n")
 
-priv fn emit_private_name(cg: Genllvm_ctx$@, name: U8[], body: U8[]) //< a NUL-ended constant
-    cg.s("@.").s(name).s(" = private unnamed_addr constant [\{body.len + 1\} x i8] c\"").s(body)
-        .s("\\00\"\n")
-
 priv fn emit_main_failure(cg: Genllvm_ctx$@, plan: gen_entry.Main_plan, main_type_id: I32,
     res_ptr: U8[]) //<
         //< The failure path where `main` returns a Result, from the Result at `res_ptr`
@@ -376,15 +369,15 @@ priv fn emit_main_failure(cg: Genllvm_ctx$@, plan: gen_entry.Main_plan, main_typ
     if plan.err_is_number() || plan.err == .variant
         err_ptr: = cg.payload_field_ptr(res_ptr, main_type_id,
             cg.result_variant(main_type_id, "err"), 0)
-        err_val: = cg.next_reg()
-        cg.op_load(err_val, err_id, err_ptr)
         if plan.err_is_number()
+            err_val: = cg.next_reg()
+            cg.op_load(err_val, err_id, err_ptr)
             wide_id: =
                 I32::(sema_type_env.Builtin_type_id.u64_type if plan.err == .unsigned_number
                 else sema_type_env.Builtin_type_id.i64_type)
             code = cg.emit_numeric_coerce(cg.reg_str(err_val), err_id, wide_id)
         else
-            name = emit_variant_name(cg, plan, err_id, cg.reg_str(err_val))
+            name = emit_error_name(cg, err_id, err_ptr, "", "")
     status: = cg.next_reg()
     cg.s("    %\{status\} = call i32 @").s(gen_entry.FAIL_FN).s("(i32 \{I32::plan.err\}, i64 ")
         .s(code).s(", ptr ").s(name).s(")\n")
@@ -392,22 +385,29 @@ priv fn emit_main_failure(cg: Genllvm_ctx$@, plan: gen_entry.Main_plan, main_typ
         cg.s("    call void @").s(plan.trace_fn).s("()\n")
     cg.s("    ret i32 %\{status\}\n")
 
-priv fn emit_variant_name(cg: Genllvm_ctx$@, plan: gen_entry.Main_plan, err_id: I32,
-    err_val: U8[]): U8[] //<
-        //< A register holding the name of the variant `err_val` holds (empty for an unknown tag)
-    $tag: = err_val
-    tag_id: = cg.enum_tag_type(err_id)
-    if plan.err_has_payload
-        tag_reg: = cg.next_reg()
-        cg.s("    %\{tag_reg\} = extractvalue ").t(err_id).s(" ").s(tag).s(", 0\n")
-        tag = cg.reg_str(tag_reg)
-    tag64: = cg.emit_numeric_coerce(tag, tag_id, I32::sema_type_env.Builtin_type_id.i64_type)
-    $name: U8[] = "@.main_err_name_none"
-    for i in Range(plan.err_variants.len)
+priv fn emit_error_name(cg: Genllvm_ctx$@, enum_id: I32, place: U8[], before: U8[], unknown: U8[]):
+    U8[] //<
+        //< A register holding `before` and the name of the variant the enum at `place` holds
+        //< A variant holding an enum goes on with that one's (`gen_entry.enum_held`), read whether
+        //< or not it is the one held: the payloads share one place. An unknown tag gives `unknown`.
+    tag_id: = cg.enum_tag_type(enum_id)
+    tag: = cg.next_reg()
+    cg.op_load(tag, tag_id, place)
+    tag64: = cg.emit_numeric_coerce(cg.reg_str(tag), tag_id,
+        I32::sema_type_env.Builtin_type_id.i64_type)
+    $name: U8[] = base_core.arena.text().s("@.str.\{cg.get_or_add_raw_literal(unknown)\}").take()
+    for v in gen_entry.error_enum(cg.env, enum_id).variants_list
+        text: = base_core.arena.text().s(before).s(v.name).take()
+        $chosen: U8[] = base_core.arena.text().s("@.str.\{cg.get_or_add_raw_literal(text)\}").take()
+        held: = gen_entry.enum_held(cg.env, v)
+        if held != 0
+            chosen =
+                emit_error_name(cg, held, cg.payload_field_ptr(place, enum_id, v, 0),
+                base_core.arena.text().s(text).s(": ").take(), text)
         eq: = cg.next_reg()
-        cg.s("    %\{eq\} = icmp eq i64 ").s(tag64).s(", \{plan.err_variants.get(i).tag_value\}\n")
+        cg.s("    %\{eq\} = icmp eq i64 ").s(tag64).s(", \{v.tag_value\}\n")
         pick: = cg.next_reg()
-        cg.s("    %\{pick\} = select i1 %\{eq\}, ptr @.main_err_name_\{i\}, ptr ").s(name).s("\n")
+        cg.s("    %\{pick\} = select i1 %\{eq\}, ptr ").s(chosen).s(", ptr ").s(name).s("\n")
         name = cg.reg_str(pick)
     return name
 

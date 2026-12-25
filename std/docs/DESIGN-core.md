@@ -652,12 +652,15 @@ Caution: **Cap both the mantissa and the exponent.** Otherwise a 20th digit over
 
 **Every entry is exact**: 10^q's top 128 bits, truncated, as both proofs assume. An entry one unit off moves the digits only of the values that use that power, and no sample of values finds that. `test_pow10_table` in `make debug` rebuilds every entry in multiple precision. Eisel-Lemire's proof wants 10^-27 to 10^-1 rounded up instead, where 5^-q fits a U64. `nearest_f64` in `std/strnum.kspl` adds that 1 itself, so the table holds one fact.
 
-### `abs`, `min` and `max` are one generic each
+### `abs`, `min`, `max` and `clamp` are one generic each
 
-**`math.abs`, `math.min` and `math.max` take every number type, with one name each.** The first argument fixes the type, and both arguments of `min` and `max` have it, so nothing converts silently. Write the typed operand first: `math.min(n, 16)`.
+**`math.abs`, `math.min`, `math.max` and `math.clamp` take every number type, with one name each.** The first argument fixes the type, and the others have it, so nothing converts silently. Write the typed operand first: `math.min(n, 16)`.
 
 * **`abs` of a signed integer's minimum stops the program**; a caller that can meet it widens the value first.
 * **`min` and `max` give the second argument when their comparison is false**: on a tie, and where either is a NaN. So `min(a, b)` is exactly `a if a < b else b`.
+* **`clamp(value, low, high)` stops the program where `low` is above `high`**, or where either is a NaN. No value lies between crossed bounds, and `max(low, min(value, high))` would return one of them without a word.
+
+**`math.lerp(from, to, share)` ends exactly on `to`.** The formula `from + (to - from) * share` alone can miss it by a rounding at a share of 1, so a movement would stop beside its goal.
 
 ### Checked arithmetic shares its checks
 

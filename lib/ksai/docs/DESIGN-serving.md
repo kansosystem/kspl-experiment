@@ -151,6 +151,7 @@ A server for other machines needs all three, which is a separate decision with i
 
 * **`"stream"` is applied: `true` streams the answer** ("An answer streams as it is written" above). `stream_options` is refused without a stream, where it would change nothing, and its `include_usage` is applied.
 * **Each field in `UNAPPLIED` is refused unless it holds the value that changes nothing**, such as `"n": 1` or `"tool_choice": "auto"`.
+* **A field of the wrong shape is refused**, such as `"tools": [1]` or `"chat_template_kwargs": 3`. The message names the field.
 
 Caution: **A field in neither list goes unseen.** The reader asks only for the names it knows.
 

@@ -13,7 +13,7 @@ Three differences meet a Python programmer on every line:
 
 * **Text is `U8[]`, a view of UTF-8 bytes.** `len` counts bytes, and `==` is refused on text: write `a.equals(b)`.
 * **A function that allocates takes an arena**, the memory its result goes into. `defer arena: = Arena(1 << 16)` makes one that is freed when the function returns. `null` puts the result on the heap, and the caller frees it.
-* **A failure is a value, not an exception.** `f()!` passes it to the caller, and `f() catch v` gives `v` in its place ("8.3 Error handling" in [`SPEC-programming-language.md`](SPEC-programming-language.md#83-error-handling)).
+* **A failure is a value, not an exception.** `f()!` passes it to the caller, and `f() catch v` gives `v` in its place ("8.3 Error handling" in [`SPEC-programming-language.md`](SPEC-programming-language.md#83-error-handling)). One `try:` around several calls becomes a function whose calls end in `!`. Its caller writes one `catch`.
 
 ## Strings
 

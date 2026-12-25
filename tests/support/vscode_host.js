@@ -35,6 +35,18 @@ for (const [source, name] of [
 if (fnPattern.test('fn_extra') || fnPattern.test('myfn(x)'))
     throw Error('an identifier was mistaken for the fn keyword');
 
+// Which lines make Enter go one level in. VS Code tests the line without its line break.
+const enters = new RegExp(require(path.join(extDir, 'language-configuration.json'))
+    .indentationRules.increaseIndentPattern);
+for (const [line, want] of [
+    ['fn main()', true], ['    if a > b', true], ['    default', true], ['    defer', true],
+    ['    n: = parse(s) catch', true], ['    n: = parse(s) catch e', true], ['    call(', true],
+    ['    defer $x: = List<|I32|>(null)', false], ['    default {}', false], ['    free() catch {}', false],
+    ['    n: = parse(s) catch 0', false], ['    // left to the catch', false], ['    x: = 1', false],
+]) {
+    if (enters.test(line) !== want) throw Error('Enter indents wrongly after: ' + line);
+}
+
 const root = path.resolve('/workspace');
 
 // The settings are the extension's own defaults, from its `package.json`, as a fresh install has.
@@ -202,6 +214,12 @@ async function session() {
             doc('a.kspl', 2, 'second'), { line: 0, character: 0 }, token);
         if (location.args[0].fsPath !== expected) throw Error('definition resolved to another file');
     }
+    // With a diff open, the older side has the file's own path, and is never the place to go to.
+    vscode.workspace.textDocuments = [doc('a.kspl', 1, 'from git', 'git'), doc('a.kspl', 2, 'second')];
+    definitionUri = 'a.kspl';
+    const own = await providers.registerDefinitionProvider.provideDefinition(
+        doc('a.kspl', 2, 'second'), { line: 0, character: 0 }, token);
+    if (own.args[0].scheme !== 'file') throw Error('definition resolved to the older side of a diff');
     const edits = await providers.registerDocumentFormattingEditProvider
         .provideDocumentFormattingEdits(doc('a.kspl', 2, 'second'), { tabSize: 4, insertSpaces: true },
             token);

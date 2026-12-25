@@ -112,6 +112,8 @@
 
 * **Where the clipboard also holds HTML, the rows make a table only if that HTML holds a table.** A spreadsheet's copy does. A word processor's numbered heading copies as its number, a tab and its title, with no table in its HTML, so it pastes as text.
 * **Plain text alone makes a table from two rows up.** One line with a tab pastes as text.
+* **In code, a paste is always text**, tabs included.
+* **Copied cells paste as cells**, though a spreadsheet's copy also holds a picture of them.
 
 **A copy or a cut of text takes its plain text.** A table in it gives its cells as tab-separated rows, as a copy of all its cells does. An image gives its alt text and caption. A chart, a diagram, a divider and an included file give nothing.
 
@@ -347,7 +349,7 @@ A function returns `F64`, `I64`, `Bool`, `U8[]` or `Value`. It may throw a `Calc
 | :-- | :-- |
 | The compiler's message in the status bar's functions menu | The file does not build. Fix the file and save it; the page builds it again when you come back to it |
 | `…` in a cell | Its answer has not come yet |
-| `#BLOCKED!` in a cell | It may call the document's own functions, which you have not allowed yet |
+| `#BLOCKED!` in a cell | It may call the document's own functions, which you have not allowed yet or which do not build |
 | `#TIME!` | The call ran past 2 seconds |
 | `#STOPPED!` | The function panicked |
 | `#SYNTAX!` | Too many or too few arguments, as for ksmd's own functions |

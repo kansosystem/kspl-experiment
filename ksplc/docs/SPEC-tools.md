@@ -307,7 +307,7 @@ What it rebuilds depends on what changed:
 **Reuse is decided by the contents of the files read** ([§2.9.3](#293-writing-out-the-list-of-sources-read---emit-deps)), and by these:
 * `ksplc`'s own identity, the `--define` flags, and what `--std-dir` and `--pkg-src-dir` resolve to;
 * the C compiler's name;
-* whether a copy in the current folder now hides a package ([§2.9.2](#292-the-source-of-a-package-other-than-std---pkg-src-dir)).
+* whether a copy in the current folder, or in the folder `--pkg-src-dir` names, now hides a package ([§2.9.2](#292-the-source-of-a-package-other-than-std---pkg-src-dir)).
 
 **The generated C is split into translation units and compiled in parallel** ([§2.6](#26-splitting-the-generated-c-into-several-translation-units---split)).
 
@@ -473,7 +473,7 @@ ksplc run uses_ksai.kspl                   # ksai comes from the lib/ beside the
 
 **A diagnostic and the generated C's `#line` name the file where it was read.** A file of `ksai` taken from the third place is named `lib/ksai/tensor.kspl` from the repository's root, so the place taken can always be read. Its settings are the `ksplc.toml` files above that file ([§6.2](#62-the-search-and-the-range-it-applies-to)).
 
-**Putting a copy in place also remakes `ksplc run`'s cache entry.** The file at the named place is unchanged, so ksplc also checks whether a copy in the current folder now hides it ([§2.5](#25-running-as-a-script-ksplc-run)).
+**Putting a copy in place also remakes `ksplc run`'s cache entry.** The file at the named place is unchanged, so ksplc also checks whether a copy in a place before it now hides it ([§2.5](#25-running-as-a-script-ksplc-run)).
 
 **This setting does not go in `ksplc.toml` either**, since a place belongs to the environment and the way of installing. A package's name does go there. A package that names itself ([§6.4](#64-a-package-that-names-itself-package)) finds its own files in its own folder, not in any place above.
 
@@ -664,7 +664,7 @@ clang prog.c @prog.libs $(ksplc info link-libs) -o prog
 ksplc emit-runtime [--freestanding] <output.c>
 ```
 
-It writes the C runtime's source to `<output.c>` as one translation unit and exits. LLVM IR holds no runtime, and is linked beside this file ([§2.2](#22-choosing-the-language-of-the-output---to)). **It analyses no source**, so it takes no `.kspl`.
+It writes the C runtime's source to `<output.c>` as one translation unit and exits. LLVM IR holds no runtime, and is linked beside this file ([§2.2](#22-choosing-the-language-of-the-output---to)). **It analyses no source**, so it takes no `.kspl`. A source named by mistake is refused, and stays as it was.
 
 **`--freestanding` changes the contents**, so emit it with the same setting as the IR it is linked with. No IR is written under `--freestanding` yet ([§2.2](#22-choosing-the-language-of-the-output---to)).
 
@@ -814,7 +814,7 @@ A summary is its run's first line, so it runs past the width instead of being cu
 * Each `import` moves **with the comments and attributes (`#cfg` and so on) directly above it and the comment ending its line**.
 * Two lines importing the same path (an `as` and a `{ }` written together) stay adjacent in their written order (the sort is stable).
 * **A path is written bare**: one written in quotes, as before this rule, is written without them.
-* **A folder's imports in a group join one statement** (`import std/{fs, io}`), its files in name order. A file keeps its `as` and the comment ending its line, inside the group. An import with a `{ }`, an attribute or a comment line above it keeps its line.
+* **A folder's imports in a group join one statement** (`import std/{fs, io}`), its files in name order. A file keeps its `as` and the comment ending its line, inside the group. An import with a `{ }`, an attribute or a comment line above it keeps its line. One with a comment line above it never comes first in its group: the comment would then read as the group's heading.
   * **A group that fits within the column limit, and holds no comment, is one line.** Else each file takes a line of its own, four columns in, with a `,` after it and its comment after that. The source's trailing `,` decides nothing.
   * An import of a file beside this one (`import ctx`) names no folder, so it keeps its line.
   * The group sorts by its first file.
@@ -1110,6 +1110,8 @@ ksplc.cfg:1: error: ksplc.cfg is no longer read: rename it to ksplc.toml and wri
 ### 6.2 The search and the range it applies to
 
 The search walks upward from the directory the compiled source is read from, that directory included, and **the first `ksplc.toml` found applies, whole**. Files further up are not read for that source, so settings never merge; an empty file still counts as the one found.
+
+**The search ends at the current folder** for a source under it that no named package holds. So `ksplc lint m.kspl` run in `up/in/` does not read `up/ksplc.toml`, and `ksplc lint in/m.kspl` run in `up/` does. A file that names a package ([§6.4](#64-a-package-that-names-itself-package)) applies from any folder. Give the file a `[package]` where its settings must hold wherever a command runs.
 
 **`..` in the path is folded first**, by spelling, as when a package's top is looked for ("9.1 import syntax and path resolution" in [`../../docs/SPEC-programming-language.md`](../../docs/SPEC-programming-language.md)). `pkg/../x.kspl` is walked from `pkg`'s parent, so `pkg`'s file never reaches it.
 

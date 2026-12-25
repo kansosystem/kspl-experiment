@@ -321,6 +321,7 @@ A `::` cast that the compiler would do anyway:
 * a cast that only drops the write permission `$` (`U8$[]` to `U8[]`, `U8$@` to `U8@`).
 
 * **Fix**: drop the `::` (the implicit casts in "6.4 Type conversion (`::`) and implicit casts" in [`../../docs/SPEC-programming-language.md`](../../docs/SPEC-programming-language.md)).
+* **Not reported around literals alone, or a shift of one**: `I64::(1 << n)` shifts an `I32`, and `1 << n` where an `I64` is expected shifts an `I64`.
 * **The verdict is made against the expected type.** It is reported only where the surroundings fix the type (an argument, a return value, an annotated binding), not in `x: = U8[]::f()`.
 
 ### [I0302] A redundant boolean comparison
@@ -479,7 +480,7 @@ A parameter written `T$@` (a pointer that may write) is never written through: n
 * **Not reported**: a function whose type is fixed elsewhere. That is a trait's method, a function named as a value, or a test (its suite's field fixes the parameter). So is a function C calls, one the compiler made, or one under `#cfg`, whose other body this lint does not read. **So is a function that returns a writable pointer or slice**: through a read-only receiver it would hand out what the receiver owns, writable (`List.slice`). A parameter whose `$@` comes from a type argument, or whose name starts with `_`, is not reported either. A generic is reported only where no instance writes through the parameter.
 
 ### [I0701] Error propagation using '!' is recommended
-A `catch` that only rethrows the caught error, as in `catch e { throw e; }`.
+A `catch` that does only what `!` does. It throws the caught error (`catch e` with `throw e`). Or it throws the one variant of the function's error type that holds such an error (`throw .io(e)`), which `!` wraps it in ("8.3.4 Error propagation (`!`)" in [`../../docs/SPEC-programming-language.md`](../../docs/SPEC-programming-language.md)).
 * **Fix**: replace the whole `catch` block with the `!` operator, which hands the error to the caller.
 
 ### [I0702] An arena parameter with a default

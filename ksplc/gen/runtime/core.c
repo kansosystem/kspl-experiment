@@ -19,6 +19,7 @@ typedef struct {
  * once would write over each other's route. print_trace would then show a mix of the two. */
 static KSPL_PER_THREAD kspl_trace_frame kspl_error_trace_data[KSPL_MAX_TRACE_DEPTH];
 static KSPL_PER_THREAD int kspl_error_trace_count;
+static KSPL_PER_THREAD int kspl_error_trace_first; /* the route's first frame; those below it wait */
 
 KSPL_LINK void kspl_trace_record(const char* file, const char* func, int line) {
     if (kspl_error_trace_count < KSPL_MAX_TRACE_DEPTH) {
@@ -30,17 +31,31 @@ KSPL_LINK void kspl_trace_record(const char* file, const char* func, int line) {
 }
 
 KSPL_LINK void kspl_trace_start(const char* file, const char* func, int line) {
-    kspl_error_trace_count = 0;
+    kspl_error_trace_count = kspl_error_trace_first;
     kspl_trace_record(file, func, line);
 }
 
-/* The two readers std/sys.kspl declares, which gives them their prototypes.
+/* The cleanups a failure runs on its way out (`defer`) can fail and handle that themselves, which
+ * starts a route. So the failure's own route is kept below theirs, and taken up again after them. */
+KSPL_LINK int kspl_trace_keep(void) {
+    int before = kspl_error_trace_first;
+    kspl_error_trace_first = kspl_error_trace_count;
+    return before;
+}
+
+KSPL_LINK void kspl_trace_resume(int before) {
+    kspl_error_trace_count = kspl_error_trace_first;
+    kspl_error_trace_first = before;
+}
+
+/* The two readers std/lang.kspl declares, which gives them their prototypes.
  * Caution: **Spell the types as it does** (`U8@$@` is `const U8**`), or it is `conflicting types`. */
 KSPL_LINK int kspl_error_trace_depth(void) {
-    return kspl_error_trace_count;
+    return kspl_error_trace_count - kspl_error_trace_first;
 }
 
 KSPL_LINK void kspl_get_trace_frame_info(int index, const U8** out_file, const U8** out_func, int* out_line) {
+    index += kspl_error_trace_first;
     *out_file = (const U8*)kspl_error_trace_data[index].file;
     *out_func = (const U8*)kspl_error_trace_data[index].func;
     *out_line = kspl_error_trace_data[index].line;

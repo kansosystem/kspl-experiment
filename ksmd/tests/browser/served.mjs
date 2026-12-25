@@ -320,6 +320,13 @@ const SECTIONS = {
       await idle(d);
       check((await noticed(d)).includes("changed on disk"),
         "looked at again with unsaved edits, the page asks before anything is replaced");
+      await d.js("Array.from(document.querySelectorAll('#notice button')).find((b) => b.textContent === 'Keep editing').focus()");
+      await d.press("Enter");
+      await idle(d);
+      check(await d.js("document.activeElement.id") === "doc", "a choice made there gives the focus back to the text",
+        await d.js("document.activeElement.tagName"));
+      await d.press("s", CTRL);
+      await idle(d);
       await choose(d, "Load the file's version");
       check(await d.js("ksmd.source()") === third && ctx.disk("top.ksmd") === third,
         "choosing the file's version shows it and writes nothing");
@@ -696,6 +703,14 @@ const SECTIONS = {
       "a Save As into another folder that fails keeps the text typed during the write, and changes no path",
       after);
       fs.writeFileSync(path.join(ctx.root, "top.ksmd"), top);
+
+      // No OS holds a name of 265 bytes, so the server cannot write it and answers 500.
+      await d.menu("file-save-as");
+      await d.until("document.querySelector('#browse .browse-list button') !== null");
+      await d.js("document.querySelector('#browse .browse-name').value = 'n'.repeat(260)");
+      await pressOk();
+      check((await said(d)).includes("its name can be too long, the disk full"),
+        "a save the server cannot write says what can stop it", await said(d));
 
       // A folder pressed, then Save at once: the save waits for the folder, and lands there.
       // **The held-back listing counts itself once the page has read it** (`lateListings`): its

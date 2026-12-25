@@ -317,7 +317,10 @@ function ksmdInput(ks) {
     e.preventDefault();
     flush();
     const data = e.clipboardData;
-    if (data && image(data.files)) return;
+    // Excel puts a picture of the copied cells beside them, so a table goes before an image.
+    const html = data ? data.getData("text/html") : "";
+    const holdsTable = /<table[\s>]/i.test(html);
+    if (data && !(holdsTable && data.getData("text/plain")) && image(data.files)) return;
     // A whole table copied from ksmd goes after the caret's paragraph, as the same table.
     if (ks.where !== "cell" && ks.pasteTable(data, -1)) return;
     const text = data ? data.getData("text/plain") : "";
@@ -334,8 +337,8 @@ function ksmdInput(ks) {
     // A word processor's numbered heading copies as "2.2<TAB>Title", and its HTML holds no table.
     // So where the clipboard holds HTML, that HTML must hold a table, as a spreadsheet's does.
     // Text alone makes a table from two rows up.
-    const html = data ? data.getData("text/html") : "";
-    if (rows > 0 && (html ? /<table[\s>]/i.test(html) : rows >= 2)) {
+    // **In code, a paste is always text**, since code can hold tabs.
+    if (rows > 0 && (html ? holdsTable : rows >= 2) && ks.hereNow().k !== "code") {
       ks.syncText();
       ks.act("ksmd_web_paste_table", ks.put(JSON.stringify(g)));
       return;

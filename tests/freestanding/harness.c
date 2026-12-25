@@ -27,6 +27,7 @@ double probe_sin(double x);
 double probe_cos(double x);
 double probe_tan(double x);
 double probe_pow(double a, double b);
+double probe_atan2(double y, double x);
 // std/strfmt's formatting (its own implementation, not using libc's snprintf).
 size_t probe_format_float(char* out, size_t cap, double v, int precision);
 size_t probe_format_ptr(char* out, size_t cap, void* p);
@@ -118,7 +119,7 @@ static void check_edges(void) {
     }
     // pow: Annex F's cases, a negative base under a whole and a fractional exponent included.
     double bases[] = { -2.0, -0.5, -1.0, -0.0, 0.0, 0.5, 1.0, 2.0, inf, -inf, nan };
-    double exps[] = { -3.0, -2.0, -0.5, 0.0, 0.5, 2.0, 3.0, inf, -inf, nan };
+    double exps[] = { -1024.0, -3.0, -2.0, -0.5, 0.0, 0.5, 2.0, 3.0, 1024.0, inf, -inf, nan };
     for (size_t i = 0; i < sizeof(bases) / sizeof(bases[0]); i++) {
         for (size_t j = 0; j < sizeof(exps) / sizeof(exps[0]); j++) {
             double a = bases[i], b = exps[j], want = pow(a, b);
@@ -126,6 +127,18 @@ static void check_edges(void) {
                 check_same("pow", probe_pow(a, b), want, a, b);
             else
                 check2("pow", probe_pow(a, b), want, a, b);
+        }
+    }
+    // atan2: every pair of these, so each quadrant, axis, signed zero and pair of infinities.
+    double sides[] = { -inf, -1e300, -3.0, -1.0, -5e-324, -0.0, 0.0, 5e-324, 0.4, 0.42, 1.0, 1e300, inf,
+        nan };
+    for (size_t i = 0; i < sizeof(sides) / sizeof(sides[0]); i++) {
+        for (size_t j = 0; j < sizeof(sides) / sizeof(sides[0]); j++) {
+            double y = sides[i], x = sides[j], want = atan2(y, x);
+            if (isnan(want) || want == 0.0)
+                check_same("atan2", probe_atan2(y, x), want, y, x);
+            else
+                check2("atan2", probe_atan2(y, x), want, y, x);
         }
     }
 }

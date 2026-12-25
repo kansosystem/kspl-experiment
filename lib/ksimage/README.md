@@ -7,18 +7,19 @@ The file's form is written in KSPL, and the compression is zlib's. A program lin
 ## Use it
 
 ```kspl
-import ksimage/png
+import ksimage/png { ., Png_error }
 import std/io
 import std/mem { Arena }
 
-fn main(): I32
+priv enum Failure // `!` puts each error in the variant that holds its type
+    png(why: Png_error)
+    io(why: io.Io_error)
+
+fn main(): Void!Failure
     defer arena: = Arena(1 << 16)
     pixels: U8[] = ::{ 0, 128, 255, 255, 128, 0 } // 3 by 2, the rows from the top
-    file: = png.encode_gray(pixels, 3, 2, 8, arena) catch
-        return 1
-    io.write_file("out.png", file) catch
-        return 2
-    return 0
+    file: = png.encode_gray(pixels, 3, 2, 8, arena)!
+    io.write_file("out.png", file)!
 ```
 
 * `encode_gray(pixels, width, height, bit_depth, arena)` takes one byte a pixel at depths 1, 2, 4 and 8, and two bytes a pixel, most significant first, at depth 16.
@@ -28,18 +29,20 @@ fn main(): I32
 ## Read an image
 
 ```kspl
-import ksimage/png_read
+import ksimage/png_read { ., Decode_error }
 import std/io
 import std/mem { Arena }
 
-fn main(): I32
+priv enum Failure
+    io(why: io.Io_error)
+    png(why: Decode_error)
+
+fn main(): Void!Failure
     defer arena: = Arena(1 << 16)
-    file: = io.read_file("in.png", arena) catch
-        return 1
-    image: = png_read.decode(file, arena) catch
-        return 2
+    file: = io.read_file("in.png", arena)!
+    image: = png_read.decode(file, arena)!
     // `image.pixels` holds `image.channels` samples a pixel, rows from the top.
-    return 0 if image.width > 0 else 3
+    io.out().s("\{image.width\} by \{image.height\}\n")
 ```
 
 * `decode(data, arena)` gives an `Image`: its `width`, `height`, `channels` (1 to 4), `depth` and `pixels`.

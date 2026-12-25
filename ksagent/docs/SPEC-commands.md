@@ -101,6 +101,25 @@ Sources:
 
 **An answer with no checked source says so** in a line of its own ("Unverified"). A source whose quote does not stand at its lines is removed, and a line says how many were removed.
 
+**Where a search or a read met documents it cannot read, the last line of the answer says so.** It gives their number, and names the first three, each with why:
+
+```
+2 file(s) were not read: old/leave.doc (old Word format), old/pay.csv (not UTF-8 text)
+```
+
+Such a file can hold the answer, above all where the answer is "not found". Save it in a form ksagent reads, then ask again. The chat page shows the same line.
+
+| Why | What to do |
+| :-- | :-- |
+| `not UTF-8 text` | Save the text as UTF-8 |
+| `old Word format`, `old Excel format` | Open the file in Word or Excel, and save it as `.docx` or `.xlsx` |
+| `PDF` | Save it as text, Word or Excel |
+| `password, or old format` | Save it with no password. An old file under a new name needs saving again too |
+| `too large` | Split it: a text file may hold 8 MiB, and a Word or Excel file 32 MiB |
+| `cannot be opened` | The file is damaged, holds more than ksagent unpacks, or another program or its permissions keep it closed |
+
+**No line speaks of a binary file**, such as a picture. A file with a NUL byte counts as binary, a text saved as UTF-16 among them.
+
 | The stand-in model | Command | Exit code | Standard output holds | Standard error holds |
 | :-- | :-- | :-- | :-- | :-- |
 | `cites lines 3–4` | `ksagent ask team "How many days of paid leave does a new employee get?"` | 0 | `New employees receive 10 days of paid leave after six months of work.`, `Sources:`, `- rules/leave.md lines 3–4`, `> A new employee receives 10 days of paid leave after six months of work.` | |
@@ -136,7 +155,7 @@ A model that thinks first (Qwen3.5) shows its thinking after `thinking:`. Neithe
 
 * **A line holds what the person who opens the file sees**: list numbers written out, tracked changes applied, a formula's result, a date as `2024-04-01`. Hidden text, comments, headers, footers, hidden sheets and furigana are left out.
 * **Word does not number these lines**, so find a Word source's place by its quote. In an Excel file, each line names its own sheet and row, and a source names them too.
-* **Some files are refused, with a line that says what to do**: old `.doc` and `.xls` files, files protected by a password, and damaged files.
+* **Some files are refused**: old `.doc` and `.xls` files, files protected by a password, and damaged files. The answer names them ("What `ask` prints" above).
 
 ## The chat page
 
@@ -228,7 +247,7 @@ A last line gives the totals: questions passed and failed, answers with no check
 
 ## Limits
 
-* **Text, Word and Excel files only.** A text file must be UTF-8 and hold no NUL byte. A PDF file is not read yet: save it as text, Word or Excel first.
+* **Text, Word and Excel files only.** A text file must be UTF-8 and hold no NUL byte ("What `ask` prints" above says what the answer tells of the others). A PDF file is not read yet: save it as text, Word or Excel first.
 * **Each search reads every Word and Excel file under its path again**, so large workbooks make each search slower.
 * **A search skips every folder named `out`.** So does `watch`, for ask files. `list` and `read` reach these folders.
 * **A search and `watch` pass over a folder that cannot be read**, and walk the rest. Its files are not searched, and its ask files get no answer. Where the folder itself cannot be read, a search is refused, and `watch` tries again at its next look. A search of one named file that cannot be read is refused too, with the reason `read` would give.

@@ -105,7 +105,7 @@ Caution: **Nothing checks these four.** A state that ends early is read after it
 | `Toggle` | Whether it is pressed in; out at first | `pressed` | `set_pressed` | The new state |
 | `Dropdown` | The chosen item's place, from 0; the first at first, and after `set_items` | `index`, `item` | `set_index`, `set_items` | The new place |
 | `Line_edit` | Its text, in UTF-8; empty at first. The person can write 20,000 characters, and no more goes in | `text` | `set_text` | The new text |
-| `Spin_box` | A whole number within its bounds, both included; the lower bound at first | `value` | `set_value` | The new number |
+| `Spin_box` | A whole number within its bounds, both included; the lower bound at first. The page holds it exactly up to 2^53 - 1 (9,007,199,254,740,991), and takes none past that | `value` | `set_value` | The new number |
 
 * **A handler is called only for the person's change.** No `set_…` call calls one.
 * **A part has one handler per event.** Setting it again replaces it.
@@ -342,7 +342,7 @@ fn main(): Void!gui.Run_error
 * **The report is for the last copy asked for.** Of two copies asked for in one turn, the second is made.
 * **A picture is a PNG of the image as the window shows it**: each pixel a square of the image's scale.
 * **`copy_image_at(image, scale)` copies it at a scale of its own**, from 1 to 64. 1 copies the image's own pixels, to paste at the device's size.
-* **A copy asked for while no page shows the window goes to the next page.**
+* **A copy asked for while no page shows the window fails.** `on_done` gets false in a later turn, and no later page makes the copy.
 * **Nothing reads the clipboard.**
 
 ## Timers

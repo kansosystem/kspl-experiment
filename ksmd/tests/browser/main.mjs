@@ -713,6 +713,11 @@ const sections = {
     await menu("page-setup");
     check(await until("!!document.querySelector('.settings-panel:not([hidden])')"), "Page setup opens");
     await accessible(js, "Page setup open");
+    // An Esc that cancels a conversion reaches the page with `keyCode` 229.
+    await js("document.querySelector('.settings-header').dispatchEvent(new KeyboardEvent('keydown', " +
+      "{ key: 'Escape', keyCode: 229, bubbles: true, cancelable: true }))");
+    check(await js("!!document.querySelector('.settings-panel:not([hidden])')"),
+      "an Esc that cancels a conversion leaves Page setup open");
     await press("Escape");
   },
 
@@ -787,8 +792,8 @@ const sections = {
   },
 };
 
-Object.assign(sections, menus({ browser, js, until, press, type, select, click, clickBelow, menu,
-  point, rightClick, doubleClickAt, dragTo, load, saves, source, openCell }));
+Object.assign(sections, menus({ browser, page, js, until, press, type, select, click, clickBelow,
+  menu, point, rightClick, doubleClickAt, dragTo, load, saves, source, openCell }));
 Object.assign(sections, tools({ browser, page, media, js, settle, until, press, type, select, click, menu, load,
   saves, dragTo, rightClick, openCell, drag, doubleClickAt, resize }));
 Object.assign(sections, tables({ page, media, js, settle, press, type, select, click, menu, load, saves,

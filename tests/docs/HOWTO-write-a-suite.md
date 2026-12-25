@@ -20,7 +20,7 @@ Put a test next to what it checks. A test that looks inside one package lives in
 
 Why is "A test of a unit's inside goes inside that unit" in [`docs/DESIGN-repository.md`](../../docs/DESIGN-repository.md).
 
-**Name a new test `test_…`, and do nothing else.** The suite in `<package>/tests/all.kspl` runs every `test_…` function of the files it imports ("8.5 Tests: functions named `test_`, run by a suite" in [`docs/SPEC-programming-language.md`](../../docs/SPEC-programming-language.md)). A test takes nothing, or the suite's fields its parameters name (an arena, say). A step that another test calls is named `check_…`, or the suite would run it on its own too.
+**Name a new test `test_…`, and do nothing else.** The suite in `<package>/tests/all.kspl` runs every `test_…` function of the files it imports ("8.5 Tests: functions named `test_`, run by a suite" in [`docs/SPEC-programming-language.md`](../../docs/SPEC-programming-language.md)). A test takes nothing, or the suite's fields its parameters name (an arena, say). A step that another test calls is named `check_…`, or the suite would run it on its own too. **Where a step can fail, declare the test `Void!E` and end the step with `!`**: the report then names the error and each place it passed.
 
 Caution: **A new file of tests needs one import line in `<package>/tests/all.kspl`.** Until then `make test-conventions` fails with "a file of tests is imported, so a suite can run them". A function in a file of tests that nothing calls is warning [W0503], and a `test_…` function that no suite runs is [W0214].
 
@@ -38,11 +38,10 @@ Caution: **A new file of tests needs one import line in `<package>/tests/all.ksp
    **A suite of the compiler's own goes in `SUITES` in [`ksplc/Makefile`](../../ksplc/Makefile) instead.** It runs through `make test-extract-ksplc`, and macOS runs it only with a gate row of its own.
 
    `make` stops at start-up, saying which, when a suite file stands in no list, or a list names a suite with no file.
-3. **Name it in the platform table**, "What each platform runs" in [`docs/SPEC-gates.md`](../../docs/SPEC-gates.md), usually in a row's bracketed list. Until then `make test-conventions` fails with "the platform table names every gate and suite CI runs".
-4. **Name its failure case in its header**, as `Its failure case: `<file>#<name>``. It is an input its checks must reject, which the suite runs ("Every gate shows that it can fail" in [`docs/SPEC-gates.md`](../../docs/SPEC-gates.md)). A suite of `tests/suite/` without one fails `make test-conventions`.
-5. **A new module of the conventions suite** (`tests/support/conventions_<x>.kspl`) is called from `main` in `tests/suite/conventions_test.kspl`, or from a module it already calls; one nothing calls checks nothing.
-6. **If the suite needs a fix you just made to the language or to code generation, re-bake the seed first** with `make commit-seed`. Why is "The bootstrap, and keeping the seed in step" in [`ksplc/docs/DESIGN-compiler.md`](../../ksplc/docs/DESIGN-compiler.md).
-7. **Run it**: `make test-<name>`, then `make test-conventions`. The run prints one line per check and a closing verdict:
+3. **Name its failure case in its header**, as `Its failure case: `<file>#<name>``. It is an input its checks must reject, which the suite runs ("Every gate shows that it can fail" in [`docs/SPEC-gates.md`](../../docs/SPEC-gates.md)). A suite of `tests/suite/` without one fails `make test-conventions`.
+4. **A new module of the conventions suite** (`tests/support/conventions_<x>.kspl`) is called from `main` in `tests/suite/conventions_test.kspl`, or from a module it already calls; one nothing calls checks nothing.
+5. **If the suite needs a fix you just made to the language or to code generation, re-bake the seed first** with `make commit-seed`. Why is "The bootstrap, and keeping the seed in step" in [`ksplc/docs/DESIGN-compiler.md`](../../ksplc/docs/DESIGN-compiler.md).
+6. **Run it**: `make test-<name>`, then `make test-conventions`. The run prints one line per check and a closing verdict:
 
    ```
    pass docref: SPEC files cite no DESIGN or PLAN and no specification below or beside them
@@ -129,4 +128,4 @@ This checks only the decision. `harness.tracked_matching`, which picks the files
 | :-- | :-- | :-- |
 | `make` stops at start-up, before any suite runs | The files under `tests/suite/` and the lists in `mk/test.mk` disagree | Step 2 of "Adding a suite, step by step" |
 | A new package test never runs, and everything stays green | Its file is not imported and called from `<package>/tests/all.kspl` | "Where a new test goes" |
-| The suite passes on the stage1 just built, but `make test-<name>` alone fails | The suite uses a notation the seed does not know yet | Re-bake the seed (step 6) |
+| The suite passes on the stage1 just built, but `make test-<name>` alone fails | The suite uses a notation the seed does not know yet | Re-bake the seed (step 5) |

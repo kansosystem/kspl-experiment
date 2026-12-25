@@ -43,7 +43,13 @@ const TAKEN = "pub fn sum(x: F64): F64\n    return x\n";
 const SHEET = `${H}:::functions path="mine.kspl"\n:::\n\n:::table name="t"\n| "a" | "b" |\n` +
   "| 100 | =tax(A1) |\n| \"kanso\" | =greet(A2) |\n| 2 | =tax(A3, 0.5, 9) |\n" +
   "| 1 | =forever(A4) |\n| 3 | =boom(A5) |\n:::\n";
-const REFUSED = `${H}:::functions path="taken.kspl"\n:::\n`;
+const REFUSED = `${H}:::functions path="taken.kspl"\n:::\n\n:::table name="t"\n| "a" | "b" |\n` +
+  "| 1 | =twice(A1) |\n:::\n";
+// Keeps, from before the page's own scripts run, each text the first call's cell shows.
+const MARKS = `window.__marks = []; new MutationObserver(() => {
+  const c = document.querySelector('#doc td[data-r="0"][data-c="1"]');
+  if (c && c.textContent !== window.__marks.at(-1)) window.__marks.push(c.textContent);
+}).observe(document, { childList: true, subtree: true, characterData: true });`;
 const PLAIN = `${H}Text.\n`;
 // Records, in the page, each focus, key, input and new table as it comes, in `window.__seen`.
 const RECORD = `(() => {
@@ -94,6 +100,9 @@ export function own(helpers) {
       fs.writeFileSync(path.join(ctx.root, "sheet.ksmd"), SHEET);
       await withTab(ctx, "?doc=sheet.ksmd", async (d) => {
         await allow(d);
+        check(await d.until("document.querySelector('.status-functions').title.includes('Building…') && " +
+          "document.querySelector('#doc td[data-r=\"0\"][data-c=\"1\"]').textContent === '…'"),
+        "while the file builds, the menu says so and a call to its function shows …", await cell(d, 0));
         check(await fnShows(d, "mine.kspl: A formula can call", 60000),
           "the status bar's functions menu names the functions its file gives", await box(d));
         check(!fs.existsSync(stale) && fs.existsSync(young),
@@ -165,7 +174,16 @@ export function own(helpers) {
         check(await fnShows(r, "taken.kspl: Does not build: ", 60000) && (await box(r)).includes("`sum`"),
           "a file giving a name ksmd has is refused in the functions menu, naming the file and the name",
         await box(r));
+        check(await r.until(`document.querySelector('#doc td[data-r="0"][data-c="1"]').textContent === "#BLOCKED!"`),
+          "a call that such a file may have given shows #BLOCKED!", await cell(r, 0));
       });
+      // Opened again, the allowed file builds afresh, and its calls never read as a mistake.
+      await withTab(ctx, "?doc=sheet.ksmd", async (d) => {
+        await d.until(`document.querySelector('#doc td[data-r="0"][data-c="1"]').textContent === "110"`, 60000);
+        const marks = await d.js("window.__marks");
+        check(marks.at(-1) === "110" && !marks.includes("#SYNTAX!"),
+          "an allowed document opened again shows no #SYNTAX! while its functions build", marks.join(" "));
+      }, MARKS);
 
       // Insert, Functions starts a file where none stands, and puts its clause at the caret.
       fs.mkdirSync(path.join(ctx.root, "notes"), { recursive: true });

@@ -9,26 +9,27 @@ ksoffice finds the parts of a Word, Excel or PowerPoint file. Such a file (`.doc
 This prints the names of a workbook's sheets, and the part that holds each one:
 
 ```kspl
-import ksoffice/package
+import ksoffice/package { ., Office_error }
 import ksxml/tree
+import ksxml/xml { Xml_error }
 import std/{io, list}
 import std/mem { Arena }
 
 priv const S: U8[] = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 priv const R: U8[] = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 
-fn main(): I32
+priv enum Failure // one variant for each kind of failure that main meets
+    io(why: io.Io_error)
+    office(why: Office_error)
+    xml(why: Xml_error)
+
+fn main(): Void!Failure
     defer arena: = Arena(1 << 20)
-    data: = io.read_file("book.xlsx", arena) catch
-        return 1
-    file: = package.open(data, arena) catch
-        return 2
-    book: = file.part(file.main, arena) catch
-        return 3
-    rels: = file.rels_of(file.main, arena) catch
-        return 3
-    root: = tree.read(book, arena) catch
-        return 4
+    data: = io.read_file("book.xlsx", arena)!
+    file: = package.open(data, arena)!
+    book: = file.part(file.main, arena)!
+    rels: = file.rels_of(file.main, arena)!
+    root: = tree.read(book, arena)!
     s: = file.ns(S, arena)
     for sheet in root.iter(s, "sheet")
         id: = sheet.attr(file.ns(R, arena), "id").unwrap_or("")
@@ -36,8 +37,9 @@ fn main(): I32
             if r.id.equals(id)
                 name: = sheet.attr("", "name").unwrap_or("")
                 io.out().s(name).s(": ").s(r.target).s("\n")
-    return 0
 ```
+
+**A `!` after a call ends `main` where the call fails**, and puts the error in the variant of `Failure` that holds its type. The program then prints which call failed and how, such as `main() failed with io: file_not_found`, and exits with 1.
 
 | Call | What it gives |
 | :-- | :-- |
@@ -57,34 +59,29 @@ A `Rel` gives its `id`, its `kind`, its `target` and whether it is `external`. A
 This adds a picture to a Word file, and puts the picture's ID where the document's text says `PICTURE_ID`:
 
 ```kspl
-import ksoffice/package { ., Added }
+import ksoffice/package { ., Added, Office_error }
 import std/{fs, io, str}
 import std/mem { Arena }
 
 priv const IMAGE: U8[] =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image"
 
-fn main(): I32
+priv enum Failure
+    io(why: io.Io_error)
+    office(why: Office_error)
+    fs(why: fs.Fs_error)
+
+fn main(): Void!Failure
     defer arena: = Arena(1 << 20)
-    data: = io.read_file("report.docx", arena) catch
-        return 1
-    picture: = io.read_file("chart.png", arena) catch
-        return 1
-    file: = package.open(data, arena) catch
-        return 2
-    text: = file.part(file.main, arena) catch
-        return 2
+    data: = io.read_file("report.docx", arena)!
+    picture: = io.read_file("chart.png", arena)!
+    file: = package.open(data, arena)!
+    text: = file.part(file.main, arena)!
     $e: = file.edit(arena)
     id: = e.add(Added::{ .part = "word/media/chart.png", .content_type = "image/png",
-        .data = picture, .from = file.main, .rel_type = IMAGE }) catch
-            return 3
-    e.replace(file.main, text.replace("PICTURE_ID", id, arena)) catch
-        return 3
-    out: = e.finish() catch
-        return 3
-    fs.replace_file("report.docx", out, .kept) catch
-        return 4
-    return 0
+        .data = picture, .from = file.main, .rel_type = IMAGE })!
+    e.replace(file.main, text.replace("PICTURE_ID", id, arena))!
+    fs.replace_file("report.docx", e.finish()!, .kept)!
 ```
 
 | Call | What it does |

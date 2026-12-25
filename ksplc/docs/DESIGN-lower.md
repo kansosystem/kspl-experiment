@@ -78,6 +78,7 @@ The steps, one by one:
   * The branches are a ternary's, a catch's substitute and a `fallback`. Each assigns its value inside a block of its own.
   * Written in place, the array is a C compound literal, and C ends its life with that block. A read after the branch is then undefined.
   * Where the branch is inside another branch, the outer one's level holds it (`lasting_decls` in `lower/ctx.kspl`). `branch_array_lines` in `tests/prog/equiv_shapes.kspl` reads each shape after the branch.
+  * An array of counted values gives its counts back where the statement's block ends (`Lasting` in `lower/ctx.kspl`). A flag says whether the branch ran.
 * **Verifying the types (`lower/verify.kspl`)** ends the order. One pass confirms that `x$`'s and `x@`'s types agree in pointer depth, and a mismatch stops with an ICE. Why lower needs it is the file's opening comment. A mistake can otherwise break only on Win64 (["Stores and arguments are emitted at 'the receiver's type'"](DESIGN-backends.md#stores-and-arguments-are-emitted-at-the-receivers-type)).
   * Caution: **Keep it at the end of the order.** At the end of `lower_root.run` it would miss the types vtable and abi write.
   * **Where a generic's template arrives, stop; do not skip it.** `lower_prune` drops every uninstantiated template, so an arrival is announced with an ICE. It also shows the check is misplaced.
@@ -210,6 +211,8 @@ Caution: A variable declaration, an argument and a `return` are not enough. Stru
 * A place is retained at its own type.
 * A read that only the lowered form names is retained once lowered.
 * A new value brings its own count.
+
+A value written for a `T!E` (`return rc.get().name` in a function that can fail) is taken by the Result made from it. So `lower_result_wrap` places that retain, and the Result then counts as a new value.
 
 A managed read is classified as an ordinary place copy first. Only then do `Arc_take.decide` and the freshness check ask `arc_read_once_lowered` about the remaining reads.
 

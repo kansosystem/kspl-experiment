@@ -654,6 +654,8 @@ Caution: **Do not look at `FILE_ATTRIBUTE_REPARSE_POINT` alone on Windows.** One
 
 The LLVM backend's degenerate case is -1 too. Made 0, it would land on the unsafe side.
 
+**A walk fails there instead** (`copy_tree`, `walk_files`, `glob`): it leaves a link out, and an entry it could not look up would be left out with no word. `copy_tree` then reported success for a copy with files missing.
+
 **A step longer than the file system holds is the one exception: it names nothing.** The OS cannot look it up, so `kspl_is_link` cannot tell. `fs.is_link` then asks whether anything stands there, and where nothing does, it answers false. So the path goes on, as absent, and a web server answers 404 for such a name, not 403. Every step below it names nothing either, and is passed the same way.
 
 * **Each OS counts in its own unit** (`fs.name_too_long_on`): 255 bytes on Linux and macOS, 255 UTF-16 units on Windows. 100 kana are 300 bytes, too long on Linux but not on Windows. The count takes the OS as a parameter, so a test on Linux checks both answers.

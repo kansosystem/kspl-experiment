@@ -293,7 +293,7 @@ a: = get(-1) catch e
 
 **Two forms keep their braces in `.kspl`**:
 
-* a closure (a function written inside an expression) with a multi-line body inside a call's arguments, since a newline inside brackets is not a block. **Inside such a body, each statement ends with `;`, the last one too**, as no newline ends it. A missing `;` is a syntax error. [8.1.2](#812-anonymous-functions) shows the shape;
+* a closure (a function written inside an expression) with a multi-line body inside a call's arguments, since a newline inside brackets is not a block. **Inside such a body, each statement ends with `;`, the last one too**, as no newline ends it. A missing `;` is a syntax error. [8.1.2](#812-anonymous-functions) shows the shape. A closure that its statement goes on after (`fn(x) { … }(5)`) keeps its braces the same way;
 * an empty block, and a block fitting on one line (`f() catch {}`, `fn f() {}`, `case .x {}`). A block holding only a comment counts as empty. No terminator follows such a block. Its last statement needs no `;` (`fn one(x: I32): I32 { return x + 1 }`), though one is allowed.
 
 **A `;` at the end of a statement's line in `.kspl` is a compile error with no code.** The line's end already ends the statement. The one exception is a multi-line body kept in braces, above, where a newline ends nothing.
@@ -491,6 +491,7 @@ An enum is a type whose value is one of a fixed list of variants. It comes in tw
 
 A tag value written by hand (`ok = 0`) can be any expression fixed at compile time: a number, a constant's name, a cast, a character or a `sizeof`. It can also name another variant through its enum, cast to the base type for arithmetic as everywhere else (`b = I32::E.a + 1`; `E.a + 1` and a bare `a` are compile errors). A variant with none written takes the previous variant's tag plus one (the first takes 0).
 
+* **The base type is an integer type.** Any other (`enum E: Bool`, `enum E: F32`) is a compile error.
 * **On a tagged union the base type is the tag's own type** (`enum E: U8` holds a one-byte tag before its payload).
 * **Every tag fits the enum's base type**, a counted one included: `b` after `a = 255` in an `enum E: U8` is a compile error, as is `a = 300`. A base type wider than `I32` holds tags past it (`enum E: U32` with `a = 0x80000000`). **A tag is at most `9223372036854775807`**, `I64`'s highest value, so an `enum E: U64` holds the lower half of `U64`'s range.
 * **No two variants share a tag.** A `switch` could not tell them apart, so the second is a compile error.
@@ -1275,6 +1276,7 @@ stateDiagram-v2
 * **Revival**: assigning a different value back into the binding (`child = ...`) makes it usable again.
 * **A loop's body runs more than once**, so the next pass sees a move inside it. A value moved on every pass is an error unless a new value is assigned before the pass ends. A binding declared inside the body is a new one on each pass. What follows the loop sees the moves of every way out of it.
 * **A field moves on its own**: reading a `Move_only` field of a local as a value (`take(b.m)`) moves that field out. Then neither the field, nor anything below it (`b.m.h`), nor the whole binding (`b`, `b@`, `b.free()`) can be used; the other fields can (`b.n`). Assigning the field or the binding a new value makes it usable again.
+* **A global does not move**: reading a `Move_only` global, or a field of one, as a value is a compile error. Any function could read it again. Lend it with `@`.
 * **Structural derivation**: a type with no explicit `impl` is still `Move_only` if even one part of its value is. The parts that count are listed below. Pointers and slices are not walked: they are borrowed views, not owning handles.
 
   | The type | The parts that count |
@@ -1341,6 +1343,8 @@ The same text compiles in both languages and only the answer changes, so write t
 * A slice has no arithmetic and no ordering. Compare its contents with `equals`.
 
 **`Bool` has no arithmetic and no shifts.** On a `Bool`, `!`, `&&` `||` (short-circuiting), `&` `|` `^` (not short-circuiting) and the comparisons (`false < true`) are allowed. `+` `-` `*` `/` `%` `<<` `>>` and unary `-` `~` are refused at translation time. To count a `Bool` as a number, convert it first with `I32::flag`.
+
+**A comparison, `&`, `|` and `^` take a `Bool` only beside another `Bool`.** Beside a number or an enum it is refused at translation time, since nothing converts it by itself ([6.4](#64-type-conversion--and-implicit-casts)). So comparisons do not chain: `1 < x < 10` is an error. Write `1 < x && x < 10`.
 
 **`!`, `&&` and `||` take only a `Bool`.** A number, a pointer or an enum is refused at translation time, since nothing converts to `Bool` by itself ([6.4](#64-type-conversion--and-implicit-casts)). Write the comparison that is meant: `x == 0` for `!x`, `p != null` for `p &&`. A type of your own takes `!` through `Not` ([6.1.1](#611-operator-overloading)).
 
@@ -2199,13 +2203,15 @@ Caution: **Do not write more than one `main` in a program.** Two or more across 
 
 Any other type (`Bool` / `U8[]` / `F64` / a struct) is **a compile error**.
 
-**A failing `main` always exits non-zero**, since a shell reads only the low 8 bits of the status. Before exiting, it writes a line naming the error to standard error, whatever the program imports. Then the path the error came through follows (`stack backtrace:`, one line per `throw` or `!`):
+**A failing `main` always exits non-zero**, since a shell reads only the low 8 bits of the status. Before exiting, it writes a line naming the error to standard error, whatever the program imports. Then the path the error came through follows (`stack backtrace:`, one line per `throw` or `!`, with the module, the function and the line):
 
 | `E` | The line |
 | :-- | :-- |
 | An integer | `[Kanso] Error: main() failed with code 256`, the value as thrown |
-| An enum | `[Kanso] Error: main() failed with bad`, the variant's name as declared, payload left out |
+| An enum | `[Kanso] Error: main() failed with bad`, the variant's name as declared. A variant whose one payload is an enum is followed by that one's name: `… failed with io: file_not_found` |
 | Any other type | `[Kanso] Error: main() failed.` |
+
+**The line leaves out every other payload.** A text in the error can stand in memory that `main`'s own `defer` has freed by then, and reading it there would be a fault. To show such a text, take the failure with `catch` inside `main`.
 
 **`main`'s error type can be `priv`** (`priv enum Er` beside `fn main(): Void!Er`): only the start-up code receives it, so it leaks to no code ([9.4](#94-circular-imports-and-visibility)).
 
@@ -2239,7 +2245,7 @@ In a function returning a `T!E`, `return` hands back the success value and `thro
 
 * **`return value`** returns the success value `T` (for `Void`, simply `return`).
 * **`throw error value`** returns the failure value `E`.
-* **`throw` stands only in a function that returns a `T!E`.** Elsewhere it is a compile error (`cannot use 'throw' in function 'f', which does not return a Result type`), since the failure would have no way out. That holds for `main` and for a test too ([8.5](#85-tests-functions-named-test_-run-by-a-suite)), which reports a failure by stopping the program.
+* **`throw` stands only in a function that returns a `T!E`.** Elsewhere it is a compile error (`cannot use 'throw' in function 'f', which does not return a Result type`), since the failure would have no way out. That holds for `main` and for a test too ([8.5](#85-tests-functions-named-test_-run-by-a-suite)); each can be declared `Void!E`.
 
 ```kspl
 // return an Enum on failure
@@ -2309,17 +2315,32 @@ page: = cache.get(key) catch load_page(key) // load_page runs only on a miss
 
 #### 8.3.4 Error propagation (`!`)
 
-**`!`** takes the value out on success; on failure it `throw`s the failure from the function at once, handing it to the caller. These two mean the same:
+**`!`** takes the value out on success; on failure it `throw`s the failure from the function at once, handing it to the caller. Where both functions fail with the same type, these two mean the same:
 
 ```kspl
 x: = parse_data()!
 x: = parse_data() catch e
     throw e
 ```
-
 **`!` can be written only inside a function returning a `T!E`**, since it passes the failure straight to the caller. `!` on a `T?` is a compile error: `.none` is an answer, not a failure. Take the value or leave with `catch { … }` ([8.3.3](#833-catching-an-optional-catch-on-t)).
 
-**The failure types must agree** (`!` on an `EB` failure inside a function returning `I32!EA` is a compile error). When they differ, take the failure with `catch`, convert it yourself, and `throw` it.
+**`!` also wraps a failure of another type.** The function's error type must then be an enum with **exactly one** variant whose single payload is that type. `!` throws that variant, holding the failure. So one function can pass on the failures of several kinds of call:
+
+```kspl
+enum Failure
+    io(why: io.Io_error)
+    office(why: Office_error)
+
+fn main_text(path: U8[], arena: Arena$@): U8$[]!Failure
+    data: = io.read_file(path, arena)! // catch e { throw .io(e) }
+    file: = package.open(data, arena)! // catch e { throw .office(e) }
+    return file.part(file.main, arena)!
+```
+
+* **No such variant, or two of them, is a compile error.** Add the variant, or take the failure with `catch e` and `throw` the one you mean.
+* **Only `!` wraps.** `throw` throws exactly what stands after it, so `throw e` needs the function's own error type.
+* **It looks one step deep**: a variant of a variant is not searched. An `Option` or a `Result` as the error type is not searched either.
+* **Take the failure with `catch` where something must happen before it leaves**, such as putting back what was half done.
 
 ### 8.4 Memory management
 
@@ -2342,7 +2363,7 @@ There is no garbage collector, and no type frees itself. Each type uses manual c
 
 * **Syntax**: `defer statement`. One statement goes bare (`defer buf.free()`); several go in a block, one level deeper. `ksplc fmt` writes a one-statement block the bare way.
 * **When it runs**: at the end of the scope, or on leaving it with `return`, `throw`, `break`, `continue` and the like, in reverse order of registration.
-* **Nothing escapes from inside a `defer`**: `return` / `throw` / `fallback` inside it, a `break` / `continue` aimed at an outer scope, and a `!` that can fail are compile errors.
+* **Nothing escapes from inside a `defer`**: `return` / `throw` inside it, a `break` / `continue` aimed at an outer scope, and a `!` that can fail are compile errors. So is a `fallback` for a `catch` outside it; one for a `catch` in the same `defer` stays inside, and is allowed.
 * **Values are read when it runs, not when it is registered**: `defer f(x)` reads `x` at the moment of leaving. To use the value at registration, copy it into a variable first. A capture list (`defer a, b { ... }`) cannot be written.
 * **`defer` in front of a declaration frees what it declares** when the block ends: `defer $b: = Str()` means `$b: = Str()` followed by `defer b.free()`. It takes one name.
   * **The call goes through `Manual_free`** ([8.4.5](#845-tracking-a-free-with-manual_free)), matched by its full name. A type that does not conform is a compile error, even where it has a method named `free`. A cleanup other than `free()` (`unlock`, a child's `wait`) is a `defer` statement of its own.
@@ -2527,11 +2548,13 @@ A function's *frame* holds its local variables and by-value parameters, and is g
 | `h.s = U8[]::a`: a field or an element set later | `return h`, `return h.s` |
 | `s: = U8[]::a` | `return s.ptr`, `return s[1]@` |
 | `s: = I32@[]::a`, where an element of `a` was set from `x@` | `return s[0]`, `return (s.ptr + 0)$` |
-| `s: = U8[][]::{ U8[]::a }`: a run holding one | `return s[0]` |
+| `s: = U8[][]::{ U8[]::a }` or `U8[][]::{ U8[]::{ 'x' } }`: a run holding one | `return s[0]` |
 | `r: T!E = .err(e)` or `.ok(v)`, where `e` or `v` holds one | `return r!`, for the error it throws too |
 | `pp: = p@` or `hp: = h@`: a pointer to such a local | `return pp$`, `return hp.p` |
 | `case .some(v)`, `if v: = o` or `for p in ps`, out of such a local | `return v`, `return p` |
 | `f() catch x@`, or `fallback x@` in its block | the value, as `x@` is |
+
+**A `fallback` leaves its `catch`'s block**, so a pointer the compiler made into that block is refused there too. That is `fallback U8[]::a` with `a` declared in the block, or a capturing closure. A run (`fallback U8[]::{ 'x' }`) passes: it lives as long as the block around the `catch`.
 
 A field that no frame pointer set, and a number, pass. The mark is never cleared: a local later set to heap memory stays refused.
 
@@ -2592,12 +2615,12 @@ fn main(): I32
 
 **`run` calls the tests the suite's file reaches**: first the suite's own file's, then those of each file it imports. The files go in the order of the import lines, which `ksplc fmt` sorts by path. Each file's tests go in declaration order. A file that an imported file imports is not reached. **A test that must run first is placed first by this order.**
 
-**A test takes nothing, or values the suite holds**: for each parameter, the suite hands its field of the same name and type. A test returns nothing, and reports a failure by stopping the program (`assert`, `panic`). These are compile errors:
+**A test takes nothing, or values the suite holds**: for each parameter, the suite hands its field of the same name and type. These are compile errors:
 
 | Refused | Why |
 | :-- | :-- |
 | A parameter the suite has no field for, or a field of another type | `run` would have no value to hand |
-| A test that returns a value, or a generic test | Nothing reads the value; no type argument is given |
+| A test that returns a value (`I32`, `I32!E`), or a generic test | Nothing reads the value; no type argument is given |
 | A `priv` test in a file other than the suite's | The suite's file cannot call it |
 | A file of tests imported by selected names only (`import p { x }`) | No alias reaches its tests. Import it whole, or begin the braces with `.` |
 | An `impl` of `Suite` that writes `run` itself | That is the second list the suite removes |
@@ -2605,7 +2628,29 @@ fn main(): I32
 
 **A step that another test calls is not named `test_…`** (`check_…` is the usual name).
 
-**`before_each` and `after_each` run around each test**, each given the test's name; their default bodies do nothing. `after_each` does not run after a test that failed, since that test stopped the program.
+**A test fails in one of two ways.** It returns nothing, or `Void!E` where a step in it can fail:
+
+```kspl
+fn test_folder_is_made(): Void!fs.Fs_error
+    fs.mkdir("out/made")! // a failure here ends the test
+    assert(fs.exists("out/made"), "the folder is there")
+```
+
+| How it fails | What happens |
+| :-- | :-- |
+| `!` or `throw` ends it | `run` reports it and runs the tests left. **Then it stops the program**, so a `main` that reads no verdict cannot pass |
+| An `assert` or a `panic` | The program stops at once |
+
+The report is a `FAIL` line, then the path the error came through, both on standard error. The line names the test and the error, as a failing `main`'s line names it ([8.2](#82-the-entry-point)):
+
+```
+FAIL test_folder_is_made: operation_failed
+stack backtrace:
+   0: folder_test.test_folder_is_made at folder_test.kspl:12
+   1: std.fs.mkdir at std/fs.kspl:294
+```
+
+**`before_each` and `after_each` run around each test**, each given the test's name; their default bodies do nothing. `after_each` runs after a test that `!` or `throw` ended too, but not after a failed `assert`, which stopped the program. **`test_failed` writes the report**; an `impl` that writes its own is given the test's name and the error's.
 
 **A test that would not run is reported**, for a compile that has a `main`:
 

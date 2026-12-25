@@ -187,7 +187,7 @@ define install_ksmd_probe
 	@rm -f "$(KSMD_INSTALL_MARK)"; ok=1; \
 	tools=$$($(MAKE) --no-print-directory -C ksmd web-tools 2>&1) || ok=0; \
 	if [ "$$ok" = 1 ]; then \
-		$(MAKE) --no-print-directory ksmd-web $(KSMD_SERVER_EXE) $(KSMD_EXE) $(KSMD_BUILDER_EXE) && \
+		$(MAKE) --no-print-directory ksmd-web $(KSMD_PROGRAMS) && \
 		mkdir -p "$(GEN_DIR)" && touch "$(KSMD_INSTALL_MARK)"; \
 	else \
 		echo "# note: ksmd is not installed: what it needs cannot be built here."; \

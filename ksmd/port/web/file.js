@@ -87,15 +87,19 @@ function ksmdFiles(ks, api) {
       const b = ks.button(label, null, null, () => {
         if (taken) return;
         taken = true;
-        box.textContent = "";
         quiet();
+        box.textContent = "";
         one(act);
       });
       box.appendChild(b);
     }
   }
+  // The button pressed goes with the notice, so the focus goes back to the document, as a dialog
+  // gives it back. Left there, it fell to the page's body, and what was typed next went nowhere.
   const quiet = () => {
+    const had = notice.contains(document.activeElement);
     notice.hidden = true;
+    if (had) ks.focusBack(null);
   };
 
   // Names the open document in the menu bar, the window's title and the header of a printed page

@@ -154,6 +154,11 @@ function ksmdLocal() {
       try {
         const got = await send(ask("file", path), { method: "PUT", body: bytes,
           headers: { "X-Kanso-If-Content": expected === null ? "missing" : expected } });
+        // The server cannot tell these causes apart, so the person is told each one to look at.
+        if (got.status === 500) {
+          return { status: 500, why: "The local server could not write it: its name can be too " +
+            "long, the disk full, or its folder closed to writing." };
+        }
         if (got.status !== 409) {
           return { status: got.status, why: got.ok ? "" : reason(got.status, true) };
         }

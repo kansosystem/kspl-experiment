@@ -109,8 +109,9 @@ export function trust({ withTab }) {
         await d.click(B1);
         const why = () => d.js("document.querySelector('.status-why').textContent");
         check(await d.until("!document.querySelector('.status-why').hidden") &&
-          (await why()).startsWith("#BLOCKED!: tax may be this document's own function"),
-        "the status bar says why the cell is blocked", await why());
+          (await why()).startsWith("#BLOCKED!: tax may be this document's own function") &&
+          (await why()).includes("in the bar above or in the status bar's functions menu"),
+        "the status bar says why the cell is blocked, and where to allow the functions", await why());
 
         await d.js("document.querySelector('.own-ask .own-allow').focus()");
         check(await d.js("document.activeElement.classList.contains('own-allow') && " +
@@ -210,6 +211,15 @@ export function trust({ withTab }) {
         check(await fnItem(d) === "ƒ 2 files ⚠", "and the item warns", await fnItem(d));
         await fnPress(d, "allow", "pair/a.kspl");
         check(await shows(d, "2", "6"), "allowed again, the first file's f answers again", await cells(d));
+        // A file that is gone may still be the one that gives a name, so no call reads as a mistake.
+        const kept = ["a.kspl", "b.kspl"].map((name) => [path.join(dir, name), fs.readFileSync(path.join(dir, name))]);
+        for (const [file] of kept) fs.rmSync(file);
+        await d.js("window.dispatchEvent(new Event('focus'))");
+        check(await shows(d, "#BLOCKED!", "#BLOCKED!"),
+          "where no file stands at the paths, both calls are blocked", await cells(d));
+        for (const [file, bytes] of kept) fs.writeFileSync(file, bytes);
+        await d.js("window.dispatchEvent(new Event('focus'))");
+        check(await shows(d, "2", "6"), "the files put back, still allowed, answer again", await cells(d));
         // A change on disk asks again; allowed, it does not build. The file keeps the names it gave.
         fs.writeFileSync(path.join(dir, "a.kspl"), first.replace("n + 1.0", "n +"));
         await d.js("window.dispatchEvent(new Event('focus'))");
@@ -220,7 +230,7 @@ export function trust({ withTab }) {
           await shows(d, "#BLOCKED!", "6"),
         "a first file that fails to build still blocks f; the second file's own h calculates", await cells(d));
         const tip = await d.js(`document.querySelector('#doc td[data-r="0"][data-c="1"]').title`);
-        check(tip.includes("the file that gives f does not build") && !tip.includes("not allowed yet"),
+        check(tip.includes("the file that gives f does not build") && tip.includes("functions menu") && !tip.includes("not allowed yet"),
           "and the cell's reason says the file does not build, not that it waits for an allow", tip);
       });
       fs.rmSync(dir, { recursive: true, force: true });

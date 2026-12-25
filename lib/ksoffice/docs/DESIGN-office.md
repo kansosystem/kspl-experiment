@@ -40,7 +40,7 @@ That is an Excel file; a Word file starts at `word/document.xml` the same way.
 
 **The type of the main relationship tells which kind a file is.** `Package.ns` then gives the URI the file uses, from the ordinary one. A program asks once for each namespace, and reads both kinds with the same code.
 
-* **Why not compare local names alone**: two namespaces can use one local name in one part. ksagent compares so, since it reads a few elements whose names never meet. A library cannot know that for its users.
+* **Why not compare local names alone**: two namespaces can use one local name in one part. ksagent compares so, since it reads a few elements, and tells the one name that meets another by its depth. A library cannot know that for its users.
 * **Why not change the URIs while reading**: ksxml would have to know Office. What a program copies back must also keep the URI that the file has.
 * **The two URIs differ by a rule**: another start, and no year. Two names are spelled in another way too, `extended-properties` and `custom-properties`, and `ns` holds both.
 * **A relationship's `kind` is the last step of its type**, which is the same word in both kinds of file.
