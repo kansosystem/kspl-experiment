@@ -5,6 +5,7 @@
 //< at the link, or the check that they no longer do proves nothing.
 //< Caution: **Link both forms, static and shared.** A symbol left visible collides only in an
 //< archive. In a shared library it binds to the other library's copy without a word.
+//< A firmware links two bare-metal parts the same way (`check_bare_metal`), run on the host.
 import ksplc/tests/support/harness
 import std/{chars, filepath, fs, io, str, strfmt as _strfmt, subproc, sys, verdict}
 import std/list { List }
@@ -18,6 +19,20 @@ priv const LIBS: U8[][2] = ::{ "greet", "count" } //< the two vendors' libraries
 
 priv const EXPORTS: U8[][6] = ::{ "count_parse", "count_words", "greet_gone_peer", "greet_hello",
     "greet_norm", "greet_stop" } //< what the two publish, which alone may stay visible outside them
+
+priv const PARTS: U8[][2] = ::{ "motor", "radio" } //< the two bare-metal parts of one firmware
+
+priv const PART_EXPORTS: U8[][8] = ::{ "motor_duty", "motor_init", "motor_name", "motor_shared",
+    "radio_init", "radio_matches", "kspl_get_sp", "kspl_panic_stack_words" } //<
+        //< what the parts publish, and the two hooks a port can replace
+
+priv const BOARD_EXPECTED: U8[] =
+    """board: motor 7, shared 5
+board: radio 3 matches
+board: duty 20
+board: a part asks for its stack
+board: motors off
+""" //< what the firmware prints; its last lines come from a panic inside `motor`
 
 priv const C_EXPECTED: U8[] =
     """host starts
@@ -100,25 +115,28 @@ priv fn vendor_builds(vendor: U8[], arena: Arena$@): Bool //<
             .take(), harness.ksplc_argv(argv.slice()), vendor)
     return all
 
-priv fn check_private(vendor: U8[], obj_dir: U8[], arena: Arena$@) //<
-    //< Only the `extern` functions are visible outside each library's object
-    //< **Every runtime and std function is in the object**, used or not, so this catches a
-    //< definition that left out `KSPL_LINK` without listing names.
-    name: = "only the functions published to C are visible outside a --library object"
+priv fn check_private(name: U8[], libs: U8[][], exports: U8[][], dir: U8[], obj_dir: U8[],
+    arena: Arena$@) //<
+        //< Only `exports` are visible outside each library's object
+        //< **Every runtime and std function is in the object**, used or not, so this catches a
+        //< definition that left out `KSPL_LINK` without listing names.
     nm: = "nm"
     if !harness.has_tool(nm)
         verdict.skip_check(name, "nm is not installed")
         return
     $bad: = List<|U8[]|>(arena)
-    for lib in LIBS
+    for lib in libs
         r: = harness.run_in(U8[][]::{ nm, "--defined-only", "--extern-only",
-            filepath.join(obj_dir, arena.text().s("\{lib\}.o").take(), arena) }, vendor)
+            filepath.join(obj_dir, arena.text().s("\{lib\}.o").take(), arena) }, dir)
         if !r.exited_with(0)
             bad.push(arena.text().s("nm cannot read \{lib\}.o: \{r.out\}").take())
             continue
         for line in r.out.lines(arena)
             sym: = last_word(line, arena)
-            if sym.len > 0 && line.find_char(':').is_none() && !is_export(sym)
+            // A Windows object holds a weak function's body under a name of its own,
+            // `.weak.<name>…`.
+            if sym.len > 0 && line.find_char(':').is_none() && !is_one_of(sym, exports) &&
+                !sym.starts_with(".weak.")
                 bad
                     .push(arena.text().s("\{lib\}.o: ").s(line.trim_spaces()).take())
     verdict.check(name, bad.len == 0, "\n".join(bad.slice(), arena))
@@ -130,8 +148,8 @@ priv fn last_word(line: U8[], arena: Arena$@): U8[] //< a line's last word (nm's
             last = w
     return last
 
-priv fn is_export(sym: U8[]): Bool //< whether it is one of the `extern` names
-    for e in EXPORTS
+priv fn is_one_of(sym: U8[], names: U8[][]): Bool
+    for e in names
         if sym.equals(e)
             return true
     return false
@@ -344,6 +362,59 @@ priv fn cross_windows(root: U8[], arena: Arena$@): Void!harness.Stop //<
     check_runs("the DLL Windows program runs under Wine", U8[][]::{ wine, shared_exe }, C_EXPECTED,
         shared_dir, arena)
 
+priv fn build_part(part: U8[], cc: U8[][], machine: U8[], dir: U8[], arena: Arena$@): Bool //<
+    //< One bare-metal part: its C and header from one compile, then its object, warnings refused
+    //< `machine` is `--machine`'s triple, or empty for the host.
+    c_file: = arena.text().s("\{part\}.c").take()
+    $argv: = List<|U8[]|>(arena)
+    argv.push("--freestanding")
+    if machine.len > 0
+        argv.push(arena.text().s("--machine=\{machine\}").take())
+    argv.push(arena.text().s("--library=\{part\}.h").take())
+    argv.push(arena.text().s("\{part\}.kspl").take())
+    argv.push(c_file)
+    place: = machine if machine.len > 0 else "the host"
+    made: = arena.text().s("\{part\} builds with --freestanding --library for \{place\}").take()
+    if !ok_step(made, harness.ksplc_argv(argv.slice()), dir)
+        return false
+    flags: = U8[][]::{ "-std=c99", "-ffreestanding", "-Wall", "-Wextra", "-Werror", "-c", c_file,
+        "-o", arena.text().s("\{part\}.o").take() }
+    compiled: = arena.text().s("\{part\}'s bare-metal C compiles for \{place\}").take()
+    return ok_step(compiled, argv_of(cc, flags, arena), dir)
+
+priv const NO_ATOMICS: U8[] = "thumbv6m-none-eabi" //<
+    //< A core whose atomics the port supplies, and an Arm one, which holds the `__aeabi_` helpers
+
+priv fn check_bare_metal(tc: Toolchain, root: U8[], arena: Arena$@): Void!harness.Stop //<
+    //< Two parts built with `--freestanding --library=` link into one firmware and work
+    //< The firmware runs on the host. **Each part has a heap of its own**, and `motor`'s panic
+    //< reaches the function that stops the motors. The board's own `kspl_panic_stack_words`
+    //< replaces both parts' weak ones.
+    dir: = filepath.join(root, "bare", arena)
+    fs.mkdir_all(dir)!
+    if !copy_in(U8[][]::{ "motor.kspl", "radio.kspl", "board.c" }, dir, arena)
+        verdict.check("the bare-metal parts' sources can be copied", false, "")
+        return
+    for part in PARTS
+        if !build_part(part, U8[][]::{ tc.cc }, "", dir, arena)
+            return
+    check_private("a bare-metal part shows its published functions and the port's hooks alone",
+        U8[][]::PARTS, U8[][]::PART_EXPORTS, dir, dir, arena)
+    // ESP-IDF's linker script keeps `.noinit.*` in RAM. Under another name the record went to the
+    // flash there, and a panic crashed on writing it, before it reached the hook.
+    made: = io.read_file(filepath.join(dir, "motor.c", arena), arena)!
+    verdict.check("a bare-metal part's panic record is in a section that starts with `.noinit.`",
+        made.find_str("KSPL_SECTION(\".noinit.panic\")").is_some(), "")
+    exe: = filepath.join(dir, "board.exe", arena)
+    link: = U8[][]::{ tc.cc, "-std=c99", "-Wall", "-Wextra", "-Werror", "-Wstrict-prototypes",
+        "board.c", "motor.o", "radio.o", "-o", exe }
+    if ok_step("a firmware links two bare-metal parts through their headers", link, dir)
+        check_runs("a panic in a bare-metal part stops the firmware's motors", U8[][]::{ exe },
+            BOARD_EXPECTED, dir, arena)
+    // A `static` atomic with no definition would be refused here (`-Wundefined-internal`).
+    target: = arena.text().s("--target=\{NO_ATOMICS\}").take()
+    build_part("motor", U8[][]::{ "clang", target }, NO_ATOMICS, dir, arena)
+
 priv fn host_toolchain(arena: Arena$@): Toolchain //<
     //< the host's C compiler, as `harness.cc` names it
     target: = harness.cc_target()
@@ -376,7 +447,8 @@ fn main(): I32
     ok_step("the generated headers compile under -std=c99 -Wall -Wextra -Werror -Wstrict-prototypes",
         argv_of(U8[][]::{ tc.cc }, strict, arena), vendor)
     if build_static(tc, vendor, static_dir, arena)
-        check_private(vendor, static_dir, arena)
+        check_private("only the functions published to C are visible outside a --library object",
+            U8[][]::LIBS, U8[][]::EXPORTS, vendor, static_dir, arena)
         exe: = link_main(tc, vendor, static_dir, false, arena)
         if exe.len > 0
             check_runs("the C customer runs with both static libraries", U8[][]::{ exe }, C_EXPECTED,
@@ -389,6 +461,7 @@ fn main(): I32
             check_runs("the C customer runs with both shared libraries", U8[][]::{ exe }, C_EXPECTED,
                 shared_dir, arena)
     check_collision(tc, vendor, plain_dir, arena)
+    harness.ran(check_bare_metal(tc, root, arena))
     if !tc.windows
         harness.ran(cross_windows(root, arena))
     return harness.finish()

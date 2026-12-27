@@ -23,7 +23,7 @@
  * Caution: **Code that must not leave RAM carries no check that can fire** (a Flash window, as
  * ksos's `send_window`): a breach there calls into Flash. ksos's `make test-ksos-ramtext` finds
  * the call. */
-KSPL_NORETURN void kspl_check_panic(U8 *msg_ptr, Sz msg_len, const char *file, int line);
+KSPL_LINK KSPL_NORETURN void kspl_check_panic(U8 *msg_ptr, Sz msg_len, const char *file, int line);
 
 /* The reason's room: std/lang's `PANIC_MSG_CAP`, all the record keeps. `panic` cuts it further. */
 #define KSPL_CHECK_MSG_CAP 128

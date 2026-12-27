@@ -640,13 +640,17 @@ function ksmdRange(ks) {
     document.addEventListener("mouseup", up);
   }
 
+  // Copied text with every line break as a cell holds it. Windows gives CRLF, also inside a quoted
+  // cell, and PowerPoint a vertical tab for Shift+Enter. Either one kept was written to the file.
+  const evenBreaks = (text) => text.replace(/\r\n?|\v/g, "\n");
+
   // Rows of cells from text copied out of a spreadsheet: a tab between cells, a line break
   // between rows, and quotes around a cell holding either, a quote doubled inside them. Null for
   // text that is one value alone.
   // **A spreadsheet quotes only a cell that holds a tab or a line break**, so a quote that starts a
   // cell, but closes nowhere or before more of the cell's text, is that text, as in `"Best" offer`.
   function grid(text) {
-    const body = text.replace(/\r?\n$/, "");
+    const body = evenBreaks(text).replace(/\n$/, "");
     if (!/[\t\n]/.test(body)) return null;
     const rows = [];
     let row = [];
@@ -663,8 +667,7 @@ function ksmdRange(ks) {
         row.push(field);
         field = "";
         start = true;
-      } else if (c === "\n" || (c === "\r" && body[i + 1] === "\n")) {
-        if (c === "\r") i++;
+      } else if (c === "\n") {
         row.push(field);
         rows.push(row);
         row = [];
@@ -687,19 +690,25 @@ function ksmdRange(ks) {
     for (let j = from + 1; j < body.length; j++) {
       if (body[j] !== '"') text += body[j];
       else if (body[j + 1] === '"') text += body[++j];
-      else return [undefined, "\t", "\n", "\r"].includes(body[j + 1]) ? { text, end: j } : null;
+      else return [undefined, "\t", "\n"].includes(body[j + 1]) ? { text, end: j } : null;
     }
     return null;
   }
 
   // Pastes copied text at the range: a grid fills cells from its corner, and with `single`, one
   // value fills every cell of the range. One action; false when there is nothing to paste.
+  // Caution: **A clipboard that holds a picture alone gives no text.** Taken as an empty value, it
+  // cleared every chosen cell. A copied empty cell still gives its line break.
   function pasteGrid(text, single) {
     if (!ks.cell) return false;
+    if (text === "") {
+      ks.say("The clipboard holds no text, so no cell changed. A picture goes in the text, not in a cell.");
+      return false;
+    }
     let g = grid(text);
     const r = rect();
     if (!g && single) {
-      const value = text.replace(/\r?\n$/, "");
+      const value = evenBreaks(text).replace(/\n$/, "");
       g = Array.from({ length: r.r2 - r.r1 + 1 }, () => new Array(r.c2 - r.c1 + 1).fill(value));
     }
     if (!g) return false;
@@ -829,7 +838,7 @@ function ksmdRange(ks) {
     return null;
   }, { table: true, direct: true, looks: true });
 
-  ks.range = { rect, set, collapse, reach, extend, grid, pasteGrid, lines, chooseLines, hiddenRows,
+  ks.range = { rect, set, collapse, reach, extend, evenBreaks, grid, pasteGrid, lines, chooseLines, hiddenRows,
     // Puts the focus on the chosen cell, so the keys act on it.
     focus: focusChosen,
     // Whether a range of more than one cell is chosen.

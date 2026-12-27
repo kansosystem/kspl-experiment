@@ -162,6 +162,12 @@ function ksmdInput(ks) {
     if (ks.table.owns(e.target)) return;
     flush();
     ks.sync();
+    // Selected text goes out before the browser composes, as at a key press (`keydown`).
+    // Caution: **Not every composition has a key press before it.** Voice typing and handwriting
+    // press none, and Safari sends the key after this event. The browser then joined the selected
+    // blocks itself, and the text composed was lost. Over a table, the composition never ended,
+    // and nothing typed after it reached the document.
+    if (!collapsed()) ks.act("ksmd_web_erase", 1);
     const s = window.getSelection();
     const el = s.rangeCount > 0 ? unitAt(s.focusNode) : null;
     if (!el) {

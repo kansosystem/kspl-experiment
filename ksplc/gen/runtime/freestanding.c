@@ -1,13 +1,16 @@
 /* The C runtime definitions for bare metal, included in one translation unit only.
  * freestanding.h holds the macros and static functions that generated code calls directly. */
 
-/* Clang inserts these AAPCS calls to initialize or copy structs at 4-byte or 8-byte boundaries.
- * libgcc does not provide them. Every freestanding compilation includes this runtime.
+/* On Arm, clang inserts these AAPCS calls to initialize or copy structs at 4-byte or 8-byte
+ * boundaries. libgcc does not provide them. Every freestanding compilation includes this runtime.
+ * **They are weak, not `static` in a library**: the C compiler calls them by name from any object.
+ * So the libraries of one image share the first copy the linker meets, and all copies are alike.
  * Caution: Keep these helpers out of std/mem.kspl. Clang's implicit calls are absent from KSPL's
  * call graph. If std/mem is unreachable, ksplc omits it and the linker cannot find the helpers. */
 /* **Each byte goes through a volatile pointer.** A plain loop is what clang turns into a memset or
  * memcpy at -O1 and up without -ffreestanding, lowered on ARM to the helper itself: a call that
  * never ends. */
+#if defined(__arm__)
 static void kspl_zero_bytes(void *dest, Sz n) {
     volatile unsigned char *d = (volatile unsigned char *)dest;
     for (Sz i = 0; i < n; i++) {
@@ -23,22 +26,25 @@ static void kspl_copy_bytes(void *dest, const void *src, Sz n) {
     }
 }
 
-void __aeabi_memclr(void *dest, Sz n) { kspl_zero_bytes(dest, n); }
-void __aeabi_memclr4(void *dest, Sz n) { kspl_zero_bytes(dest, n); }
-void __aeabi_memclr8(void *dest, Sz n) { kspl_zero_bytes(dest, n); }
-void __aeabi_memcpy(void *dest, const void *src, Sz n) { kspl_copy_bytes(dest, src, n); }
-void __aeabi_memcpy4(void *dest, const void *src, Sz n) { kspl_copy_bytes(dest, src, n); }
-void __aeabi_memcpy8(void *dest, const void *src, Sz n) { kspl_copy_bytes(dest, src, n); }
+KSPL_WEAK void __aeabi_memclr(void *dest, Sz n) { kspl_zero_bytes(dest, n); }
+KSPL_WEAK void __aeabi_memclr4(void *dest, Sz n) { kspl_zero_bytes(dest, n); }
+KSPL_WEAK void __aeabi_memclr8(void *dest, Sz n) { kspl_zero_bytes(dest, n); }
+KSPL_WEAK void __aeabi_memcpy(void *dest, const void *src, Sz n) { kspl_copy_bytes(dest, src, n); }
+KSPL_WEAK void __aeabi_memcpy4(void *dest, const void *src, Sz n) { kspl_copy_bytes(dest, src, n); }
+KSPL_WEAK void __aeabi_memcpy8(void *dest, const void *src, Sz n) { kspl_copy_bytes(dest, src, n); }
+#endif /* __arm__ */
 
-/* Reads the stack pointer (SP) for std/lang.kspl's panic record in .noinit_panic.
+/* Reads the stack pointer (SP) for std/lang.kspl's panic record in .noinit.panic.
  * KSPL's __kspl_asm_volatile accepts no operands on the LLVM target, so this helper uses C.
  * A register variable bound to "sp" does not reliably read its value. Use an output operand.
  * The freestanding tests also compile this file for the host, so each architecture needs its
  * own assembly. Unsupported architectures, and a compiler without GNU C, return 0.
  * **A port can supply its own** (CC-RX's `get_usp()`, say): it defines KSPL_PORT_GET_SP when it
- * compiles the generated C, and this one is left out. Nothing is weak without GNU C. */
+ * compiles the generated C, and this one is left out. Nothing is weak without GNU C.
+ * It and kspl_panic_stack_words stay visible in a library (`PORT_HOOKS` in gen/c/decl.kspl): a
+ * port supplies each once for every library of the image. */
 #ifndef KSPL_PORT_GET_SP
-Sz kspl_get_sp(void) {
+KSPL_WEAK Sz kspl_get_sp(void) {
 #if !KSPL_GNU_C
     return 0;
 #elif defined(__arm__)

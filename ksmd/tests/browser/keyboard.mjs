@@ -129,6 +129,41 @@ export function keyboard({ js, page, until, press, type, click, menu, load, save
       check(await at() === 0, "Right past the last comes round to the first", String(await at()));
     },
 
+    // A press in the text runs no action, and still says where the person is: a menu, a panel or
+    // the find bar closed by Esc gives the caret back there, and Find goes on from there.
+    async caretBack() {
+      const text = `${H}x one\n\nx two\n\nx three\n`;
+      const found = "document.querySelector('.find-count').textContent";
+      for (const [what, open] of [["a menu", () => press("F10")], ["Page setup", () => menu("page-setup")],
+        ["the find bar", async () => { await press("f", CTRL); await type("zz"); }]]) {
+        await load(text);
+        await click("#doc p:nth-of-type(2)");
+        await press("End");
+        await open();
+        await press("Escape");
+        await type("Z");
+        await saves(`${what} closed by Esc gives the caret back where the press put it`, text.replace("two", "twoZ"));
+      }
+      await load(`${text}\n:::table name="t"\n| "x" |\n| "x" |\n| "x" |\n:::\n`);
+      const finds = async (what, want) => {
+        await press("f", CTRL);
+        await js("document.querySelector('.find-text').value = ''");
+        await type("x");
+        check(await js(found) === want, `Find starts at ${what}`, await js(found));
+        await press("Escape");
+      };
+      await click("#doc p:nth-of-type(2)");
+      await press("Home");
+      await finds("the caret a press put there", "2 of 6");
+      await click("#doc p:nth-of-type(3)");
+      await press("Home");
+      await press("ArrowRight");
+      await press("ArrowLeft", SHIFT);
+      await finds("the start of a selection made backwards", "3 of 6");
+      await click(cellAt(1, 0));
+      await finds("the chosen cell", "6 of 6");
+    },
+
     // The item the keys reach takes the mark's colour (`:focus-visible` in `page.css`). How far
     // it stands out, in both schemes, is the convention gate's (`THEME_PAIR`).
     async focusShows() {
@@ -471,6 +506,35 @@ export function keyboard({ js, page, until, press, type, click, menu, load, save
       await press("Enter", SHIFT);
       await compose("");
       await saves("and keeps it on a new line too", `${H}Hello\\\nX\n`);
+    },
+
+    // Voice typing and handwriting compose with no key press before. What they give still takes the
+    // place of a selection over several blocks, and typing goes on after it.
+    async composedOverBlocks() {
+      const table = ':::table name="t"\n| "a" |\n| 1 |\n:::\n';
+      const all = () => press("a", CTRL);
+      const right = (n) => async () => {
+        await press("Home");
+        for (let i = 0; i < n; i++) await press("ArrowRight", SHIFT);
+      };
+      for (const [what, text, choose, rest] of [
+        ["two paragraphs", "one\n\ntwo\n\nend\n", right(6), "o\n\nend\n"],
+        ["a paragraph and an item", "one\n\n- two\n- end\n", right(7), "\n\n- end\n"],
+        ["a table between two paragraphs", `one\n\n${table}\nend\n`, all, "\n"],
+        ["a table at the end", `one\n\n${table}`, all, "\n"],
+      ]) {
+        for (const data of ["漢", ""]) {
+          await load(H + text);
+          await click("#doc p");
+          await choose();
+          await page("Input.imeSetComposition", { text: "か", selectionStart: 1, selectionEnd: 1 });
+          if (data) await page("Input.insertText", { text: data });
+          else await page("Input.imeSetComposition", { text: "", selectionStart: 0, selectionEnd: 0 });
+          await settle();
+          await type("X");
+          await saves(`text ${data ? "composed" : "given up"} over ${what} takes their place`, `${H}${data}X${rest}`);
+        }
+      }
     },
 
     // Keys still reach the table once a filter's OK closes its panel, or a group hides the cell.

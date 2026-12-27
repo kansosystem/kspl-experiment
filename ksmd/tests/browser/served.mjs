@@ -17,7 +17,6 @@ import { own } from "./own.mjs";
 import { redraws } from "./redraws.mjs";
 import { HOSTILE, nothingRan } from "./hostile.mjs";
 
-
 // A 1 by 1 PNG that a browser decodes.
 const DOT = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAC" +
   "hwGA60e6kgAAAABJRU5ErkJggg==", "base64");
@@ -824,7 +823,7 @@ const SECTIONS = {
       await d.js(`(() => {
         const dt = new DataTransfer();
         const bytes = Uint8Array.from(atob(${JSON.stringify(DOT.toString("base64"))}), (c) => c.charCodeAt(0));
-        dt.items.add(new File([bytes], "image.png", { type: "image/png" }));
+        dt.items.add(window.__dot = new File([bytes], "image.png", { type: "image/png" }));
         document.querySelector("#doc p").dispatchEvent(new ClipboardEvent("paste",
           { clipboardData: dt, bubbles: true, cancelable: true }));
       })()`);
@@ -838,6 +837,11 @@ const SECTIONS = {
         "its clause goes in after the caret's paragraph, asking for no description", JSON.stringify(source));
       check(await d.until("(() => { const i = document.querySelector('figure[data-to=\"paste-data/image-2.png\"] img'); " +
         "return !!i && i.complete && i.naturalWidth === 1; })()"), "and the image shows at once");
+      // Edit ▸ Paste reads the clipboard itself, and takes the picture as Ctrl+V does.
+      await d.js("Object.defineProperty(navigator, 'clipboard', { value: { read: async () => " +
+        "[new ClipboardItem({ 'image/png': window.__dot })] } })");
+      await d.menu("paste");
+      check(await d.until("ksmd.source().includes('paste-data/image-3.png')"), "Edit, Paste takes a picture too", await said(d));
     });
     for (const name of ["paste.ksmd", "paste-data"]) {
       fs.rmSync(path.join(ctx.root, name), { force: true, recursive: true });
@@ -990,7 +994,6 @@ const SECTIONS = {
     });
     fs.rmSync(file, { force: true });
   },
-
 };
 
 const helpers = { tab, withTab, idle, said, noticed, choose, typeAtEnd, start, openInDialog };

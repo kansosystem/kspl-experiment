@@ -117,7 +117,7 @@
 
 **A copy or a cut of text takes its plain text.** A table in it gives its cells as tab-separated rows, as a copy of all its cells does. An image gives its alt text and caption. A chart, a diagram, a divider and an included file give nothing.
 
-**An image goes in by Insert ▸ Image…, a paste, or a drop.** It takes a PNG or a JPEG, and asks nothing. The file is written in the document's data folder, such as `OfficeMemo-data/image-1.png`, so the document needs a file first. Picture ▸ Caption… gives it a caption, which a reference can name. Alt text… gives it a description for someone who cannot see it. A screen reader passes over an image with none, as decoration.
+**An image goes in by Insert ▸ Image…, a paste, or a drop.** It takes a PNG or a JPEG, and asks nothing. A cell holds no image, so one pasted there changes nothing. The file is written in the document's data folder, such as `OfficeMemo-data/image-1.png`, so the document needs a file first. Picture ▸ Caption… gives it a caption, which a reference can name. Alt text… gives it a description for someone who cannot see it. A screen reader passes over an image with none, as decoration.
 
 **Insert ▸ Include… shows another document's blocks in place.** Picture ▸ Edit the included file opens that document in a tab of its own.
 

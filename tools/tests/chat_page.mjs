@@ -743,6 +743,22 @@ async function main() {
     const boxEnd = "Math.round(document.getElementById('text').getBoundingClientRect().bottom)";
     check(await d.js(boxEnd) <= 700, "in a narrow window the question box stays in sight", await d.js(boxEnd));
     await d.resize();
+    // A person who reads further up and asks sees the question. What comes while they read up
+    // shows Latest, and its press ends it.
+    const log = "document.getElementById('log')";
+    await d.js(`${log}.scrollTop = 0; document.getElementById('text').value = 'Asked once more, from the top'; ` +
+      "document.getElementById('ask').requestSubmit()");
+    const askedEnd = "Math.round((document.querySelectorAll('.turn')[40] || document.body.lastChild)" +
+      ".getBoundingClientRect().bottom)";
+    check(await d.until(`${stateOf(40)} === 'checked'`) && await d.js(`${askedEnd} <= ${log}.getBoundingClientRect().bottom`),
+      "a question asked from further up comes in sight, with its answer", await d.js(`${log}.scrollTop`));
+    const latest = "document.getElementById('latest').style.display";
+    await d.js(`${log}.scrollTop = 0`);
+    fs.appendFileSync(path.join(root, "long.chat.jsonl"), answered("q41", "not_found"));
+    check(await d.until(`${latest} === 'block'`), "an answer that comes while a person reads up shows Latest");
+    await d.js("document.getElementById('latest').click()");
+    check(await d.js(`${latest} === 'none' && ${log}.scrollTop > 0`), "Latest goes to the end, and goes away",
+      await d.js(latest));
     // The middle button on a conversation opens it in a new tab, which the server lets in.
     const [x, y] = await d.js("(() => { const r = [...document.querySelectorAll('#chats a')]" +
       ".find((a) => a.href.endsWith('chat=order')).getBoundingClientRect(); " +

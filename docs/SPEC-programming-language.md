@@ -395,7 +395,7 @@ flowchart LR
 
 * A pointer to a function, as in `typedef Callback = fn(val: I32): Void`.
 * **It stands wherever a type can**: a parameter, a field, a return, a local, a type argument (`List<|fn(x: I32): I32|>`), an array's element. A call through such a value is checked against the type.
-* **A postfix after a function type belongs to its result.** `fn(x: I32): I32@` returns a pointer. Bracket the function type to apply a postfix to it: `(fn(x: I32): I32)@` is a pointer to a function pointer, and `(fn(x: I32): I32)[4]` an array of four. Diagnostics spell such types the same way.
+* **A postfix after a function type belongs to its result.** `fn(x: I32): I32@` returns a pointer. Bracket the function type to apply a postfix to it: `(fn(x: I32): I32)@` is a pointer to a function pointer, and `(fn(x: I32): I32)[4]` an array of four. A function type that writes no result takes the postfix itself: `fn(x: I32)[4]` is an array of four. Diagnostics spell such types the same way.
 * **A parameter writes both a name and a type.** A bare name inside `fn(...)` is the parameter's name, so `fn(T): T` is a parameter named `T` with no type (a compile error).
 
 #### 3.2.5 Mutability modifier (`T$[]` / `T$@`)
@@ -3134,7 +3134,7 @@ extern $ready_count: I32 = 0
 * **A library cannot hold a `main`, or an `extern` variable or constant, and must publish at least one function** (compile errors). A variable is refused because on Windows a DLL's variable needs `__declspec(dllimport)` and a static library's must not, and one header cannot serve both. To share a value, publish a function that returns it.
 * **Every `extern` definition is the library's interface**, a callback passed to C included. So it is named as an API name is, since a library's C names share one space with every other library's.
 
-**On wasm32 (32-bit WebAssembly), `extern` on a definition also makes the function an entry point exposed outside the assembled wasm.** The generated C marks each `extern` definition `KSPL_EXPORT` (`export_name` on wasm, empty on other targets), so `--gc-sections` keeps it. An `extern` function called only from inside (such as the `memcmp` a target without libc needs) is exported too.
+**On wasm32 (32-bit WebAssembly), `extern` on a definition also makes the function an entry point exposed outside the assembled wasm.** The generated C marks each `extern` definition `KSPL_EXPORT` (`export_name` on wasm, empty on other targets), so `--gc-sections` keeps it. An `extern` function called only from inside (such as the `memcmp` a target without libc needs) is exported too. A library (`--library=`) exports its own `extern` functions only.
 
 ### 11.4 Bare-metal primitives
 

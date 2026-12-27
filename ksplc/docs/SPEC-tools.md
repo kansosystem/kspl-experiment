@@ -118,7 +118,7 @@ The name after `kspl_folded_for_` is the machine ksplc laid the number out for. 
 | :-- | :-- |
 | A machine ksplc has no widths for | refused, with the machines it knows listed. They are the rows of `MACHINES` in [`../base/target.kspl`](../base/target.kspl) |
 | No `--machine`, on a machine ksplc has no widths for | every subcommand that lays values out refuses at its start: a compile, `lint`, `lsp` and `run`. The message names the machine ksplc runs on, as the triple its C compiler's macros give. It lists the known ones, and asks for `--machine=<triple>` on a compile or a lint. `fmt`, `doc`, `explain`, `info`, `emit-runtime` and `clean` read no type, and run |
-| LLVM IR for a machine with 4-byte pointers (Cortex-M, wasm32, RX) | refused: the LLVM backend lays out only 8-byte pointers. Write C for it |
+| LLVM IR for a machine with 4-byte pointers (Cortex-M, the ESP32-S3, wasm32, RX) | refused: the LLVM backend lays out only 8-byte pointers. Write C for it |
 | LLVM IR for any other machine | the IR names the machine's `target triple`, so an LLVM tool builds for it |
 
 **It takes effect on a compile and on `ksplc lint`**, so lint judges the same program the compile does. `ksplc run` and a compile to an executable refuse it: they build for the machine ksplc runs on. The parse cache ([§2.7](#27-the-cache-of-the-parse-result)) holds nothing a machine decides, and serves every machine.
@@ -549,7 +549,7 @@ With `--library=`, **only the `extern` functions have external linkage** in the 
 | no `extern` function at all | refused (a compile error) | the library would hold nothing a caller can reach |
 | `--split` | refused | the units reach each other's functions, which a library makes `static` |
 | LLVM IR (`.ll`) | refused | the IR links its runtime from another file ([§2.10.5](#2105-writing-the-runtime-for-llvm-ir-ksplc-emit-runtime)), which cannot be one library's own |
-| `--freestanding` | refused | the C compiler calls the bare-metal runtime's helpers (`__aeabi_memcpy` and the like) by name from any object. So they cannot be private; a bare-metal image is built from source |
+| `--freestanding` | builds a part for a firmware; a few names stay visible ([below](#a-part-of-a-firmware---library-with---freestanding)) | the image supplies some of them, and the C compiler calls others by name |
 | `ksplc run` | not accepted | it builds a program |
 
 **A library runs none of the start-up a KSPL program's `main` makes**, since each step sets up the whole process:
@@ -569,6 +569,33 @@ The rest behaves as in a program:
 * a panic: standard output flushed, the message on standard error, then `abort`.
 
 **On Windows an `extern` function is marked `__declspec(dllexport)`** in a library, which every toolchain needs to export it from a DLL. Linked statically, the functions are exported from the program's executable too.
+
+##### A part of a firmware (`--library` with `--freestanding`)
+
+**Together with `--freestanding`, `--library=` writes a part for an existing firmware**: the C to compile into it, and the header that calls the part. A C or C++ project can so take in KSPL one function at a time:
+
+```sh
+ksplc --freestanding --machine=xtensa-esp32s3-elf --library=motor.h motor.kspl motor.c
+xtensa-esp32s3-elf-gcc -std=c99 -ffreestanding -c motor.c
+```
+
+**Any number of parts link into one image**, each with a runtime of its own. Only these names stay visible beside the `extern` functions:
+
+| The name | Who defines it |
+| :-- | :-- |
+| `kspl_get_sp`, `kspl_panic_stack_words` | each part, as *weak*: the linker keeps one copy, and prefers the port's own. The port defines each once for every part |
+| `__aeabi_memcpy`, `__aeabi_memclr` and their `4` and `8` forms, on Arm only | each part, as weak. clang calls them by name from any object |
+| `memcpy`, `memmove`, `memset` | the image's C library; a part only calls them |
+| the atomics, on a core without them ([§2.2.3](#223-bare-metal-c-for-a-compiler-without-gnu-c)) | the port; a part only calls them |
+
+**Each part starts with nothing set up, and shares no state with another**:
+
+* Caution: **Set `panic_hook` in every part that can panic**, for example in an `extern` function that takes the function to call. A part without a hook stops in an endless loop, with the motors still turning.
+* **A part that allocates calls `mem.init_freestanding_heap()` itself**, on a buffer of its own.
+* **Each part keeps its own panic record.** `take_panic_record()` reads the record of the part that calls it.
+* Caution: **Give the section `.noinit.panic` a place in RAM.** A panic writes its record there before it calls `panic_hook`. Where the linker puts the section in the flash, that write is a fault, and the hook never runs. A linker script that takes `.noinit.*`, as ESP-IDF's does, needs nothing more.
+
+Without GNU C nothing is weak. Two parts then need `KSPL_PORT_GET_SP` and `KSPL_PORT_PANIC_STACK_WORDS` defined, and the port's own functions. Such a compiler also warns of each runtime function that a part leaves unused.
 
 #### 2.10.2 Writing its interfaces (`--library=<FILE>`)
 

@@ -152,6 +152,12 @@ Caution: **Do not keep the list by hand**: which names collide changes with the 
 | genc's variables, constants and embeds | `global_word` in `gen/c/ctx.kspl`; the forward declaration is a `static` tentative definition, written once the types are complete (C refuses an incomplete type there) |
 | the runtime's functions and data | `KSPL_LINK` on each declaration and definition in `gen/runtime/`, which is `static` where the generated C defined `KSPL_LIBRARY` before the preamble (`run` in `gen/c/root.kspl`) |
 | std's `extern` declarations of them | `KSPL_LINK` too (`extern_word` in `gen/c/decl.kspl`): C refuses a `static` definition after an `extern` declaration |
+| std's own `extern` definitions (bare metal's `memcmp` and `memchr`) | `enters_library` in `base/ast.kspl` says no for a file of std, so they are neither exported nor written into the interface |
+
+**A bare-metal library leaves outside only what the image supplies or the C compiler calls by name** (the list is in SPEC-tools.md §2.10.1):
+
+* `extern_word` writes `extern` for a port's hook and for libc's functions. For an atomic it writes `KSPL_ATOMIC_LINK`, which is `static` only where the runtime defines the atomics.
+* The runtime's hooks and Arm's `__aeabi_` helpers are weak, so the parts of one image share one copy. The helpers stand behind `__arm__`, since no other machine calls them.
 
 Caution: **Put `KSPL_LINK` on every runtime definition with external linkage.** One left out stays visible, and two libraries collide on it or bind to each other's copy. `tests/suite/ship_test.kspl` lists what a library's object leaves visible.
 

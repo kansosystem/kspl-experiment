@@ -124,6 +124,10 @@ function ksmdCommands(ks) {
           for (const type of ["text/plain", "text/html"]) {
             if (item.types.includes(type)) data.setData(type, await (await item.getType(type)).text());
           }
+          // A picture, such as one of the screen, is a file in the event, as with Ctrl+V.
+          for (const type of item.types.filter((t) => t.startsWith("image/"))) {
+            data.items.add(new File([await item.getType(type)], "image", { type }));
+          }
         }
       } else {
         data.setData("text/plain", await navigator.clipboard.readText());

@@ -55,9 +55,9 @@ SECTIONS
     } > RAM
 
     /* The crash record from a panic (see `take_panic_record` in std/lang.kspl), left unzeroed. */
-    .noinit_panic (NOLOAD) : {
+    .noinit.panic (NOLOAD) : {
         . = ALIGN(4);
-        *(.noinit_panic)
+        *(.noinit.panic)
         _end_of_data = .;
     } > RAM
 

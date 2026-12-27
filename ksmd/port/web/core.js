@@ -189,8 +189,12 @@ function ksmdStart(root, bar, status, wasmBytes) {
       return r;
     }
 
+    // Moves the editor's selection, and keeps it in `ks.sel` too. A press or an arrow key runs no
+    // action, so `ks.sel` stood where the last action left it. Esc in a menu, a bar or a panel then
+    // put the caret there, and what was typed next went into another paragraph.
     ks.select = (a, f) => {
       w.ksmd_web_select(a[0], a[1], a[2], a[3], f[0], f[1], f[2], f[3]);
+      ks.sel = { ...ks.sel, a, f };
     };
     // Tells the editor where the page's selection stands.
     ks.sync = () => {

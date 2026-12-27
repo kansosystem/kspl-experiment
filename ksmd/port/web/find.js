@@ -196,13 +196,23 @@ function ksmdFind(ks) {
     }
   }
 
-  // The first match at or after the caret, so a search goes on from where the person reads.
+  // Whether one place, as a list of numbers, comes before another.
+  function before(x, y) {
+    const k = x.findIndex((v, n) => v !== y[n]);
+    return k >= 0 && x[k] < y[k];
+  }
+
+  // The first match at or after the chosen cell, or the start of the selection, so a search goes on
+  // from where the person reads.
   function fromCaret() {
-    const s = ks.sel;
-    if (!s) return 0;
-    const [, block, item, offset] = s.a;
-    const k = found.findIndex((m) => m.block > block || (m.block === block &&
-      (m.kind === "c" || m.item > item || (m.item === item && m.from >= offset))));
+    const cell = ks.where === "cell" ? ks.cell : null;
+    if (!cell && !ks.sel) return 0;
+    let here = cell ? [cell.block, cell.row, cell.column] : ks.sel.a.slice(1);
+    if (!cell && before(ks.sel.f.slice(1), here)) here = ks.sel.f.slice(1);
+    // A gap before a table is before each of its cells, the names among them.
+    const place = (m) => (m.kind === "t" ? [m.block, m.item, m.from] :
+      [m.block, cell ? m.row : Infinity, m.column]);
+    const k = found.findIndex((m) => !before(place(m), here));
     return k < 0 ? 0 : k;
   }
 

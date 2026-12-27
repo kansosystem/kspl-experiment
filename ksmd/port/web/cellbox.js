@@ -134,8 +134,9 @@ function ksmdCellBox(ks, table) {
     // break, so there a grid from a spreadsheet still fills cells from this one.
     input.addEventListener("paste", (e) => {
       const text = e.clipboardData ? e.clipboardData.getData("text/plain") : "";
-      // Text a document cannot hold never goes in, not even as one value.
-      if (ks.tooLarge(text)) {
+      // Text a document cannot hold never goes in, not even as one value. A picture alone gives no
+      // text, and would take the selected text away.
+      if (text === "" || ks.tooLarge(text)) {
         e.preventDefault();
         e.stopPropagation();
         return;
@@ -144,7 +145,7 @@ function ksmdCellBox(ks, table) {
         e.preventDefault();
         e.stopPropagation();
         // A copied line or row ends with a line break, which is not part of its text.
-        const body = text.replace(/\r\n?/g, "\n").replace(/\n$/, "");
+        const body = ks.range.evenBreaks(text).replace(/\n$/, "");
         input.setRangeText(body, input.selectionStart, input.selectionEnd, "end");
         input.dispatchEvent(new Event("input", { bubbles: true }));
         fitLines(input);

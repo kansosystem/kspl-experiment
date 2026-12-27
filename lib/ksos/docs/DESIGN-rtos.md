@@ -655,7 +655,7 @@ A range spanning pages is written page by page, with 0xFF in the bytes not touch
 
 **At start-up the car first disarms it.** A watchdog left running by the run before, or kept through a debugger's reset, would otherwise fire during start-up. Nothing here jumps to the boot ROM's USB boot. Code that adds such a jump disarms the watchdog first, since the boot ROM does not feed it.
 
-**After a watchdog restart the car stays stopped**, its first LED white (`HALTED: restarted by watchdog`), until a held press on the remote brings it back. Whatever hung may hang again, and a car that restarts and drives off in fits is worse than one that waits. The console says why it started, and prints the message of a panic left by the run before (the panic record in `.noinit_panic`).
+**After a watchdog restart the car stays stopped**, its first LED white (`HALTED: restarted by watchdog`), until a held press on the remote brings it back. Whatever hung may hang again, and a car that restarts and drives off in fits is worse than one that waits. The console says why it started, and prints the message of a panic left by the run before (the panic record in `.noinit.panic`).
 
 ### The WS2812 full-color LED (`ws2812.kspl`) — real chip only
 

@@ -109,6 +109,22 @@ export function pasting({ page, js, press, type, click, menu, load, saves }) {
       check(!await offered(), "and offers no Paste options");
     },
 
+    // A line break inside a cell is one character in the file, whichever program wrote it.
+    async breaksInCells() {
+      await load(START);
+      await click(cellAt(2, 2));
+      await paste(false, '"a\r\nb"\t1\r\n');
+      await saves("a line break of Windows inside a quoted cell pastes as a typed one", rows("| |", '"a\\nb" | 1 |'));
+      await press("z", CTRL);
+      await paste(false, "a\vb");
+      await saves("and a slide's line break ends a line too", rows("| |", '"a" | |\n| | | "b" | |'));
+      await press("z", CTRL);
+      await press("F2");
+      await paste(false, "a\vb");
+      check(await box() === "a\nb", "also in an open cell", JSON.stringify(await box()));
+      await press("Escape");
+    },
+
     async pasteIntoOpenCell() {
       // An open cell takes pasted lines as it is, as Excel's cell does while it is edited.
       await load(START);
@@ -405,6 +421,25 @@ export function pasting({ page, js, press, type, click, menu, load, saves }) {
       const got = await js("ksmd.source()");
       check(got.includes(':::table') && got.includes('| "a" | "b" |') && !got.includes(":::image"),
         "cells with their picture beside them on the clipboard paste as a table", got);
+      // A picture alone, as of the screen, holds no text: the chosen cells, or the text selected in
+      // an open one, stay as they are.
+      const table = `${H}:::table name="t"\n| "p" | "q" |\n| 1 | "ab" |\n| 3 | 4 |\n:::\n`;
+      const picture = () => js("(() => { const data = new DataTransfer(); " +
+        "data.items.add(new File([new Uint8Array([137, 80, 78, 71])], 'image.png', { type: 'image/png' })); " +
+        "document.activeElement.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true })); })()");
+      await load(table);
+      await click(cellAt(0, 0));
+      await press("ArrowDown", SHIFT);
+      await picture();
+      await saves("a picture pasted on chosen cells changes none of them", table);
+      const said = await js("document.getElementById('status').textContent");
+      check(said.startsWith("The clipboard holds no text"), "and the page says where a picture goes", said);
+      await click(cellAt(0, 1));
+      await press("F2");
+      await press("a", CTRL);
+      await picture();
+      await press("Enter");
+      await saves("nor does one pasted in an open cell", table);
     },
   };
 }

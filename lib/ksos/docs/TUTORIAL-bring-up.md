@@ -883,7 +883,7 @@ The `FAIL` line gives `rest line=` and `last change line=`:
 4. Open the Serial Monitor again: the restart drops the port.
 5. Answer the line that starts `[check] restarted after the deliberate panic`: press ▶ if all wheels stopped at once, 9 if not.
 
-**The verdicts survive the restart inside the panic's own message**, written to RAM that start-up does not clear (`.noinit_panic`), as stage 9 reads. The message holds one character per part's verdict. After the restart, one line gives the earlier verdicts' summary and the question, every 10 seconds for up to 5 minutes. After the answer, the firmware prints every verdict and the summary line.
+**The verdicts survive the restart inside the panic's own message**, written to RAM that start-up does not clear (`.noinit.panic`), as stage 9 reads. The message holds one character per part's verdict. After the restart, one line gives the earlier verdicts' summary and the question, every 10 seconds for up to 5 minutes. After the answer, the firmware prints every verdict and the summary line.
 
 Caution: **Do not switch the car off or unplug it between the panic and the answer.** Power loss clears that RAM, and the next start runs the whole check again.
 

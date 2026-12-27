@@ -57,6 +57,22 @@
 #define KSPL_LINK
 #endif
 
+/* Whether the runtime defines the atomic operations (core.c), or leaves them to the port.
+ * Caution: On a core holding no LDREX/STREX (Armv6-M: Cortex-M0+, the RP2040) it does **not**.
+ * The builtin would become a library call, and only the port layer knows the chip's inter-core
+ * exclusion. POINTER_LOCK_FREE judges it (Sz is pointer-wide; 2 = always lock-free). It is **asked
+ * by both names**: clang targeting MSVC leaves the GCC one undefined. **A compiler without GNU C
+ * has no builtins, so the port defines them too.** std declares each one, so a missing one is a
+ * link error that names it. A library declares one the port defines as `extern`, its own as
+ * `static`: genc writes `KSPL_ATOMIC_LINK` there. */
+#if KSPL_GNU_C && (__GCC_ATOMIC_POINTER_LOCK_FREE == 2 || __CLANG_ATOMIC_POINTER_LOCK_FREE == 2)
+#define KSPL_HAS_ATOMICS 1
+#define KSPL_ATOMIC_LINK KSPL_LINK
+#else
+#define KSPL_HAS_ATOMICS 0
+#define KSPL_ATOMIC_LINK extern
+#endif
+
 /* The mark on a function published with `extern "C"`. On wasm it is `export_name`. In a library
  * built for Windows it is `dllexport`, which a DLL needs to export it. Elsewhere it is empty.
  * Caution: **On wasm it is itself the list of functions exported to the host.** Without it,

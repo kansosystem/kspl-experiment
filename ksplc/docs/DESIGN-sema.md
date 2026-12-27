@@ -520,7 +520,7 @@ A declaration and a selective import never share a name inside one file: `add_im
 
 Caution: **Do not ask the type table whether another file declares a short name.** Its short keys are whatever spelling registered first, so the answer would change with the order files are read in.
 
-**A selector's existence is checked at the `import` line** (`check_import_symbols` in `sema/decl/access.kspl`, which also binds the name to its declaration as a use). Checked at the use, a typo would make the `import` line look as if it works.
+**A selector's existence is checked at the `import` line** (`check_import_symbols` in `sema/decl/access.kspl`, which also binds the name to its declaration as a use). Checked at the use, a typo would make the `import` line look as if it works. It runs before any use is judged, so a missing name is reported first, and a use of a missing type adds nothing.
 
 ### A written type's name is read once, from its tree
 

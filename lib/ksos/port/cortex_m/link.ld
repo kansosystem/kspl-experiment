@@ -59,10 +59,10 @@ SECTIONS
     /* The crash record from a panic (see `take_panic_record` in std/lang.kspl). (NOLOAD),
      * outside .bss: nothing zeroes or reloads it, so after a warm reset the next start-up reads
      * the previous panic by its magic value. */
-    .noinit_panic (NOLOAD) : {
+    .noinit.panic (NOLOAD) : {
         . = ALIGN(4);
         _panic_rec_start = .; /* where `cortex_m_panic_record_bounds.kspl` plants records */
-        *(.noinit_panic)
+        *(.noinit.panic)
         _end_of_data = .;
     } > RAM
 

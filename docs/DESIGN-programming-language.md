@@ -1248,7 +1248,7 @@ flowchart LR
 
 **Why a private copy, not one runtime shared between artifacts**:
 
-* **A shared copy ties every artifact to one compiler and one std.** Folding the duplicates needs weak symbols, which silently pick one definition. Each object format would need its own proof.
+* **A shared copy ties every artifact to one compiler and one std.** Folding the duplicates needs weak symbols, which silently pick one definition. Each object format would need its own proof. Only a bare-metal library holds any: helpers that the C compiler calls by name, and hooks that the port replaces.
 * **`static` hides a symbol on every toolchain, a static archive included**, because the compiler writes a library as one translation unit.
 
 **What is given up**:

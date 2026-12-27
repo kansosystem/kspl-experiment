@@ -218,7 +218,7 @@ These components support embedded devices. They are optional for a first reading
 - `lib/ksos/drivers/` accesses memory-mapped (MMIO) registers directly: GPIO, PWM, clocks, ADC, I2C, USB CDC, and others.
 - `lib/ksos/net/` provides a minimal network stack: `lib/ksos/net/tcp_conn.kspl` implements TCP above `lib/ksos/net/mini_ipv4.kspl` (ARP and IPv4, without fragmentation).
 - `ksai` runs beside a control loop without `malloc`, as the Cortex-M AI demos show. [ksai](../ksai/README.md) introduces the engine.
-- A freestanding panic saves a crash record in `.noinit_panic`, RAM that the linker scripts (`lib/ksos/port/*/link.ld`) reserve without zeroing. After a warm reset, `take_panic_record` in `std/panic_record.kspl` reads the record once. It refuses a record whose lengths pass its buffers (`make ksos-cm-panic-record-bounds`). `make ksos-cm-panic-probe` tests a watchdog reset, a panic, and a soft reset (`system_reset()` in `lib/ksos/drivers/cortex_m/scs.kspl`).
+- A freestanding panic saves a crash record in `.noinit.panic`, RAM that the linker scripts (`lib/ksos/port/*/link.ld`) reserve without zeroing. After a warm reset, `take_panic_record` in `std/panic_record.kspl` reads the record once. It refuses a record whose lengths pass its buffers (`make ksos-cm-panic-record-bounds`). `make ksos-cm-panic-probe` tests a watchdog reset, a panic, and a soft reset (`system_reset()` in `lib/ksos/drivers/cortex_m/scs.kspl`).
 
 ## Pitfalls
 

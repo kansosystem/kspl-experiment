@@ -81,14 +81,9 @@ KSPL_LINK Sz kspl_stack_here(void) {
 
 /* The atomic operations (std/mem.kspl's Arc<T> and the freestanding heap's spinlock,
  * std/thread.kspl's Atomic_sz, and the relaxed forms after them) on the clang/gcc builtins.
- * They need no <stdatomic.h> at -std=c99.
- * Caution: On a core holding no LDREX/STREX (Armv6-M: Cortex-M0+, the RP2040) they are **not
- * defined**. The builtin would become a library call, and only the port layer knows the chip's
- * inter-core exclusion. POINTER_LOCK_FREE judges it (Sz is pointer-wide; 2 = always lock-free).
- * It is **asked by both names**: clang targeting MSVC leaves the GCC one undefined.
- * **A compiler without GNU C has no builtins, so the port defines them too.** std declares each
- * one, so a missing one is a link error that names it. */
-#if KSPL_GNU_C && (__GCC_ATOMIC_POINTER_LOCK_FREE == 2 || __CLANG_ATOMIC_POINTER_LOCK_FREE == 2)
+ * They need no <stdatomic.h> at -std=c99. Where the port defines them, they are left out here
+ * (`KSPL_HAS_ATOMICS` in core.h). */
+#if KSPL_HAS_ATOMICS
 KSPL_LINK Sz kspl_atomic_add(Sz *ptr, Sz delta) {
     return __atomic_fetch_add(ptr, delta, __ATOMIC_SEQ_CST);
 }
@@ -127,4 +122,4 @@ KSPL_LINK Sz kspl_atomic_cas_relaxed(Sz *ptr, Sz expected, Sz new_val) {
 KSPL_LINK Sz kspl_atomic_load_relaxed(Sz *ptr) {
     return __atomic_load_n(ptr, __ATOMIC_RELAXED);
 }
-#endif /* POINTER_LOCK_FREE == 2 */
+#endif /* KSPL_HAS_ATOMICS */
