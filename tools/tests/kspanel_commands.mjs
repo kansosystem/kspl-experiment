@@ -189,12 +189,22 @@ export async function benchMenus(t) {
   await t.press(part("Log"));
   check(await t.d.until(`${barItem("File", "Keep log")}.getAttribute("aria-checked") === "true"`),
     "a press on the toggle sets the item's mark again, in a menu that is closed");
-  // Escape closes a menu and leaves the focus on its name; Tab leaves the bar in one step.
+  // Escape closes a menu and gives the focus back; Tab leaves the bar in one step.
   await t.d.js(`${barName("File")}.focus()`);
   await t.d.press("Enter");
   check(await t.d.js(open("File")) && await t.d.js(focusName) === "Save log…", "Enter opens a menu too");
   await t.d.press("Escape");
-  check(await t.d.js(`!${open("File")}`) && await t.d.js(focusName) === "File", "Escape closes it, and the focus is on its name");
+  check(await t.d.js(`!${open("File")}`) && await t.d.js(focusName) === "Log",
+    "Escape closes it, and the focus stands where it stood before the bar", await t.d.js(focusName));
+  // A press on the window's blank leaves the focus nowhere, so no part has it to take back.
+  for (const set of ["false", "true"]) {
+    await t.d.js("document.activeElement.blur()");
+    await t.press(barName("File"));
+    await t.press(barItem("File", "Keep log"));
+    check(await t.d.until(`${barItem("File", "Keep log")}.getAttribute("aria-checked") === "${set}"`) &&
+      await t.d.js(focusName) === "File", "with no part in focus before the bar, an item gives it to none",
+    await t.d.js(focusName));
+  }
   await t.d.press("Tab");
   check(await t.d.js("!document.getElementById('bar').contains(document.activeElement)") &&
     await t.d.js(focusName) === "Device", "Tab leaves the bar in one step, for the tabs", await t.d.js(focusName));

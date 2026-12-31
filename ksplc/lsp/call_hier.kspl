@@ -5,7 +5,12 @@
 //< code is reachable only that way. A workspace not analysed far enough is answered with an error,
 //< never with an empty list.
 import ksplc/base/ast { Ast_node, is_lifted_fn_name }
-import ksplc/base/{ast_ext as base_ast_ext, core as base_core, locate as base_locate}
+import ksplc/base/{
+    ast_ext as base_ast_ext,
+    ast_spell as _base_ast_spell,
+    core as base_core,
+    locate as base_locate,
+}
 import ksplc/lsp/{msg as lsp_msg, nav as lsp_nav, position as lsp_position}
 import ksplc/lsp/state { Doc_state }
 import ksplc/sema/session/ctx { Sema_ctx }
@@ -52,9 +57,10 @@ priv fn add_call_entry(idx: Fqn_lookup_idx$@, caller: Ast_node$@, callee: Ast_no
         entry.has_call = true
     // **Each instance of a generic repeats its template's call at the same place.** Listed once
     // per instance, one call would show as several.
+    at: = lsp_nav.written_at(idx.ctx, range_node)
     for r in entry.ranges
-        if r.loc.offset == range_node.loc.offset &&
-            r.loc.file().equals(range_node.loc.file())
+        listed: = lsp_nav.written_at(idx.ctx, r)
+        if listed.offset == at.offset && listed.file().equals(at.file())
             return
     entry.ranges.push(range_node)
 
@@ -105,11 +111,12 @@ priv fn build_call_hier_json(ctx: Sema_ctx$@, idx: Fqn_lookup_idx$@, entry: Call
     // item is the callee, which can stand in another file. Read with its lines, the place moved.
     $ranges_arr: = builder.arr()
     for r_node in entry.ranges
-        r_file: = r_node.loc.file()
+        r_at: = lsp_nav.written_at(ctx, r_node)
+        r_file: = r_at.file()
         r_src: = base_core.source_of(ctx.source_map, r_file)
         r_starts: = ctx.line_starts_for(r_file, r_src)
         ranges_arr = ranges_arr
-            .push(builder.range_in(r_src, r_node.loc.offset, r_node.text.len, r_starts))
+            .push(builder.range_in(r_src, r_at.offset, r_node.text.len, r_starts))
 
     return builder.obj().set("from" if is_incoming else "to", item)
         .set("fromRanges", ranges_arr.build()).build()
@@ -130,8 +137,8 @@ impl Ast_node
             if op != null && op.text.equals("(")
                 recv: = r.get_postfix_receiver()
                 if recv != null
-                    res.target_def = recv.def_node
-                    res.range_node = recv.called_name(recv.def_node, 0).unwrap_or(recv)
+                    res.target_def = recv.named_fn()
+                    res.range_node = recv.called_name(res.target_def, 0).unwrap_or(recv)
                 return res
         else if r.kind_id == .k_enum_init_call && r.children.len > 0
             first: = r.get_child(0)
@@ -175,9 +182,8 @@ impl Ast_node
 priv struct Fqn_lookup_idx //< the indexes compute_def_fqn uses, built once per request
     //< The call hierarchy calls compute_def_fqn per call site. A generic function's template has
     //< no symbol, so its FQN is found by position; as a linear walk that would be O(N*M).
-    fn_templates: Map<|Sz, U8[]|>$@ //<
-        //< each instantiated function's template key, by its node (the analysis's own table)
-    templates: Map<|U8[], Ast_node$@|>$@ //< the templates by key (the analysis's own table)
+    ctx: Sema_ctx$@
+    trait_methods: Map<|Sz, U8[]|>$@ //< each trait's method -> `app.Area.twice`, by its node
     template_locs: Map<|U8[], U8[]|>$@ //< a template's file#offset -> its registration key
 
 priv fn node_loc_key(node: Ast_node@): U8[] //<
@@ -188,12 +194,31 @@ priv fn node_loc_key(node: Ast_node@): U8[] //<
 
 priv fn build_fqn_lookup_idx(ctx: Sema_ctx$@): Fqn_lookup_idx$@
     template_locs: = base_core.arena.create(Map<|U8[], U8[]|>(base_core.arena))
+    trait_methods: = base_core.arena.create(Map<|Sz, U8[]|>(base_core.arena))
     for e in ctx.generics.templates.items()
         template_locs.set(node_loc_key(e.value), e.key)
-
+        if e.value.kind_id == .k_decl_trait
+            for method in e.value.children
+                name_trait_method(trait_methods, e.key, method)
+    for entry in ctx.env.id_to_type
+        if entry == null
+            continue
+        switch entry.info
+        case .trait_type(def)
+            for method in def.methods_list
+                name_trait_method(trait_methods, lsp_nav.base_name_of(ctx, entry.str_repr),
+                    method.node)
+        default {}
     return base_core.arena
-        .create(Fqn_lookup_idx::{ .fn_templates = ctx.env.fn_templates,
-        .templates = ctx.generics.templates, .template_locs = template_locs })
+        .create(Fqn_lookup_idx::{ .ctx = ctx, .trait_methods = trait_methods,
+        .template_locs = template_locs })
+
+priv fn name_trait_method(names: Map<|Sz, U8[]|>$@, owner: U8[], method: Ast_node$@) //<
+    //< It names a trait's method by its trait (`app.Area.twice`)
+    //< Its symbol holds the bare name, which a free function of the same file can have too.
+    if method.is_fn_decl()
+        names.set(Sz::method,
+            base_core.arena.text().s(owner).c('.').s(method.get_decl_id_text()).take())
 
 priv fn find_template_fqn_indexed(idx: Fqn_lookup_idx@, node: Ast_node$@): U8[]
     return idx.template_locs.get(node_loc_key(node)).unwrap_or("")
@@ -210,29 +235,35 @@ priv fn qualified_sym_name(sym: Sema_symbol$@): U8[] //<
     lsp_nav.write_full_name(sym.name, sym.get_defined_in(), full@)
     return base_core.arena.dup_str(full.slice())
 
-priv fn compute_def_fqn(idx: Fqn_lookup_idx$@, def_node: Ast_node$@): U8[] //<
+priv fn compute_def_fqn(idx: Fqn_lookup_idx$@, found: Ast_node$@): U8[] //<
     //< The FQN that identifies a definition node
     //< That is the full name, or a generic's template key, for the template and each instance.
     //< Caution: **Name an instance by its template's key**, never by its own name. The analysis
     //< files an instance under two names (`Base<|args|>` and the C name), and neither is the
     //< template's. A caller of one instance then answered no caller of the template.
+    //< A trait's default body copied into an impl is the trait's method for the same reason.
+    def_node: = lsp_nav.trait_method_of(idx.ctx, found)
+    if name: = idx.trait_methods.get(Sz::def_node)
+        return name
     if def_node.sym_ptr != null
         sym: = Sema_symbol$@::def_node.sym_ptr
         if sym.flags.is_generated_instance
-            return idx.fn_templates.get(Sz::def_node).unwrap_or(sym.name)
+            return idx.ctx.env.fn_templates.get(Sz::def_node).unwrap_or(sym.name)
         return qualified_sym_name(sym)
     return find_template_fqn_indexed(idx, def_node)
 
-priv fn written_decl(idx: Fqn_lookup_idx$@, def_node: Ast_node$@): Ast_node$@ //<
-    //< The declaration the source writes for def_node: an instance's template, else def_node
+priv fn written_decl(idx: Fqn_lookup_idx$@, found: Ast_node$@): Ast_node$@ //<
+    //< The declaration the source writes for found: an instance's template, a trait's method for a
+    //< copy of it, else found
     //< **An instance's name is the C name** (`main_Stack_I32_push`), which no file spells. An
     //< item built from it shows that name, with a range as long as it.
+    def_node: = lsp_nav.trait_method_of(idx.ctx, found)
     if def_node == null || def_node.sym_ptr == null
         return def_node
     if !(Sema_symbol$@::def_node.sym_ptr).flags.is_generated_instance
         return def_node
-    key: = idx.fn_templates.get(Sz::def_node).unwrap_or("")
-    return idx.templates.get(key).unwrap_or(def_node)
+    key: = idx.ctx.env.fn_templates.get(Sz::def_node).unwrap_or("")
+    return idx.ctx.generics.templates.get(key).unwrap_or(def_node)
 
 priv fn build_callee_id_set(root: Ast_node$@): Map<|U8[], I32|>$@ //<
     //< The call targets' identifiers, so a function used as a value is told apart from a call
@@ -283,9 +314,7 @@ priv fn find_incoming_calls(search: Call_search, node: Ast_node$@, target_fqn: U
     if node == null || depth > lsp_position.MAX_WALK_DEPTH
         return
 
-    $current_caller: = caller_def
-    if is_fn_or_impl_decl(node)
-        current_caller = node
+    current_caller: = node if is_fn_or_impl_decl(node) else caller_def
 
     info: = node.extract_call_target()
     if info.target_def != null && current_caller != null
@@ -345,7 +374,8 @@ priv fn resolve_defs_by_fqn(root: Ast_node$@, ctx: Sema_ctx$@, idx: Fqn_lookup_i
         //< what symtab lacks, such as a generic's template and its instances.
     out: = base_core.arena.create(List<|Ast_node$@|>(base_core.arena))
     sym: = ctx.symtab.resolve_fqn(target_fqn).unwrap_or(null)
-    if sym != null && sym.node != null
+    if sym != null && sym.node != null &&
+        idx.trait_methods.get(Sz::sym.node).is_none()
         out.push(sym.node)
         return out
     collect_defs_by_fqn(root, idx, target_fqn, out)

@@ -68,6 +68,7 @@ flowchart LR
 
 * **One call writes all three**, so none can be forgotten.
 * **The change is made in steps, not from one list of parts.** The text of the part that uses the new one must hold the ID, and nobody knows the ID before the part is added. A caller who chose the ID would first have to read which ones are free.
+* **A new part that uses another new part is added without its text.** Only the second `add` gives the ID that the text holds. So `replace` takes a part just added too, once, and one edit is enough.
 * **The ID is `rId` and one more than the largest number in use.** An ID of another form stays as it is and can never be the same.
 * **An extension's type is written once** (`Default`), as Office does for pictures. A part gets an entry of its own (`Override`) where its extension has another type already, or where it has none. So does an `.xml` part, since `.xml` holds many types.
 * **What was in those two parts stays as it stands.** The new elements go before the root's end tag, with the root's own prefix, so another program's comments and spacing are kept.

@@ -51,6 +51,17 @@ export function pasting({ page, js, press, type, click, menu, load, saves }) {
   }
 
   return {
+    // Text copied in another program goes in as it is, also where it reads as the last cell copied.
+    async pasteLikeTheLast() {
+      await load(`${H}:::table name="t"\n| "a" | "b" |\n| 1 | =A1+4 |\n| 7 | |\n:::\n`);
+      await click(cellAt(0, 1));
+      await copy();
+      await click(cellAt(1, 1));
+      await paste(false, "5");
+      await saves("a 5 from another program is a 5, though the last formula copied here showed 5",
+        `${H}:::table name="t"\n| "a" | "b" |\n| 1 | =A1+4 |\n| 7 | 5 |\n:::\n`);
+    },
+
     async pasteFormulas() {
       await load(START);
       const got = await copied();
@@ -399,6 +410,111 @@ export function pasting({ page, js, press, type, click, menu, load, saves }) {
       await click('#doc .table[data-name="t"] th.name[data-c="0"] .filter-arrow');
       await click(".filter-panel .filter-ok");
       check(await shown() === "10000", "OK in the filter's panel applies the filter to those rows again", await shown());
+      // A look, a number format, a decimal place and a total keep off the hidden rows too.
+      const four = (cells, attrs = ' filter="is:x,"') => `${H}:::table name="t"${attrs}\n| "a" | "b" |\n` +
+        cells.map(([a, b]) => `| ${a} |${b ? ` ${b}` : ""} |\n`).join("") + ":::\n";
+      const looks = async (what, act, was, now) => {
+        const with_ = (look) => four([['"x"', `1${look}`], ['"y"', `2${was}`], ['"x"', `3${look}`]]);
+        await load(with_(was));
+        await click(cellAt(0, 1));
+        await click(cellAt(2, 1), SHIFT);
+        await act();
+        await saves(what, with_(now));
+      };
+      await looks("bold is the rows' in sight", () => press("b", CTRL), "", ' {bold="on"}');
+      await looks("so is a number format", () => menu("format-percent"), "", ' {format="percent:0"}');
+      await looks("and one more decimal place", () => menu("format-more"), ' {format="percent:0"}', ' {format="percent:1"}');
+      await load(four([['"x"', "1"], ['"x"', "2"], ["", ""]]).replace("|  | |", "| | |"));
+      await click(cellAt(0, 1));
+      await click(cellAt(1, 1), SHIFT);
+      await menu("autosum-sum");
+      await saves("AutoSum puts its total in a row in sight, not in the hidden one under the range",
+        four([['"x"', "1"], ['"x"', "2"], ["", ""], ["", "=sum(B1:B2)"]]).replaceAll("|  |", "| |"));
+    },
+
+    // A range over a column a closed group hides: a command changes the cells in sight alone, as
+    // over a hidden row, and a cut of cells is refused. A copy holds the hidden column, as in Excel,
+    // so a paste puts each cell under its own column.
+    async hiddenColumns() {
+      const table = (body, groups = "columns C closed", names = '| "a" | "b" | "c" | "d" | "e" |') =>
+        `${H}:::table name="t" groups="${groups}"\n${names}\n${body}:::\n`;
+      const second = "| 5 | 6 | 7 | 8 | 9 |\n";
+      const start = table(`| 1 | 2 | 3 | 4 | =D1*2 |\n${second}| | | | | |\n`);
+      const said = () => js("document.getElementById('status').textContent");
+      const range = async (from, to) => {
+        await click(cellAt(...from));
+        if (to) await click(cellAt(...to), SHIFT);
+      };
+      const changes = async (what, from, to, act, first, next = second, last = "| | | | | |\n") => {
+        await load(start);
+        await range(from, to);
+        await act();
+        await saves(what, table(`${first}\n${next}${last}`));
+      };
+      await changes("Delete leaves the hidden column's cells", [0, 1], [1, 3], () => press("Delete"),
+        "| 1 | | 3 | | =D1*2 |", "| 5 | | 7 | | 9 |\n");
+      await changes("Ctrl+R fills the columns in sight from the left one", [0, 0], [0, 3], () => press("r", CTRL),
+        "| 1 | 1 | 3 | 1 | =D1*2 |");
+      await changes("and a column alone from the next one in sight", [0, 3], null, () => press("r", CTRL),
+        "| 1 | 2 | 3 | 2 | =D1*2 |");
+      await changes("Ctrl+D leaves the hidden column", [0, 1], [1, 3], () => press("d", CTRL),
+        "| 1 | 2 | 3 | 4 | =D1*2 |", "| 5 | 2 | 7 | 4 | 9 |\n");
+      // The first column can be the hidden one, and so can the first row: the first in sight gives.
+      const numbers = (row, attrs) => `${H}:::table name="t"${attrs}\n| "a" | "b" | "c" |\n${row}| 4 | 5 | 6 |\n:::\n`;
+      for (const [what, attrs, line, key, want] of [
+        ["Ctrl+R on a row whose first column is hidden", ' groups="columns A closed"', "#doc tr:nth-child(1) > th.row-number", "r",
+          "| 1 | 2 | 2 |\n"],
+        ["Ctrl+D on a column whose first row is hidden", ' filter="not:1,,"', "#doc th.letter:nth-child(3)", "d",
+          "| 1 | 2 | 3 |\n| 7 | 8 | 9 |\n"]]) {
+        const was = want.replace("2 | 2 |", "2 | 3 |");
+        await load(numbers(was, attrs));
+        await click(line);
+        await press(key, CTRL);
+        await saves(`${what} fills from the first one in sight`, numbers(want, attrs).replace("| 4 | 5 |", key === "d" ? "| 4 | 8 |" : "| 4 | 5 |"));
+      }
+      await changes("bold is the cells' in sight", [0, 1], [0, 3], () => press("b", CTRL),
+        '| 1 | 2 {bold="on"} | 3 | 4 {bold="on"} | =D1*2 |');
+      await changes("and so is a number format", [0, 1], [0, 3], () => menu("format-percent"),
+        '| 1 | 2 {format="percent:0"} | 3 | 4 {format="percent:0"} | =D1*2 |');
+      await changes("AutoSum totals the columns in sight", [0, 1], [2, 3], () => menu("autosum-sum"),
+        "| 1 | 2 | 3 | 4 | =D1*2 |", second, "| | =sum(B1:B2) | | =sum(D1:D2) | |\n");
+      await load(start);
+      await range([0, 1], [0, 3]);
+      check((await js("document.querySelector('.status-bar .figures').textContent")).endsWith("Sum 6"),
+        "the status bar counts the cells in sight", await js("document.querySelector('.status-bar .figures').textContent"));
+      await menu("column-remove");
+      await saves("Remove column removes the columns in sight",
+        table("| 1 | 3 | =#REF!*2 |\n| 5 | 7 | 9 |\n| | | |\n", "columns B closed", '| "a" | "c" | "e" |'));
+      await menu("undo");
+      await range([0, 1], [0, 3]);
+      await menu("column-left");
+      await saves("and Insert column left inserts one for each in sight",
+        table("| 1 | | | 2 | 3 | 4 | =F1*2 |\n| 5 | | | 6 | 7 | 8 | 9 |\n| | | | | | | |\n", "columns E closed",
+          '| "a" | "" | "" | "b" | "c" | "d" | "e" |'));
+      await load(start);
+      await range([0, 1], [0, 3]);
+      const event = (type) => js(`document.activeElement.dispatchEvent(new ClipboardEvent(${JSON.stringify(type)},
+        { clipboardData: new DataTransfer(), bubbles: true, cancelable: true }))`);
+      await event("cut");
+      check((await said()).startsWith("A cut cannot pass over hidden columns") &&
+        await js("document.querySelectorAll('#doc .cut').length") === 0, "a cut of cells over it is refused, and the page says why", await said());
+      const got = await copy();
+      check(got.plain === "2\t3\t4\r\n", "a copy holds the hidden column, as in Excel", got.plain);
+      await click(cellAt(2, 1));
+      await paste();
+      await saves("so a paste puts each cell under its own column",
+        table(`| 1 | 2 | 3 | 4 | =D1*2 |\n${second}| | 2 | 3 | 4 | |\n`));
+      await load(start);
+      await click("#doc tr:nth-child(1) > th.row-number");
+      await event("cut");
+      check(await js("document.querySelectorAll('#doc .cut').length") > 0, "whole rows are cut whole, hidden columns and all", await said());
+      await press("Escape");
+      await js("window.__prompt = window.prompt; window.prompt = () => '20'");
+      await click("#doc th.letter:nth-child(3)");
+      await click("#doc th.letter:nth-child(5)", SHIFT);
+      await menu("column-width");
+      await js("window.prompt = window.__prompt");
+      await saves("Column width leaves the hidden column's", start.replace(' groups=', ' char_widths=",20,,20," groups='));
     },
 
     // Text with tabs pasted in code stays the code's text. Cells whose clipboard also holds their

@@ -153,12 +153,11 @@ function ksmdCatalog(ks) {
     if (f.detail) add("p", "fx-about-detail", f.detail);
   }
 
-  // The chosen cell of a table, where no cell is open: { block, row, column }, or null.
-  function chosenCell() {
-    const c = ks.cell;
-    const el = c && ks.view.blocks()[c.block];
-    return el && el.classList.contains("table") && c.row >= 0 ? c : null;
-  }
+  // The chosen data cell while the person works in its table: { block, row, column }, or null.
+  const chosenCell = () => {
+    const c = ks.inTable() && ks.range.shown();
+    return c && c.row >= 0 ? c : null;
+  };
 
   // Opens the dialog, on the function `name` where one is given.
   function open(name) {

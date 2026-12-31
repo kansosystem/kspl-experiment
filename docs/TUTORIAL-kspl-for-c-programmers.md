@@ -18,6 +18,7 @@
 | `Sz` | A size or an index: a signed integer as wide as a pointer |
 | `Bool` | `true` or `false` |
 | `U8[]` | A string: a read-only slice (a view onto memory) of bytes. One byte is a `U8`, written `'a'` |
+| `F64[3][2]` | C's `double a[2][3]`: the inner length stands first. Both languages read `a[row][column]` |
 | `T@` / `T$@` | A pointer to a `T` that only reads / that can write. `x@` points at `x`, and `p$` is the value `p` points at |
 | `T!E` | A `T`, or the error `E` when the function fails |
 

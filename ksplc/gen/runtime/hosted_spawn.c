@@ -327,8 +327,8 @@ static void kspl_child_fail(int done) {
 
 /* Puts a pipe end or an output file on the child's stream `target`, for kspl_proc_start's child.
  * Caution: **Where the end already sits on `target`, clear its close-on-exec mark.** That happens
- * when the parent started with that stream closed, so the pipe took the free number. dup2 onto
- * itself changes nothing, and the child would then start with the stream closed. */
+ * when the parent has closed that stream, so the pipe took the free number. dup2 onto itself
+ * changes nothing, and the child would then start with the stream closed. */
 static int kspl_child_onto(int fd, int target) {
     if (fd != target) return dup2(fd, target);
     int flags = fcntl(fd, F_GETFD);
@@ -387,6 +387,8 @@ static int kspl_start_cstr(const U8 *ptr, Sz len, char *out, Sz out_cap) {
  *     16 = the child leads a process group of its own (a job object on Windows). With 16, a kill
  *     stops what it started too (hosted_proc.c's "The groups a terminal's signals are passed on
  *     to").
+ *     32 = no child: the program takes this process's place, so a start that worked never returns.
+ *     It takes a path, no cwd and no other bit. Windows cannot do it and starts a child.
  *   out_len / err_len > 0 … that stream to that file (created truncated); else it inherits.
  * Returns hosted_proc.c's handle (0 = failure); a stream with no pipe has end -1 (I/O returns -2).
  * Caution: **Do not specify both a file and a pipe for the same stream** (the file wins).
@@ -417,6 +419,13 @@ KSPL_LINK I64 kspl_proc_start(const U8 *argv_buf, Sz argv_buf_len, I32 argc, con
     errno = EINVAL;
     argv_arr = kspl_argv_split(argv_buf, argv_buf_len, argc);
     if (argv_arr == NULL) goto fail;
+    if ((stdio & 32) != 0) {
+        fflush(stdout);
+        fflush(stderr);
+        kspl_child_restore_signals();
+        execv(argv_arr[0], argv_arr);
+        goto fail;
+    }
     int one_file = (out_len > 0 && out_len == err_len && memcmp(out_ptr, err_ptr, (size_t)out_len) == 0);
     int pipe_in = (stdio & 1) != 0;
     int pipe_out = (stdio & 2) != 0 && out_len == 0;
@@ -444,9 +453,9 @@ KSPL_LINK I64 kspl_proc_start(const U8 *argv_buf, Sz argv_buf_len, I32 argc, con
     pid_t pid = fork();
     if (pid == 0) {
         int done = exec_p[1];
-        /* Caution: **Move the failure pipe above 2 first.** Where the parent started with its
-         * streams closed, the pipe took a free number among 0 to 2. Putting a pipe end or an
-         * output file there closed it, so a start that failed later looked successful, and the
+        /* Caution: **Move the failure pipe above 2 first.** Where the parent has closed its
+         * streams, the pipe took a free number among 0 to 2. Putting a pipe end or an output
+         * file there closed it, so a start that failed later looked successful, and the
          * failure's byte went into the file. */
         if (done <= 2) {
             int moved = fcntl(done, F_DUPFD_CLOEXEC, 3);
@@ -460,7 +469,7 @@ KSPL_LINK I64 kspl_proc_start(const U8 *argv_buf, Sz argv_buf_len, I32 argc, con
         if (pipe_out && kspl_child_onto(out_p[1], 1) < 0) kspl_child_fail(done);
         if (pipe_err && kspl_child_onto(err_p[1], 2) < 0) kspl_child_fail(done);
         /* Caution: **Open the output files close-on-exec, and put them on 1 and 2 through
-         * kspl_child_onto.** Where the parent started with a stream closed, open takes that free
+         * kspl_child_onto.** Where the parent has closed a stream, open takes that free
          * number. Opened without the mark, a file that landed on 0 stayed there as the child's
          * standard input. With it, whatever does not sit on 1 or 2 closes at the exec. */
         if (out_len > 0 || err_len > 0) {

@@ -2,15 +2,16 @@
 // (`ks.cell`) to a far corner. Shift+click, Shift and an arrow key, and a press on a row number or a
 // column letter choose one; Shift there reaches from the chosen cell.
 // The range keeps to the identities of its rows and columns, as a formula's range does, so it stays
-// on its cells when the table is shown again, sorted, or has rows added above.
+// on its cells when the table is shown again or has rows added above. A sort that takes its rows
+// apart leaves it at its places.
 // Delete clears the range, Ctrl+D fills it down and Ctrl+R right, and the handle at its corner
 // fills it by a drag. A copy puts its shown values on the clipboard as tab-separated rows, and a
 // paste of such rows fills cells from its corner. Beside them a copy puts the cells as ksmd pastes
 // them, with their formulas (`paste.js`). A cut puts them there too, and its cells wait for a
 // paste that moves them (`cut.js`). Each is one action.
-// Delete, a fill and a copy act on the rows in sight alone, as in Excel: a row a filter or a
-// closed group hides is left as it is, and a copy leaves it out. A cut over a hidden row is
-// refused, since the paste would move cells the person cannot see.
+// Delete, a look and a fill act on the cells in sight alone: a row a filter hides, or a row or a
+// column a closed group hides, is left as it is. A copy leaves out the hidden rows, as in Excel. A
+// cut over a hidden line is refused, since the paste would move cells the person cannot see.
 // The whole table, names and all, is chosen by Ctrl+A twice, by the corner left of the column
 // letters, or by Select table. It copies as ksmd's own source too, and Delete removes it.
 "use strict";
@@ -18,8 +19,8 @@
 function ksmdRange(ks) {
   // The far corner, { row, column } in the chosen cell's table, or null for that cell alone.
   let end = null;
-  // The range by identities: { u, a, f, at }, `a` and `f` as [row id, column id] (-1 for the
-  // names), and `at` the chosen cell it was taken for.
+  // The range by identities: { u, a, f, at, r, ids }, `a` and `f` as [row id, column id] (-1 for the
+  // names), `at` the chosen cell it was taken for, `r` its places and `ids` all the table's rows.
   let kept = null;
   // The block whose whole table was chosen, or -1; choosing any other range sets it back.
   let tableChosen = -1;
@@ -46,12 +47,30 @@ function ksmdRange(ks) {
   };
 
   // The data rows from `r1` to `r2` that a filter or a closed group hides, in order: the rows a
-  // clear, a fill and a copy leave as they are.
+  // clear, a look, a fill and a copy leave as they are. The editor knows the hidden columns, which
+  // only the file's own groups hide, and leaves them out itself.
   function hiddenRows(block, r1, r2) {
     const body = wrapOf(block).querySelector("tbody").rows;
     const out = [];
     for (let row = Math.max(0, r1); row <= r2 && row < body.length; row++) if (body[row].hidden) out.push(row);
     return out;
+  }
+
+  // The columns from `c1` to `c2` that a closed group hides, in order.
+  function hiddenColumns(block, c1, c2) {
+    const folded = wrapOf(block).foldedColumns || [];
+    return Array.from({ length: c2 - c1 + 1 }, (_, k) => c1 + k).filter((c) => folded[c]);
+  }
+
+  // Why a cut or its paste stops: the lines of the range that are hidden. Whole rows take every
+  // column along and whole columns every row, so only the other lines count; `rows` is true for
+  // whole rows, false for whole columns and null for cells.
+  function hiddenInCut(r, rows) {
+    const [row, column] = [rows !== false && hiddenRows(r.block, r.r1, r.r2).length > 0,
+      rows !== true && hiddenColumns(r.block, r.c1, r.c2).length > 0];
+    if (!row && !column) return "";
+    return row ? "A cut cannot pass over hidden rows. Show all rows to move the cells, or copy them instead." :
+      "A cut cannot pass over hidden columns. Show them to move the cells, or copy them instead.";
   }
 
   // The rectangle a look, a copy, a paste or a fill acts on: the range, or the chosen cell.
@@ -71,7 +90,16 @@ function ksmdRange(ks) {
     }
     const id = (row, column) => [row < 0 ? -1 : wrap.rowIds[row], wrap.colIds[column]];
     kept = { u: wrap.u, a: id(c.row, c.column), f: end ? id(end.row, end.column) : null,
-      at: { block: c.block, row: c.row, column: c.column } };
+      at: { block: c.block, row: c.row, column: c.column }, r: rect(), ids: wrap.rowIds };
+  }
+
+  // Whether the rows from `a` to `f` are no longer those chosen, as after a sort: one of them
+  // stands elsewhere, or another row stands among them. An added row belongs to the range.
+  function apart(ids, a, f) {
+    if (ids === kept.ids || String(ids) === String(kept.ids)) return false;
+    const [was, chose, all] = [new Set(kept.ids), new Set(kept.ids.slice(Math.max(kept.r.r1, 0), kept.r.r2 + 1)), new Set(ids)];
+    const now = new Set(ids.slice(Math.max(Math.min(a.row, f.row), 0), Math.max(a.row, f.row) + 1));
+    return [...chose].some((id) => all.has(id) && !now.has(id)) || [...now].some((id) => was.has(id) && !chose.has(id));
   }
 
   // The cell at a place, or the nearest one where a filter or a closed group hides it.
@@ -89,8 +117,9 @@ function ksmdRange(ks) {
     return { block, row, column };
   }
 
-  // After the page shows an action's result: the range finds its rows and columns again.
-  function follow() {
+  // After the page shows an action's result: the range finds its rows and columns again. With
+  // `still`, the page does not scroll to the chosen cell.
+  function follow(still = false) {
     const c = ks.cell;
     const same = c && kept && c.block === kept.at.block && c.row === kept.at.row &&
       c.column === kept.at.column;
@@ -104,10 +133,24 @@ function ksmdRange(ks) {
       };
       const a = wrap && place(kept.a);
       if (a) {
-        // A group hidden with its button can hold the chosen cell.
-        const seen = inSight(block, a.row, a.column);
-        ks.table.chooseCell(seen);
-        end = kept.f && seen.row === a.row && seen.column === a.column ? place(kept.f) : null;
+        let f = kept.f && place(kept.f);
+        // Rows a sort took apart hold no range: it keeps its places, as in Excel, so a whole column
+        // stays whole.
+        if (f && apart(wrap.rowIds, a, f)) {
+          const last = wrap.rowIds.length - 1;
+          const down = kept.r.r1 === c.row;
+          a.row = Math.min(c.row, last);
+          f = { row: Math.min(down ? kept.r.r2 : kept.r.r1, last), column: f.column };
+        }
+        end = f;
+        ks.table.chooseCell({ block, ...a });
+        // A group hidden with its button can hold the chosen cell, or the whole range.
+        const at = shown();
+        const seen = inSight(block, at.row, at.column);
+        if (seen.row !== at.row || seen.column !== at.column) {
+          end = null;
+          ks.table.chooseCell(seen);
+        }
       } else {
         end = null;
         // The chosen cell's row or column went, as Remove row takes the last row. **The cell that
@@ -131,10 +174,12 @@ function ksmdRange(ks) {
     const focused = document.activeElement;
     if (ks.inTable() && !ks.table.editing() &&
       (!focused || focused === document.body || focused === ks.root)) {
-      focusChosen();
+      focusChosen(still);
     }
   }
-  ks.rendered.push(follow);
+  ks.rendered.push(() => follow());
+  // A cell closed with its text unchanged is not drawn again, and takes its frame and the keys here.
+  ks.cellShut.push(() => follow(true));
   // The marks show only while the person works in the table.
   ks.placeHooks.push(mark);
 
@@ -168,8 +213,9 @@ function ksmdRange(ks) {
   // letters does; the chosen cell stands in line `from`.
   function chooseLines(block, rows, from, to) {
     const s = size(block);
-    if (rows) set(block, from, 0, { row: to, column: s.columns - 1 });
-    else set(block, 0, from, { row: s.rows - 1, column: to });
+    const chose = rows ? set(block, from, 0, { row: to, column: s.columns - 1 }) :
+      set(block, 0, from, { row: s.rows - 1, column: to });
+    if (!chose) return;
     linesChosen = { block, rows };
     focusChosen();
     // The menus and the bar read the whole lines too (Group rows or columns), and `set` refreshed
@@ -180,12 +226,30 @@ function ksmdRange(ks) {
   // Chooses the whole table, as Word's handle at a table's corner does.
   function selectTable(block) {
     const s = size(block);
-    ks.table.take();
-    set(block, -1, 0, { row: s.rows - 1, column: s.columns - 1 });
+    if (!set(block, -1, 0, { row: s.rows - 1, column: s.columns - 1 })) return;
     tableChosen = block;
     mark();
     focusChosen();
   }
+
+  // The place of the cell that shows as the chosen one and holds the box for the keys. A filter or
+  // a closed group can hide the chosen cell of a range, as a whole column's first one. Then it is
+  // the first cell of the range in sight: a box out of sight takes no focus, and every key was lost.
+  // **What reads or changes one cell asks here**, never `ks.cell`: the person sees this one chosen.
+  function shown() {
+    const c = ks.cell;
+    const el = find(c.block, c.row, c.column);
+    const folded = wrapOf(c.block).foldedColumns || [];
+    if (!end || !el || (!el.parentElement.hidden && !folded[c.column])) return c;
+    const r = rect();
+    const row = c.row < 0 ? c.row : ks.table.step(c.block, r.r1 - 1, 1);
+    const column = folded[r.c1] ? ks.table.stepColumn(c.block, r.c1, 1) : r.c1;
+    return row > r.r2 || column > r.c2 ? c : { block: c.block, row, column };
+  }
+  const shownCell = () => {
+    const at = shown();
+    return find(at.block, at.row, at.column);
+  };
 
   // Marks the range's cells and the chosen one, and puts the fill handle at the range's corner.
   // The status bar's figures follow on the next frame (`ks.status.update`). Read here, inside the
@@ -216,7 +280,7 @@ function ksmdRange(ks) {
       }
     }
     const open = ks.table.editing();
-    const chosen = find(c.block, c.row, c.column);
+    const chosen = shownCell();
     if (chosen && !open) {
       chosen.classList.add("chosen");
       chosen.setAttribute("aria-selected", "true");
@@ -227,28 +291,51 @@ function ksmdRange(ks) {
     if (whole()) wrapOf(c.block).classList.add("whole-table");
   }
 
-  // Sets the range: the chosen cell, and the far corner or null.
-  // The whole table or lines chosen before are dropped first, since choosing the cell refreshes
-  // the menus, which read them.
+  // Sets the range: the chosen cell, and the far corner or null. **An open cell whose text the
+  // model refuses keeps the choice and the keys**, and the answer is false.
+  // The whole table or lines chosen before are dropped first, and the far corner is set, since
+  // choosing the cell refreshes the menus, which read them.
   function set(block, row, column, to) {
+    if (ks.table.editing() && !ks.table.take("focus")) return false;
     tableChosen = -1;
     linesChosen = null;
+    end = to && (to.row !== row || to.column !== column) ? to : null;
     ks.table.chooseCell({ block, row, column });
     ks.setPlace("cell");
-    end = to && (to.row !== row || to.column !== column) ? to : null;
     keep();
     mark();
+    return true;
   }
 
-  // The chosen cell alone again; a cell opened or chosen calls it.
+  // What is chosen now, as a function that chooses it again, in the table at `block`. A place past
+  // that table's last row or column stands on it.
+  function hold() {
+    const c = { ...ks.cell };
+    const [far, lines, whole] = [end, linesChosen, tableChosen >= 0];
+    return (block) => {
+      const s = size(block);
+      const [at, to] = [c, far].map((p) => p && { row: Math.min(p.row, s.rows - 1), column: Math.min(p.column, s.columns - 1) });
+      const seen = far ? at : inSight(block, at.row, at.column);
+      set(block, seen.row, seen.column, to);
+      if (lines) linesChosen = { block, rows: lines.rows };
+      if (whole) tableChosen = block;
+      mark();
+    };
+  }
+
+  // The chosen cell alone again: the one that shows as chosen. A cell opened or chosen calls it.
+  // It returns that cell's place.
   function collapse() {
     const had = linesChosen;
+    const at = end && ks.cell && shown();
     end = null;
     tableChosen = -1;
     linesChosen = null;
+    if (at && at !== ks.cell) ks.table.chooseCell(at);
     keep();
     mark();
     if (had && ks.enableTable) ks.enableTable();
+    return ks.cell;
   }
 
   // Caution: **Put the focus in a text box, never on the cell itself.** A cell that is not open
@@ -288,8 +375,7 @@ function ksmdRange(ks) {
   // what was typed opens that cell.
   function adopted(box) {
     if (box.isConnected) return box;
-    const c = ks.cell;
-    const el = c && find(c.block, c.row, c.column);
+    const el = ks.cell && shownCell();
     if (!el) return box;
     for (const old of document.querySelectorAll(".cell-catch")) if (old !== box) old.remove();
     el.appendChild(box);
@@ -297,12 +383,21 @@ function ksmdRange(ks) {
     return box;
   }
 
-  function focusChosen() {
-    const c = ks.cell;
-    const el = c && find(c.block, c.row, c.column);
+  // Puts the focus on the chosen cell, so the keys act on it, and brings the cell into sight. With
+  // `still`, the page does not scroll, as where the focus only comes back (`ks.focusBack`).
+  function focusChosen(still = false) {
+    const open = ks.table.editing();
+    if (open) {
+      open.input.focus({ preventScroll: true });
+      return;
+    }
+    const el = ks.cell && shownCell();
     if (el) {
-      catcher(el).focus({ preventScroll: true });
-      el.scrollIntoView({ block: "nearest", inline: "nearest" });
+      const box = catcher(el);
+      box.focus({ preventScroll: true });
+      // A dialog left by a press took the caret, and the box takes no key without one.
+      box.setSelectionRange(0, 0);
+      if (!still) ks.showCell(el);
     }
   }
 
@@ -396,10 +491,10 @@ function ksmdRange(ks) {
     if (!el || e.button !== 0 || e.shiftKey || e.detail > 1 || el.closest(".include")) return;
     if (e.target.closest(".cell-input")) return;
     const block = ks.view.blocks().indexOf(el.closest(".table"));
-    dragFrom = { block, row: Number(el.dataset.r), column: Number(el.dataset.c) };
+    dragFrom = { block, row: Number(el.dataset.r), column: Number(el.dataset.c), x: e.clientX, y: e.clientY };
   }, true);
   document.addEventListener("mousemove", (e) => {
-    if (!dragFrom || (e.buttons & 1) === 0) return;
+    if (!dragFrom || (e.buttons & 1) === 0 || !ks.leftPress(e, dragFrom)) return;
     const under = document.elementFromPoint(e.clientX, e.clientY);
     const el = under && under.closest && under.closest(".table [data-r]");
     if (!el || ks.view.blocks().indexOf(el.closest(".table")) !== dragFrom.block) return;
@@ -451,21 +546,21 @@ function ksmdRange(ks) {
     const el = chosenOf(e.target);
     if (!el || !el.matches || !el.matches(".table [data-r]") || el.closest(".include") || !ks.cell) return;
     if (ks.imeKey(e)) return;
-    const c = ks.cell;
+    let c = ks.cell;
     const mod = e.ctrlKey || e.metaKey;
     const steps = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] };
     if (steps[e.key] && mod && !e.altKey) {
       // Ctrl and an arrow key go to the edge of the values, with Shift the range reaches it; each
       // starts from the range's far corner, as in Excel.
       e.preventDefault();
-      const from = e.shiftKey && end ? end : c;
+      const from = e.shiftKey && end ? end : shown();
       const to = edge(c.block, from.row, from.column, ...steps[e.key]);
       goTo(c, to.row, to.column, e.shiftKey);
     } else if ((e.key === "Home" || e.key === "End") && !e.altKey) {
       // Home goes to the row's first column and End to its last; with Ctrl, to the first data cell
       // under the names, and to the last row's last cell. Shift reaches there.
       e.preventDefault();
-      const from = e.shiftKey && end ? end : c;
+      const from = e.shiftKey && end ? end : shown();
       const t = ends(c.block);
       const home = e.key === "Home";
       if (mod) {
@@ -494,7 +589,7 @@ function ksmdRange(ks) {
       extend(c, ...steps[e.key]);
     } else if (steps[e.key] && !mod && !e.altKey) {
       e.preventDefault();
-      collapse();
+      c = collapse();
       const [dr, dc] = steps[e.key];
       ks.table.choose(c.block, dr ? ks.table.step(c.block, c.row, dr) : c.row,
         dc ? ks.table.stepColumn(c.block, c.column, dc) : c.column);
@@ -520,15 +615,12 @@ function ksmdRange(ks) {
       // Enter moves down and Tab right, Shift back, as in a spreadsheet; F2 opens the cell. Tab
       // past the last cell adds a row (`tab` in `cellbox.js`).
       e.preventDefault();
-      collapse();
+      c = collapse();
       if (e.key === "Enter") ks.table.choose(c.block, ks.table.enterRow(c.block, c.row, e.shiftKey), c.column);
       else ks.table.tab(c.block, c.row, c.column, e.shiftKey);
     } else if (mod && !e.altKey && (e.key === ";" || e.key === ":")) {
-      // Today's date or the time, typed into the cell as an open one takes it; Enter keeps it.
       e.preventDefault();
-      collapse();
-      const now = ks.now(e.key === ":");
-      ks.table.openWith(c.block, c.row, c.column, now, now.length, now.length);
+      ks.command(e.key === ":" ? "time" : "date");
     } else if (mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") {
       // Ctrl+K links the cell's text, as Insert, Link does. Left to the browser, it would go to
       // the browser's own search.
@@ -545,11 +637,11 @@ function ksmdRange(ks) {
       // Alt+Right and Alt+Left resize the column, as in an open cell. Left to the browser, they
       // go back or forward a page, out of the editor.
       e.preventDefault();
-      collapse();
+      c = collapse();
       ks.sizes.widen(c.block, c.column, e.key === "ArrowRight");
     } else if (e.key === "F2") {
       e.preventDefault();
-      collapse();
+      c = collapse();
       ks.table.open(c.block, c.row, c.column);
     } else if (e.key === "Escape") {
       // Esc drops a cut first, and keeps the range, as in Excel.
@@ -577,16 +669,18 @@ function ksmdRange(ks) {
 
   // Fill down copies the range's top row into the rest, and fill right its left column. A range
   // of one row fills down from the cell above it in sight, and one of one column right from the
-  // left. Hidden rows neither give nor take a cell.
+  // left. Hidden lines neither give nor take a cell, and the first in sight gives.
   function fill(down) {
     if (!ks.cell || !wrapOf(ks.cell.block)) return null;
     ks.table.take();
     const r = rect();
-    const r1 = Math.max(0, r.r1);
-    let top = r1;
-    let left = r.c1;
-    if (down && r1 === r.r2) top = ks.table.step(r.block, r1, -1);
-    if (!down && r.c1 === r.c2) left -= 1;
+    let top = ks.table.step(r.block, Math.max(0, r.r1) - 1, 1);
+    let left = hiddenColumns(r.block, r.c1, r.c1).length > 0 ? ks.table.stepColumn(r.block, r.c1, 1) : r.c1;
+    if (down && top >= r.r2) top = ks.table.step(r.block, r.r2, -1);
+    if (!down && left >= r.c2) {
+      left = ks.table.stepColumn(r.block, r.c2, -1);
+      if (left === r.c2) left = -1;
+    }
     if (top < 0 || left < 0 || r.r2 < 0) {
       ks.say(down ? "Fill down copies a cell above the chosen ones. Choose cells below a value." :
         "Fill right copies a cell left of the chosen ones. Choose cells right of a value.");
@@ -610,9 +704,11 @@ function ksmdRange(ks) {
   }
 
   function drag(e) {
+    // The second press of a double-click opens the cell, as anywhere else in it (`table.js`).
+    if (e.detail >= 2) return;
     e.preventDefault();
     e.stopPropagation();
-    ks.table.take();
+    if (!ks.table.take("focus")) return;
     const from = rect();
     const anchor = { block: from.block, row: from.r1, column: from.c1 };
     let to = null;
@@ -761,8 +857,8 @@ function ksmdRange(ks) {
   // and all (`paste.js`). The whole table also goes as ksmd's own source, which a paste in ksmd
   // takes whole, hidden rows and all, and as HTML; a cut of it removes the table. A cut of other
   // cells clears nothing: they wait, marked, for a paste that moves them (`cut.js`).
-  // A cut of cells or whole rows over a hidden row is refused, and the clipboard stays as it was.
-  // Whole columns move whole, so a cut of them may hold hidden rows.
+  // A cut over a hidden line is refused, and the clipboard stays as it was. Whole columns move
+  // whole, so a cut of them may hold hidden rows, and one of whole rows hidden columns.
   for (const type of ["copy", "cut"]) {
     document.addEventListener(type, (e) => {
       if (ks.where !== "cell" || !ks.cell || !wrapOf(ks.cell.block)) return;
@@ -773,9 +869,9 @@ function ksmdRange(ks) {
       if (ks.table.editing() && !end) return;
       e.preventDefault();
       const r = rect();
-      const columns = lines() && !lines().rows;
-      if (type === "cut" && !ks.readOnly && !whole() && !columns && hiddenRows(r.block, r.r1, r.r2).length > 0) {
-        ks.say("A cut cannot pass over hidden rows. Show all rows to move the cells, or copy them instead.");
+      const why = type === "cut" && !ks.readOnly && !whole() ? hiddenInCut(r, lines() && lines().rows) : "";
+      if (why) {
+        ks.say(why);
         return;
       }
       const text = copied();
@@ -838,11 +934,13 @@ function ksmdRange(ks) {
     return null;
   }, { table: true, direct: true, looks: true });
 
-  ks.range = { rect, set, collapse, reach, extend, evenBreaks, grid, pasteGrid, lines, chooseLines, hiddenRows,
-    // Puts the focus on the chosen cell, so the keys act on it.
+  ks.range = { rect, set, hold, collapse, reach, extend, evenBreaks, grid, pasteGrid, lines, chooseLines, hiddenRows,
+    hiddenColumns, hiddenInCut,
     focus: focusChosen,
+    shown,
     // Whether a range of more than one cell is chosen.
     any: () => !!end,
+    whole,
     // A whole table as a copy of all its cells gives it, for a copy of text across it (`input.js`).
     tableText: (block) => {
       const s = size(block);

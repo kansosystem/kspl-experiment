@@ -38,28 +38,24 @@ function ksmdImages(ks) {
   function askWords(fig, caption) {
     const now = caption ? (fig.querySelector("figcaption") || { textContent: "" }).textContent
       : fig.dataset.alt || "";
-    const typed = window.prompt(caption ? "The caption under the image. Leave it empty for none." :
-      "Describe the image for someone who cannot see it. Leave it empty if it only decorates.", now);
-    if (typed === null) return null;
-    const words = typed.replace(/\s+/g, " ").trim();
-    const r = ks.act("ksmd_web_image_words", blockOf(fig), caption ? 1 : 0, ks.put(words));
-    if (r && !r.ok) ks.say(r.why);
-    return r;
+    return ks.ask(caption ? "The caption under the image. Leave it empty for none." :
+      "Describe the image for someone who cannot see it. Leave it empty if it only decorates.", now,
+    (typed) => ks.act("ksmd_web_image_words", blockOf(fig), caption ? 1 : 0,
+      ks.put(typed.replace(/\s+/g, " ").trim())));
   }
 
   // Width… takes a number, as Column width… does, so the keyboard reaches it too.
   function askWidth(fig) {
     const now = fig.classList.contains("sized") ? parseInt(fig.style.getPropertyValue("--image-width"), 10) : "";
-    const typed = window.prompt("The image's width, in percent of the text width, 1 to 100. " +
-      "Leave it empty to fit the text width.", String(now));
-    if (typed === null) return null;
-    const text = typed.trim().replace(/%$/, "");
-    const n = Number(text);
-    if (text !== "" && !(Number.isInteger(n) && n >= 1 && n <= 100)) {
-      ks.say("The width is a whole number from 1 to 100, the percent of the text width.");
-      return null;
-    }
-    return set(fig, text === "" ? 0 : n);
+    return ks.ask("The image's width, in percent of the text width, 1 to 100. " +
+      "Leave it empty to fit the text width.", String(now), (typed) => {
+      const text = typed.trim().replace(/%$/, "");
+      const n = Number(text);
+      if (text !== "" && !(Number.isInteger(n) && n >= 1 && n <= 100)) {
+        return { why: "The width is a whole number from 1 to 100, the percent of the text width." };
+      }
+      return set(fig, text === "" ? 0 : n);
+    });
   }
 
   // A drag of the handle shows the new width as it goes, and sends it when the button comes up.

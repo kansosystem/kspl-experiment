@@ -34,7 +34,7 @@ The language rules are "2.3 Literals" and "6.8 Integer arithmetic: folding, over
 **An error for an undefined name says what to write instead, where it can tell.**
 
 * **Another language's name gets KSPL's spelling**: `True` gets `true`, `print` gets `io.out().s(…)`, and the type `int` gets `I32`.
-* **A name one typo away from one in scope is offered** (`Hint: did you mean 'count'?`). One typo is at most one edit per three characters: an insertion, a deletion, a change or a swap of two neighbours. **Where two names are equally near, neither is offered.** A misspelled field or method offers the type's member the same way.
+* **A name one typo away from one in scope is offered** (`Hint: did you mean 'count'?`). One typo is at most one edit per three characters, so a name of one or two letters gets no offer. An edit is an insertion, a deletion, a change or a swap of two neighbours. **Where two names are equally near, neither is offered.** A misspelled field or method offers the type's member the same way.
 * **`x = 5` with no `x` declared names the declaration**, `x: = 5`. A name one typo away in scope is offered instead: `cuont = 4` with `count` in scope is a misspelling.
 * **An undefined type is one error.** Its uses add no type mismatch.
 
@@ -115,7 +115,7 @@ A value that points into a block is handed to a method that takes its receiver a
 It is reported where the container is behind a pointer, in a global, or in a local of an outer block.
 * **A container in a local of the same block or a deeper one is not reported.** It dies no later than the value. For a trait value, returning it, or storing it where it outlives the frame, is a compile error instead ("8.4.7 Pointers into a frame" in [`../../docs/SPEC-programming-language.md`](../../docs/SPEC-programming-language.md#847-pointers-into-a-frame)).
 * **It is a warning, not an error**: the signature does not say whether the method keeps what it is handed. **Every compile prints it**, `ksplc run` and a compile to an executable included, not `ksplc lint` alone: what it warns of reads freed memory at run time.
-* **Fix**: keep what it points at as long as the container. For a trait value, make it in the container's arena (`arena.create(Sq::{ … })`) and pass that pointer, or let the container hold the concrete type (`List<|Sq|>`). For a slice, push the elements into a `List` made with the container's arena, and keep its `slice()`.
+* **Fix**: keep what it points at as long as the container. For a trait value, make it in the container's arena (`arena.create(Sq::{ … })`) and pass that pointer, or let the container hold the concrete type (`List<|Sq|>`). For a closure, put its captured values in a struct that implements `Callable1`, and keep that. For a slice, push the elements into a `List` made with the container's arena, and keep its `slice()`.
 
 ### [W0111] A view used after its owner moved its memory
 A local holds a view: a slice or a pointer into memory that another local owns. A call on that owner then ends the view, and the view is used after it. The view's reads and writes then touch memory that may belong to something else. Which calls do this is "8.4.6 What invalidates a view" in [`../../docs/SPEC-programming-language.md`](../../docs/SPEC-programming-language.md#846-what-invalidates-a-view):
@@ -157,6 +157,8 @@ A shift is an operand of `&`, `|` or `^` without brackets, as in `a & b << c` or
 Code after a `return`, a `throw`, a `for` that never ends, a `#noreturn` call (`sys.exit`, `panic`) or the like. What follows a labelled `switch`, `if` or block that a `break` to its label leaves is reachable.
 * **Fix**: delete it. A function returning a value needs no `return` after a `for` that never ends ("Loops" in [`../../docs/SPEC-programming-language.md`](../../docs/SPEC-programming-language.md#72-loops)), nor after a `#noreturn` call. A `catch` block ending in one needs no `fallback` ("8.3.2 Catching an error (`catch`)" in [`../../docs/SPEC-programming-language.md`](../../docs/SPEC-programming-language.md#832-catching-an-error-catch)).
 
+**A branch that a constant condition leaves out (`if DEBUG`) counts as code of another build.** So what follows `if !DEBUG { return; }` is not reported here. A name used only in such code is not called unused by any code below ([W0206], [W0207], [W0208], [I0313], [I0401], [I0601], [I0602]).
+
 ### [W0202] An unused expression with no side effect
 An expression's result is not stored, and it has no side effect (a call, an assignment), so it does nothing. Examples are `1 + 1` and a bare variable reference.
 
@@ -184,7 +186,7 @@ A `priv` function, struct or the like is never referred to within its file.
 * **Fix**: delete it, or, where it is kept on purpose for later, start its name with `_`.
 * **Every file the compile reads is checked**, an imported one too. So a lint of one entry point finds a dead helper in any file it imports. **A call from its own body is no use**: nothing else can start a function that only calls itself.
 * **Not reported**:
-  * a helper that only a generic's body names, although no caller instantiates the generic;
+  * a helper or a method that only a generic's body names, although no caller instantiates the generic;
   * a method that a conformance (`impl T: Trait`) requires, called or not.
 * **A `#cfg` leaves out what one build does not hold.** A helper that only a hosted function calls is unused in a freestanding build. Put the same `#cfg` on the helper.
 
@@ -297,7 +299,8 @@ A build for bare metal (`--freestanding`) holds a value on the stack that is lar
   * `::{}` written into a place, which fills it with zeros where it stands;
   * a local that every `return` of its function names, where the function holds no `defer` and no ARC value. That local is the caller's place itself;
   * a build with an OS, whose stack is megabytes;
-  * a generic's body, whose sizes depend on its type arguments.
+  * a generic's body, whose sizes depend on its type arguments;
+  * the `variant_name` that the compiler writes for an enum. A call of it copies the value, so give an enum this large its own, with `r: Self@`.
 
 ### [W0701] A call in `unwrap_or`'s argument
 `opt.unwrap_or(v)` is a method call, so `v` is evaluated before the call, also where `opt` holds a value. A call in `v` then does its work for nothing. A value it makes is thrown away, and a value that owns memory (a struct holding an `Arena`) leaks it. In a loop, the heap slowly runs out.
@@ -495,7 +498,7 @@ A file holds a second plain `impl` block for a type, which a reader who found th
 * **Not reported**:
   * a block that names a trait with methods (`impl T: Trait`), which holds that trait's methods ("5.3 Checking trait conformance" in [`../../docs/SPEC-programming-language.md`](../../docs/SPEC-programming-language.md));
   * a block in another file than the first one;
-  * a block for one instance of a generic type (`impl Box<|I32|>`) beside `impl<|T|> Box<|T|>`. Two blocks for the same instance, or two `impl<|T|> Box<|T|>`, are reported.
+  * a block for some instances of a generic type (`impl Box<|I32|>`, `impl<|T: Eq|> Box<|T|>`) beside `impl<|T|> Box<|T|>`. Two blocks for the same instance, or two `impl<|T|> Box<|T|>`, are reported.
 
 ## 4. The list of hints (H)
 
@@ -536,6 +539,7 @@ A type written where the line, or the place the value goes, already says it. It 
   * a call through a type inside a generic (`b: Box<|T|> = Box<|T|>.make(v)`): an `impl Box<|I32|>` can give `make` another return type.
 * **Not reported at a variant**:
   * a declaration whose annotation is reported (`k: Kind = Kind.small` loses the annotation, so the line has one fix);
+  * a `return` in a function literal that leaves its result's type out (`fn(x) { return Kind.small }`), which can be what gives that type;
   * every place outside that list, where the name stays, such as `k: = Kind.small`, `same(Kind.small)` for a generic, `mode == Mode.on` and `+=`. A struct literal keeps its type there too.
 
 ### [H0303] A free written on the line after its declaration
@@ -567,7 +571,7 @@ The last is not followed through the flow. It is on by default ("5.3" in [`SPEC-
 * **Not reported**:
   * a local whose address is lent (`fill(p@)`), since a write through the address goes unseen;
   * a `return` after a `#noreturn` call in the same block, which an internal-error stop still needs.
-* **Fix**: return `T?` instead, as `.some(value)` / `.none`. The `switch`'s exhaustiveness check then makes callers handle the absent value.
+* **Fix**: return `T?` instead, as `.some(value)` / `.none`. The `switch`'s exhaustiveness check then makes callers handle the absent value. Where a new thread or C calls the function, its type is fixed: publish it with `extern` instead.
 
 ### [H0801] A guard clause is recommended
 An `if` block always leaves, and an `else` block follows. It leaves by one of these:

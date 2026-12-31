@@ -56,11 +56,15 @@ ksplc main.kspl main
 
 # C99, for a C compiler of your own choice
 ksplc main.kspl main.c
-clang main.c -o main
+clang -fno-strict-aliasing main.c -o main
 
 # LLVM IR
 ksplc main.kspl main.ll
 ```
+
+**Give the C compiler `-fno-strict-aliasing` each time it compiles the generated C.** Without it, clang assumes that an `I64@` and an `F64@` never hold the same address. A pointer cast can make them, and a read then gives the value from before a store. For gcc, a pragma in the C does the same, so a build without the option is right too.
+
+**At `-O1` and above, give clang `-fno-delete-null-pointer-checks` too.** Without it, clang drops a read through a pointer it can prove null. The program then goes on with 0, instead of stopping with `crash: null pointer dereference`.
 
 **The ending is read without regard to letter case**: `OUT.C` is C, as Windows and macOS read it. **A name that suggests another kind of file is refused**, not built as an executable. A program named `x.o` would be found where an object file was expected. Each refusal says what to write instead.
 
@@ -79,7 +83,7 @@ A name that ends in a separator (`out/`) names a folder, and is refused too. **A
 
 **A failed or interrupted compile leaves the older output as it was.** The output is written beside it under a temporary name (`main.c.tmp<digits>`), and renamed onto it once every byte was written. **So is every other file the compile writes**: the `--emit-deps`, `--emit-libs` and `--library=` files. They are all renamed once the last is whole, so a compile that fails partway changes none of them. A write the disk refuses fails the compile with `io/write_failed`, which names the folder where it does not exist. A device named as the output (`/dev/null`) is written where it is.
 
-**No file the compile writes may be its input, and no two of them may be one file.** A compile that names such a file writes nothing and ends with 1: the source would be replaced, or one output by another. The paths are compared as written, with `.` and `..` folded. A device takes any number of writes.
+**No file the compile writes may be its input, and no two of them may be one file.** Every file it reads is an input: an import, an embedded file, a C file of `##compile`, a `ksplc.toml`. A compile that names such a file writes nothing and ends with 1: the source would be replaced, or one output by another. The paths are compared as written, with `.` and `..` folded. A device takes any number of writes.
 
 ### 2.2 Choosing the language of the output (`--to`)
 
@@ -103,7 +107,7 @@ clang main.ll kspl_runtime.c -o main
 
 ```sh
 ksplc --freestanding --machine=thumbv7m-none-eabi app.kspl app.c
-clang -target thumbv7m-none-eabi -ffreestanding -c app.c
+clang -target thumbv7m-none-eabi -ffreestanding -fno-strict-aliasing -c app.c
 ```
 
 **Name the same machine to both.** ksplc lays every value out by the machine's widths: a pointer's, `Sz`'s, a function pointer's, and where an `I64`, `U64` or `F64` sits in a struct. It writes some sizes and offsets into the C as numbers (an array's length, a static `if`, a `case` label and the like). Each such number comes with a compile-time check against the C compiler's own layout, at the source line that asked for it:
@@ -180,7 +184,7 @@ ksplc --sanitize=address,undefined main.kspl main
 
 Define `KSPL_NO_GNU` to take the plain path on gcc or clang too. `make test-c-warnings` builds bare-metal C that way.
 
-**The C draws no warning there that the empty `KSPL_UNUSED` lets through.** Nothing needs to be turned off.
+**The C of a whole program draws no warning there that the empty `KSPL_UNUSED` lets through.** Nothing needs to be turned off. The C of a part does draw some ([§2.10.1](#2101-building-a-library---library)).
 
 **Name the machine** with `--machine`. For RX, `rx-none-elf` gives CC-RX's layout with `-dbl_size=8`: pointers, function pointers and `Sz` take 4 bytes, and an `I64`, `U64` or `F64` inside a struct is aligned to 4. RX runs little-endian by default; a big-endian build changes only how a value reads as bytes ([§2.2.1](#221-naming-the-machine-the-output-is-for---machine)).
 
@@ -250,7 +254,7 @@ This table lists every option of a compile. Most have a section of their own, li
 | `--freestanding` | generates code for bare metal (a chip with no operating system), depending on neither an OS nor the C library, and sets the `#cfg()` flag `freestanding`. |
 | `--machine=<triple>` | the machine the output is for, whose widths every size is laid out by; the default is the machine ksplc runs on ([§2.2.1](#221-naming-the-machine-the-output-is-for---machine)). |
 | `--sanitize=<names>` | builds with the sanitizers named: it marks LLVM IR for them, or hands an executable's C compiler `-fsanitize=`. Refused where the output is C ([§2.2.2](#222-watching-a-program-with-a-sanitizer---sanitize)). |
-| `--define=<flag>` | defines a flag for `#cfg()` conditional compilation, which keeps or drops code by flag (`ksplc --define=debug main.kspl main.c`); it can be repeated. |
+| `--define=<flag>` | defines a flag for `#cfg()` conditional compilation, which keeps or drops code by flag (`ksplc --define=debug main.kspl main.c`); it can be repeated. A flag is a name alone, so `--define=debug=1` is refused. |
 | `--std-dir=<DIR>` | where to look for the standard library (`import std/...`) ([§2.9.1](#291-locating-the-standard-library---std-dir)). |
 | `--pkg-src-dir=<DIR>` | where to look for the **source** of a package other than `std` ([§2.9.2](#292-the-source-of-a-package-other-than-std---pkg-src-dir)). |
 | `--split=<N>` | splits the generated C into N translation units to compile in parallel (the default 1 is no split) ([§2.6](#26-splitting-the-generated-c-into-several-translation-units---split)). |
@@ -351,13 +355,15 @@ Windows's native shell does not read a shebang; call `ksplc run <script.kspl>` t
 
 **The exit code** is the script's own. A script sets it by `main`'s return value, a failure path or `sys.exit()`; how each takes effect is the table in [`docs/SPEC-programming-language.md`](../../docs/SPEC-programming-language.md) §8.2.
 
+**On POSIX the program takes `ksplc`'s place**, in the same process. So a signal sent to `ksplc run` reaches the program, and stopping the run stops the program. On Windows the program is a process of its own, and stopping `ksplc` alone leaves it running.
+
 **`ksplc run` takes no option that changes how it builds** ([§1](#1-introduction-ksplc-is-one-binary-holding-every-subcommand)).
 
 **The libraries linked** follow from the OS and the C compiler's target triple (`x86_64-linux-gnu`, say), as `ksplc info link-libs` answers. The libraries the program names (`##link`) go before them, after the objects ([§2.10.4](#2104-writing-out-the-files-and-libraries-the-program-names---emit-libs)). Changing only those relinks without rebuilding any object.
 
-**The executable's build options** are three: `-fno-strict-aliasing`, removing the unreferenced sections, and asking for a stack size on Windows. `ksplc info exe-flags` gives the same answer. Every compile of the generated C takes the first, the objects `ksplc run` caches included.
+**The executable's build options** are four: `-fno-strict-aliasing`, `-fno-delete-null-pointer-checks`, removing the unreferenced sections, and asking for a stack size on Windows. `ksplc info exe-flags` gives the same answer. Every compile of the generated C takes the first two, the objects `ksplc run` caches included.
 
-**Where the cache lives**: deleting the cache folder is always safe. Of the places below, the first that is set wins:
+**Where the cache lives**: deleting the cache folder is safe, except that a `ksplc run` building at that moment fails. Of the places below, the first that is set wins:
 
 | Order | The cache folder |
 | :-- | :-- |
@@ -366,7 +372,7 @@ Windows's native shell does not read a shebang; call `ksplc run <script.kspl>` t
 | 3 | `%LOCALAPPDATA%/ksplc/cache` (Windows) |
 | 4 | `$HOME/.cache/ksplc` |
 
-`ksplc info cache-dir` prints it and `ksplc clean` empties it.
+`ksplc info cache-dir` prints it. `ksplc clean` empties it, and leaves a slot that a `ksplc run` builds in at that moment.
 
 **A cache folder another user (or group) could write is refused** on POSIX, since whoever could plant a file there could run code as you. `ksplc run` and `ksplc clean` stop and name the fix (`chmod go-w <folder>`, or `KSPLC_CACHE_DIR` set to a folder of your own). A compile says `not using the cache` once and goes on without it. A folder ksplc made itself never trips this. **The folders inside it are judged the same way**: each kind's folder (`run`, `ast`, `fmt`), each generation and each script's slot. One of these may already hold a planted file, so the fix named is to remove it, not `chmod`.
 
@@ -383,7 +389,7 @@ Windows's native shell does not read a shebang; call `ksplc run <script.kspl>` t
 ```sh
 ksplc --split=4 main.kspl out/prog.c
 # => out/prog.h  out/prog.0.c  out/prog.1.c  out/prog.2.c  out/prog.3.c
-clang -c out/prog.0.c -o out/prog.0.o &   # the four can be compiled in parallel
+clang -fno-strict-aliasing -c out/prog.0.c -o out/prog.0.o &   # the four can be compiled in parallel
 ...
 clang out/prog.*.o -lm -o out/prog
 ```
@@ -501,7 +507,7 @@ On success, `--emit-deps=<FILE>` writes one line per source the compile read to 
 ksplc doc --emit-surface=tensor.surface ksai/tensor
 ```
 
-**The record needs the source alone**, as the rest of `ksplc doc` does ([§7.4](#74-ksplc-doc-what-a-file-publishes-as-a-reference)): no analysis, so it does not show that the file compiles. `<file>` is a file's logical name; an entry or a folder is refused, since a record covers one whole file.
+**The record needs the source alone**, as the rest of `ksplc doc` does ([§7.4](#74-ksplc-doc-what-a-file-publishes-as-a-reference)): no analysis, so it does not show that the file compiles. `<file>` is a file's logical name; an entry or a folder is refused, since a record covers one whole file. A `<FILE>` that ends in `.kspl` is refused too, since the record would replace a source.
 
 ```
 ksai/tensor	Tensor<|T|>.matmul	pub fn matmul(r: Self$@, rhs: Tensor<|T|>): Tensor<|T|>!Tensor_error	the matrix product, in a newly allocated tensor
@@ -576,17 +582,23 @@ The rest behaves as in a program:
 
 ```sh
 ksplc --freestanding --machine=xtensa-esp32s3-elf --library=motor.h motor.kspl motor.c
-xtensa-esp32s3-elf-gcc -std=c99 -ffreestanding -c motor.c
+xtensa-esp32s3-elf-gcc -std=c99 -ffreestanding -fno-strict-aliasing -c motor.c
 ```
+
+Where clang builds the firmware, its build must hold `-fno-strict-aliasing` for each part ([§2.1](#21-basic-use)). gcc builds a part right without it.
 
 **Any number of parts link into one image**, each with a runtime of its own. Only these names stay visible beside the `extern` functions:
 
 | The name | Who defines it |
 | :-- | :-- |
 | `kspl_get_sp`, `kspl_panic_stack_words` | each part, as *weak*: the linker keeps one copy, and prefers the port's own. The port defines each once for every part |
-| `__aeabi_memcpy`, `__aeabi_memclr` and their `4` and `8` forms, on Arm only | each part, as weak. clang calls them by name from any object |
+| `__aeabi_memcpy`, `__aeabi_memmove`, `__aeabi_memset`, `__aeabi_memclr` and their `4` and `8` forms, on Arm only | each part, as weak. clang calls them by name from any object |
 | `memcpy`, `memmove`, `memset` | the image's C library; a part only calls them |
 | the atomics, on a core without them ([§2.2.3](#223-bare-metal-c-for-a-compiler-without-gnu-c)) | the port; a part only calls them |
+
+gcc also calls C's `strlen` for `str.from_cstr`, and for a loop of your own that looks for a zero byte.
+
+**An image without a C library defines the memory functions itself**, in C or in a part. Caution: **Write each byte there through a `volatile` pointer**, in KSPL with `__kspl_write_volatile`. Otherwise gcc can turn the function's loop into a call of the function itself, which then never returns.
 
 **Each part starts with nothing set up, and shares no state with another**:
 
@@ -595,7 +607,7 @@ xtensa-esp32s3-elf-gcc -std=c99 -ffreestanding -c motor.c
 * **Each part keeps its own panic record.** `take_panic_record()` reads the record of the part that calls it.
 * Caution: **Give the section `.noinit.panic` a place in RAM.** A panic writes its record there before it calls `panic_hook`. Where the linker puts the section in the flash, that write is a fault, and the hook never runs. A linker script that takes `.noinit.*`, as ESP-IDF's does, needs nothing more.
 
-Without GNU C nothing is weak. Two parts then need `KSPL_PORT_GET_SP` and `KSPL_PORT_PANIC_STACK_WORDS` defined, and the port's own functions. Such a compiler also warns of each runtime function that a part leaves unused.
+Without GNU C nothing is weak. Two parts then need `KSPL_PORT_GET_SP` and `KSPL_PORT_PANIC_STACK_WORDS` defined, and the port's own functions. Such a compiler also warns of each function and variable of the runtime that a part leaves unused.
 
 #### 2.10.2 Writing its interfaces (`--library=<FILE>`)
 
@@ -611,9 +623,15 @@ Without GNU C nothing is weak. Two parts then need `KSPL_PORT_GET_SP` and `KSPL_
 | The type in KSPL | How the interface writes it |
 | :-- | :-- |
 | a `struct` passed by value | **with its fields**, under its own name; C needs its layout |
-| a `struct` reached only through a pointer | **as a handle** (C's incomplete `struct`, KSPL's `extern struct`), unless every field is `pub` and can cross to C |
+| a `struct` reached only through a pointer | **as a handle** (C's incomplete `struct`, KSPL's `extern struct`), unless every field is `pub` and can cross to C. An `extern struct` always is one: C's own header holds its fields |
 | an `enum` with no payload | **its base type** (`int32_t` where none is written), with one constant per variant, `<Enum>_<variant>`. A C enumerator is an `int`, so an enum with a tag past `I32` names its constants as macros of its own type instead |
 | a pointer to a type C cannot name (a slice, a generic's instance) | `void *` |
+
+**A parameter or a field named with a word that C or C++ reserves gets `_kw` in the header** (`new_kw`).
+
+Caution: **Pass an enum only one of its constants.** Take a number from a wire or a register as an integer, and turn it into the enum with `E.from_tag(n)`.
+
+**One C file can include the headers of two libraries that name one type.** Each type stands in a guard of its own, whose name holds a hash of its text. So two unlike structs of one name still stop the C compiler. **Two unlike handles do not**: a header holds a handle's name alone. Two unlike 64-bit enums draw only a warning.
 
 **Refused, naming the function**:
 * a generic's instance passed by value (C99 cannot state its name);
@@ -643,15 +661,15 @@ pub extern fn greet_hello(times: I32): I32 //< the length of the text `hello <i>
 ```sh
 # the vendor: the library and its two interfaces, from one source
 ksplc --library=greet.h --library=greet_api.kspl greet.kspl greet.c
-clang -std=c99 -c greet.c -o greet.o && ar rcs libgreet.a greet.o
-clang -std=c99 greet.c -fPIC -shared -o libgreet.so $(ksplc info link-libs)
+clang -std=c99 -fno-strict-aliasing -c greet.c -o greet.o && ar rcs libgreet.a greet.o
+clang -std=c99 -fno-strict-aliasing greet.c -fPIC -shared -o libgreet.so $(ksplc info link-libs)
 
 # a C customer: the header and the library
 clang -std=c99 main.c -L. -lgreet $(ksplc info link-libs) -o main
 
 # a KSPL customer: the interface file and the library, without greet.kspl
 ksplc --emit-libs=app.libs app.kspl app.c
-clang -std=c99 app.c -L. -lgreet @app.libs $(ksplc info link-libs) -o app
+clang -std=c99 -fno-strict-aliasing app.c -L. -lgreet @app.libs $(ksplc info link-libs) -o app
 ```
 
 The KSPL customer imports the interface file as if it were the library's source:
@@ -673,7 +691,7 @@ A program names the C libraries it needs with `##link` ("11.5 Naming the librari
 
 ```sh
 ksplc --define=blas --emit-libs=prog.libs main.kspl prog.c
-clang prog.c @prog.libs $(ksplc info link-libs) -o prog
+clang -fno-strict-aliasing prog.c @prog.libs $(ksplc info link-libs) -o prog
 ```
 
 * **Hand the file to the C compiler as a response file (`@prog.libs`)**. The compiler reads its words as if typed on its command line, with no shell between. So the same line works in a Makefile, PowerShell and a VS Code task. A shell reads it as words too (`$(cat prog.libs)`), except a quoted path.
@@ -743,7 +761,7 @@ It does in one step what `ksplc <input> <output.c>`, `--emit-libs`, `info exe-fl
 | ksplc: the C it writes is C99, and a program is built as it ships, `-g` included, without which no crash is located | `-std=c99 -O2 -g` |
 | the caller's `--sanitize` ([§2.2.2](#222-watching-a-program-with-a-sanitizer---sanitize)), the one way to ask: `--cflags` does not take `-fsanitize=` | `-fsanitize=<names>` |
 | the caller, split at spaces; **after ksplc's, so the last one wins** (`--cflags=-O0`) | the words of `--cflags` |
-| the C just written | `<output's stem>.c` |
+| the C just written | `<output>.ksplc.c` |
 | `##compile` ([§2.10.4](#2104-writing-out-the-files-and-libraries-the-program-names---emit-libs)) | the C files the program names, compiled in the same step |
 | `##link` ([§2.10.4](#2104-writing-out-the-files-and-libraries-the-program-names---emit-libs)), then `info link-libs` | the libraries the program names, then the common ones |
 | `info exe-flags` | the executable's build options |
@@ -752,7 +770,11 @@ It does in one step what `ksplc <input> <output.c>`, `--emit-libs`, `info exe-fl
 
 **No subcommand builds an executable.** `ksplc build a.kspl a`, the form of earlier versions, answers in one line with the form above and exits with 1.
 
-**The C compiler is `CC`'s, or `clang`**, as `ksplc run`'s is. **The C and the libraries stay beside the executable** (`out/x.c` and `out/x.libs` for `out/x.exe`): the C is a failed compile's only clue. An output ending in `.c` or `.libs` would be overwritten by its own C, and is refused. The output's folder is made where it is missing.
+**The C compiler is `CC`'s, or `clang`** where `CC` is not set or empty, as `ksplc run`'s is. An output ending in `.c` or `.libs` would be overwritten by its own C, and is refused. The output's folder is made where it is missing.
+
+**The C and the libraries stay beside the executable** (`out/x.c` and `out/x.libs` for `out/x.exe`). **They never replace a C file that ksplc did not write.** Where another file stands under either name, both files stay as they are, and the build keeps no C. ksplc's own C opens with this line: ``// The C of a KSPL source, written by `ksplc`.``
+
+**A build works under names of its own** (`out/x.exe.ksplc.c`), and its files take their last names once the program is built. So a failed build leaves the older program, and `out/app.demo` and `out/app.full` can be built at once. Two builds of one output take turns, by a lock in the cache folder. The C that the C compiler refused stays under the build's own name, which the message gives.
 
 **The exit code** is 0, or the failing step's own: ksplc's on an error in the program, the C compiler's on a failed compile. A refused command line, a refused output name included, exits with 1 ([§2.3](#23-the-other-compiler-options)).
 
@@ -874,7 +896,9 @@ A summary is its run's first line, so it runs past the width instead of being cu
 
 **Quick edits are analysed as one.** Where the editor sends a change while an earlier one is still waiting, only the newest text of that document is analysed. A request sent between two changes is answered against the text the editor had when it asked. The diagnostics end matching the final text.
 
-**An edit to one open document refreshes the diagnostics of the others** too, one document at a time, while the editor sends nothing. An edit can break or mend a file that imports the edited one. **So do a close and a change on disk.** A closed document is read from the disk again, which may differ from the text discarded. A file changed on disk (a checkout, `make fmt`) is told by the editor's watcher (`workspace/didChangeWatchedFiles`). **A closed document's diagnostics are cleared.**
+**An edit to one open document refreshes the diagnostics of the others** too, one document at a time, while the editor sends nothing. An edit can break or mend a file that imports the edited one. **So do a close, a change on disk, and an open with unsaved text**, as an editor sends when it restores its last session. A closed document is read from the disk again, which may differ from the text discarded. A file changed on disk (a checkout, `make fmt`) is told by the editor's watcher (`workspace/didChangeWatchedFiles`). A `ksplc.toml` that appears or changes takes effect the same way ([§6](#6-the-project-settings-file-ksplctoml)). **A closed document's diagnostics are cleared.**
+
+**A refused line of a `ksplc.toml` is shown on the first line of each open file that it applies to**, with its own place (`ksplc.toml:4: …`). It is the only diagnostic then, as in a compile. Hover, the outline and the other answers go on.
 
 **A message whose header holds no valid `Content-Length` ends the server** with exit code 1, and its log says why. Past such a header, where the next message starts is not known.
 
@@ -902,12 +926,13 @@ flowchart LR
   * **Where a name is bound it shows what a use of it shows**: `words: std.list.List<|U8[]|>` on `$words: = List<|U8[]|>(arena)` as on a later `words`. The same holds for a parameter, a `for`'s item, `if v: = opt`, `catch e` and a pattern's payload.
   * **On a mark it answers nothing.** A bracket, a comma, an operator, `::`, `<|` and `|>`, and a keyword such as `priv` or `fn` name no declaration. A position at a name's end still answers that name: with the caret on the `(` of `free()`, it shows `free`.
 * **Completion**: while you type a name, it lists the names that can stand there.
-  * **After a value and a `.`** (`cup.`) it lists the fields and methods of the value's type. A read-only value (`r: Self@`, a `for`'s item) gets the same list. **After an import's alias or a type name** (`io.`, `Cup.`, `List.`) it lists what can be called from outside. After an enum's name (`Color.`) the list holds its variants too. **For a bare name** it lists the declarations before it in the enclosing scopes, the file's own declarations and the imports' aliases.
+  * **After a value and a `.`** (`cup.`) it lists the fields and methods of the value's type. A read-only value (`r: Self@`, a `for`'s item) gets the same list. **It holds what compiles there**: only `is_err` after a result (`p: = load()`), only `len` after an array, and after a trait value the methods with no default body. A value whose type is a type parameter (`item: T@`) gets the methods of the parameter's bound. **After an import's alias or a type name** (`io.`, `Cup.`, `List.`) it lists what can be called from outside. After an enum's name (`Color.`) the list holds its variants too, and the functions the compiler writes for it (`variants`, `from_variant_name`). **In a struct's literal** (`Cup::{ .`) it lists the fields not written yet. **For a bare name** it lists the declarations before it in the enclosing scopes, the file's own declarations and the imports' aliases.
   * Each item shows a function's signature or a field's type, and the declaration's own description, as the hover does.
   * **No trigger characters are declared**: the editor decides when to ask. Text that is still missing a closing bracket or the end of a statement gets an empty list.
 * **Jump to definition**: from a use to its declaration, including a typedef or an enum variant in another file.
   * **Where the server finds nothing, nothing happens**; the VS Code extension does not search the text instead.
   * On a name where it is declared, it jumps to the definition of the variable's type.
+  * On a call of a method that an `impl` takes from its trait's default body, it jumps to that body, in the trait. Hover and the call hierarchy answer for the trait's method there too.
   * **On an import's path it opens the file the compiler reads for it** (`import std/io` opens `std/io.kspl`), found as the compiler finds it.
 * **Finding references**: every place in the project that uses the name. It matches on the declaration a name points at, not on its spelling. The results are ordered by file name, line, then column. `context.includeDeclaration` is followed exactly as asked, and the declaration counts where the option is absent.
 * **Renaming**: renames a function or a variable across the project, without confusing it with a same-named declaration hidden further in. It changes the same places finding references returns. **A name a selective import brings in is renamed on the import line too** (`import lib { helper }`). An enum's variant is renamed where it is written after the enum's name (`Color.red`) too. Caution: **A `.red` in the body of a generic nothing calls stays as it is**, since its type is not known there.
@@ -1265,7 +1290,7 @@ It gives callers one verdict ksplc makes internally, **so callers need not copy 
 | :-- | :-- |
 | `std-dir` | the resolved standard library directory ([§2.9.1](#291-locating-the-standard-library---std-dir)). Only this subject takes a `--std-dir=`, answering what that setting would resolve to; on any other subject the option is refused, as it would change nothing. |
 | `link-libs` | the libraries needed to link the artifact (`-lm -lpthread` and the like), judged from the OS and the target triple. **The libraries the program itself names are not among them**: the compile writes those ([§2.10.4](#2104-writing-out-the-files-and-libraries-the-program-names---emit-libs)). |
-| `exe-flags` | the options ksplc itself passes to `CC` when building an executable (`-fno-strict-aliasing`, removing unreferenced sections, the stack size requested on Windows). Without them it still builds, but under changed conditions, so a script building an executable passes both subjects. |
+| `exe-flags` | the options ksplc itself passes to `CC` when building an executable (`-fno-strict-aliasing`, `-fno-delete-null-pointer-checks`, removing unreferenced sections, the stack size requested on Windows). Without them it still builds, but under changed conditions, so a script building an executable passes both subjects. |
 | `cache-dir` | the disk cache's location (the normalized AST, `ksplc run`'s build results and the texts `ksplc fmt` already formats). The default is the OS's cache area, which cannot otherwise be found from outside. |
 | `keywords` | the reserved words gathered automatically from the grammar ([§7.3](#73-ksplc-info-keywords-the-list-of-reserved-words)). |
 | `package` | the package the current folder belongs to: its name on the first line, what it `uses` on the second ([§6.4](#64-a-package-that-names-itself-package)). **It can answer two empty lines**: outside every package there is nothing to name. |
@@ -1302,7 +1327,7 @@ media
 ksplc clean
 ```
 
-It empties the disk cache and reports the location it emptied on standard error. **It takes no subject**: a word after it is refused with the reason, then the usage. It is safe at any time (the cache is made afresh next time). It removes only the hex-named directories ksplc made; anything else in `KSPLC_CACHE_DIR` is left alone.
+It empties the disk cache and reports the location it emptied on standard error. **It takes no subject**: a word after it is refused with the reason, then the usage. It is safe at any time: the cache is made afresh next time. A slot that a `ksplc run` builds in at that moment stays. It removes only the hex-named directories ksplc made; anything else in `KSPLC_CACHE_DIR` is left alone.
 
 ### 7.3 ksplc info keywords: the list of reserved words
 
@@ -1327,7 +1352,7 @@ It prints, as Markdown on standard output, each declaration that a file, an entr
 | `--imported-by` and a file (`std/io`) | each place that imports the file, as `path:line: the import's first line`, in name order |
 
 * **A name resolves as an `import` resolves it**: a `std/` name against `--std-dir` / `KSPLC_STD_DIR`, any other against `--pkg-src-dir` / `KSPLC_PKG_SRC_DIR` or the current folder ([§2.9](#29-source-crossing-the-boundary-its-place-and-what-is-recorded)).
-* **A name is made logical first**, as a compile makes its input's name: a `./` in front, a `/` at the end and each `.` part are dropped. So `lib/kspeg/`, `./lib/kspeg` and `lib/kspeg` list one folder, and its files are named `kspeg/engine` in each.
+* **A name is made logical first**, as a compile makes its input's name. Each `\` is read as `/`. A `./` in front, a `/` at the end and each `.` part are dropped. So `lib/kspeg/`, `./lib/kspeg` and `lib/kspeg` list one folder, and its files are named `kspeg/engine` in each.
 * **The entry begins at the first `.` after the last `/`**, since a logical name holds no `.`. **A name written with its extension (`std/io.kspl`) is the file `std/io`**, as a shell's completion writes it; no entry called `kspl` is looked for. A last part of `.` or `..` is a folder, not an entry: `ksplc doc .` lists the current folder, its files named from it.
 * **An entry is named as code calls it**, with no type arguments: `std/list.List.push` finds the method keyed `List<|T|>.push`, and `std/list.List` brings it with the type. A name written with them finds the same entry.
 * **It reads what the record reads** ([§2.9.4](#294-writing-out-the-published-api---emit-surface)): the source alone, with no analysis. So it answers in a fraction of a second and cannot disagree with `SURFACE.txt`. `--surface-scope=all` shows what is not `pub` as well.

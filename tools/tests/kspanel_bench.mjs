@@ -486,6 +486,27 @@ async function floodTable(t) {
   check(await t.d.until(`${textOf("said")} === 'let go' && ${part("Key")}.getAttribute("aria-pressed") === "false"`) &&
     await t.d.until(`!${cell("Grid", 0, 3)}.hidden`),
   "the next press lets it go, and the column shows again");
+  // What the program showed since, once an event sent after the presses has changed a cell.
+  await t.d.js(`window.shown = []; new MutationObserver(() => window.shown.push(${textOf("said")}))
+    .observe(${part("said")}, { childList: true, characterData: true, subtree: true }); true`);
+  await finger("touchStart", { x, y });
+  await finger("touchCancel");
+  for (const [type, ax, ay] of [["mousePressed", x, y], ["mouseMoved", x, y + 60], ["mouseReleased", x, y + 60]]) {
+    await t.page("Input.dispatchMouseEvent", { type, x: ax, y: ay, button: "left", clickCount: 1 });
+  }
+  await t.press(part("Touch"));
+  const heard = await t.d.until(`${cell("Grid", 250, 0)}.textContent === 'touched 2'`);
+  check(heard && await t.d.js("window.shown.join()") === "", "a touch that scrolls, and a press let go beside the key, press nothing",
+    `${heard} ${await t.d.js("window.shown.join()")}`);
+  // The program sends the whole window again, and the focus stays where it was.
+  verdict.part = "table: sent again";
+  for (const [what, at] of [["a table", part("Grid")], ["a table's drop-down", inCell("Grid", 3, 1)],
+    ["a table's button", inCell("Grid", 3, 3)], ["a log", part("Lines shown")]]) {
+    await t.d.js(`(() => { window.old = ${part("Grid")}; ${at}.focus(); ${part("Again")}.click(); })()`);
+    check(await t.d.until(`${part("Grid")} !== window.old`) && await t.d.js(`document.activeElement === ${at}`),
+      `${what} keeps the focus through a frame that holds the whole window`,
+      await t.d.js("document.activeElement.outerHTML.slice(0, 90)"));
+  }
 }
 
 // A narrow window: a long button keeps its text on one line, Japanese too, and a spin box keeps the

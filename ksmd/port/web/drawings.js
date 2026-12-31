@@ -67,6 +67,7 @@ function ksmdDrawings(ks) {
   function paint(fig, extra = null) {
     const svg = fig.querySelector("svg.drawings");
     if (!svg) return;
+    fig.measured = fig.isConnected;
     const frame = frameOf(fig);
     svg.textContent = "";
     if (!frame) return;
@@ -98,10 +99,10 @@ function ksmdDrawings(ks) {
           "stroke-linecap": "round" }));
         if (d.shape === "arrow") g.appendChild(head(d, stroke, k));
       }
-      // The chosen shape's outline turns to dashes.
+      // The chosen shape's outline turns to dashes (`.drawing-chosen` in `diagram.css`).
       if (chosen && chosen.block === block && chosen.index === i && d !== extra) {
         g.classList.add("drawing-chosen");
-        g.firstChild.setAttribute("stroke-dasharray", `${10 * k} ${6 * k}`);
+        g.style.setProperty("--dashes", `${10 * k} ${6 * k}`);
       }
       svg.appendChild(g);
       // The words take a white ground of their own, so they read over the picture while the
@@ -114,6 +115,11 @@ function ksmdDrawings(ks) {
       }
     });
   }
+
+  // Words are measured only where their picture stands in the page, as a diagram's labels are.
+  ks.rendered.push(() => {
+    for (const fig of ks.root.querySelectorAll("[data-draws]")) if (!fig.measured) paint(fig);
+  });
 
   // An arrow's head at its end, 14 pixels long on the page.
   function head(d, fill, k) {
@@ -154,11 +160,18 @@ function ksmdDrawings(ks) {
     return !!el && (el.isContentEditable || el.tagName === "INPUT" || el.tagName === "TEXTAREA");
   }
 
+  function dropTool() {
+    tool = null;
+    for (const f of ks.root.querySelectorAll(".drawing-now")) f.classList.remove("drawing-now");
+  }
+
   // Picture ▸ Draw: picks a tool for this picture, or puts it down where it was picked already.
   function pick(fig, shape) {
-    tool = tool && tool.fig === fig && tool.shape === shape ? null : { fig, shape };
-    for (const f of ks.root.querySelectorAll(".drawing-now")) f.classList.remove("drawing-now");
-    if (tool) fig.classList.add("drawing-now");
+    const again = tool && tool.fig === fig && tool.shape === shape;
+    dropTool();
+    if (again) return;
+    tool = { fig, shape };
+    fig.classList.add("drawing-now");
   }
 
   // The chosen shape's place in this picture's list, or -1 after saying to choose one.
@@ -188,9 +201,8 @@ function ksmdDrawings(ks) {
       ks.say("Only a rectangle holds words. Choose a rectangle.");
       return null;
     }
-    const typed = window.prompt("Words inside the rectangle. Leave it empty for none.", d.text);
-    if (typed === null) return null;
-    return send(fig, fig.drawings.map((x, i) => (i === at ? { ...x, text: typed.replace(/\s+/g, " ").trim() } : x)), at);
+    return ks.ask("Words inside the rectangle. Leave it empty for none.", d.text, (typed) => send(fig,
+      fig.drawings.map((x, i) => (i === at ? { ...x, text: typed.replace(/\s+/g, " ").trim() } : x)), at));
   }
 
   // Picture ▸ Colour: the colour of new shapes, and of the chosen one.
@@ -332,8 +344,7 @@ function ksmdDrawings(ks) {
   document.addEventListener("keydown", (e) => {
     if (!chosen && !tool) return;
     if (e.key === "Escape") {
-      tool = null;
-      for (const f of ks.root.querySelectorAll(".drawing-now")) f.classList.remove("drawing-now");
+      dropTool();
       choose(null, null);
       return;
     }
@@ -347,8 +358,10 @@ function ksmdDrawings(ks) {
     send(fig, fig.drawings.filter((_, i) => i !== at));
   }, true);
 
+  // A change to the document lets the chosen shape and the picked tool go.
   ks.changed.push(() => {
     if (chosen) choose(null, null);
+    if (tool) dropTool();
   });
 
   // An image's frame is known once it has loaded.

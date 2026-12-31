@@ -85,7 +85,10 @@ function ksmdCellBox(ks, table) {
     }
     input.readOnly = false;
     input.setAttribute("aria-label", bar ? `Formula bar, ${where}` : where);
-    const before = ks.cellText(block, row, column);
+    // A box of one line, as a column with choices has, drops a line break from its text. Compared
+    // with the break, the cell read as edited, was refused, and could not be left.
+    const text = ks.cellText(block, row, column);
+    const before = input.tagName === "INPUT" ? text.replace(/[\r\n]/g, "") : text;
     // The bar's box shows the text already; writing it again would move the caret pressed into it.
     if (!typed && input.value !== before) input.value = before;
     // **Two modes, as Excel's.** Typing into a chosen cell enters it: an arrow key takes the text
@@ -103,7 +106,7 @@ function ksmdCellBox(ks, table) {
     serve(open, el, composing);
     ks.range.collapse();
     if (typed || bar) return;
-    input.focus();
+    input.focus({ preventScroll: true });
     if (whole) input.select();
     else input.setSelectionRange(input.value.length, input.value.length);
   }
@@ -117,7 +120,7 @@ function ksmdCellBox(ks, table) {
       if (o.mirror) {
         o.mirror.value = input.value;
         fitLines(o.mirror);
-      }
+      } else ks.showCell(input.parentNode);
     };
     fit();
     input.addEventListener("input", fit);
@@ -160,16 +163,17 @@ function ksmdCellBox(ks, table) {
       // Cells copied in ksmd keep their formulas (`paste.js`).
       if (!ks.pasting.paste(e.clipboardData, text)) ks.range.pasteGrid(text, false);
     });
-    // A blur of an input already closed, as a resize closes and opens its cell, takes nothing. A
-    // value the model refuses stays: the person may have only pressed a menu or a dialog. A cell
-    // held for the Insert Function dialog stays open (`catalog.js`).
-    // A blur while the table is drawn again takes nothing either: the box comes back (`redrawn`).
-    input.addEventListener("blur", () => {
-      if (open && open.input === input && !open.held && !carrying && document.activeElement !== input) {
-        take();
-      }
-    });
   }
+
+  // **The edit is taken once the focus stands in another part.** A value the model refuses stays:
+  // the person may have only pressed a menu or a dialog. A cell held for the Insert Function
+  // dialog stays open (`catalog.js`), as does one whose table is drawn again (`redrawn`). A press
+  // that gives the focus to nothing takes nothing: the box gets it back (`regain` in `core.js`).
+  // Caution: **Not as the box's `blur` comes.** The table drawn again moves the focus, and the
+  // browser, which still moves it too, gives the press up: a find box pressed got no letters.
+  document.addEventListener("focusin", (e) => {
+    if (open && e.target !== open.input && !open.held && !carrying) take();
+  });
 
   // Moves the edit open in a cell into the formula bar's `box`, with its text: the cell's own box
   // becomes the copy, and takes no more keys.
@@ -376,9 +380,7 @@ function ksmdCellBox(ks, table) {
     }
     if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === ";" || e.key === ":")) {
       e.preventDefault();
-      const input = open.input;
-      input.setRangeText(ks.now(e.key === ":"), input.selectionStart, input.selectionEnd, "end");
-      input.dispatchEvent(new Event("input", { bubbles: true }));
+      ks.command(e.key === ":" ? "time" : "date");
       return;
     }
     if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) {

@@ -61,7 +61,7 @@ style-src 'unsafe-inline'; img-src blob:; connect-src 'self'; base-uri 'none'; f
 
 **Text arrives through `beforeinput`, which the page cancels.** The page runs the matching action, renders the blocks it changed, and puts the selection back from model spots. So the browser's own undo has nothing to undo. A drop of anything but an image is refused.
 
-**An input method's composition is the one edit the browser makes itself**, since it cannot be cancelled. While a composition lasts, the page renders nothing and runs no action. When it ends, the page waits one turn, then takes the change in the element's text as one transaction. The key press that starts an input method deletes a selection first. Voice typing and handwriting press no key, so there the start of the composition deletes it.
+**An input method's composition is the one edit the browser makes itself**, since it cannot be cancelled. While a composition lasts, the page renders nothing and runs no action. When it ends, the page waits one turn, then takes the change in the element's text as one transaction. The start of a composition takes chosen text out, so the browser composes in one place. Its end puts that text back first. What was composed then replaces it in one step of undo, and a composition given up leaves it chosen. **The key press before a composition changes nothing**, since the key may only turn the input method on. Voice typing and handwriting press no key at all.
 
 **The selection is two model spots.** A spot names a block, a list item and a UTF-8 offset into its text, or a gap. The page maps between spots and places on the page at each action, and keeps no place across one.
 
@@ -129,7 +129,20 @@ A tool that cannot act there is greyed out. **The choice of tools is this browse
 * **The menu bar and the quick access bar are each one stop of Tab.** The arrow keys move along them, as WAI-ARIA's menu bar and toolbar have it. The stop is the item the focus left last. Fifteen stops in the quick access bar made the document far to reach.
 * **Every small pop-up takes its keys and its place from one file** (`popup.js`). They are the status bar's menus, Paste Options, the quick access bar's menu and palette, and a column's filter. Each menu moves by Up, Down, Home and End. Esc closes any of them and gives the focus back, and each keeps off the window's bottom edge.
 
-**Esc, Cancel and Apply in a side panel give the focus back where it was before the panel opened**, as a dialog does. Page setup, Colour by value and a chart's panel are such panels. Left on the panel that went, the focus fell to the page's body, and the next key went nowhere.
+**Esc, Cancel and Apply in a side panel give the focus back where it was before the panel opened**, as a dialog does. Page setup, Colour by value and a chart's panel are such panels.
+
+**Words the editor refuses are not typed twice.** A question asks again, with the reason above it and the words offered (`ks.ask` in `ksmd/port/web/core.js`). A panel whose Apply is refused comes back as it was, and the status bar gives the reason.
+
+**What is typed has a place, whatever was pressed before it.** Some parts take no keys, such as a bar's blank or a greyed button. A press on one would leave the focus on the page's body, where a key goes nowhere. So would a menu or a panel that goes with the focus in it. One rule in `core.js` (`regain`) then gives the focus to the place the person works in. That is the open cell, the chosen cell, the chosen picture, or the text at its caret.
+
+* **A press on a button of the page's bars leaves the focus and the selection where they are.** Only a key gives such a button the focus. So a list opened by a press gives the focus back to the cell or the text. One opened by a key gives it back to its button.
+* **An open cell stays open through such a press**, with its text and its caret. Only a press that gives the focus to another part takes the edit.
+* **Three cases are left alone.** One is a finger's press, since the focus would open the keyboard on the screen. The others are an open dialog, and text chosen outside the document, as to copy the status bar's figures.
+
+**What a key or a command acts on stands in sight, however far the wheel took the page.** That is the caret, the chosen or open cell, or Find's match. The page scrolls as little as it can.
+
+* **`scroll-padding` in `page.css` is the room at the window's edges that the header, the status bar and the contents cover.** The browser's own scrolls keep clear of it, as the page's own do. A cell also keeps clear of its table's names and of the columns that stay ("The heading row of a long table" below).
+* **A press on the document scrolls nothing**, whatever it does. The pointer then stays over what was pressed, and a second press meets the same thing.
 
 **A chosen cell takes the spreadsheets' keys for moving** ("Choosing and editing cells" in [`SPEC-editing-page.md`](SPEC-editing-page.md) lists them):
 
@@ -205,9 +218,10 @@ A tool that cannot act there is greyed out. **The choice of tools is this browse
 
 **A range of cells runs from the chosen cell to a far corner** ("Choosing and editing cells" in [`SPEC-editing-page.md`](SPEC-editing-page.md)). A press on a column letter chooses that column's data cells. Shift with a press on a row number or a column letter reaches from the chosen cell's row or column.
 
-* **The range keeps the identities of its rows and columns.** A row added above it, a sort or an undo leaves it on the same cells. A formula follows other rules on a sort. One on a sorted row moves as a copy, but a reference the shift would take out of the table keeps its places. One in another table keeps a range over several rows on its places ("How references follow edits" in [`DESIGN-ksmd.md`](DESIGN-ksmd.md)).
+* **The range keeps the identities of its rows and columns.** A row added above it, a sort or an undo leaves it on the same cells. A sort that takes its rows apart leaves it at its places, so a whole column stays whole. A formula follows other rules on a sort. One on a sorted row moves as a copy, but a reference the shift would take out of the table keeps its places. One in another table keeps a range over several rows on its places ("How references follow edits" in [`DESIGN-ksmd.md`](DESIGN-ksmd.md)).
 * **On a chosen cell that is not open, the keys act on the range.** Delete and Backspace clear its cells as one step, and each cell keeps its look. A typed character opens the chosen cell with that character in place of its value.
-* **A command on a chosen range acts on the rows in sight alone, as in Excel** (`clear_cells` in `ksmd/edit/editor_tables.kspl`). Delete, a fill, a copy, a cut and Remove row are such commands. A row a filter or a closed group hides keeps its cells, and a copy leaves it out. Find and Replace pass over those rows too. So none of these commands changes a cell the person cannot see.
+* **A command on a chosen range acts on the cells in sight alone, as Excel's do on filtered rows** (`clear_cells` in `ksmd/edit/editor_tables.kspl`). Delete, a look, a number format, a fill, a cut, Remove row and Remove column are such commands. A row a filter or a closed group hides keeps its cells, and so does a column a closed group hides. Find and Replace pass over them too. So none of these commands changes a cell the person cannot see.
+* **A copy leaves out the hidden rows but holds the hidden columns**, as in Excel. So a paste puts each cell under its own column.
 * **An input method composes from the first key.** The focus stands in an invisible text box over the chosen cell, since Windows keeps an input method off where no text can be typed. What is typed or composed there opens the cell, and the box becomes its input, so a composition goes on unbroken.
 * **Copy, cut and paste act on the range.** A paste of one value fills every cell of the range. Cells copied in ksmd fill each place of the range that holds them whole. A paste of rows fills the table from the range's corner. A cut clears nothing: its cells wait for a paste that moves them ("Moving cells" below).
 * **A paste is not such a command: it fills row after row from the range's corner, hidden rows included**, as Excel does. It puts the copied lines one after another. A paste that moves cut cells is refused over a hidden row ("Moving cells" below).
@@ -258,7 +272,7 @@ A tool that cannot act there is greyed out. **The choice of tools is this browse
 * **A move is refused whole when a formula would grow past 4,096 bytes**, or when the table would pass its limits. Nothing changes then, and the page says why.
 * **Paste values while a cut waits is refused, and the cut still waits.** Excel offers no Paste Special for a cut, since cut cells move whole. The page says to press Ctrl+V, or to copy the cells for their values.
 * **Cells move only inside their own table.** A paste in another table is refused, and the page says to copy instead. A reference across tables would need the same care, and a person rarely moves cells between two tables.
-* **A cut of cells or whole rows over a hidden row is refused**, and the page says to show all rows or copy instead. The paste would move the hidden cells too, out of the person's sight. A paste of the cut onto a hidden row is refused with the same words. It would write over cells out of sight, and turn references to them into `#REF!`. Whole columns cut by their letters move whole, hidden rows and all, as a column moves with its filter.
+* **A cut over a hidden row or column is refused**, and the page says to show it or copy instead. The paste would move the hidden cells too, out of the person's sight. A paste of the cut onto a hidden row or column is refused with the same words. It would write over cells out of sight, and turn references to them into `#REF!`. Whole columns cut by their letters move whole, hidden rows and all, as a column moves with its filter. Whole rows move with their hidden columns.
 
 ### Filling cells
 
@@ -275,7 +289,7 @@ A tool that cannot act there is greyed out. **The choice of tools is this browse
 
 **The commands act on every row or column the range spans, as one step**, as in Excel and Google Sheets. "Rows and columns" in [`SPEC-editing-page.md`](SPEC-editing-page.md) holds them. A refused removal changes nothing.
 
-* **A row a filter or a closed group hides counts for none, as in Excel.** So a range over a hidden row never removes a row the person cannot see.
+* **A hidden row or column counts for none.** So a range over one never removes a line the person cannot see.
 
 ### Moving rows and columns
 
@@ -313,7 +327,7 @@ A tool that cannot act there is greyed out. **The choice of tools is this browse
 
 **In a cell, chosen or open, Alt+Right makes its column one character wider and Alt+Left one narrower.** Each press is one step of undo. The keys work in the cell because a keyboard already reaches it; a focusable edge would be one more Tab stop on every table. **Column width… and Row height… ask for a number**, as Excel's dialogs do. Both stand in the Size flyout of the Table menu and the right-click menu, beside Fit column width. Each change is one step of undo.
 
-* **Only the data rows in sight take the height**, as in Excel. A row a filter or a closed group hides keeps its own. Row height cannot be pressed on the names row, which takes the height its text needs.
+* **Only the data rows in sight take the height**, as in Excel. A row a filter or a closed group hides keeps its own, and a hidden column its width. Row height cannot be pressed on the names row, which takes the height its text needs.
 
 ### The heading row of a long table
 
@@ -321,7 +335,7 @@ A tool that cannot act there is greyed out. **The choice of tools is this browse
 
 * **A table never scrolls in a box of its own.** A box would take the mouse wheel in the middle of a document, and its heading would hide under the header. A table wider than the page reaches past it, and the page scrolls sideways.
 * **The header (the menu bar and the quick access bar) stands at the window's top left, however far the page scrolls** (`position: fixed` on `.top`). Stuck to the top alone, it went off to the left with a wide table. The page keeps the header's height free above the document, and the contents' width beside it.
-* **The row numbers and the first column stay in sight while the page scrolls sideways** (`position: sticky` on each row's first two cells). So a row of a wide table keeps its name, as a spreadsheet's frozen first column does. `table.js` measures the row numbers' width, so the first column stands just right of them. It measures a table that an include shows too.
+* **The row numbers and the first column stay in sight while the page scrolls sideways** (`position: sticky` on each row's first two cells). So a row of a wide table keeps its name, as a spreadsheet's frozen first column does. `table.js` measures the row numbers' width, so the first column stands just right of them. It measures the names' height and the first column too, which a cell scrolled to keeps clear of. It measures a table that an include shows too.
   * **They stay only in a table that the page can scroll past sideways** (`pinned`). Elsewhere a cell that stays has no effect, and thousands of them slowed each scrolled frame about threefold. `table.js` checks again when the tables are drawn, and when the window, the zoom or the contents' width changes.
 * **On paper, the browser repeats the `thead` on each page.**
 
@@ -458,7 +472,7 @@ A tool that cannot act there is greyed out. **The choice of tools is this browse
 
 * **In one cell, it types `=sum(...)` over the whole column above, and leaves the cell open with the range selected.** Enter takes it, and typing changes the range. Where nothing stands above, it takes the row to the left.
 * **The range is the whole column above, not the numbers up to the first gap**, which would leave out the numbers above an empty cell. The names' row is never in the range.
-* **With a range chosen, each column of numbers gets its total under them, as one step.** The total goes in the range's last row where that row is empty, or else in the row under it. A row that holds a value is never written over.
+* **With a range chosen, each column of numbers gets its total under them, as one step.** The total goes in the range's last row where that row is empty, or else in the next row in sight under it. A row that holds a value is never written over.
 
 ### A document's own functions on the page
 
@@ -505,6 +519,8 @@ sequenceDiagram
 **An included file's blocks take no command of their own.** That file is edited in a tab of its own, so the Picture menu acts on the include as a whole. Its tables show their names as text, not as a Rename button.
 
 * **A gap stays while the focus is in a bar, a menu or a dialog**, and while work that ends later shows the document again. The caret comes back there. Without it, the blocks below moved up a line, then down again as the focus came back. A press made then landed a row too high.
+* **What is pressed stays under the pointer until the pointer leaves the place, or a key comes** (`held` in `ksmd/port/web/input.js`). A press takes a gap above away, or closes an open cell, so the blocks below move up. The block pressed keeps that room above it. Without it, a hand that slipped by one pixel chose the line below, and the next letter went there.
+* **In a table, a pointer that moved by up to 4 pixels is still a press, not a drag** (`leftPress` in `ksmd/port/web/core.js`). A table keeps no such room, because its cells act as the button goes down.
 
 **An image and an include show what their clauses say.** Opened from a file, the page shows an image's path, alternate text and caption, and a marked box naming an include's path. Served by the local server, it shows the image and the included blocks in place ("The file lifecycle" in [`DESIGN-ksmd.md`](DESIGN-ksmd.md)).
 

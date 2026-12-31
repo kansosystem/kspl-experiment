@@ -4,7 +4,7 @@
 // is driven through the browser's own input events, as `main.mjs` drives the rest, and checked by
 // the saved source and its undo.
 // `tables(t)` takes the driver's calls and `main.mjs`'s helpers, and returns its sections.
-import { ALT, CTRL, H, SHIFT, cellAt, cellText, check, rowsShown } from "./drive.mjs";
+import { ALT, CTRL, H, SHIFT, cellAt, cellText, check, hiddenBy, rowsShown } from "./drive.mjs";
 
 
 export function tables({ page, media, js, settle, press, type, select, click, menu, load, saves, rightClick,
@@ -13,18 +13,6 @@ export function tables({ page, media, js, settle, press, type, select, click, me
   // A row's number and a column's letter, which choose the whole row or column.
   const rowNumber = (k) => `#doc tbody tr:nth-child(${k}) th.row-number`;
   const letter = (k) => `#doc thead tr:first-child th:nth-child(${k + 1})`;
-  // Whether the caret's block stands inside the window, below the header.
-  const caretInSight = () => js(`(() => {
-    const s = window.getSelection();
-    if (s.rangeCount === 0) return false;
-    let r = s.getRangeAt(0).getBoundingClientRect();
-    if (r.height === 0) {
-      const n = s.focusNode.nodeType === 1 ? s.focusNode : s.focusNode.parentElement;
-      r = n.getBoundingClientRect();
-    }
-    const top = document.querySelector(".top").getBoundingClientRect().bottom;
-    return r.top >= top - 1 && r.bottom <= window.innerHeight + 1;
-  })()`);
   const filler = Array.from({ length: 60 }, (_, k) => `Line ${k + 1}`).join("\n\n");
   const table = ':::table name="t"\n| "a" |\n| 1 |\n:::\n';
 
@@ -619,8 +607,7 @@ export function tables({ page, media, js, settle, press, type, select, click, me
         await act();
         await settle();
         check(await sel() === at, `${what}: the caret stands where the block was`, await sel());
-        check(await caretInSight(), `${what}: and the page shows it`,
-          await js("String(window.scrollY)"));
+        check(await hiddenBy(js) === "", `${what}: and the page shows it`, await hiddenBy(js));
         await type("X");
         await saves(`${what}: so typing goes there`, typed);
         await menu("undo");
@@ -673,7 +660,7 @@ export function tables({ page, media, js, settle, press, type, select, click, me
         await press(key);
         check(await sel() === at, `${what}: the caret goes to the text beside the table`, await sel());
         if (at.startsWith("[0")) check(await js("!document.querySelector('#doc .gap')"), `${what}: and no gap stands there`);
-        check(await caretInSight(), `${what}: the caret stands in sight`, String(await scrolled()));
+        check(await hiddenBy(js) === "", `${what}: the caret stands in sight`, await hiddenBy(js));
         check(await scrolled() > before / 2, `${what}: and the window did not jump to the top`,
           `${before} to ${await scrolled()}`);
       };
@@ -872,6 +859,10 @@ export function tables({ page, media, js, settle, press, type, select, click, me
       })())`);
       check(labels === JSON.stringify([true, true, true, true, long]),
         "a chart's labels thin out and stand apart, and a long one is cut with its text as a tooltip", labels);
+      await load(`${H}:::table name="t"\n| "a" | "n" |\n| 2024 | 3 |\n| =0.1+0.2 | 4 |\n| 0.5 {format="percent:0"} | 5 |\n` +
+        '| 2026-01-02 {format="date:yyyy/mm/dd"} | 6 |\n:::\n\n:::chart table="t" kind="bar" labels="a" values="n"\n:::\n');
+      const asCells = await js("Array.from(document.querySelectorAll('#doc .chart .chart-label'), (t) => t.textContent).join(' ')");
+      check(asCells === "2024 0.3 50% 2026/01/02", "a chart's label reads as its cell does", asCells);
     },
 
     // A colour scale fills each number's cell from white at the least to its colour at the

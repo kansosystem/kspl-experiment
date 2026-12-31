@@ -644,7 +644,8 @@ exports.activate = function (context) {
             sendDidClose(document);
         }))
     );
-    const watcher = track(vsc.workspace.createFileSystemWatcher('**/*.' + KSPL_LANG));
+    const watcher = track(
+        vsc.workspace.createFileSystemWatcher('**/{*.' + KSPL_LANG + ',ksplc.toml}'));
     context.subscriptions.push(
         watcher,
         track(watcher.onDidCreate(uri => noteDiskChange(uri, FILE_CREATED))),

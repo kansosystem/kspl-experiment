@@ -92,9 +92,10 @@ fn main(): Void!Failure
 | `e.finish()` | Gives the changed file's bytes |
 
 * **Call `add` first, then `replace` the part that uses the new one.** That part's XML must hold the ID, which only `add` knows.
+* **A part just added can use another new part**, as a new header uses its picture. Add the header with `.data = ""`, add the picture, then `replace` the header with the text that holds the ID.
 * **A part that is not named is copied as it stands**: its packed bytes, its place, its time and its attributes.
 * **Use `fs.replace_file` to write over the old file.** It writes a file beside it, then renames that one. So a failure half way leaves the old file whole.
-* **`replace` refuses a part that is not in the file** (`no_part`), so a mistyped name adds nothing.
+* **`replace` refuses a part that is neither in the file nor just added** (`no_part`), so a mistyped name adds nothing.
 * **To change one place inside a part**, use the places ksxml gives ("Change one place, and keep the rest" in [`lib/ksxml/README.md`](../ksxml/README.md)).
 
 ## Run it

@@ -4,20 +4,21 @@
 "use strict";
 
 // The commands' handlers, by name. The file that does a command's work registers it (`ks.handle`),
-// with what the command needs: a chosen cell of a table (`table`), a chosen picture (`picture`:
-// an image, a chart, a diagram or an included file; `picture.js`), whether Repeat does it again
+// with what the command needs: a chosen cell of a table (`table`), the caret in the text and not in
+// a cell (`text`), a chosen picture (`picture`: an image, a chart, a diagram or an included file;
+// `picture.js`), whether Repeat does it again
 // (`repeat`), whether Read-only leaves it (`looks`), when else it can act (`when`, given the chosen
-// cell), and whether it runs as the browser's own, before an open cell is taken (`direct`). So a
-// command's work stands in one file, `commands.js` says what it is called, and this file only
-// looks it up.
+// cell), what it does in an open cell instead of taking it (`open`, given the cell's box), and
+// whether it runs as the browser's own, before an open cell is taken (`direct`). So a command's
+// work stands in one file, `commands.js` says what it is called, and this file only looks it up.
 function ksmdHandlers(ks) {
   const handlers = new Map();
   ks.handle = (names, run, how = {}) => {
     for (const name of [].concat(names)) {
       if (handlers.has(name)) throw new Error(`The command ${name} has two handlers.`);
       handlers.set(name, { run, table: !!how.table, picture: !!how.picture, repeat: !!how.repeat,
-        looks: !!how.looks,
-        when: how.when || null, direct: !!how.direct });
+        looks: !!how.looks, text: !!how.text,
+        when: how.when || null, open: how.open || null, direct: !!how.direct });
     }
   };
   ks.handler = (name) => handlers.get(name) || null;
@@ -82,6 +83,7 @@ function ksmdCommands(ks) {
       running -= 1;
       if (running === 0) {
         const h = ks.handler(name);
+        if (acted && !(h && h.table)) ks.showCaret();
         if (h && h.repeat) repeat = () => ks.command(name);
         else if (acted && name !== "undo" && name !== "redo") repeat = null;
         ks.showRedo();
@@ -115,8 +117,8 @@ function ksmdCommands(ks) {
   // to the place the focus stands as a paste event, so it acts as Ctrl+V does there. A browser can refuse to read, or lack the means: a cut waiting in the page then
   // still moves, and anything else asks for Ctrl+V. With `values`, it acts as Ctrl+Shift+V does.
   async function paste(values) {
-    const at = document.activeElement && ks.root.contains(document.activeElement) ?
-      document.activeElement : ks.root;
+    const a = document.activeElement;
+    const at = a && (ks.root.contains(a) || a.matches("input, textarea")) ? a : ks.root;
     const data = new DataTransfer();
     try {
       if (navigator.clipboard.read) {
@@ -153,6 +155,8 @@ function ksmdCommands(ks) {
   // chosen cell, and says so where none is chosen.
   const command = (name, h) => {
     ks.flush();
+    const open = h.open && ks.table.editing();
+    if (open) return h.open(name, open.input);
     if (!ks.table.take()) return null;
     if (h.picture) {
       const p = ks.picture.chosen();
@@ -162,8 +166,12 @@ function ksmdCommands(ks) {
       }
       return h.run(name, p);
     }
-    if (!h.table) return h.run(name);
     const c = chosen();
+    if (h.text && c) {
+      ks.say("A table cell has no kind of block. Press in the text first.");
+      return null;
+    }
+    if (!h.table) return h.run(name);
     if (!c) {
       ks.say("Choose a cell of the table first.");
       return null;
@@ -253,7 +261,7 @@ function ksmdCommands(ks) {
   };
   // A list or a quote pressed where it stands already turns back into paragraphs, as in Word.
   ks.handle(Object.keys(kinds), synced((name) => ks.act("ksmd_web_kind",
-    ...(isOn(name, ks.hereNow()) ? kinds.p : kinds[name]))), { repeat: true });
+    ...(isOn(name, ks.hereNow()) ? kinds.p : kinds[name]))), { repeat: true, text: true });
   // On chosen cells, Strong and Emphasis make the whole cell bold or italic, as Excel's do; in
   // text they mark the selection. Underline and Strikethrough are a cell's alone, since a mark in
   // the text has no way to write them. Each pressed on a cell that has it takes it away.
@@ -270,10 +278,22 @@ function ksmdCommands(ks) {
     return ks.act("ksmd_web_mark", marks[name], 0);
   }, { repeat: true });
   ks.handle(["indent", "outdent"], synced((name) => ks.act("ksmd_web_indent", name === "indent" ? 1 : 0)),
-    { repeat: true });
+    { repeat: true, text: true });
   ks.handle("divider", synced(() => ks.act("ksmd_web_divider")), { repeat: true });
-  ks.handle(["date", "time"], synced((name) => ks.act("ksmd_web_type", ks.put(ks.now(name === "time")), 0)),
-    { repeat: true });
+  // Today's date or the time goes where the person works: into the chosen cell, opened with it so
+  // Enter keeps it, or at the caret in an open cell or in the text.
+  ks.handle(["date", "time"], synced((name) => {
+    const now = ks.now(name === "time");
+    if (!ks.inTable()) return ks.act("ksmd_web_type", ks.put(now), 0);
+    const c = ks.range.collapse();
+    ks.table.openWith(c.block, c.row, c.column, now, now.length, now.length);
+    return null;
+  }), { repeat: true, open: (name, box) => {
+    box.focus({ preventScroll: true });
+    box.setRangeText(ks.now(name === "time"), box.selectionStart, box.selectionEnd, "end");
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+    return null;
+  } });
   // Insert ▸ Image… chooses a file, which then goes in as a pasted image does (`addImage` in
   // `file.js`): written in the document's data folder, its clause at the caret.
   ks.handle("image", synced(() => {
@@ -301,12 +321,20 @@ function ksmdCommands(ks) {
     ks.addClause(name);
     return null;
   }));
+  // Asks where a link goes, and writes a space or a parenthesis in the answer as a file holds it:
+  // a heading's text and many a web address have them.
+  ks.askLink = (question, now, act) => ks.ask(question, now, (to) => act(to.trim().replace(/[ ()]/g,
+    (c) => ({ " ": "%20", "(": "%28", ")": "%29" })[c])));
   ks.handle("link", synced(() => {
     // A chosen cell takes the link on its text.
-    if (ks.inTable() && ks.cell && ks.cell.row >= 0) return ks.table.askLink();
-    const to = window.prompt("Link to an https:, http: or mailto: address, or a #place", "https://");
-    if (to === null) return null;
-    return ks.act("ksmd_web_mark", 3, ks.put(to.trim()));
+    const c = chosen();
+    if (c && c.row >= 0) return ks.table.askLink(c);
+    if (ks.picture.chosen() || String(ks.sel.a) === String(ks.sel.f)) {
+      ks.say("Select the words to link first.");
+      return null;
+    }
+    return ks.askLink("Link to an https:, http: or mailto: address, or a #place", "https://",
+      (to) => ks.act("ksmd_web_mark", 3, ks.put(to)));
   }));
   ks.handle("table", synced(() => {
     const r = ks.act("ksmd_web_insert_table", 3, 2);
@@ -404,7 +432,13 @@ function ksmdCommands(ks) {
     if (ks.where === "cell" && chosen()) {
       const r = ks.table.range();
       ks.table.take();
-      return ks.act("ksmd_web_cell_look", r.block, r.r1, r.c1, r.r2, r.c2, parts[part], ks.put(value));
+      const kept = ks.range.hiddenRows(r.block, r.r1, r.r2).join(",");
+      return ks.act("ksmd_web_cell_look", r.block, r.r1, r.c1, r.r2, r.c2, parts[part], kept.length,
+        ks.put(kept + value) - kept.length);
+    }
+    if (ks.picture.chosen()) {
+      ks.say("A picture has no text to format. Put the caret in text, or choose cells.");
+      return null;
     }
     ks.sync();
     if (part === "all") return ks.act("ksmd_web_clear_look");
@@ -500,12 +534,9 @@ function ksmdCommands(ks) {
   }
   ks.handle(Object.keys(auto), (name) => ks.setAuto(name, !auto[name]), { looks: true });
 
-  // The chosen cell, while its table still stands where it was chosen.
-  const chosen = () => {
-    const c = ks.cell;
-    const el = c && ks.view.blocks()[c.block];
-    return el && el.classList.contains("table") ? c : null;
-  };
+  // The chosen cell while the person works in its table. `ks.cell` still holds it once the caret is
+  // back in the text: Remove row there took a row that could stand out of sight.
+  const chosen = () => (ks.inTable() ? ks.range.shown() : null);
 
   // Enables only the commands that can act now, so no item is pressed for nothing. Read-only
   // leaves those whose handler only looks: finding, the view, printing, files, filters and CSV.
@@ -547,7 +578,7 @@ function ksmdCommands(ks) {
         continue;
       }
       if (!h || !h.table) {
-        el.disabled = ks.readOnly && !(h && h.looks);
+        el.disabled = (ks.readOnly && !(h && h.looks)) || !!(h && h.text && c);
         continue;
       }
       el.disabled = !c || (ks.readOnly && !h.looks) || (!!h.when && !h.when(c));

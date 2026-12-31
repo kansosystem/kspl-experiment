@@ -84,6 +84,7 @@
 | `ksagent ask --out=table.md team "How many days?"` | 2 | `'--out' does not take effect on the subcommand 'ask'` |
 | `ksagent eval --out=table.txt team team/questions.md` | 1 | `--out must name a .md or a .ksmd file` |
 | `ksagent eval --out=/table.md team team/questions.md` | 1 | `--out: the path must stay inside the folder` |
+| `ksagent eval --out=questions.md team team/questions.md` | 1 | `--out: the table would replace the questions in this file` |
 
 ### What `ask` prints
 
@@ -116,6 +117,7 @@ Such a file can hold the answer, above all where the answer is "not found". Save
 | `PDF` | Save it as text, Word or Excel |
 | `password, or old format` | Save it with no password. An old file under a new name needs saving again too |
 | `too large` | Split it: a text file may hold 8 MiB, and a Word or Excel file 32 MiB |
+| `name not accepted` | Rename the file or its folder. ksagent takes no name that holds `\`, `:`, `*`, `?`, `"`, `<`, `>` or `\|`, none that ends in `.` or a space, and none that Windows reads as another name, such as `CON` or `PROGRA~1` |
 | `cannot be opened` | The file is damaged, holds more than ksagent unpacks, or another program or its permissions keep it closed |
 
 **No line speaks of a binary file**, such as a picture. A file with a NUL byte counts as binary, a text saved as UTF-16 among them.
@@ -188,7 +190,7 @@ Its other rules are the local server's ([`docs/SPEC-local-server.md`](../../docs
 ### On the page
 
 * **Stop** stops the answer within about 2 seconds. The page then marks it stopped; any text written so far stays, marked as not whole and not checked.
-* **Ask again** asks a stopped or failed question once more, as a new question.
+* **Ask again** asks a stopped or failed question once more, as a new question. A double-click asks one question, and so does Enter held down.
 * **New conversation** starts another conversation. The list on the left holds every conversation at the top of the folder.
 * **The last 4 questions and answers**, up to 16 KiB, go with a new question as the conversation so far.
 * **When the model server cannot be reached or fails, the answer says so in one line.** Run `make chat` again, then press Ask again.
@@ -225,7 +227,7 @@ Expect: none
 * `Expect: <path> <from>-<to>` names the file under the folder and the lines that hold the answer.
 * `Expect: none` says the files do not hold the answer. **Include such questions**: they show whether a model invents an answer rather than say it found none.
 * Write the questions as the people who will use ksagent would ask them, in their words.
-* **The questions file and the `--out` file can stand in the folder.** The tools leave both out while `eval` runs, and a source in either fails the check.
+* **The questions file and the `--out` file can stand in the folder**, as two files. The tools leave both out while `eval` runs, and a source in either fails the check.
 
 `eval` prints a table, one row per question:
 

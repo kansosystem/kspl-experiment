@@ -25,7 +25,7 @@ function ksmdBar(ks) {
     b.setAttribute("aria-label", "Formula bar");
     b.addEventListener("mousedown", () => {
       pressed = true;
-      // An edit open in the cell stays open while the focus comes here (`blur` in `cellbox.js`).
+      // An edit open in the cell stays open while the focus comes here (`focusin` in `cellbox.js`).
       if (ks.table.editing()) ks.table.hold(true);
     });
     b.addEventListener("focus", () => take(b));

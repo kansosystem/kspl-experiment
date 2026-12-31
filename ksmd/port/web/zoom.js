@@ -28,8 +28,12 @@ function ksmdZoom(ks) {
     document.documentElement.style.setProperty("--doc-zoom", String(percent / 100));
     level.textContent = `${percent}%`;
     level.setAttribute("aria-label", `Zoom ${percent}%. Choose a zoom`);
+    // At the last step a button greys, and a greyed one keeps no focus. The level takes it, not the
+    // text, which would take the key's next press with it.
+    const pressed = document.activeElement;
     out.disabled = percent <= ZOOM_STEPS[0];
     into.disabled = percent >= ZOOM_STEPS[ZOOM_STEPS.length - 1];
+    if (pressed === out && out.disabled || pressed === into && into.disabled) level.focus();
     if (block) window.scrollBy(0, block.getBoundingClientRect().top - before);
     try {
       localStorage.setItem("ksmd.zoom", String(percent));

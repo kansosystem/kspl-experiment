@@ -369,7 +369,7 @@ onmessage = (e) => {
     m.tabIndex = -1;
     menu = m;
     fill(entries());
-    const opened = ks.popup(m, "menu", { at: item, above: true, from: item, back: () => item.focus(),
+    const opened = ks.popup(m, "menu", { at: item, above: true, from: item,
       focus: m.querySelector("button") || m, onClose: () => { if (menu === m) menu = null; } });
     if (!opened) menu = null;
   });

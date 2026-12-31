@@ -88,9 +88,10 @@ priv fn lower_substitute(expr_node: Ast_node$@, lctx: Lowering_ctx$@, gives_valu
     discard: = !gives_value && expr_node != null && expr_node.is_arc_fresh(lctx)
     if expr_node == null
         return false
-    take: = lower_arc.Arc_take.decide(expr_node if gives_value else null, lctx)
+    owes: = gives_value && expr_node.arc_owes(lctx)
     expr_node.lower(lctx)
-    take.retain(expr_node, lctx)
+    if owes
+        lower_arc.arc_retain(expr_node, lctx)
     if discard
         lower_arc.arc_release_now(expr_node, lctx)
     return discard
@@ -113,9 +114,10 @@ priv fn lower_into_block(lctx: Lowering_ctx$@, node: Ast_node$@, loc: base_ast.L
     //< there. So a ternary is a fresh value whichever way it went.
     start: = lctx.pre_stmts.len
     lctx.relocating += 1
-    take: = lower_arc.Arc_take.decide(node, lctx)
+    owes: = node.arc_owes(lctx)
     node.lower(lctx)
-    take.retain(node, lctx)
+    if owes
+        lower_arc.arc_retain(node, lctx)
     lctx.relocating -= 1
     block: = Ast_node.build_block(loc)
     lctx.flush_pre_stmts_to_node(start, block)
@@ -130,8 +132,17 @@ impl Ast_node
             //< output, so the caller decides it.
         call_node: = build_linked_method_call(recv, method_node, args, res_type_id, loc)
         lctx.pre_stmts.push(lctx.build_let_decl(tmp_name, res_type_id, call_node, loc))
-        r.morph(.k_identifier, tmp_name)
-        r.type_id = res_type_id
+        r.become_tmp(tmp_name, res_type_id)
+
+    priv fn become_tmp(r: Self$@, name: U8[], type_id: I32) //<
+        //< It turns itself into the name of a temporary, which holds a value of that type
+        //< Caution: **Drop the link to what computed the value.** Where that value is called
+        //< (`table[0](21)`), the name read as the linked method, and the C called `get` again.
+        r.morph(.k_identifier, name)
+        r.type_id = type_id
+        r.def_node = null
+        r.sym_ptr = null
+        r.ival = 0
 
     priv fn finalize_or_void(r: Self$@, name: U8$[], type_id: I32, is_void: Bool) //<
         //< It turns itself into an empty node where void, else into a reference to the temporary
@@ -139,8 +150,7 @@ impl Ast_node
             r.morph(.k_empty, "")
             r.type_id = I32::sema_type_env.Builtin_type_id.void_type
         else
-            r.morph(.k_identifier, name)
-            r.type_id = type_id
+            r.become_tmp(name, type_id)
 
     priv fn lower_logical_op(r: Self$@, lctx: Lowering_ctx$@, is_and: Bool)
         lhs: = r.get_binary_left()
@@ -167,11 +177,11 @@ impl Ast_node
         then_block.add_child(Ast_node.build_assign_stmt(then_ident, rhs, loc))
 
         lctx.pre_stmts.push(Ast_node.build_if_stmt(cond_expr, then_block, null, loc))
-        r.morph(.k_identifier, tmp_name)
-        r.type_id = bool_id
+        r.become_tmp(tmp_name, bool_id)
 
     priv fn lower_try_op(r: Self$@, lctx: Lowering_ctx$@)
-        loc: = r.loc
+        // The `!`'s own place: a chain over several lines begins above it.
+        loc: = r.get_child(1).loc
         recv_owned: = r.get_postfix_receiver().is_arc_fresh(lctx)
         u: = setup_result_unwrap(r.get_postfix_receiver(), r.type_id, lctx, loc)
         // The error of a Result a binding keeps is a copy, so the caller gets a count of its own.
@@ -341,7 +351,7 @@ impl Ast_node
         //< function) runs as a statement before the result, which holds nothing. The operand order
         //< (`order.kspl`) has already put what came before it into temporaries.
         //< A managed value read from memory is retained here, so the Result has a count of its own.
-        take: = lower_arc.Arc_take.decide(r.get_result_wrap_inner(), lctx)
+        owes: = r.get_result_wrap_inner().arc_owes(lctx)
         r.lower_default(lctx)
         inner: = r.get_result_wrap_inner()
         if inner.kind_id == .k_empty || sema_type_env.is_void(inner.type_id)
@@ -350,7 +360,8 @@ impl Ast_node
                     .push(Ast_node(.k_stmt_expr, "expr", r.loc).add_child(inner))
             r.become_result_ok(null)
             return
-        take.retain(inner, lctx)
+        if owes
+            lower_arc.arc_retain(inner, lctx)
         r.become_result_ok(inner)
 
     fn lower_fallback_stmt(r: Ast_node$@, lctx: Lowering_ctx$@) //<
@@ -388,10 +399,6 @@ impl Ast_node
         if r.ival == base_ast_ext.BUILDS_IN_PLACE
             lctx.building = right
 
-        // ARC's retain/release is decided before lower_default changes the expression's shape (the
-        // same reason as in lower_arc_var_decl).
-        owed: = r.lower_arc_assign(lctx)
-
         // A fresh managed value the statement throws away (`mk(5)`, `pass(mk(6))`) is released at
         // once. A catch's is released inside, on success alone (lower_expr_catch_chain), since only
         // then does it hold one.
@@ -418,10 +425,11 @@ impl Ast_node
         by_set: =
             left.kind_id == .k_expr_postfix && left.postfix_op_text().equals("[") &&
             left.def_node.is_fn_decl() && !lctx.sema.env.is_place_index_node(left)
+        overwrites: = !by_set && r.arc_overwrites(lctx)
         defer $ops: = Operand_order()
         // Through `set`, the value is its third parameter, and takes a count where that does.
         ops.add_value(r, 2,
-            (left.def_node.arc_param_takes(2, lctx) if by_set else owed.type_id != 0), lctx)
+            (left.def_node.arc_param_takes(2, lctx) if by_set else overwrites), lctx)
 
         if by_set
             loc: = r.loc
@@ -459,13 +467,15 @@ impl Ast_node
         ops.apply(lctx)
         r.lower_default(lctx)
         ops.finish(lctx)
-        r.finish_arc_assign(lctx, owed)
+        if overwrites
+            r.finish_arc_assign(lctx)
 
     fn lower_postfix_index_operator(r: Ast_node$@, lctx: Lowering_ctx$@, ops: Operand_order$@) //<
         //< A subscript through a method (`at`, `at_ref` or `get`) becomes that method's call
         //< ops holds the operands, ordered by order_index_operands; their counts go in before the
         //< call.
-        loc: = r.loc
+        // The index's own place: a chain over several lines begins above it.
+        loc: = r.get_postfix_member().loc
         res_type_id: = r.type_id
         method_node: = r.def_node
 
@@ -547,11 +557,15 @@ impl Ast_node
         if op_text.equals("(")
             r.order_call_operands(lctx, ops@)
             r.hoist_method_receiver(lctx)
+        // Asked before the lowering, which can hold the array in a temporary of the block it is in.
+        unnamed: =
+            op_text.equals("::") &&
+            !lctx.sema.env.is_place_expr(r.get_postfix_receiver())
         if op_text.equals("::")
             r.hoist_counted_array(lctx)
         r.lower_default(lctx)
-        if op_text.equals("::")
-            r.lower_lasting_array(lctx)
+        if unnamed
+            r.hold_unnamed_array(lctx)
         ops.finish(lctx)
         // A call returning through a pointer needs a place to fill. Where no place takes its value
         // fresh, a temporary is that place (`lower/in_place.kspl`).
@@ -565,46 +579,48 @@ impl Ast_node
         tmp_name: = lctx.gen_tmp_name()
         call: = base_core.arena.create(r$)
         r.children = base_ast.empty_child_list()
-        r.morph(.k_identifier, tmp_name)
-        r.def_node = null
-        r.sym_ptr = null
-        r.ival = 0
+        r.become_tmp(tmp_name, call.type_id)
         lctx.pre_stmts.push(lctx.build_let_decl(tmp_name, call.type_id, call, call.loc))
 
     priv fn hoist_counted_array(r: Self$@, lctx: Lowering_ctx$@) //<
-        //< A slice made of an array literal of counted values (`Rc<|I32|>[]::{ a, b }`)
-        //< The literal retains each element, so the array goes into a temporary the scope releases,
+        //< A slice made of a new array of counted values (`Rc<|I32|>[]::{ a, b }`, `[]::two()`)
+        //< Each element brings its count, so the array goes into a temporary the scope releases,
         //< as a binding of it would be. Written in place, nothing owned it, and each call leaked
         //< every element. Where the slice leaves its block, the temporary is the statement's.
         if !lctx.can_own_temporaries() || !lctx.sema.env.is_slice(r.type_id)
             return
         arr: = r.get_postfix_receiver()
-        if arr.kind_id != .k_struct_literal || !lctx.sema.env.is_array(arr.type_id) ||
-            !lctx.sema.env.type_is_managed(arr.type_id)
-            return
         level: = lctx.lasting_decls
+        // The block that owns `f()` ends before a slice of `f().cells` that leaves it.
+        leaves: =
+            level != null && arr.arc_owes(lctx) && !lctx.sema.env.is_place_expr(arr)
+        if !lctx.sema.env.is_array(arr.type_id) || !(leaves || arr.arc_needs_owner(lctx))
+            return
         r.set_child(0,
             (arr.arc_hoist_owned_at(lctx, level.decls, level.cleanup) if level != null
             else arr.arc_hoist_owned(lctx)))
 
-    priv fn lower_lasting_array(r: Self$@, lctx: Lowering_ctx$@) //<
-        //< A slice made of an array literal, where the slice leaves the block it is built in
-        //< The array goes into a temporary declared at `lasting_decls`, and the slice points into
-        //< that. Written in place, it would be a C compound literal, whose storage ends with the
-        //< branch's block: a read after the branch is undefined (gcc reuses that stack slot).
-        if lctx.lasting_decls == null || !lctx.sema.env.is_slice(r.type_id)
+    priv fn hold_unnamed_array(r: Self$@, lctx: Lowering_ctx$@) //<
+        //< A slice made of an array the source names no place for (a literal, a call's result, a
+        //< part of either), already lowered
+        //< The slice points into a temporary of the block it stands in, or of `lasting_decls`
+        //< where it leaves that block. Written in place, the array's storage would end too early in
+        //< C: a call's result with its statement, a compound literal with its block. A read after
+        //< that is undefined (gcc reuses that stack slot).
+        if !lctx.in_fn_body || !lctx.sema.env.is_slice(r.type_id)
             return
         arr: = r.get_postfix_receiver()
-        if arr.kind_id != .k_struct_literal || !lctx.sema.env.is_array(arr.type_id)
+        if !lctx.sema.env.is_array(arr.type_id)
             return
         loc: = arr.loc
-        tmp_name: = lctx.gen_tmp_name()
-        slot_id: = lctx.sema.env.copy_value_type(arr.type_id)
-        lctx.lasting_decls.decls
-            .push(lctx.build_let_decl(tmp_name, slot_id, Ast_node.build_empty(loc), loc))
-        lctx.pre_stmts
-            .push(Ast_node.build_assign_stmt(Ast_node.build_ident(tmp_name, slot_id, loc), arr, loc))
-        r.set_child(0, Ast_node.build_ident(tmp_name, arr.type_id, loc))
+        if lctx.lasting_decls == null
+            // C keeps a compound literal to the end of its block, as the temporary would live. An
+            // array that is a place by now stands in such a temporary already.
+            if arr.kind_id != .k_struct_literal && !lctx.sema.env.is_place_expr(arr)
+                r.set_child(0, arr.hoist_to_tmp(lctx, loc))
+            return
+        r.set_child(0,
+            lctx.hold_lasting(arr, lctx.sema.env.copy_value_type(arr.type_id)))
 
     priv fn hoist_index_receiver(r: Self$@, lctx: Lowering_ctx$@) //<
         //< It copies a subscript's slice receiver with a side effect into a temporary
@@ -658,16 +674,13 @@ impl Ast_node
         callee: = r.get_child(0)
         if callee.kind_id == .k_method_access || callee.kind_id == .k_generic_method
             obj: = callee.get_postfix_receiver()
-            by_address: =
+            is_direct: =
                 obj != null &&
-                lctx.sema.env.trait_def_of_receiver(obj.type_id).is_none() &&
-                callee.receiver_wants_ptr(lctx.sema)
-            if !by_address && obj != null &&
-                lctx.sema.env.trait_def_of_receiver(obj.type_id).is_none() &&
-                r.arc_receiver_takes(lctx)
-                ops.add_value(callee, 0, true, lctx)
+                lctx.sema.env.trait_def_of_receiver(obj.type_id).is_none()
+            if is_direct && !callee.receiver_wants_ptr(lctx.sema)
+                callee.add_receiver_value(lctx, ops, 0, r.arc_receiver_takes(lctx))
             else
-                ops.add(callee, 0, by_address)
+                ops.add(callee, 0, is_direct)
         else if !callee.is_path_or_ident() || callee.names_variable()
             ops.add(r, 0, false)
         r.add_arc_call_args(lctx, ops)
@@ -690,10 +703,22 @@ impl Ast_node
             //< method releases each managed value it takes by value, the receiver included. Added
             //< without its count, `a + b` on a type holding an `Rc` frees what `a` and `b` hold.
         method: = r.def_node
-        if param_pos == 0 && method.receiver_is_pointer(lctx.sema)
+        takes: = method.arc_param_takes(param_pos, lctx)
+        if param_pos != 0
+            ops.add_value(r, idx, takes, lctx)
+        else if method.receiver_is_pointer(lctx.sema)
             ops.add(r, idx, true)
         else
-            ops.add_value(r, idx, method.arc_param_takes(param_pos, lctx), lctx)
+            r.add_receiver_value(lctx, ops, idx, takes)
+
+    priv fn add_receiver_value(r: Self$@, lctx: Lowering_ctx$@, ops: Operand_order$@, idx: Sz,
+        takes: Bool) //<
+            //< It adds child idx of r to ops, a receiver its method takes by value
+            //< Caution: **Follow a pointer here** (`p.m()` passes `p$`), not when the ABI writes
+            //< the call. Left till then, an argument could change the value first, and a counted
+            //< one went without its count.
+        r.set_child(idx, r.get_child(idx).follow_pointer(lctx.sema, 0))
+        ops.add_value(r, idx, takes, lctx)
 
     priv fn lower_user_operator(r: Ast_node$@, lctx: Lowering_ctx$@, ops: Operand_order$@) //<
         //< A user operator becomes its method's call, bound to a temporary
@@ -703,7 +728,7 @@ impl Ast_node
         method_node: = r.def_node
         recv_at: Sz = 0 if r.kind_id == .k_expr else 1
         lent: = r.get_child(recv_at)
-        if lent.is_arc_fresh(lctx) && method_node.receiver_is_pointer(lctx.sema)
+        if lent.arc_needs_owner(lctx) && method_node.receiver_is_pointer(lctx.sema)
             r.set_child(recv_at, lent.hoist_receiver(lctx, true))
 
         for child in r.children

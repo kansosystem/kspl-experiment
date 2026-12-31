@@ -110,8 +110,8 @@ function ksmdCut(ks) {
   // chosen row, and whole columns to the chosen column. Text on the clipboard other than the cut's
   // own was copied since, from another program, so the cut drops and that text pastes as usual.
   // With `values`, the paste is refused and the cut still waits: cut cells move whole, and Excel
-  // offers no Paste Special for a cut. A place whose rows a filter or a closed group hides is
-  // refused too, as a cut over hidden rows is (`range.js`): the cells would move out of sight.
+  // offers no Paste Special for a cut. A place with a hidden row or column is refused too, as a cut
+  // over one is (`hiddenInCut` in `range.js`): the cells would move out of sight.
   function paste(text, values) {
     const w = where();
     if (!w) return false;
@@ -138,9 +138,10 @@ function ksmdCut(ks) {
     }
     const height = w.r2 - w.r1 + 1;
     const width = w.c2 - w.c1 + 1;
-    // Whole columns take every row, so only cells and whole rows can land on a hidden row.
-    if (toRow >= 0 && rows !== false && ks.range.hiddenRows(w.block, toRow, toRow + height - 1).length > 0) {
-      ks.say("A cut cannot pass over hidden rows. Show all rows to move the cells, or copy them instead.");
+    const why = ks.range.hiddenInCut({ block: w.block, r1: toRow, r2: toRow + height - 1, c1: toColumn,
+      c2: toColumn + width - 1 }, rows);
+    if (why) {
+      ks.say(why);
       return true;
     }
     ks.table.take();

@@ -339,7 +339,7 @@ Caution: **Do not put a stand-in built on an interrupt mask into the runtime.** 
 
 | the port | atomics | what can be used |
 |---|---|---|
-| RP2040 ([`port/rp2040/ksos_atomic_sio.c`](../port/rp2040/ksos_atomic_sio.c)) | ✅ the SIO's hardware spinlock plus PRIMASK | `alloc` / `Arena` / `Arc` / `Atomic_sz` / `std/http` |
+| RP2040 ([`port/rp2040/ksos_atomic_sio.c`](../port/rp2040/ksos_atomic_sio.c)) | ✅ the SIO's hardware spinlock plus PRIMASK | `alloc` / `Arena` / `Arc` / `Atomic_sz` / `Counter_sz` / `std/http` |
 | any other Armv6-M | ❌ none | referring to those stops at `undefined symbol: kspl_atomic_cas`; not using them has no effect (`--gc-sections` drops the references) |
 
 ### The nRF51 under QEMU (`port/nrf51/`)
@@ -556,7 +556,7 @@ A composite device that offers **two functions** on one USB cable:
 
 **EP0's control transfer does not end in one round trip.** Enumeration needs three things from it (the procedures follow pico-examples' `usb/device/dev_lowlevel`):
 
-* the 67-byte configuration descriptor sent as two packets, 64+3 (exactly 64 is not a short packet, so the host waits for more);
+* the configuration descriptor sent as several packets, since one holds 64 bytes (one of exactly 64 is not short, so the host waits for more);
 * a way to receive the zero-length OUT after the data stage;
 * a STALL, not an empty answer, for a request it cannot answer.
 
@@ -703,7 +703,7 @@ flowchart TD
 
 **What it receives it acknowledges, and the peer's close reaches the caller** (`lib/ksos/net/tcp_conn.kspl`, tested in `lib/ksos/tests/net_test.kspl`):
 
-* **An ACK goes once a segment has been handed over whole**, and again for a segment at a seq already passed. The peer's resend recovers a lost ACK, so the ACK is not retried.
+* **An ACK goes once a segment has been handed over whole**, and again for a segment at a seq already passed. The peer's resend recovers an ACK lost on the way, so that one is not retried. **An ACK the link had no room for goes with the next call**. Else the peer waits until its timer runs out, 200 ms or more, and longer each time.
   * **The peer's FIN is acknowledged once.** After it, `tcp_stream_recv` returns 0 and reads no more frames. If that ACK is lost, the peer resends its FIN until it gives up. No data is lost, since the FIN comes after all of it.
 * **The peer's FIN reads as 0**, the end of the stream in `mbedtls_ssl_recv_t`'s contract. **Its RST reads as `mbedtls_err_net_conn_reset`.** Either holds on every later call.
 * **An RST counts only at the expected seq.** At any other, a third party could guess one into the window and cut the connection.
@@ -856,7 +856,7 @@ Training on a microcontroller is checked apart from the car: `make ksos-cm-ai-tr
 | **The `cfg(freestanding)` versions of `std/math`** (sqrt/exp/log/sin/cos/tan/pow) | Software implementations with no libm. `make test-freestanding-math` checks them against a real libm to a relative error under 1e-9 |
 | **`--gc-sections` (with `-ffunction-sections -fdata-sections`)** | removes at link time the libc references that the import graph brings in but never calls |
 | **`arm-none-eabi`'s `libgcc`** | joins the final link (the `nofp` build matching the core). F32/F64 arithmetic compiles to software floating point (`__aeabi_fadd` and the rest) |
-| **`memcmp` in `std/freestanding`, and `__aeabi_memclr*`/`__aeabi_memcpy*` in the C runtime**, as pure algorithms | libgcc has no body for the `libc.memcmp` that `std/json` calls, or for the AAPCS calls clang generates |
+| **`memcmp` in `std/freestanding`, and the `__aeabi_mem*` family in the C runtime**, as pure algorithms | libgcc has no body for the `libc.memcmp` that `std/json` calls, or for the AAPCS calls clang generates |
 
 ## The guidance for adding an API or an implementation
 

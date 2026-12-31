@@ -81,7 +81,7 @@ function ksmdPoint(ks) {
     e.stopPropagation();
     // Shift reaches from the cell pointed at last, in the same table, as Shift+click reaches a range.
     const anchor = e.shiftKey && last && together(last.anchor, at) ? last.anchor : at;
-    drag = { input: open.input, anchor, at };
+    drag = { input: open.input, anchor, at, x: e.clientX, y: e.clientY };
     write(open.input, anchor, at);
   }, true);
 
@@ -92,6 +92,7 @@ function ksmdPoint(ks) {
       drag = null;
       return;
     }
+    if (!ks.leftPress(e, drag)) return;
     // **The formula's own tip and list of functions float over the cells**, often over the next
     // table's headings, so the drag looks through them.
     const under = document.elementsFromPoint(e.clientX, e.clientY).find((el) => !el.closest(".fx-tip, .fx-list"));

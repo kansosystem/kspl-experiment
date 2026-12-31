@@ -134,6 +134,7 @@ function ksmdDiagram(ks) {
 
   // Draws the diagram `d`, and `extra` where a drag shows a part not yet sent.
   function paint(fig, d = fig.dg, extra = null) {
+    fig.measured = fig.isConnected;
     const svg = fig.querySelector("svg.diagram-svg");
     svg.textContent = "";
     svg.setAttribute("width", d.w);
@@ -200,6 +201,12 @@ function ksmdDiagram(ks) {
     if (extra) svg.appendChild(extra);
     if (editable(fig)) svg.appendChild(node("rect", { class: "dg-handle dg-corner", "data-handle": "area", x: d.w - 10, y: d.h - 10, width: 10, height: 10 }));
   }
+
+  // A label is measured only where its diagram stands in the page. So one drawn before that is
+  // drawn once more, with the ground its words read on.
+  ks.rendered.push(() => {
+    for (const f of ks.root.querySelectorAll(".diagram")) if (f.dg && !f.measured) paint(f);
+  });
 
   // An arrow's head at its last point, 12 pixels long.
   function head(points, color) {
@@ -325,6 +332,7 @@ function ksmdDiagram(ks) {
     const fig = e.target.closest && e.target.closest(".diagram");
     const svg = fig && e.target.closest("svg.diagram-svg");
     if (!svg || !fig.dg) {
+      last = null; // A press elsewhere between two on a shape makes them no double press.
       if (chosen && !(e.target.closest && e.target.closest(".diagram-text"))) choose(null);
       return;
     }
@@ -473,17 +481,19 @@ function ksmdDiagram(ks) {
     // keys, which type into its text, do not reach it.
     document.body.appendChild(box);
     const keep = { part: chosen.part, index: chosen.index };
-    let done = false;
+    const away = (e) => e.target !== box && finish(true);
     const finish = (take) => {
-      if (done) return;
-      done = true;
+      document.removeEventListener("focusin", away);
       // A shape's words hold no control character but a line break; a tab pasted becomes spaces.
       const text = isFig ? box.value.replace(/\t/g, "    ").replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, "") : box.value.replace(/\s+/g, " ").trim();
+      // Esc and Ctrl+Enter leave the keys with the shape. A press elsewhere has moved them on.
+      const here = document.activeElement === box;
       box.remove();
+      if (here) fig.querySelector("svg.diagram-svg").focus({ preventScroll: true });
       if (!take || text === part.text) return;
       const next = isFig ? { ...d, figs: d.figs.map((f, i) => (i === keep.index ? { ...f, text } : f)) } :
         { ...d, links: d.links.map((x, i) => (i === keep.index ? { ...x, text } : x)) };
-      send(fig, next, keep);
+      send(fig, next, here ? keep : null);
     };
     box.addEventListener("keydown", (e) => {
       e.stopPropagation();
@@ -496,18 +506,18 @@ function ksmdDiagram(ks) {
     });
     // The box takes the focus once the press that opened it has ended: the press's own handling
     // would move the focus on, and the box would close at once.
+    // Caution: **It ends as the focus stands elsewhere, not as its `blur` comes** (`cellbox.js`
+    // says why): a paragraph pressed got no letters.
     setTimeout(() => {
       box.focus();
       box.select();
-      box.addEventListener("blur", () => finish(true));
+      document.addEventListener("focusin", away);
     }, 0);
   }
 
   function askCaption(fig) {
-    const typed = window.prompt("Caption, shown under the diagram and numbered as a figure's. Leave it empty for none.",
-      fig.dg.cap);
-    if (typed === null) return null;
-    return send(fig, { ...fig.dg, cap: typed.replace(/\s+/g, " ").trim() });
+    return ks.ask("Caption, shown under the diagram and numbered as a figure's. Leave it empty for none.",
+      fig.dg.cap, (typed) => send(fig, { ...fig.dg, cap: typed.replace(/\s+/g, " ").trim() }));
   }
 
   // Picture ▸ Draw: picks a tool for this diagram, or puts it down where it was picked already.
@@ -583,9 +593,10 @@ function ksmdDiagram(ks) {
   };
 
   // Delete takes the chosen part away, an arrow key nudges a chosen shape a pixel (ten with
-  // Shift), and Esc lets the part, or a tool, go.
+  // Shift), and Esc lets the part, or a tool, go. The box for a part's words has its own keys: Esc
+  // there closes the box alone.
   document.addEventListener("keydown", (e) => {
-    if (!chosen && !tool) return;
+    if ((!chosen && !tool) || e.target.classList.contains("diagram-text")) return;
     if (e.key === "Escape") {
       stopTool();
       if (chosen) choose(null);
@@ -612,13 +623,20 @@ function ksmdDiagram(ks) {
     }
   }, true);
 
+  // Any change to the document lets the part and the picked tool go, as `drawings.js` does.
   ks.changed.push(() => {
-    if (chosen && !drag) chosen = null;
+    if (drag) return;
+    if (chosen) choose(null);
+    if (tool) stopTool();
   });
 
+  // The new diagram is the chosen picture, so Picture ▸ Draw acts on it next.
   ks.handle("diagram", () => {
-    ks.sync();
-    return ks.act("ksmd_web_insert_diagram");
+    ks.syncText();
+    const r = ks.act("ksmd_web_insert_diagram");
+    const at = r && r.ok ? r.blocks.findIndex((b) => b.k === ks.BLOCK.DIAGRAM) : -1;
+    if (at >= 0) ks.view.blocks()[r.from + at].focus();
+    return r;
   });
 
   ks.diagram = { render, pick, mono, paintWith, state, COLOURS, FILLS,

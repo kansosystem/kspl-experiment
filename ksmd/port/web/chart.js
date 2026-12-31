@@ -153,7 +153,7 @@ function ksmdChart(ks) {
     const panel = ks.panel("chart-panel", "Chart", () => {
       const v = Array.from(columns.querySelectorAll("input:checked"), (x) => Number(x.value));
       const rows = by.value === "rows";
-      ks.act("ksmd_web_set_chart", block, ks.put(JSON.stringify({ t: b.u, k: kind.value,
+      return ks.act("ksmd_web_set_chart", block, ks.put(JSON.stringify({ t: b.u, k: kind.value,
         l: Number(labels.value), v, title: title.value.trim(), r: rows ? 1 : 0,
         f: Number(ends[0].value), e: Number(ends[1].value) })));
     });

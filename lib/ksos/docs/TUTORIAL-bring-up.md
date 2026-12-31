@@ -149,7 +149,7 @@ The program stays in the flash and beeps at every power-on. **To silence it**, c
 | 1 | Initialized; no bus reset from a host. **Suspect a power-only USB cable first** |
 | 2 | The bus reset; no SETUP request arrived |
 | 3 | SETUP arrived; the descriptor's reply failed |
-| 4 | An address was assigned; the 67-byte configuration descriptor did not go out in full |
+| 4 | An address was assigned; the configuration descriptor (several packets) did not go out in full |
 | 5 | The configuration descriptor went out; no `SET_CONFIGURATION` came |
 | 6 | Configured; `is_configured` reads wrong |
 | 9, then silence | `usb.init()` itself failed |
@@ -342,7 +342,7 @@ Caution: **The car's address is fixed at 192.168.137.50, with no DHCP.** `rx=` g
 **Goal: the heap and the atomic operations work on this chip.** Its CPU has no atomic instructions ("Armv6-M has no atomics, so the port supplies them" in [`DESIGN-rtos.md`](DESIGN-rtos.md)).
 
 1. Write the board firmware (`make ksos-rp2040-board`) and open the Serial Monitor.
-2. Expected: the `[heap]` stage prints one `[ok]` line per check and ends with **`RESULT pass=11 fail=0`**:
+2. Expected: the `[heap]` stage prints one `[ok]` line per check and ends with **`RESULT pass=12 fail=0`**:
 
    ```
    [heap] SIO spinlock, round=1
@@ -353,11 +353,12 @@ Caution: **The car's address is fixed at 192.168.137.50, with no DHCP.** `rx=` g
    [ok]   atomic: fetch_add returns the old value
    [ok]   atomic: cas succeeds on a match
    [ok]   atomic: cas fails on a mismatch
+   [ok]   atomic: a counter adds up
    [ok]   Arc: new/copy/get and scope-exit release
    [ok]   std/http: status line
    [ok]   std/http: header lookup
    [ok]   std/http: body
-   RESULT pass=11 fail=0
+   RESULT pass=12 fail=0
    ```
 
 **Lines stopping partway mean it froze at that check** (taking and releasing the spinlock do not mesh). The report repeats every lap.

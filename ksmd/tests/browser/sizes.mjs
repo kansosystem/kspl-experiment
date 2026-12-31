@@ -23,7 +23,44 @@ const menuSeen = `(() => { window.__menuSeen = []; if (window.__menuSeenOn) retu
 
 export function sizes({ page, media, js, settle, until, press, type, click, drag, menu, load, saves, source, openCell,
   doubleClickAt, rightClick, resize }) {
+  // The middle of an element, for a press at a point.
+  const middleOf = (selector) => js(`(() => { const r = document.querySelector(${JSON.stringify(selector)})
+    .getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()`);
   return {
+  // The widest cell of a column keeps its one line as it opens. The box's frame took the room of
+  // its last letters, which went to a second line: Home, then X, gave 1234X.5.
+  async widestCellOpened() {
+    const cells = (value) => `${H}:::table name="t"\n| "x" | "cost" |\n| ${value} | 800 |\n:::\n`;
+    for (const [value, want] of [["1234.5", '"X1234.5"'], ['"Groceries"', '"XGroceries"'], ["2026-10-23", '"X2026-10-23"']]) {
+      await load(cells(value));
+      await click('#doc td[data-c="0"]');
+      await press("F2");
+      const tall = await js("(() => { const i = document.querySelector('.cell-input'); " +
+        "return i.scrollHeight / parseFloat(getComputedStyle(i).lineHeight); })()");
+      check(tall < 2, `${value} opens on one line`, tall);
+      await press("Home");
+      await type("X");
+      await press("Enter");
+      await saves("and Home goes to its first letter", cells(want));
+    }
+  },
+
+  // Condition opens in a filter's panel, whose values then make room for it: OK went under the
+  // window's edge.
+  async conditionInSight() {
+    await load(`${H}:::table name="t"\n| "Count" |\n${Array.from({ length: 40 }, (_, i) => `| ${i} |\n`).join("")}:::\n`);
+    await click("#doc .filter-arrow");
+    await click(".filter-panel summary");
+    await until("document.querySelector('.filter-panel details').open");
+    await settle();
+    const past = await js("document.querySelector('.filter-ok').getBoundingClientRect().bottom - window.innerHeight");
+    check(past <= 0, "OK stays in sight as Condition opens", past);
+    const wide = await js("(() => { const p = document.querySelector('.filter-panel').getBoundingClientRect(); " +
+      "return document.querySelector('.filter-panel details input').getBoundingClientRect().right - p.right; })()");
+    check(wide <= 0, "and its value keeps inside the panel", wide);
+    await press("Escape");
+  },
+
   // Column widths and row heights, as a spreadsheet keeps them: a drag of a column letter's right
   // edge or of a row number's bottom edge, a double-click there, and Alt+Left and Alt+Right in a
   // cell. Each is one undo step, and the cells stay as they were. A text runs on over the empty
@@ -129,8 +166,6 @@ export function sizes({ page, media, js, settle, until, press, type, click, drag
       "a number too wide for its column shows ###, as in Excel");
     check(await js("document.querySelector('#doc td[data-r=\"0\"][data-c=\"0\"]').classList.contains('clip')"),
       "a text is cut where the next cell holds a value");
-    const middleOf = (selector) => js(`(() => { const r = document.querySelector(${JSON.stringify(selector)})
-      .getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()`);
     await resized(async () => doubleClickAt(...await middleOf('#doc .col-edge[data-edge="0"]')));
     const fitted = await widths();
     check(fitted[0] >= 8 && fitted[1] === 2, "a double-click on A's edge fits A to its widest value",
@@ -174,7 +209,8 @@ export function sizes({ page, media, js, settle, until, press, type, click, drag
     const tallMenu = await js("(() => { const m = document.querySelector('.menu.context'); m.hidden = false; " +
       "const h = m.getBoundingClientRect().height; m.hidden = true; return Math.round(h); })()");
     check(tallMenu <= 600, "and the right-click menu still fits a window 600 pixels tall", String(tallMenu));
-    const answer = (text) => js(`window.prompt = () => ${JSON.stringify(text)}`);
+    // A refused answer is asked for again, and Cancel ends it.
+    const answer = (text) => js(`window.__n = 0; window.prompt = () => (window.__n++ === 0 ? ${JSON.stringify(text)} : null)`);
     const status = () => js("document.getElementById('status').textContent");
     await click('#doc td[data-r="0"][data-c="0"]');
     await answer("12");
@@ -251,6 +287,12 @@ export function sizes({ page, media, js, settle, until, press, type, click, drag
       t1(' heights="30,,30" filter="not:2"'));
     await menu("undo");
     await saves("in one step of undo", t1(' filter="not:2"'));
+    await load(t1(' heights="30,40,30" filter="not:2"'));
+    await click("#doc tr:nth-child(1) > th.row-number");
+    await click("#doc tr:nth-child(3) > th.row-number", SHIFT);
+    await doubleClickAt(...await middleOf('#doc .row-edge[data-edge="0"]'));
+    await saves("a double-click on the edge of chosen rows leaves the hidden one its height too",
+      t1(' heights=",40," filter="not:2"'));
     await load(`${H}:::table name="e"\n| "a" |\n:::\n`);
     await click('#doc th.name[data-c="0"]');
     check(await heightOff(`${H}:::table name="e"\n| "a" |\n:::\n`), "nor on a table with no data rows");
@@ -396,11 +438,21 @@ export function sizes({ page, media, js, settle, until, press, type, click, drag
   async shortMenu() {
     // A paragraph stands first, so the first press moves no table up a line.
     await load(`${H}Text.\n\n:::table name="t"\n| "a" | "b" | "c" |\n| 1 | 2 | 3 |\n| 4 | 5 | 6 |\n:::\n`);
+    // **A press that misses the cell stops the check.** The menu of what it hit instead holds the
+    // same names, so the check went on and passed after a wait of a minute.
+    const chooses = async (height) => {
+      await click('#doc td[data-r="1"][data-c="0"]');
+      const chosen = await until("!!document.querySelector('#doc td.chosen[data-r=\"1\"][data-c=\"0\"]')");
+      if (!chosen) check(false, `a press chooses the cell in a window ${height} pixels tall`);
+      return chosen;
+    };
     // The window's `resize` event closes an open menu, so the menu is opened only after it.
     await resize(800, 400);
     // Each step waits for what it shows, as a busy machine lays the narrower window out late.
-    await click('#doc td[data-r="1"][data-c="0"]');
-    await until("!!document.querySelector('#doc td.chosen[data-r=\"1\"][data-c=\"0\"]')");
+    if (!await chooses(400)) {
+      await resize();
+      return;
+    }
     await rightClick('#doc td[data-r="1"][data-c="0"]');
     if (!await until("!document.querySelector('.menu.context').hidden")) {
       await resize();
@@ -445,8 +497,7 @@ export function sizes({ page, media, js, settle, until, press, type, click, drag
     await resize(800, 200);
     // The window is restored however the check ends, or every later section runs in it.
     try {
-    await click('#doc td[data-r="1"][data-c="0"]');
-    await until("!!document.querySelector('#doc td.chosen[data-r=\"1\"][data-c=\"0\"]')");
+    if (!await chooses(200)) return;
     await js(menuSeen);
     await rightClick('#doc td[data-r="1"][data-c="0"]');
     if (!await until("!document.querySelector('.menu.context').hidden")) {

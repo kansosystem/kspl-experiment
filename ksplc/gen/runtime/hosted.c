@@ -139,22 +139,39 @@ KSPL_LINK I64 kspl_mono_us(void) {
  * Caution: **On POSIX it reads the `TZ` variable**, as `localtime_r` does. A `setenv` in another
  * thread at the same moment races with it (`civil_local` in std/time says so). */
 KSPL_LINK I32 kspl_local_fields(I64 seconds, I32 *out) {
-    struct tm tm;
 #ifdef _WIN32
-    __time64_t t = (__time64_t)seconds;
-    if (_localtime64_s(&tm, &t) != 0) return -1;
+    /* Not `_localtime64_s`: it refuses a time before 1970, reads each year by today's rule of
+     * summer time, and takes a `TZ` in a form of its own. A FILETIME counts from 1601. */
+    ULARGE_INTEGER ticks;
+    FILETIME at;
+    SYSTEMTIME utc, here;
+    TIME_ZONE_INFORMATION rule;
+    if (seconds < -11644473600LL || seconds > 910000000000LL) return -1;
+    ticks.QuadPart = (ULONGLONG)(seconds + 11644473600LL) * 10000000;
+    at.dwLowDateTime = ticks.LowPart;
+    at.dwHighDateTime = ticks.HighPart;
+    if (!FileTimeToSystemTime(&at, &utc)) return -1;
+    if (!GetTimeZoneInformationForYear(utc.wYear, NULL, &rule)) return -1;
+    if (!SystemTimeToTzSpecificLocalTime(&rule, &utc, &here)) return -1;
+    out[0] = here.wYear;
+    out[1] = here.wMonth;
+    out[2] = here.wDay;
+    out[3] = here.wHour;
+    out[4] = here.wMinute;
+    out[5] = here.wSecond;
 #else
+    struct tm tm;
     time_t t = (time_t)seconds;
     if ((I64)t != seconds) return -1;
     tzset();
     if (localtime_r(&t, &tm) == NULL) return -1;
-#endif
     out[0] = tm.tm_year + 1900;
     out[1] = tm.tm_mon + 1;
     out[2] = tm.tm_mday;
     out[3] = tm.tm_hour;
     out[4] = tm.tm_min;
     out[5] = tm.tm_sec;
+#endif
     return 0;
 }
 
@@ -267,7 +284,6 @@ KSPL_UNUSED static int kspl_poll_whole(struct pollfd *fds, nfds_t n, I32 ms) {
  * ============================================================ */
 #ifdef _WIN32
 #include <windows.h>
-#include <shellapi.h>
 #include <wchar.h>
 
 /* The limits for a path and a command line (the OS's own, its NUL counted).
@@ -341,40 +357,60 @@ KSPL_UNUSED static char *kspl_win_utf8_dup(const wchar_t *w) {
 }
 #endif
 
+#ifdef _WIN32
+/* The CRT's own calls for argv: UCRT's, and the older msvcrt's.
+ * Caution: **Each has a C name of its own here** (`KSPL_SYMBOL`). mingw's older headers leave them
+ * out, and newer ones declare UCRT's with an enum for `mode`. Declared here by its own name, it
+ * disagreed with those, and nothing compiled on Windows.
+ * `_dowildcard` is mingw's word for whether the start-up turned a `*` into the files it matches. */
+#ifdef __MINGW32__
+extern int _dowildcard;
+#define KSPL_WILDCARDS (_dowildcard != 0)
+#else
+#define KSPL_WILDCARDS 0
+#endif
+#if defined(_UCRT) || defined(_MSC_VER)
+int __cdecl kspl_crt_configure_wide_argv(int mode) KSPL_SYMBOL("_configure_wide_argv");
+#else
+int __cdecl kspl_crt_wgetmainargs(int *argc, wchar_t ***argv, wchar_t ***env, int expand,
+    int *new_mode) KSPL_SYMBOL("__wgetmainargs");
+#endif
+#endif
+
 /* Returns the argv the generated main took, in the shape KSPL holds (UTF-8).
  *
  * Caution: **Do not copy it again from `char **argv`.** The CRT assembles that in the current code
  * page, where a character it cannot express is already a `?` (`かんそ` becomes `???` under
- * CP1252). **It is taken again from `GetCommandLineW`**, the OS's own UTF-16. That loses neither a
- * space nor a non-ASCII character.
- * `CommandLineToArgvW` lives in `shell32`. mingw finds it in the default import library even
- * unnamed. But **the explicit `-lshell32` stays** (beside `-lws2_32`): the MSVC side needs it.
- * Caution: **Do not take it apart again by hand.** The rules for the quotes and the backslashes
- * are the reverse of the assembling side's (kspl_win_build_cmdline). Copied, only
- * one gets fixed.
+ * CP1252). **The CRT takes the OS's own UTF-16 line apart again**, by the same rules as the argv
+ * the generated main got, so the two agree in count.
+ * Caution: **Do not take it apart by hand, nor by `CommandLineToArgvW`.** Inside quotes, `""` is a
+ * quote to the CRT, and to that call the end of them: `"say ""hi"" there"` became two arguments.
  * **Put it through once only** (inside the generated main; gen/c/root.kspl). Put it through
  * on every `sys.args()`, and the allocations pile up per call.
  * POSIX is UTF-8 from the start, so it passes straight through. */
 KSPL_LINK char **kspl_os_argv(int argc, char **argv) {
 #ifdef _WIN32
-    LPWSTR *wav;
+    wchar_t **wav = NULL;
     char **out;
     int wargc = 0;
     int i;
     if (argc <= 0 || argv == NULL) return argv;
-    wav = CommandLineToArgvW(GetCommandLineW(), &wargc);
-    if (wav == NULL) return argv;
+#if defined(_UCRT) || defined(_MSC_VER)
+    if (kspl_crt_configure_wide_argv(1 + KSPL_WILDCARDS) != 0) return argv; /* 2 expands a `*` */
+    wargc = __argc;
+    wav = __wargv;
+#else
+    {
+        wchar_t **env;
+        int new_mode = 0;
+        kspl_crt_wgetmainargs(&wargc, &wav, &env, KSPL_WILDCARDS, &new_mode);
+    }
+#endif
     /* Caution: Where the counts disagree, leave it alone: argc and argv out of step (the caller
      * indexes by argc) is worse than garbled characters. */
-    if (wargc != argc) {
-        LocalFree(wav);
-        return argv;
-    }
+    if (wav == NULL || wargc != argc) return argv;
     out = (char **)malloc(sizeof(char *) * (size_t)(argc + 1));
-    if (out == NULL) {
-        LocalFree(wav);
-        return argv;
-    }
+    if (out == NULL) return argv;
     /* Caution: **Do not fall back to the narrow argv for one argument.** It holds `?` for what the
      * code page lacks, so the program would act on another name with no sign of it. An argument
      * that is not valid UTF-16 (an unpaired surrogate) has no UTF-8 form, so the program stops. */
@@ -386,7 +422,6 @@ KSPL_LINK char **kspl_os_argv(int argc, char **argv) {
         }
     }
     out[argc] = NULL;
-    LocalFree(wav);
     return out;
 #else
     (void)argc;

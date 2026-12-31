@@ -172,7 +172,7 @@ priv fn f(): Shape!Err
 
 ### A cast to an enum gives one of its variants
 
-**An enum value is one of the variants its declaration lists.** An exhaustive `switch` and `variant_name` read a value that is none of them as the last one they test. So a number cast to an enum (`E::x`) must be a tag ("6.4 Type conversion (`::`) and implicit casts" in [`SPEC-programming-language.md`](SPEC-programming-language.md)).
+**An enum value is one of the variants its declaration lists.** What an exhaustive `switch` or `variant_name` does with any other value is undefined. So a number cast to an enum (`E::x`) must be a tag ("6.4 Type conversion (`::`) and implicit casts" in [`SPEC-programming-language.md`](SPEC-programming-language.md)).
 
 * **The value is compared before it narrows to the enum's base type.** Narrowed first, `E::300` of an `enum E: U8` would wrap to 44.
 
@@ -187,7 +187,7 @@ priv fn f(): Shape!Err
 
 **An enum value names a variant; it is not a number.** So a simple enum takes the comparisons alone, and an operator that computes a number is a compile error on it ("3.4 Enums (`enum`)" in [`SPEC-programming-language.md`](SPEC-programming-language.md)).
 
-* **A computed enum is no variant.** `E.big + E.one` or `a / b` gives a number that no tag matches. An exhaustive `switch` and `variant_name` then read it as the last variant they test, the case the checked cast exists to prevent.
+* **A computed enum is no variant.** `E.big + E.one` or `a / b` gives a number that no tag matches. What an exhaustive `switch` then does is undefined, and the checked cast exists to prevent that.
 * **The comparisons stay.** An order of tags is often meant (a level, a priority), and comparing two tags makes no new value.
 
 **The arithmetic stays one cast away.** `I32::e + 1` computes in the base type under every integer rule, and `E::n` checks the result is a tag before it becomes a variant again. A tag written from a sibling follows the same rule (`b = I32::E.a + 1`), so one spelling holds in a declaration and in a body.
@@ -256,7 +256,7 @@ A slice (`U8[]`: a pointer plus a length) is not built into the compiler. It is 
 
 #### Making a single instantiation the target of an impl
 
-`impl U8[] { ... }` adds methods to byte slices alone, with **no new notation**. An impl's target is a template when it holds the impl's own type argument. When it does not, it is that one instance (docs/SPEC-programming-language.md §9.3; `impl_target_rejects` in `ksplc/sema/decl/mono.kspl`).
+`impl U8[] { ... }` adds methods to byte slices alone, with **no new notation**. An impl's target is a template when it holds the impl's own type argument. When it does not, it is that one instance (docs/SPEC-programming-language.md §9.3; `impl_target_rejects` in `ksplc/sema/decl/mono_target.kspl`).
 
 #### A specific method beside a generic one
 

@@ -82,7 +82,8 @@ A Python list becomes a `List` when it grows, and a slice (`T[]`) when it is fix
 | `sorted(xs)`, `sorted(xs, key=...)` | `xs.order_by(compare, arena)`: stable, as Python's. Compare a key with its `compare` (`a.n.compare(b.n)`); `b.n.compare(a.n)` is `reverse=True`, and a second key is compared only where the first gives 0 | `std/list` | `import std/list` |
 | `{}`, `d[k] = v` | `$d: = Map<\|K, V\|>(arena)`, `d[k] = v` | `std/map` | `import std/map { Map }` |
 | `d.get(k, default)` | `d[k].unwrap_or(default)`: `d[k]` is a `V?` | `std/map` | `import std/map { Map }` |
-| `for k, v in d.items()` | `for e in d.items()`, then `e.key` and `e.value` | `std/map` | `import std/map { Map }` |
+| `for k, v in d.items()` | `for e in d.items()`, then `e.key` and `e.value`. **The order is the table's, not that of insertion.** To keep Python's order, push each new key into a `List` too | `std/map` | `import std/map { Map }` |
+| `for k, v in sorted(d.items())` | Push each `e.key` into a `List`, go through `keys.order_by(compare, arena)`, and read `d[k]` | `std/list` | `import std/list { List }` |
 | `d.setdefault(k, []).append(x)` | `d.at_or_add(k, List<\|T\|>(arena)).push(x)`: the value in place | `std/map` | `import std/map { Map }` |
 | `collections.Counter(xs)` | A `Map` from the element to an `I32`: `d.at_or_add(x, 0)$ += 1` in a `for` loop | `std/map` | `import std/map { Map }` |
 | `sum(xs)` | A `for` loop: `std/list` has no `sum` | None | None |
@@ -123,8 +124,11 @@ fn main()
     found: = ages["bob"].unwrap_or(-1) // ages.get("bob", -1)
     io.out().s("\{reserved\} \{small\} \{lens.len\} \{any_short\} \{sorted[0]\}\n")
     io.out().s("\{counts["fig"].unwrap_or(0)\} \{found\} \{words.equals(sorted.view())\}\n")
-    for e in counts.items() // for k, v in counts.items()
-        io.out().s("\{e.key\}=\{e.value\}\n")
+    $names: = List<|U8[]|>(arena)
+    for e in counts.items() // for k, v in counts.items(), in the table's order
+        names.push(e.key)
+    for name in names.order_by(by_text, arena) // for k, v in sorted(counts.items())
+        io.out().s("\{name\}=\{counts[name].unwrap_or(0)\}\n")
 ```
 
 ## Files, paths, processes and data formats

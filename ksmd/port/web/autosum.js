@@ -34,19 +34,24 @@ function ksmdAutosum(ks) {
 
   // The totals go in the range's last row where it is empty, or else in the row under the range,
   // which the table gains where it ends. A row under it that holds a value is never written over.
+  // A hidden row is passed over, and a hidden column takes no total: neither would be seen.
   function many(r, fn) {
     const values = wrapOf(r.block).values;
     const isNumber = totals(fn);
     const first = Math.max(r.r1, 0);
     const columns = Array.from({ length: r.c2 - r.c1 + 1 }, (_, k) => r.c1 + k);
-    const lastEmpty = r.r2 > first && columns.every((c) => isEmpty(values[r.r2][c]));
-    const target = lastEmpty ? r.r2 : r.r2 + 1;
-    const end = lastEmpty ? r.r2 - 1 : r.r2;
-    if (target < values.length && !columns.every((c) => isEmpty(values[target][c]))) {
+    const folded = ks.range.hiddenColumns(r.block, r.c1, r.c2);
+    const empty = (at) => columns.every((c) => isEmpty(values[at][c]));
+    let last = r.r2;
+    while (last > first && empty(last) && ks.range.hiddenRows(r.block, last, last).length > 0) last -= 1;
+    const lastEmpty = last > first && empty(last);
+    const target = lastEmpty ? last : ks.table.step(r.block, last, 1);
+    const end = lastEmpty ? last - 1 : r.r2;
+    if (target < values.length && !empty(target)) {
       ks.say("The row under the range holds values. Choose the range with an empty row below its numbers.");
       return null;
     }
-    const row = columns.map((c) => (values.slice(first, end + 1).some((line) => isNumber(line[c])) ?
+    const row = columns.map((c) => (!folded.includes(c) && values.slice(first, end + 1).some((line) => isNumber(line[c])) ?
       `=${fn}(${range(c, first, c, end)})` : ""));
     if (row.every((t) => t === "")) {
       ks.say(DATED.has(fn) ? "The range holds no numbers or dates to total." :

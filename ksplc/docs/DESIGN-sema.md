@@ -194,8 +194,8 @@ In KSPL, a `$` written in a type makes that level writable, and a level without 
 | :-- | :-- | :-- |
 | `is_const(id)` | this type's own outermost node alone | "is this place itself read-only". For the element or the pointee, strip first (`is_const(strip_slice(id))`) |
 | `strip_const(id)` | one tier: the outermost mark | the type one tier in, with the mark removed |
-| `strip_const_deep(id)` / `has_const_deep(id)` | every nested tier | the type with every tier's mark dropped. It does not resolve an alias: a method attached to an alias (`impl Meters { ... }`) is found only by that name, so matching a method uses this |
-| `same_shape_ignoring_const(a, b)` | every tier for the marks; only the outermost for an alias | "the same type, ignoring immutability" (unifying the ternary operator's types, an implicit conversion to immutable). **Use this for that comparison**: comparing `strip_const_deep` results makes `typedef P = I32@;` differ from `I32$@`. Do not resolve the inner aliases: resolved, `B[]` (`typedef B = U8`) equals `U8[]` in sema while genc emits two C types, `Const_B_Slice` and `kspl_U8_Slice`, and fails |
+| `strip_const_deep(id)` / `has_const_deep(id)` | every nested tier | the type with every tier's mark dropped. An alias at the outermost tier is kept |
+| `same_shape_ignoring_const(a, b)` | every tier for the marks; only the outermost for an alias | "the same type, ignoring immutability" (unifying the ternary operator's types, an implicit conversion to immutable). **Use this for that comparison**: comparing `strip_const_deep` results makes `typedef P = I32@;` differ from `I32$@`. No inner tier holds an alias: a type made of another is made of what its name stands for (`without_aliases` in `sema/type/env.kspl`). So `B[]` with `typedef B = U8` is `U8[]`, one id and one C type |
 | `is_const_compatible(act, exp)` | tier by tier | whether a safe downgrade to immutable is allowed (only a conversion weakening no tier's immutability passes) |
 | `receiver_base_id(id)` / `base_type_name(id)` | all the outermost pointers, marks and aliases, alternately | the base type a value is looked up on: `.`/`[]`'s receiver, a vtable's conforming type. Also what is looked up by name (a struct definition, a method's FQN) |
 
@@ -206,7 +206,7 @@ Four rules follow from the table:
 2. **The view types' tests and strippers see through an outer immutability mark.** A *view type* points at memory held elsewhere: a pointer or a slice. An immutable slice is still a slice, so `is_slice` must hold for `const_of(slice(U8))`; otherwise an element write through `U8$[]@` is rejected as `Index_mut` unimplemented. Whether the mark is there is `is_const`'s question. Every member of the family (`is_pointer`, `is_result`, the `is_numeric` family, `strip_ptr`, `get_result_err_id` and the rest) must see through it, or one type gets contradictory answers.
    * **The flip side: `strip_X(t) != t` does not test "is `t` an X".** Seeing through drops the mark too, so `strip_ptr(t) != t` holds for `U8 immut`. Ask `is_X`. With the other test, `a[i].m()` on a `const` array element is judged "it crossed a pointer" and skips the permission check.
 3. **Resolving an alias and stripping a mark alternate** (`get_clean_real_type`). `get_real_type` resolves only the outermost alias, so doing one of each leaves `const_of(alias B)` as `B`. Every site that peels both goes through it, including `same_shape_ignoring_const` and genllvm's type output (`t_impl` in `gen/llvm/types.kspl`). Where pointers are peeled too, the entry point is `receiver_base_id`.
-4. **The C mangling places the mark by position.** *Mangling* is turning a KSPL type or name into a C identifier. A mark on the element (`slice(const_of(U8))`) becomes `Const_U8_Slice`, because `mangle_type_id_to_impl` recurses and emits `Const_` first from the inside. The C runtime preamble hard-codes `kspl_Const_U8_Slice`, so on a view type alone (`const_of(slice(U8))`) the mark becomes the suffix `_Const`. `const_of` gets no typedef of its own; `genc` writes it inline as `const <the base>` (`T * const` on a pointer).
+4. **The C mangling places the mark by position.** *Mangling* is turning a KSPL type or name into a C identifier. A mark on the element (`slice(const_of(U8))`) becomes `Const_U8_Slice`, because `mangle_type_id_to_impl` recurses and emits `Const_` first from the inside. The C runtime preamble hard-codes `kspl_Const_U8_Slice`, so on a view type alone (`const_of(slice(U8))`) the mark becomes the suffix `_Immut`. `const_of` gets no typedef of its own; `genc` writes it inline as `const <the base>` (`T * const` on a pointer).
    * **Inside an instance's C name, an immutable instance is written `Const_` first.** There the arguments are text, and an instance's name is flat, so a mark after it could not say what it qualifies. `U8$[][]` is `Slice_Const_Slice_U8`, while `U8[]$[]` is `Slice_Slice_U8_Const`; as suffixes, both were `Slice_Slice_U8_Const`. After any other name the mark stays a suffix (`c_arg_text_to` in `sema/type/naming.kspl`).
 
 **Judge a slice descriptor literal's shape on its type before one slice level is stripped.** A literal such as `U8$[]::{ .ptr = …, .len = … }` is checked field by field, and the stripped type gives the wrong answer:
@@ -252,7 +252,7 @@ The pointee test asks only whether the pointee's own outermost node is an immuta
 
 | The literal | What stands at its place | Where the slots are filled |
 | :-- | :-- | :-- |
-| An anonymous function | The lifted function's name, `_anon_fn_N<\|_anon_p1, _anon_ret\|>` | `fn_value_id` in `sema/body/resolve_path.kspl`, from the expected function type |
+| An anonymous function | The lifted function's name, `_anon_fn_N<\|_anon_p1_N, _anon_ret_N\|>` | `fn_value_id` in `sema/body/resolve_path.kspl`, from the expected function type |
 | A closure | The temporary that holds its environment | `bind_short_closure` in the same file, from the expected `Callable1` or `Callable2` |
 
 **A closure's temporary is declared one statement before its place, and waits for it.** `infer_var_decl` in `sema/body/stmt.kspl` declares it with no type. The place then fills the slots and types the call that builds the environment. A temporary no place typed is dropped at its block's end: its place was refused, or stood in a branch a static `if` dropped.
@@ -338,7 +338,7 @@ Caution: **Name an instance through those functions only.** A second spelling of
 **An instantiation's name is decided by the definition's position alone, not by how a reference spells it.** Two spellings of one type (`std.map.Map_entry<|Sz, I32|>`, and `Map_entry<|Sz, I32|>` inside `std/map.kspl`) would make two bodies, and C an `unknown type name`. `generics.templates` keys a template by its FQN alone ("Name resolution with no namespace goes through one function"). Normalize to the FQN before making the record:
 
 1. A caller of `instantiate_struct` / `instantiate_fn` in `sema/decl/mono.kspl` passes the template's FQN, never a short name.
-2. `impl_target_rejects` in `sema/decl/mono_target.kspl` compares an impl target's type arguments, as the source spells them, with an instance's. It rewrites them to the canonical form with `canonicalize_one_type_arg` (`sema/decl/mono_name.kspl`) first; unnormalized, `Plain` and `c_mod.Plain` are two types, and the impl attaches to neither.
+2. `impl_target_rejects` in `sema/decl/mono_target.kspl` compares an impl target's type arguments with an instance's. It resolves the written ones to types first, in the impl's own file (`impl_target_arg_ids`). Compared as text, `Plain` and `c_mod.Plain` are two types, and the impl attaches to neither.
    * Caution: **That function does not merely look a name up; it instantiates a generic argument as a side effect.**
 3. `try_prepare_instance` keys its cache on the spelling `Base<|args|>`, which another spelling misses, giving `redefinition of ...`. **Key it on the mangled name too.** `register_inst_node` registers under both, and pushes to `instantiated_nodes_list` exactly once, since genc/genllvm emit the definitions from that list.
 
@@ -373,7 +373,7 @@ Caution: **Drain only while that receiver's item is still queued.** Draining on 
 
 **An instantiation's method table assumes every entry of `generics.impls` is registered** (Pass 2a, ["The internal flow: registration, type inference, then generic instantiation"](#the-internal-flow-registration-type-inference-then-generic-instantiation)). A miss shows only in a program using one std API alone, such as `str.split` returning a `List<|U8$[]|>`: `push` is then missing. `tests/suite/thin_use_test.kspl` covers that blind spot. Add a case there for each new std function returning a concrete generic type.
 
-**An instantiation reads the impls of its own template from an index** (`generic_impls_for` in `sema/decl/mono.kspl`). Each impl's target is resolved once and filed under its full name, in the order of `generics.impls`. Before, every instance asked every generic impl, and resolved its target each time. A closure that leaves out types adds one generic impl, so that cost grew with the square of their number. 2,000 such closures took 23 seconds in Sema.
+**An instantiation reads the impls of its own template from an index** (`generic_impls_for` in `sema/decl/mono_target.kspl`). Each impl's target is resolved once and filed under its full name, in the order of `generics.impls`. Before, every instance asked every generic impl, and resolved its target each time. A closure that leaves out types adds one generic impl, so that cost grew with the square of their number. 2,000 such closures took 23 seconds in Sema.
 
 **Only registering the names can come first.** The trait conformance check (`verify_trait_implementation`) must not: checked before the methods of `impl<|T|> List<|T|>: Index<...>` are instantiated, it gives `does not implement required method 'get'`. It runs in exactly two places, both after collect's Pass 2a: infer (`sema/body/infer.kspl`), and `register_generic_trait_impls`.
 
@@ -455,7 +455,7 @@ Caution: **Do not re-check a type-argument constraint where the bindings are onl
 
 **Do not decide while suppressed.** There, `check_type_constraint` queues each constraint again undecided, and the loop runs until the memory is gone; the LSP's workspace analysis runs entirely under `suppress_errors`. So discard what was queued and return (`drain_pending_constraints_for` in `sema/decl/mono_queue.kspl`; the regression test: `make test-lsp-tree`, whose workspace queries read the constraint violations in `tests/negative/`).
 
-**An instantiation that violated a constraint gets no body check**, which would bury the cause under derived errors inside the standard library. `bind_generic_args` records the violation in `generics.constraint_failed` (keyed on the instantiation's mangled name), and three places skip on it:
+**An instantiation that violated a constraint gets no body check**, which would bury the cause under derived errors inside the standard library. `bind_generic_args` records the violation in `mono.constraint_failed` (keyed on the instantiation's mangled name). An instance whose fields or variants had an error is recorded there too. Three places skip on it:
 
 1. `drain_pending_instances`' call to `instantiate_generic_methods` (no method bodies are made)
 2. the same function's conformance registration (`register_generic_trait_impls`, which also checks the condition at its head), which would otherwise give `does not implement required method 'set'`
@@ -465,12 +465,13 @@ Caution: **For 3, call `drain_pending_constraints` before each body is checked**
 
 ### Impls of generic types
 
-An `impl` block adds methods to a type. **An impl covering one instantiation of a generic type** (`impl Checked<|I32|> { ... }`) is accepted. It has no generic arguments of its own while a `<|` appears in its target. It is handled exactly as a generic's impl is. Its methods are registered under the template name (`collect_impl_decl`'s `inst_target` branch) and queued onto `generics.impls`. `impl_target_rejects` in `sema/decl/mono_target.kspl` decides which body they attach to, matching the target's type arguments position by position:
+An `impl` block adds methods to a type. **An impl covering one instantiation of a generic type** (`impl Checked<|I32|> { ... }`) is accepted. It has no generic arguments of its own while a `<|` appears in its target. It is handled exactly as a generic's impl is. Its methods are registered under the template name (`collect_impl_decl`'s `inst_target` branch) and queued onto `generics.impls`. `impl_covers` in `sema/decl/mono_target.kspl` decides which body they attach to, matching the target's type arguments position by position:
 
 | matched on | the rule |
 | :-- | :-- |
 | **The name** | Where the target's position is the impl's own type argument, it binds anything. Where it is a concrete type, it must agree with the body's same position. A parameter named at two positions binds only where the body holds the same argument at both. |
 | **The mutability** | a position written with a `$` takes only a mutable body. A position with no mark attaches to the immutable version and, by one tier of weakening, reaches the mutable one too |
+| **The constraint** | where the impl writes one (`impl<\|T: Dig\|> T?`), the body's argument must meet it, or the impl gives that body nothing. Refused instead, the body would be lost to a program that never uses the impl on it: one such `impl` made every other `T?` unusable, `std`'s included. |
 
 **An impl's own type parameters bind by the same positions, not by name.** The impl names and orders them as it likes: the `X` of `impl<|X, Y|> Pair<|Y, X|>` is the instance's second argument, whatever `struct Pair` calls it. `impl_param_args` in the same file gives the instance's arguments in the impl's order. A method's signature and body, and the trait the impl names, resolve under that binding. `Generic_state.method_impls` finds a method template's impl.
 
@@ -481,6 +482,8 @@ Caution: **Register it at Pass 2a** (`impl_needs_early_collect`). At 2b, resolvi
 | shape | example | why it is rejected | regression test |
 | :-- | :-- | :-- | :-- |
 | **An impl covering a type argument itself** (a blanket impl), detected with `is_own_param` | `impl<\|T: Trait\|> T: Other { ... }` | monomorphization makes a body per concrete type, so with a type argument as the target, where to make the body is undecided | the case `impl_blanket_over_type_param` in `tests/negative/trait.kspl` |
+| **A fixed-length array** | `impl<\|T, const N: Sz\|> T[N] { ... }` | its methods would be found under the element's name, so two lengths would share one set | the case `impl_on_an_array` in `tests/negative/impl_target.kspl` |
+| **A type parameter inside another type** | `impl<\|T\|> Cell<\|Box<\|T\|>\|> { ... }` | a position binds a parameter only where it is the parameter alone, so the impl would attach nowhere | the case `impl_param_inside_a_type` in `tests/negative/impl_target.kspl` |
 | **A type argument written on a non-generic type** | | queued onto the templates' row, a misspelling would pass too, and the impl would attach nowhere | the case `impl_inst_not_generic` in `tests/negative/trait.kspl` |
 | **Two impls defining the same method name**, but for one specific impl beside one generic impl | | the templates' table overwrites by name, so only the one collected later would survive | the cases `impl_inst_duplicate_method` and `impl_two_specific_methods` in `tests/negative/trait.kspl` |
 
@@ -586,7 +589,7 @@ Caution: **Decide by the mark a function's name carries, not by the declaration 
 
 **A call through a function value reads its signature off the value's type** (`fn_type` in `Info`, whose `Fn_sig` holds the types, registered by `get_or_add` in `sema/type/env.kspl`). So `fn_sig_of` reaches it wherever the value came from (`infer_value_call_args` in `sema/body/call_args.kspl`). A named function's call is matched against its declaration, which holds the defaults.
 
-Caution: **Do not take the signature from the declaration the callee's node carries.** Read that way, `pick()(21)` is a call of `pick`, and a generic's field has no declaration at all. Whether a name calls a function is judged in one place, `resolves_to_named_fn` in `sema/body/call.kspl`, which the LLVM backend asks too.
+Caution: **Do not take the signature from the declaration the callee's node carries.** Read that way, `pick()(21)` is a call of `pick`, and a generic's field has no declaration at all. Whether a name calls a function is judged in one place, `named_fn` in `base/ast_ext.kspl`, which ARC, the release tracking and the LLVM backend ask too.
 
 **A composite of a function type brackets it**, in the canonical string and in diagnostics (`(fn():I32)@`). Unbracketed, a pointer to `fn():I32` and a function returning `I32@` would share one id.
 
@@ -643,7 +646,7 @@ Caution: **Do not drop the `=` inside a parameter.** A default value is read as 
 
 ## Generic checks tell written type arguments from inferred ones
 
-**Written type arguments (`f<|I32|>()`) must match the declaration's count; inferred ones are not counted.** `check_written_generic_arity` in `sema/decl/mono.kspl` holds the verdict and its wording for both callers: `sema/decl/resolve.kspl` for type expressions and `sema/body/call.kspl` for calls. Surplus ones would bind to nothing (Principle 5). Missing ones leave type variables in the generated C (`unknown type name 'U'`). A generic's type written with no type argument (`x: W;`) is refused for the same reason.
+**Written type arguments (`f<|I32|>()`) must match the declaration's count; inferred ones are not counted.** `refuses_written_arity` in `sema/decl/mono.kspl` holds the verdict and its wording, for a type (`instance_written` in `sema/decl/name.kspl`) as for a function's call or value. Surplus ones would bind to nothing (Principle 5). Missing ones leave type variables in the generated C (`unknown type name 'U'`). A generic's type written with no type argument (`x: W;`) is refused for the same reason.
 
 ## The nodes Sema creates: its contract with Lower and Genc
 

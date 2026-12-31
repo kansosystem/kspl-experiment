@@ -30,7 +30,9 @@ function ksmdRules(ks) {
     }
     if (kind !== "equal") return false;
     if (v[0] === ks.CELL.NUMBER) return /^-?\d/.test(value) && ks.compareNumbers(v[1], Number(value)) === 0;
-    return v[0] === ks.CELL.TEXT && String(v[1]).toLowerCase() === value.toLowerCase();
+    // A date by its day, however the rule writes it; any other value by the text it shows.
+    const day = v[0] === ks.CELL.DATE ? ks.filter.dayOf(value) : "";
+    return day ? v[1] === day : String(v[1]).toLowerCase() === value.toLowerCase();
   }
 
   // A colour `t` of the way from one `#rrggbb` to another.
@@ -101,7 +103,7 @@ function ksmdRules(ks) {
       const look = [color && `color:${color}`, fill && `fill:${fill}`].filter(Boolean).join(" ");
       const entry = kind.value === "" ? "" : kind.value === "scale" ?
         `scale;from:${low} to:${high.value}` : `${condition};${look}`;
-      ks.act("ksmd_web_rule", block, column, ks.put(entry));
+      return ks.act("ksmd_web_rule", block, column, ks.put(entry));
     });
     const kind = ks.el("select", "rule-kind");
     for (const [v, label] of [["", "No rule"], ["below", "Below"], ["above", "Above"],

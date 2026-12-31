@@ -309,6 +309,10 @@ function ksmdFiles(ks, api) {
       const s = shown.get(path);
       if (s && s.url) URL.revokeObjectURL(s.url);
       shown.delete(path);
+      // Its figure is drawn again, though its block's JSON is the one it was drawn from.
+      for (const fig of ks.root.querySelectorAll("figure[data-to]")) {
+        if (fig.dataset.to === path) fig.drawnFrom = "";
+      }
       changed = true;
     }
     if (changed || pictures.size !== images.size) ks.redraw("ksmd_web_render_files");
@@ -445,10 +449,12 @@ function ksmdFiles(ks, api) {
   // ---- Saving ----
 
   // The source a save writes, or null where text in a cell still open cannot go in. The text then
-  // stays in its cell and in the draft, and nothing is written.
+  // stays in its cell and in the draft, and nothing is written. That cell takes the keys, since the
+  // message names Esc.
   function toSave() {
     const text = api.source();
     if (ks.table.pending() === null) return text;
+    ks.table.editing().input.focus();
     ks.say("Nothing was saved: the text in the open cell cannot go in. Change it, or press Esc to " +
       "drop it.");
     return null;
@@ -469,8 +475,7 @@ function ksmdFiles(ks, api) {
     }
     if (now.digest !== doc.base) {
       seen = now.seen;
-      await askChanged(now.bytes, now.digest);
-      return false;
+      return askChanged(now.bytes, now.digest);
     }
     return write(text, now.digest);
   }
@@ -582,8 +587,8 @@ function ksmdFiles(ks, api) {
     if (got.status === 409) {
       const now = await readDoc(doc.path);
       seen = now.seen || seen;
-      if (now.status === 200) await askChanged(now.bytes, now.digest);
-      else askGone();
+      if (now.status === 200) return askChanged(now.bytes, now.digest);
+      askGone();
       return false;
     }
     if (got.status !== 200) {
@@ -609,9 +614,17 @@ function ksmdFiles(ks, api) {
     ks.say(`Saved ${path}.`);
   }
 
+  // Asks about a file changed on disk. **True where there is nothing to ask, since the file holds
+  // this page's own text**: a save whose answer was lost on the way wrote it.
   // Where no draft could be held, the choice to load the file's version says that it discards
   // the page's edits. Where it says it keeps them, it loads nothing unless a draft holds them.
   async function askChanged(bytes, d) {
+    const text = model();
+    const mine = ks.enc.encode(text);
+    if (d === await local.digest(mine)) {
+      await saved(doc.path, mine, text);
+      return true;
+    }
     const kept = await holdAside();
     ask(`${doc.path} was changed on disk after this page opened it. Your edits are not saved.`, [
       ["Replace the file with this version", () => write(toSave(), d)],
@@ -625,6 +638,7 @@ function ksmdFiles(ks, api) {
       }],
       ["Keep editing", quiet],
     ]);
+    return false;
   }
 
   // **Save As is the way out**: the file's name is taken by a folder, so no write there can

@@ -1,17 +1,166 @@
 //< Decides whether a generic impl handles a given instantiation
-//< Matches the type arguments on the impl's target against the instance's, position by position.
-//< The instantiation itself is in `sema/decl/mono.kspl`; this file **only decides**, touching no
-//< table. **The dependency is one-way:** do not call mono.kspl from here.
+//< Matches the type arguments on the impl's target against the instance's, position by position,
+//< and asks whether they meet the constraints the impl writes.
+//< The instantiation itself is in `sema/decl/mono.kspl`; this file **only decides**, and attaches
+//< nothing. **The dependency is one-way:** do not call mono.kspl from here.
 import ksplc/base/ast { Ast_node, variance_names_mut }
-import ksplc/base/{ast_ext as base_ast_ext, ast_spell as _base_ast_spell, core as base_core}
-import ksplc/sema/decl/mono_name as sema_decl_mono_name
+import ksplc/base/{
+    ast_ext as base_ast_ext,
+    ast_place as _base_ast_place,
+    ast_spell as _base_ast_spell,
+    core as base_core,
+    stats as base_stats,
+}
+import ksplc/sema/decl/{
+    name as _sema_decl_name,
+    resolve as _sema_decl_resolve,
+    subst as _sema_decl_subst,
+    trait_check as _sema_decl_trait_check,
+}
 import ksplc/sema/session/ctx { Sema_ctx }
+import ksplc/sema/session/state as sema_session_state
 import ksplc/sema/type/{env as sema_type_env, query as _sema_type_query}
 import std/chars
 import std/list { List }
 
-fn impl_target_rejects(ctx: Sema_ctx$@, impl_node: Ast_node$@, target_name: U8[], args: I32[],
-    mask: I32): Bool //<
+struct Unmet_constraint //< a constraint on an impl's type parameter that an instance does not meet
+    param: U8[] //< the type parameter's name
+    arg_id: I32 //< the instance's argument there
+    trait_id: I32 //< the trait the argument lacks
+
+impl Sema_ctx
+    fn generic_impls_for(r: Self$@, template: U8[]): Ast_node$@[] //<
+        //< The generic impls whose target names template, in the order they were registered
+        //< **Each impl's target is read once, into an index by its name.** Every instance of a
+        //< generic type asked every generic impl before, resolving the name each time. A closure
+        //< that leaves out types adds one generic impl: 2,000 of them took 23 seconds.
+        g: = r.generics@
+        prev_file: = r.file_name
+        for g.impls_indexed < g.impls.len
+            generic_impl: = g.impls.get(g.impls_indexed)
+            g.impls_indexed += 1
+            // Resolve the FQN in the impl block's file, or another file's impl resolves without
+            // its import table.
+            r.set_current_file(generic_impl.loc.file())
+            target: = base_core.arena.dup_str(r.impl_target_fqn(generic_impl))
+            $same: = g.impls_by_target.get(target).unwrap_or(null)
+            if same == null
+                same = List<|Ast_node$@|>.create(base_core.arena)
+                g.impls_by_target.set(target, same)
+            same.push(generic_impl)
+        r.set_current_file(prev_file)
+        found: = g.impls_by_target.get(template).unwrap_or(null)
+        handed: = found.slice() if found != null else Ast_node$@[]::{}
+        base_stats.impl_reads.note(handed.len)
+        return handed
+
+fn impl_covers(ctx: Sema_ctx$@, impl_node: Ast_node$@, inst: sema_type_env.Instance): Bool //<
+    //< Whether an impl whose target names inst's template gives the instance its methods and trait
+    //< Its target must accept inst's arguments, and they must meet the constraints it writes.
+    //< **An impl whose constraint fails gives nothing**: `impl<|T: Dig|> T?: Dig` says nothing of
+    //< the `Sz?` that std uses.
+    return impl_names_instance(ctx, impl_node, inst) &&
+        unmet_impl_constraint(ctx, impl_node, inst).is_none()
+
+fn impl_names_instance(ctx: Sema_ctx$@, impl_node: Ast_node$@, inst: sema_type_env.Instance): Bool //<
+    //< Whether the impl's target accepts inst's arguments, its marks included
+    //< Otherwise a mutable-only impl's methods and trait reach the immutable instance.
+    target_node: = impl_node.get_decl_type_node()
+    if target_node == null
+        return false
+    defer $raw_target_type: = target_node.extract_type_name()
+    // The variances are kept under the generic base's name; the instance's name finds none.
+    variances: = ctx.env.variance_masks.get(inst.template).unwrap_or(0)
+    return !impl_target_rejects(ctx, impl_node, raw_target_type.slice(), inst.args, variances)
+
+fn unmet_impl_constraint(ctx: Sema_ctx$@, impl_node: Ast_node$@, inst: sema_type_env.Instance):
+    Unmet_constraint? //<
+        //< The first constraint on the impl's own type parameters that inst's arguments fail
+        //< Caution: **Ask it only once every impl is registered** (from collect's Pass 3 on), or
+        //< the argument's own conformance is missing.
+    gen_params: = impl_node.find_child(.k_type_gen_params)
+    if gen_params == null
+        return .none
+    entry_file: = ctx.file_name
+    defer ctx.set_current_file(entry_file)
+    first: = ctx.generics.args.len
+    defer ctx.generics.args.truncate(first)
+    variances: = ctx.env.variance_masks.get(inst.template).unwrap_or(0)
+    push_generic_args(ctx, gen_params, impl_param_args(ctx, impl_node, inst.args, variances))
+    $nth: = first
+    for param in gen_params.children
+        if param.gen_param_name().len == 0
+            continue
+        arg_id: = ctx.generics.args.get(nth).bound_type_id
+        nth += 1
+        constraint: = param.find_child(.k_type_constraint)
+        if constraint == null
+            continue
+        for written in constraint.children
+            if written.kind_id == .k_literal || written.kind_id == .k_keyword
+                continue
+            trait_id: =
+                trait_for_instance(ctx, impl_node, written).resolve_type(ctx) catch 0
+            if trait_id != 0 && !sema_type_env.is_unknown(trait_id) &&
+                !implements_when_registered(ctx, arg_id, trait_id)
+                return .some(Unmet_constraint::{ .param = param.gen_param_name(), .arg_id = arg_id,
+                    .trait_id = trait_id })
+    return .none
+
+priv fn implements_when_registered(ctx: Sema_ctx$@, type_id: I32, trait_id: I32): Bool //<
+    //< Whether a type implements a trait once every impl of its template is registered
+    //< **An instance can ask of one queued behind it.** In `struct Node<|T|> { next:
+    //< Cell<|Node<|T|>|>? }` the `Cell` is registered first, and its impl's `T` is that `Node`.
+    //< Each step asks of a type argument alone, so it ends.
+    if ctx.check_trait_implementation(type_id, trait_id, null)
+        return true
+    clean_id: = ctx.env.get_clean_real_type(ctx.env.strip_ptr(type_id))
+    inst: = ctx.env.instance_of(clean_id) catch
+        return false
+    for impl_node in ctx.generic_impls_for(inst.template)
+        if trait_node: = impl_node.get_impl_trait_node()
+            if impl_covers(ctx, impl_node, inst) &&
+                given_trait(ctx, impl_node, trait_node, inst) == ctx.env.get_real_type(trait_id)
+                return true
+    return false
+
+priv fn given_trait(ctx: Sema_ctx$@, impl_node: Ast_node$@, trait_node: Ast_node$@,
+    inst: sema_type_env.Instance): I32 //< the trait an impl gives to inst; 0 where it is unknown
+    entry_file: = ctx.file_name
+    defer ctx.set_current_file(entry_file)
+    first: = ctx.generics.args.len
+    defer ctx.generics.args.truncate(first)
+    variances: = ctx.env.variance_masks.get(inst.template).unwrap_or(0)
+    push_generic_args(ctx, impl_node.find_child(.k_type_gen_params),
+        impl_param_args(ctx, impl_node, inst.args, variances))
+    given: = trait_for_instance(ctx, impl_node, trait_node).resolve_type(ctx) catch 0
+    return ctx.env.get_real_type(given)
+
+fn trait_for_instance(ctx: Sema_ctx$@, impl_node: Ast_node$@, written: Ast_node$@): Ast_node$@ //<
+    //< A copy of a trait the impl names, spelled with the type arguments bound now
+    //< It leaves the impl's file as the current one, where the copy's names are read.
+    copy: = written.clone()
+    ctx.set_current_file(impl_node.loc.file())
+    copy.propagate_loc_file(impl_node.loc.file())
+    copy.replace_type_vars(ctx)
+    return copy
+
+fn push_generic_args(ctx: Sema_ctx$@, params_node: Ast_node@, args: I32[]) //<
+    //< Binds the type parameters params_node declares to args, in order; the caller removes them
+    $p_idx: Sz = 0
+    for p in params_node.children
+        param_id_node: Ast_node$@ = p.gen_param_id_node() catch
+            continue
+        if p_idx >= args.len
+            break
+        ctx.generics.args
+            .push(sema_session_state.Generic_arg::{ .param_name_id = ctx.env
+            .get_or_add(param_id_node.text), .bound_type_id = args[p_idx],
+            .is_const = p.is_const_gen_param() })
+        p_idx += 1
+
+priv fn impl_target_rejects(ctx: Sema_ctx$@, impl_node: Ast_node$@, target_name: U8[],
+    args: I32[], mask: I32): Bool //<
         //< Whether the type arguments on the impl's target fail to match the instance's arguments
         //< **Two checks per position.** (1) **The name**: the impl's own type parameter (the `T` of
         //< `impl<|T|> Box<|$T|>`) binds to anything, and to one argument where it is named twice; a
@@ -24,17 +173,13 @@ fn impl_target_rejects(ctx: Sema_ctx$@, impl_node: Ast_node$@, target_name: U8[]
     if n == 0 || n != args.len
         return false
     gen_params: = impl_node.find_child(.k_type_gen_params)
-    // A concrete type's name is seen from the impl's file; normalize it there to an FQN.
-    prev_file: = ctx.file_name
-    ctx.set_current_file(impl_node.loc.file())
-    defer ctx.set_current_file(prev_file)
+    $concrete: = I32[]::{}
     for i in Range(n)
         written: = t_args.nth_type_arg(i)
-        actual: = ctx.env.get_str(args[i])
         wants_mut: = written.starts_with("$")
-        if wants_mut && actual.ends_with(base_core.IMMUT_MARK)
+        if wants_mut && ctx.env.is_const(args[i])
             return true
-        core: = written.sub_from(1) if wants_mut else written
+        core: = written.strip_prefix("$")
         if names_impl_gen_param(gen_params, core)
             // **One parameter at two positions holds one argument**: `impl<|T|> Pair<|T, T|>` is
             // not for `Pair<|I32, Bool|>`, whose second field its methods would read as `I32`.
@@ -42,9 +187,38 @@ fn impl_target_rejects(ctx: Sema_ctx$@, impl_node: Ast_node$@, target_name: U8[]
                 if t_args.nth_type_arg(j).strip_prefix("$").equals(core) && args[j] != args[i]
                     return true
             continue
-        if !concrete_arg_matches(ctx, core, actual, variance_names_mut(mask, i) && !wants_mut)
+        if concrete.len != n
+            concrete = impl_target_arg_ids(ctx, impl_node)
+        if concrete.len != n
+            return true
+        // A position that asks for immutable accepts a mutable instance too (one level).
+        weakens: = variance_names_mut(mask, i) && !wants_mut
+        if args[i] != concrete[i] &&
+            !(weakens && ctx.env.make_const(args[i]) == concrete[i])
             return true
     return false
+
+priv fn impl_target_arg_ids(ctx: Sema_ctx$@, impl_node: Ast_node$@): I32[] //<
+    //< The types an impl's target writes as its type arguments, read in the impl's file
+    //< Those of its own type parameters are unknown. **It reports nothing**: an argument that does
+    //< not resolve is reported once, where the impl is checked (`type_check.kspl`).
+    prev_file: = ctx.file_name
+    ctx.set_current_file(impl_node.loc.file())
+    defer ctx.set_current_file(prev_file)
+    written: = ctx.impl_target_written(impl_node) catch
+        return I32[]::{}
+    prev_suppress: = ctx.suppress_errors
+    ctx.suppress_errors = true
+    defer ctx.suppress_errors = prev_suppress
+    copy: = written.args.clone()
+    ids: =
+        copy.build_resolved_type_args(ctx,
+        ctx.generics.templates.get(written.fqn).unwrap_or(null)) catch I32[]::{}
+    // An instance's own arguments hold no typedef's name (instantiate_struct).
+    $plain: = List<|I32|>(base_core.arena)
+    for id in ids
+        plain.push(ctx.env.without_aliases(id))
+    return plain.slice()
 
 fn impl_param_args(ctx: Sema_ctx@, impl_node: Ast_node$@, args: I32[], mask: I32): I32[] //<
     //< The instance's type arguments in the order of the impl's own type parameters
@@ -74,17 +248,6 @@ fn impl_param_args(ctx: Sema_ctx@, impl_node: Ast_node$@, args: I32[], mask: I32
                 break
         ordered.push(bound)
     return ordered.slice()
-
-priv fn concrete_arg_matches(ctx: Sema_ctx$@, core: U8[], actual: U8[], weakens: Bool): Bool //<
-    //< Whether a concrete type written at a position is the same type as the instance's argument
-    //< weakens: a position asking for immutable accepts a mutable instance too (one level).
-    defer $canon: = ctx.canonicalize_one_type_arg(core)
-    w: = canon.slice()
-    if w.equals(actual)
-        return true
-    if weakens && actual.ends_with(base_core.IMMUT_MARK)
-        return actual.sub(0, actual.len - base_core.IMMUT_MARK.len).equals(w)
-    return false
 
 priv fn names_impl_gen_param(gen_params: Ast_node@, name: U8[]): Bool //<
     //< Whether this name is a type parameter the impl itself introduced (it binds to anything)

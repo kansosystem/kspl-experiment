@@ -146,7 +146,7 @@ $(KSAGENT_EXE): $(STAGE1_EXE) $(call kspl_unrecorded,$(GEN_DIR)/ksagent)
 # That file stands alone (a copy of the folder is tested by it), so what the root adds is only
 # where things go and which ksplc builds them.
 # Caution: **Relative paths only**: the repository's place may hold what Windows's linker garbles.
-ksos_make = $(call pkg_make,ksos) OUT=../../$(OUT_DIR) TEST_JOBS=$(TEST_JOBS)
+in_ksos = $(call in_pkg,ksos) OUT=../../$(OUT_DIR) TEST_JOBS=$(TEST_JOBS)
 
 ## Run|ksos|Run Kanso OS on a POSIX host
 ## Run|ksos-cm|Build for Cortex-M
@@ -156,7 +156,7 @@ ksos_make = $(call pkg_make,ksos) OUT=../../$(OUT_DIR) TEST_JOBS=$(TEST_JOBS)
 ## Gates|test-ksos-qemu|Run them under QEMU (`qemu-system-arm` is needed)
 ## Gates|test-ksos-posix|Run the demos on the POSIX host's port
 ksos ksos-cm ksos-rp2040 test-ksos-link test-ksos-ramtext test-ksos-qemu test-ksos-posix: $(STAGE1_EXE)
-	@$(ksos_make) $@
+	@$(MAKE) $(in_ksos) $@
 .PHONY: ksos ksos-cm ksos-rp2040 test-ksos-link test-ksos-ramtext test-ksos-qemu test-ksos-posix
 
 ## Run|ksos-*|One POSIX host demo (listed, with the accounts, in `lib/ksos/docs/DESIGN-rtos.md`)
@@ -168,6 +168,6 @@ ksos ksos-cm ksos-rp2040 test-ksos-link test-ksos-ramtext test-ksos-qemu test-ks
 ## Per-item|ksos-qemugate-*|One target's worth of `test-ksos-qemu`
 ## Per-item|ksos-posixgate-*|One target's worth of `test-ksos-posix`
 ksos-%: $(STAGE1_EXE)
-	@$(ksos_make) $@
+	@$(MAKE) $(in_ksos) $@
 
 .PHONY: run fim-corpus fim-model fim-eval chat-server serve-folder ksagent

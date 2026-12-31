@@ -8,6 +8,7 @@ import ksplc/base/{
     as_written as base_as_written,
     ast_spell as base_ast_spell,
     cfg_inactive as base_cfg_inactive,
+    config_file as base_config_file,
     core as base_core,
     diag as base_diag,
     lines as _base_lines,
@@ -221,6 +222,13 @@ priv const TEST_POISON_SCHEME: U8[] = "kspl-test-poison:" //<
     //< editor sends the `$/ksplTest*` messages. Its name travels with the document: every worker
     //< the supervisor starts crashes on it again, as on a text that really crashes the analysis.
 
+priv fn say_on_top(file: U8$[], msg: U8[]) //< the document's one error, at its top
+    //< For what stands at no place of the document's text. It replaces what else was found.
+    base_diag.lsp_diags.clear()
+    base_diag.lsp_diags.list
+        .push(base_diag.Lsp_diagnostic::{ .file = file, .severity = .error, .line = 0, .col = 0,
+        .len = 0, .msg = base_core.arena.dup_str(msg) })
+
 priv fn build_document_state(server: Server$@, src: U8[], uri: U8[], send_diag: Bool): Doc_state$@
     if uri.starts_with(TEST_POISON_SCHEME)
         panic("injected test crash while analysing a document")
@@ -234,14 +242,16 @@ priv fn build_document_state(server: Server$@, src: U8[], uri: U8[], send_diag: 
     // other.
     base_diag.lsp_diags.clear()
     base_cfg_inactive.clear()
+    // **A refused settings file is read again at each analysis**: not every editor watches the
+    // disk, and one that does not would show the refusal for good.
+    if base_config_file.any_refused()
+        base_package.forget_settings()
     // **A document in another folder named `std` is refused, and the reason is shown on it**
     // (`refused_entry` in `../base/package.kspl`). The compile refuses it too, without a word.
     refused: = base_package.refused_entry(doc_path(uri_perm))
     if refused.len > 0
         if send_diag
-            base_diag.lsp_diags.list
-                .push(base_diag.Lsp_diagnostic::{ .file = uri_perm, .severity = .error, .line = 0,
-                .col = 0, .len = 0, .msg = base_core.arena.dup_str(refused) })
+            say_on_top(uri_perm, refused)
             lsp_msg.send_diagnostics_list(uri, base_diag.lsp_diags.list@)
         return ptr
     compiler: = init_doc_compiler(server, ptr, .some(ptr.src_perm))
@@ -267,12 +277,16 @@ priv fn build_document_state(server: Server$@, src: U8[], uri: U8[], send_diag: 
         // the file names neither the cause nor where to look. For example, an import that cannot
         // be read is reported only on the compiler's own output.
         if !compiler.is_valid && base_diag.lsp_diags.list.len == 0
-            base_diag.lsp_diags.list
-                .push(base_diag.Lsp_diagnostic::{ .file = ptr.uri_perm, .severity = .error,
-                .line = 0, .col = 0, .len = 0,
-                .msg =
+            say_on_top(ptr.uri_perm,
                 "This file could not be analysed, and no diagnostic says why: run `ksplc lint` on \
-                    it to see the compiler's own report" })
+                    it to see the compiler's own report")
+        // **A refused settings file is the one error shown**: what else was found can come from
+        // the settings that were not read, and a compile says nothing else either.
+        for loaded in compiler.loaded_files
+            refusal: = base_config_file.refusal_over(loaded)
+            if refusal.len > 0
+                say_on_top(ptr.uri_perm, refusal)
+                break
         lsp_msg.send_diagnostics_list(uri, base_diag.lsp_diags.list@)
 
     ptr.root_file = compiler.root_file
@@ -300,6 +314,10 @@ impl Server
             // A file changed on disk: the state built from the old bytes is dropped. The supervisor
             // has the open documents analysed again (`observe` in `server.kspl`).
             r.reset_current_state()
+            for change in params.get("changes").arr_list(arena)
+                uri: = change.get("uri").as_str().unwrap_or("")
+                if uri.ends_with(base_config_file.CONFIG_FILE_NAME)
+                    base_package.forget_settings()
         else if method.equals(lsp_msg.RESTORE_METHOD)
             r.handle_restore(params)
         else if method.equals("textDocument/completion")
@@ -433,11 +451,9 @@ impl Server
     priv fn ensure_latest_state(r: Self$@, uri: U8[])
         if r.latest_state != null && r.latest_state.uri_perm.equals(uri)
             return
-        switch r.docs.open_text(uri)
-        case .some(text)
+        if text: = r.docs.open_text(uri)
             r.reset_current_state()
             r.latest_state = build_document_state(r, text, uri, false)
-        default {}
 
     priv fn handle_formatting(r: Self$@, params: json.Value, id_val: json.Value, arena: Arena$@) //<
         //< `textDocument/formatting`: the document as `ksplc fmt` writes it, as one edit
@@ -477,17 +493,9 @@ impl Server
     priv fn handle_did_open_change(r: Self$@, method: U8[], params: json.Value)
         text_doc: = params.get("textDocument")
         uri: = text_doc.get("uri").as_str().unwrap_or("")
-        $src_val: = json.Value.null_val
-
-        if method.equals("textDocument/didOpen")
-            src_val = text_doc.get("text")
-        else
-            // textDocumentSync=Full (see answer_initialize below): one entry always carries the
-            // whole text, so index 0 is enough.
-            changes: = params.get("contentChanges")
-            src_val = changes.get_at(0).get("text")
-
-        sent: = src_val.as_str().unwrap_or("")
+        sent: =
+            (text_doc.get("text").as_str().unwrap_or("")
+            if method.equals("textDocument/didOpen") else lsp_msg.changed_text(params))
         // The indentation problems found while converting are **collected, not reported here** (the
         // reason is at `parse_load.layout_notes`); `../compile/pipeline.kspl` reports them once
         // sema starts.
@@ -551,8 +559,8 @@ impl Server
 priv fn answer_initialize(params: json.Value, id_val: json.Value, arena: Arena$@)
     $b: = Json_builder(arena)
     // For stability CodeAction and InlayHint are disabled.
-    // textDocumentSync=1 (Full): didChange's contentChanges[0].text is the whole document, so
-    // handle_did_open_change looks only at index 0.
+    // textDocumentSync=1 (Full): each entry of a didChange carries the whole document
+    // (`changed_text` in `msg.kspl`).
     cap: = b.obj().set("textDocumentSync", b.int_val(lsp_msg.SYNC_FULL))
         .set("hoverProvider", b.bool_val(true)).set("definitionProvider", b.bool_val(true))
         .set("renameProvider", rename_options(params, b@))

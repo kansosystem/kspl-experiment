@@ -38,6 +38,8 @@ fn main(): Void!Failure
 
 ### Change one part, and keep the rest
 
+Every other entry stays as it is. Only the comment of the whole zip, which few files have, is dropped.
+
 ```kspl
 import kszip/write { ., Write_error }
 import kszip/zip { ., Zip_error }

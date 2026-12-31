@@ -6,7 +6,7 @@
 import { CTRL, H, SHIFT, cellText, check } from "./drive.mjs";
 
 
-export function documents({ page, js, press, type, click, menu, load, saves, source }) {
+export function documents({ page, media, js, until, press, type, select, click, rightClick, menu, load, saves, source }) {
   // A press at the first point, moves through the others with the button down, and a release at the
   // last, with the modifier keys held throughout.
   async function dragPath(points, modifiers = 0) {
@@ -140,7 +140,7 @@ export function documents({ page, js, press, type, click, menu, load, saves, sou
       await click("#doc > .figure");
       await menu("pic-width");
       await saves("an empty answer fits the image to the text again", two("", ' width="45%"'));
-      await js("window.prompt = () => '150'");
+      await js("window.__n = 0; window.prompt = () => (window.__n++ === 0 ? '150' : null)");
       await click("#doc > .figure");
       await menu("pic-width");
       await saves("a width past 100 is refused, and nothing changes", two("", ' width="45%"'));
@@ -171,6 +171,9 @@ export function documents({ page, js, press, type, click, menu, load, saves, sou
       check(await shown() === "Office,BAN,End", "with Alt, every heading of that level folds", await shown());
       await js("document.querySelector('.contents-list li:nth-child(1) .fold').dispatchEvent(" +
         "new MouseEvent('click', { bubbles: true, altKey: true }))");
+      await load(`${H}# One\n\n## Tests\n\n### A\n\n# Two\n\n## Tests\n\n### B\n`);
+      await click(".contents-list li:nth-child(2) .fold");
+      check(await shown() === "One,Tests,Two,Tests,B", "a heading of the same words elsewhere stays unfolded", await shown());
       if (was) await menu("contents");
     },
     // The pen draws a free line over a chart, kept as its points, and Shift keeps a rectangle square.
@@ -223,6 +226,8 @@ export function documents({ page, js, press, type, click, menu, load, saves, sou
       await load(doc(""));
       check(await numbers() === JSON.stringify(["", "", "", ""]) && await refs() === JSON.stringify(["Two", "Modes"]),
         "without settings nothing is numbered, and a reference shows the name", await refs());
+      await load(`${H}See [#](#budget).\n\n:::table name="budget"\n| "a" |\n| 1 |\n:::\n`);
+      check(await refs() === JSON.stringify(["budget"]), "a table without a caption is referred to by its name", await refs());
       // A `%` that starts no escape is the place's own character, as in a heading's `5%`.
       const opened = await js(`JSON.stringify(ksmd.load(${JSON.stringify(`${H}## Rise 5%\n\n` +
         "See [#](#Rise%205%) and [#](#Rise%205%25).\n")}).ok)`).catch((e) => e.message);
@@ -269,6 +274,78 @@ export function documents({ page, js, press, type, click, menu, load, saves, sou
         check(JSON.stringify(got) === JSON.stringify(mm), `paper="${paper}" prints on ${mm.join(" × ")} mm`,
           box && box[1]);
       }
+    },
+
+    // Paper shows the document alone: whatever is chosen, found or open on the screen, the page
+    // in its print form looks the same.
+    async paperAlone() {
+      const body = 'Pens first.\n\n:::table name="t" merge="A"\n| "kind" | "n" |\n| "Pens" | 12 |\n| "Pens" | 7 |\n:::\n\n' +
+        ':::diagram size="400,120"\nbox id="a" at="20,20" size="100,60" text="One"\n:::\n\n' +
+        ':::chart table="t" kind="bar" labels="kind" values="n"\ndraw shape="line" from="40,40" to="200,90"\n:::\n';
+      const onPaper = async () => {
+        await js("window.scrollTo(0, 0)");
+        await media("print");
+        const { data } = await page("Page.captureScreenshot");
+        await media("");
+        return data;
+      };
+      const at = (r, c) => click(`#doc td[data-r="${r}"][data-c="${c}"]`);
+      const states = [["a chosen cell", () => at(0, 1)], ["a repeated value chosen in a merged column", () => at(1, 0)],
+        ["a chosen range", () => at(0, 0).then(() => press("ArrowRight", SHIFT)).then(() => press("ArrowDown", SHIFT))],
+        ["a chosen table", () => at(0, 0).then(() => press("a", CTRL)).then(() => press("a", CTRL))],
+        ["a chosen shape", () => click("#doc .diagram g[data-fig]")],
+        ["a chosen shape over a chart", () => click("#doc .drawing line")],
+        ["found words", () => press("f", CTRL).then(() => type("Pens"))],
+        ["the filter's panel", () => click("#doc .filter-arrow")], ["Page setup", () => menu("page-setup")],
+        ["Colour by value", () => at(0, 1).then(() => menu("column-rule"))],
+        ["the colours of a fill", () => at(0, 1).then(() => click('.quick .split[data-colour="fill"] .more'))],
+        ["the right-click menu", () => rightClick('#doc td[data-r="0"][data-c="1"]')]];
+      await load(H + body);
+      const plain = await onPaper();
+      for (const [what, act] of states) {
+        await load(H + body);
+        await act();
+        const screen = (await page("Page.captureScreenshot")).data;
+        check(await onPaper() === plain && screen !== plain, `with ${what}, paper shows the document alone`);
+        await press("Escape");
+      }
+      // The find box lost the focus as paper hid it, so Esc did not close the bar.
+      await press("f", CTRL);
+      await press("Escape");
+    },
+
+    // Paper cannot scroll: a code line wider than it wraps there, and the page count follows.
+    async longCodeOnPaper() {
+      const line = Array.from({ length: 60 }, (_, i) => `word${i}`).join(" ");
+      await load(`${H}\`\`\`sh\n${line}\n\`\`\`\n`);
+      const past = () => js("(() => { const pre = document.querySelector('#doc pre'); return pre.scrollWidth - pre.clientWidth; })()");
+      check(await past() > 0, "on the page, a long code line keeps to one line");
+      await media("print");
+      check(await past() <= 0, "on paper it wraps, so its end is not cut", await past());
+      await media("");
+      check(await until("document.querySelector('.status-page').textContent === 'Page 1 of 1'"),
+        "and the bar counts one page for it", await js("document.querySelector('.status-page').textContent"));
+    },
+
+    // Insert ▸ Link… writes a space or a parenthesis in an address as a file holds it, and asks for
+    // no address where no words are selected to take it.
+    async linkedWords() {
+      const doc = `${H}See here.\n\n# Two words\n`;
+      await js("window.__prompt = window.prompt; window.__asked = 0");
+      for (const [typed, want] of [["#Two words", "#Two%20words"],
+        ["https://example.com/Tea_(drink)", "https://example.com/Tea_%28drink%29"]]) {
+        await load(doc);
+        await select(0, 0, 4, 8);
+        await js(`window.prompt = () => { window.__asked += 1; return ${JSON.stringify(typed)}; }`);
+        await menu("link");
+        await saves(`a link to ${typed} is taken`, doc.replace("here", `[here](${want})`));
+      }
+      await click("#doc p");
+      await menu("link");
+      const said = await js("document.getElementById('status').textContent");
+      check(await js("window.__asked") === 2 && said === "Select the words to link first.",
+        "with no words selected, no address is asked for", said);
+      await js("window.prompt = window.__prompt");
     },
 
     // A merged column shows a value repeated down it once; the data keeps every value.

@@ -266,6 +266,7 @@ function ksmdView(ks) {
     const text = parseFloat(getComputedStyle(li).paddingLeft) * ks.zoom.factor();
     if (e.clientX - li.getBoundingClientRect().left > text) return;
     e.preventDefault();
+    ks.sync();
     const list = li.parentElement;
     ks.act("ksmd_web_check", blocks().indexOf(list), Array.from(list.children).indexOf(li));
   });
@@ -294,19 +295,30 @@ function ksmdView(ks) {
     return r;
   }
 
-  // Scrolls the window, as little as it can, so the caret stands under the header and in sight.
+  // Scrolls the window, as little as it can, so the place `r` stands in sight, clear of the bars
+  // (`scroll-padding` in `page.css`). With `middle`, a place out of sight comes to the window's middle.
+  function intoSight(r, middle = false) {
+    const page = document.documentElement;
+    const [top, right, bottom, left] = ["Top", "Right", "Bottom", "Left"]
+      .map((side) => parseFloat(getComputedStyle(page)[`scrollPadding${side}`]));
+    const by = (before, after) => (before < 0 ? before : Math.max(after, 0));
+    const down = by(r.top - top, r.bottom - page.clientHeight + bottom);
+    window.scrollBy(by(r.left - left, r.right - page.clientWidth + right),
+      down !== 0 && middle ? (r.top + r.bottom - page.clientHeight) / 2 : down);
+  }
+
   function caretIntoSight() {
     const s = window.getSelection();
-    if (s.rangeCount === 0 || !ks.root.contains(s.focusNode)) return;
-    let r = s.getRangeAt(0).getBoundingClientRect();
-    if (r.height === 0) {
-      const el = s.focusNode.nodeType === Node.ELEMENT_NODE ? s.focusNode : s.focusNode.parentElement;
-      r = el.getBoundingClientRect();
+    const n = s.focusNode;
+    if (ks.inTable() || s.rangeCount === 0 || !ks.root.contains(n)) return;
+    const at = document.createRange();
+    at.setStart(n, s.focusOffset);
+    // On an empty line the browser gives a caret no place, and the line's break has it.
+    if (at.getClientRects().length === 0) {
+      if (s.focusOffset < (n.data || "").length) at.setEnd(n, s.focusOffset + 1);
+      else at.selectNode(n.childNodes[Math.min(s.focusOffset, n.childNodes.length - 1)] || n.nextSibling || n);
     }
-    const head = document.querySelector(".top");
-    const top = head ? head.getBoundingClientRect().bottom : 0;
-    if (r.top < top) window.scrollBy(0, r.top - top - 8);
-    else if (r.bottom > window.innerHeight) window.scrollBy(0, r.bottom - window.innerHeight + 8);
+    intoSight(at.getBoundingClientRect());
   }
 
   // A link opens in a tab of its own, on Ctrl+click (Cmd+click on a Mac), and in Read-only on a
@@ -548,5 +560,5 @@ function ksmdView(ks) {
   }
 
   ks.view = { apply, showSelection, spotAt, pointIn, unitText, blocks, items, closest, u8len, u16At,
-    removeButton, removeBlock, caretIntoSight, togglePrint };
+    removeButton, removeBlock, intoSight, caretIntoSight, togglePrint };
 }

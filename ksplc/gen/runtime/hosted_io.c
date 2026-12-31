@@ -75,6 +75,16 @@ __attribute__((constructor)) static void kspl_signals_init(void) {
      * child's exit code, and a failed child would have none to give. */
     if (kspl_signal_is(SIGCHLD, SIG_IGN)) signal(SIGCHLD, SIG_DFL);
 }
+
+/* **A standard stream that is closed at the start gets the null device.** Its number would go to
+ * the first file the program opens, and a line printed to the stream would land in that file. The
+ * device is opened the wrong way round, so a read or a print fails as on the closed stream. */
+__attribute__((constructor)) static void kspl_streams_init(void) {
+    int fd;
+    for (fd = 0; fd <= 2; fd++) {
+        if (fcntl(fd, F_GETFD) < 0) (void)open("/dev/null", fd == 0 ? O_WRONLY : O_RDONLY);
+    }
+}
 #endif
 
 /* Puts it back to the default on the child's side, after the fork and before the exec

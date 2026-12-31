@@ -43,6 +43,7 @@ function ksmdFigures(ks) {
     for (let row = Math.max(r.r1, 0); row <= r.r2; row++) {
       if (rows[row] && rows[row].hidden) continue;
       for (let column = r.c1; column <= r.c2; column++) {
+        if (wrap.foldedColumns[column]) continue;
         const v = wrap.values[row] && wrap.values[row][column];
         if (!v || v.length < 2) continue;
         filled += 1;

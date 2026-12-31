@@ -34,6 +34,10 @@ import re
 BUILTIN_TYPES = ("I8", "I16", "I32", "I64", "U8", "U16", "U32", "U64", "Sz", "F32", "F64",
                  "Bool", "Void")
 
+# What genc writes after a read-only type: an element's own mark, and the mark of a view held in one.
+# The display writes neither.
+MARKS = ("Const", "Immut")
+
 # The generic types the display knows the arity of, by their words. An unknown generic takes every
 # type after it as its arguments.
 KNOWN_GENERICS = {
@@ -68,13 +72,13 @@ class _Names:
             t = self.peek()
             if t == "Ptr":
                 self.i += 1
-                if self.peek() == "Const":
+                if self.peek() in MARKS:
                     self.i += 1
                 text += "@"
             elif t == "Array" and (self.peek(1) or "").isdigit():
                 text += "[" + self.peek(1) + "]"
                 self.i += 2
-            elif t == "Const":
+            elif t in MARKS:
                 self.i += 1
             else:
                 break
@@ -94,7 +98,7 @@ class _Names:
         self.i += 1
         if head == "Slice":
             inner = self.type_(depth + 1)
-            if self.peek() == "Const":
+            if self.peek() in MARKS:
                 self.i += 1
             return self.suffixes(inner + "[]", depth)
         words = [head]
@@ -115,7 +119,7 @@ class _Names:
                     break
                 args.append(self.type_(depth + 1))
         elif top:
-            while self.more() and self.peek() not in ("Ptr", "Const", "Array"):
+            while self.more() and self.peek() not in ("Ptr", "Array") + MARKS:
                 args.append(self.type_(depth + 1))
         if name == "Option" and len(args) == 1:
             text = args[0] + "?"
@@ -132,7 +136,7 @@ class _Names:
         while j < len(self.toks) and not _is_cap(self.toks[j]):
             j += 1
         run = self.toks[self.i:j]
-        ends_name = j == len(self.toks) or self.toks[j] in ("Ptr", "Const", "Array")
+        ends_name = j == len(self.toks) or self.toks[j] in ("Ptr", "Array") + MARKS
         take = len(run)
         if not ends_name:
             take = next((k for k, t in enumerate(run) if t in PATH_ROOTS), len(run))
@@ -381,8 +385,7 @@ def kspl_ast_node_summary(valobj, internal_dict):
 # `Result` still show theirs, from `STD_ENUM_CASES`.
 
 C_NAME_SUFFIX = "_kw"  # what genc adds to a name C reserves (`C_NAME_SUFFIX` in base/c_name.kspl)
-_enum_index = {}   # the module's UUID -> [{value: name}] for each enum of `kspl_` enumerators
-_enum_cases = {}   # (UUID, C type name) -> {value: case}, or None where none is known
+_enum_cases = {}   # (module's UUID, C type name) -> {value: case}, or None where none is known
 
 
 def _target_key(valobj):
@@ -391,46 +394,22 @@ def _target_key(valobj):
     return module.GetUUIDString() or str(module.GetFileSpec())
 
 
-def _all_kspl_enums(valobj):
-    key = _target_key(valobj)
-    if key in _enum_index:
-        return key, _enum_index[key]
-    found = []
-    target = valobj.GetTarget()
-    for m in range(target.GetNumModules()):
-        types = target.GetModuleAtIndex(m).GetTypes(lldb.eTypeClassEnumeration)
-        for i in range(types.GetSize()):
-            members = types.GetTypeAtIndex(i).GetEnumMembers()
-            names = {}
-            for j in range(members.GetSize()):
-                e = members.GetTypeEnumMemberAtIndex(j)
-                names[e.GetValueAsSigned()] = e.GetName()
-            if names and all(n.startswith("kspl_") for n in names.values()):
-                found.append(names)
-    _enum_index[key] = found
-    return key, found
-
-
-_case_re = re.compile(r'^[a-z][a-z0-9_]*$')
-
-
 def enum_cases(valobj, type_name):
-    key, enums = _all_kspl_enums(valobj)
-    if (key, type_name) in _enum_cases:
-        return _enum_cases[(key, type_name)]
+    key = (_target_key(valobj), type_name)
+    if key in _enum_cases:
+        return _enum_cases[key]
+    # Caution: **Ask for the enum by its own name** (`emit_enum_decl` in `ksplc/gen/c/types.kspl`).
+    # Found by its cases' names, `Fetch` took those of `Fetch_error`, which open the same way.
     prefix = "kspl_" + type_name + "_"
-    cases = None
-    for names in enums:
-        rests = {v: n[len(prefix):] for v, n in names.items() if n.startswith(prefix)}
-        # A case is lower case: `kspl_Option_U8_Ptr_some` is not a case of `Option_U8`.
-        if len(rests) == len(names) and all(_case_re.match(r) for r in rests.values()):
-            cases = rests
-            break
+    enum = valobj.GetTarget().FindFirstType("__k_tag_" + type_name).GetCanonicalType()
+    members = enum.GetEnumMembers()
+    listed = [members.GetTypeEnumMemberAtIndex(i) for i in range(members.GetSize())]
+    cases = {e.GetValueAsSigned(): e.GetName()[len(prefix):] for e in listed} or None
     if cases is None:
         for generic, names in STD_ENUM_CASES.items():
             if type_name.startswith(generic + "_"):
                 cases = dict(enumerate(names))
-    _enum_cases[(key, type_name)] = cases
+    _enum_cases[key] = cases
     return cases
 
 

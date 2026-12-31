@@ -57,7 +57,7 @@ function ksmdRefs(ks) {
     copy.setAttribute("aria-hidden", "true");
     for (const p of ["font-family", "font-size", "font-weight", "font-style", "letter-spacing",
       "line-height", "text-align", "white-space", "overflow-wrap", "word-break", "tab-size",
-      "padding-top", "padding-right", "padding-bottom", "padding-left", "border-top-width",
+      "padding-top", "padding-right", "padding-bottom", "padding-left", "margin-left", "margin-right", "border-top-width",
       "border-right-width", "border-bottom-width", "border-left-width", "color", "background-color"]) {
       copy.style.setProperty(p, cs.getPropertyValue(p));
     }

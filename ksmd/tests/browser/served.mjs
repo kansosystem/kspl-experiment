@@ -996,5 +996,5 @@ const SECTIONS = {
   },
 };
 
-const helpers = { tab, withTab, idle, said, noticed, choose, typeAtEnd, start, openInDialog };
+const helpers = { tab, withTab, idle, said, noticed, choose, typeAtEnd, start, openInDialog, grayPng };
 Object.assign(SECTIONS, drafts(helpers), losses(helpers), own(helpers), redraws(helpers));

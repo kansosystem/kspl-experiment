@@ -287,7 +287,7 @@ a: = get(-1) catch e
 
 **Only a heading's column counts.** A block's body can be indented by any amount, and blocks indented by different widths can stand in one file. A line deeper than a block's heading but shallower than its members matches no block, and is a compile error with no code.
 
-**Indentation is written with spaces.** A tab, U+3000, U+00A0, a form feed or a vertical tab does not count as a column. A line indented with one is read at column 0.
+**Indentation is written with spaces.** A tab, U+3000, U+00A0, a form feed or a vertical tab does not count as a column. A line indented with one is read at column 0, and the compiler refuses it.
 
 **A block with no heading carries a label**: a name and a `:` on the line above the block (`release_on_exit:`). A loop's label goes on the loop's own line instead, before `for` (`outer: for i in Range(3)`), as does the label of a `switch` or an `if`. A lone `{ … }` is a compile error. A block that needs no name takes the label `_`. It can appear any number of times in one scope, so `break` or `continue` to `_` is a compile error.
 
@@ -447,7 +447,7 @@ pub struct Matrix<|T, const ROWS: Sz, const COLS: Sz|>
 
 **An `impl` that names one parameter at two positions covers only instances whose arguments there are the same.** `impl<|T|> Pair<|T, T|>` gives its methods to `Pair<|I32, I32|>`, not to `Pair<|I32, Bool|>`. Calling one on the second is the error saying the method does not exist. A `const` parameter written twice (`impl<|const N: Sz|> Grid<|N, N|>`) asks for equal values likewise.
 
-**What can be written where a value is passed as a type argument**: an integer or boolean literal (`Ring<|512|>`, `Ring<|-3|>`). A `const`'s name (`Ring<|TX_RING_SIZE|>`) can stand there too. A run-time value or a computed expression (`Ring<|2 + 1|>`) is a compile error; declare a `const` holding it. **A value its parameter's type does not hold is a compile error at the use** (`Ring<|3000000000|>` for `const N: I32`, `Ring<|true|>` for an integer). Notations with the same value give the same type (`Ring<|4|>` and `Ring<|CAP|>` for `const CAP: Sz = 4`).
+**What can be written where a value is passed as a type argument**: an integer or boolean literal (`Ring<|512|>`, `Ring<|-3|>`). A `const`'s name (`Ring<|TX_RING_SIZE|>`) can stand there too. A run-time value or a computed expression (`Ring<|2 + 1|>`) is a compile error; declare a `const` holding it. **A value its parameter's type does not hold is a compile error at the use** (`Ring<|3000000000|>` for `const N: I32`, `Ring<|true|>` for an integer). Notations with the same value give the same type (`Ring<|4|>`, `Ring<|0x4|>` and `Ring<|CAP|>` for `const CAP: Sz = 4`).
 
 **A parameter takes one kind of argument**: a `const` parameter a value, any other a type. The other kind is a compile error naming the parameter and the kind it takes, at the use (`Ring<|I32|>`, `List<|4|>`) and in a generic's own declaration alike. There a `const` parameter's name stands only where a value does (`fn f<|const N: Sz|>(h: List<|N|>@)` and `x: N` are errors), and a type parameter's only where a type does (`Ring<|T|>`, `I32[T]`).
 
@@ -1062,7 +1062,7 @@ fn level(c: Color): I32
 
 ### 4.5 Scope and shadowing
 
-A name declared inside a block is visible only inside that block. Declaring the same name again in an inner block hides the outer one there (shadowing). **Redeclaring a variable within the same scope is a compile error.** The new name is visible from the statement after its declaration, so its own initializer still reads the outer one (`x: = x + 1`). A function's parameters stand in a scope around its body, so the body can hide them the same way.
+A name declared inside a block is visible only inside that block. Declaring the same name again in an inner block hides the outer one there (shadowing). **Redeclaring a variable within the same scope is a compile error.** The new name is visible from the statement after its declaration, so its own initializer still reads the outer one (`x: = x + 1`). A function's parameters stand in a scope around its body, so the body can hide them the same way. The parameter list itself reads the outer names: `fn sum(vec: vec, other: vec)` takes two values of the type `vec`.
 
 ```kspl
 x: = "10" // x is U8[]
@@ -1113,7 +1113,7 @@ trait Drawable
 
 **A default body's names are looked up in the trait's file, where the body is written.** So it can call a `priv` function of that file and use that file's imports, whichever file holds the `impl`. `Self` and the trait's methods are still those of the implementing type. A type argument that the `impl` gives the trait (the `Local[]` of `impl Far: Conv<|Local[]|>`) is read in the `impl`'s file, wherever the body names the trait's parameter.
 
-**A warning about a default body is reported once, at its place in the trait.** An error is reported at the `impl` that got the copy, since the body can fail for that type alone.
+**A warning about a default body is reported once, at its place in the trait.** An error is reported at the `impl` that got the copy, since the body can fail for that type alone. When the program runs, a panic and an error's trace name the line written in the trait.
 
 **A default body gets its receiver as a copy** (`r: Self`), so it cannot call a method that changes the receiver. Where an `impl` writes the called method with `Self$@`, the call is a compile error. It stands at the call in the trait, not at the `impl`, and names that type: the change would reach only the copy. Write the default method in that type's `impl` block instead, where its receiver can be `Self$@`.
 
@@ -1461,7 +1461,7 @@ v: = (raw + 0)$ // OK: an unchecked address computation is written with this tex
 
 A type that implements none of `Index`, `Index_place` and `Index_ref` cannot be read with `[]`, as a value or through a pointer alike. `std/map`'s `Map` implements `Index` (`get`, which returns `V?`) and `Index_mut` (`set`), so `m[k]` reads an optional value and `m[k] = v` writes a pair.
 
-**A pointer to a fixed-length array (`T[N]@` / `T[N]$@`) cannot be made.** `a@` decays to a pointer to the first element (`T$@`), and writing that type is a compile error. To carry a length around, use a slice (`T$[]`).
+**A pointer to a fixed-length array (`T[N]@` / `T[N]$@`) cannot be made.** `a@` decays to a pointer to the first element (`T$@`), and writing that type is a compile error. To carry a length around, use a slice (`T$[]`). A slice or a `List` reaches its elements by pointer, so neither holds arrays (`I32[2][]`): make the array a struct's field, and hold the struct.
 
 ### 6.3 Method calls and namespaces
 
@@ -1547,7 +1547,7 @@ b: = Meters::{ .val = 123 } // OK: a compound literal
 
 **A function type casts only to its own signature.** `(fn(x: I64): I64)::f` for an `f: fn(x: I32): I32` is a compile error. The parameters' names and an alias do not count. A function pointer that arrives as `Void@` from C casts to a function type.
 
-**A fixed-length array `T[N]` casts explicitly to a slice `T[]`** of the same base type (`s: = I32[]::a`): a slice over the whole array, with no allocation. The length comes from the type.
+**A fixed-length array `T[N]` casts explicitly to a slice `T[]`** of the same base type (`s: = I32[]::a`): a slice over the whole array, with no allocation. The length comes from the type. An array with no name (`I32[]::table()` over a call's result) is an unnamed temporary of its block, as a run of elements is ([6.6.1](#661-compound-literal-forms)).
 
 **A slice method takes an array without the cast only where the array outlives the frame**: behind a pointer, or in a global. `d.state.sub(0, n)` with `d: Dev@` and `state: U8[64]` reads as `(U8[]::d.state).sub(0, n)`. Over a local array, a local value's field or a by-value parameter's, the cast is written: there the view points into the function's frame ([8.4.5](#845-tracking-a-free-with-manual_free)).
 
@@ -1720,6 +1720,7 @@ inferred_sparse: I32[_] = ::{[9] = 100 } // inferred as I32[10]
 | `offsetof(Type, field)` | The byte offset of `field` inside `Type`, as an `Sz` | A `struct` type and a field name |
 
 * **`sizeof(a type or an expression)`**: an expression passed is not evaluated; only its type is analyzed. **A name reads as a variable or a constant where one of that name is in scope**, and as a type otherwise. So `sizeof(x)`, `sizeof(x.a)`, `sizeof(a[0])` and `sizeof(x@)` take the value's type.
+* **An array without elements takes one element's room**, because C has no array of none: with `a: I32[_] = ::{}`, `sizeof(a)` is 4 and `a.len` is 0.
 * **A function's name has no size**: `sizeof(twice)`, `sizeof(same<|I32|>)` and `sizeof(Meter.twice)` are compile errors ([8.1](#81-definitions)). The size of a pointer to a function, the target machine's pointer width, is `sizeof` of a function type (`sizeof(fn(x: I32): I32)`) or of a variable holding one. A field reached through its type (`sizeof(Point.x)`) is a compile error too; reach it through a value (`sizeof(p.x)`).
 
 **A size is the target machine's**, the one named with `--machine` (by default the machine ksplc runs on). That covers the widths of a pointer, `Sz` and a function pointer, and the alignment of `I64` / `U64` / `F64`. **A size folded into the output is checked by the C compiler.** Where an answer becomes a number in the generated C (an array's length, a `case` label), the C checks it against its own layout. C compiled for another machine is refused at that line.
@@ -1749,7 +1750,7 @@ Integer arithmetic gives the same answer whether the compiler works it out ahead
 
 *Folding* is the compiler computing a constant expression itself. To *wrap `mod 2^N`* is to keep only the low `N` bits of the result, `N` being the type's width. For a signed type, past the maximum comes the minimum.
 
-**Folding a constant expression gives the same answer as run time.** The operands' types fix the width and the signedness. A binary operation uses the wider of its two operands' types (an unsuffixed literal takes the other side's). A shift uses its left operand's type. A comparison is judged at its operands' type, not at its result's `Bool`. **A cast folds as it converts at run time**: an integer keeps the target type's low bits (`U8::300` is `44`, `I8::200` is `-56`, `I32::(U8::(0 - 1))` is `255`). Where nothing is typed yet (an array length, an enum tag), the types are read from what is written. That is a literal's suffix, a cast's target, or a constant's declared type.
+**Folding a constant expression gives the same answer as run time.** The operands' types fix the width and the signedness. A binary operation uses the wider of its two operands' types, and an unsuffixed literal has the type it has in a function ([2.3.1](#231-the-rules-that-fix-a-literals-type)). So with `const BAUD: U16 = 9600`, the array `U8[BAUD * 16]` holds 153600 elements, as `x: = BAUD * 16` gives `153600`: the `16` is an `I32`. A shift uses its left operand's type. A comparison is judged at its operands' type, not at its result's `Bool`. **A cast folds as it converts at run time**: an integer keeps the target type's low bits (`U8::300` is `44`, `I8::200` is `-56`, `I32::(U8::(0 - 1))` is `255`). Where nothing is typed yet (an array length, an enum tag), the types are read from what is written. That is a literal's suffix, a cast's target, or a constant's declared type.
 
 * **Unsigned wraps `mod 2^N`** (`1U32 - 2U32` is `4294967295`), as it does at run time, so it is not refused as a constant.
 * **A signed overflow in a constant context is a compile error** (`integer overflow in compile-time constant expression`). A constant context is a `const` or a top-level variable's initializer. In a function's body the same expression is no error: it runs, and wraps `mod 2^N`. It is judged at the operands' type width, intermediate results included: in a `const`, `(2147483647 + 1) - 1` overflows along the way and is an error. A left shift is judged as the multiplication by `2^amount` it is: there, `1 << 31` at `I32` and `1I64 << 63` are errors. A bit pattern is written unsigned and cast (`I32::(1U32 << 31)`).
@@ -2010,7 +2011,7 @@ fn process_item<|T: Drawable + Serializable|>(item: T)
 * **Variadic arguments**: `...` at the end of the argument list receives a variable number of arguments as C does, for interoperating with C.
 * **A function returning a value must not reach the end of its body** (a compile error). Every path ends in `return` or `throw`. These also count as an end:
   * a `for` that never ends ([7.2](#72-loops));
-  * an `if` with an `else`, or a `switch`, each of whose branches ends so.
+  * an `if` with an `else`, or a `switch`, each of whose branches ends so. The branch of an `if` that a constant condition leaves out (`if DEBUG`) counts as one that does.
 
   A statement a `break` leaves does not count, whatever its inside does: in `blk: { if c { break blk } return 1 }`, the `break` reaches the end.
 
@@ -2139,10 +2140,10 @@ sorted: = names.order_by(fn(a: U8[]@, b: U8[]@; ): I32 {
 * **The parameters' types and the result's type can be left out where the place states them**, as for an anonymous function ([8.1.2](#812-anonymous-functions)): `xs.where(fn(x; n: I32) { return x$ > n })`. A `Callable1` or `Callable2` parameter states them. A closure bound to a name first takes them from the name's first use, as an anonymous function does.
 * **A capture's type can be left out** (`fn(x; n) { … }`): it is the type of the outer variable the capture names. A written type (`n: I32`) is kept, and is checked against that variable. The name is always written.
 * **It takes one or two arguments**, as `Callable1` / `Callable2` do; for three or more, move the rest into captures or write a named function.
-* **A capture is read-only.** It cannot carry `$`, and rewriting it in the body is a compile error; receive what is to be rewritten as a pointer argument.
+* **A capture is read-only.** It cannot carry `$`, and rewriting it in the body is a compile error. To change a variable outside, capture a pointer to it: `p: = n@` before the closure, `; p` in its list and `p$` in its body.
 * **A capture or a parameter takes any type a declaration can have**, a function type and `(T!E)?` included. **A fixed-length array is the one exception:** a capture is held by pointer, and no pointer to an array can be made ([6.2](#62-pointer-arithmetic-and-implicit-dereferencing)). Capture a slice over it (`s: = I32[]::a`, then `s: I32[]`).
 * **Each name stands once among the parameters and the captures**, since a capture is a parameter of the closure.
-* **A captured value is read as it stands at the call**: a capture is the entity the name refers to, not a copy. Rewrite the original variable after building the closure, and the call sees the new value. Copy the value yourself when needed (as with `defer`; [8.4.1](#841-the-defer-statement)).
+* **A captured value is read once, as the call starts.** Rewrite the original variable after building the closure, and the call sees the new value. A change made while the body runs is not seen. Copy the value yourself when needed (as with `defer`; [8.4.1](#841-the-defer-statement)).
 
 **A closure cannot leave its function or reach an outer block**, since its captured values end with its block ([8.4.7](#847-pointers-into-a-frame)). It can be passed down for a call. Nor can it cross the C boundary ([11.1](#111-types-that-cannot-cross-the-c-boundary)).
 
@@ -2183,6 +2184,8 @@ twice: = fn(x: I32; add): I32 { return add.call(add.call(x)) }
 ### 8.2 The entry point
 
 A program begins at `main`, which takes no arguments (command-line arguments are read with `sys.args()`). What `main` returns becomes the program's exit status.
+
+**A bare-metal program starts at an `extern fn`** that the image's start-up code calls, such as `extern fn main(): I32`. With `--freestanding`, nothing calls a plain `fn main()`.
 
 **`main` is a function with no parameters and no type parameters** (`main() takes no parameters`, `main() must not take type parameters`). **A program that is built to run has a `main`**: `ksplc run`, a compile to an executable and `--program` refuse one without it (`this program has no main()`). A `main` that names a constant or a variable is refused there too. A compile to C alone can lack one.
 
@@ -2276,7 +2279,7 @@ It has two forms:
   * **A block whose value can be read is refused if control can reach its end**, as such a function is. Otherwise it would silently pass on the zero value. A call to a `#noreturn` function (`sys.exit`, `panic`) ends the block, so a handler closing on one needs no `fallback`.
   * **Where nobody can read the value, no `fallback` is needed.** That holds for a `catch` standing as its own statement, a binding whose name opens with `_`, and a subject producing nothing (a `Void!E`). There the block runs for its effect, and `catch { }` says exactly that.
 * **The expression form (`catch substitute`)** writes the value for failure inline, without `{}` (it means `catch e { fallback substitute }`).
-  * **The substitute must have the success side's type** (`T` for a `T!E`). The one exception is a call to a `#noreturn` function (`#noreturn` in [10](#10-compiler-directives-and-attributes)), whose value is never used: `text: = io.read_file(path) catch panic("cannot read: \{path\}")`.
+  * **The substitute must have the success side's type** (`T` for a `T!E`). Where the place is read-only, a read-only one will do: `text: U8[] = read_into(buf) catch "none"`, with a `U8$[]!E`. The one other exception is a call to a `#noreturn` function (`#noreturn` in [10](#10-compiler-directives-and-attributes)), whose value is never used: `text: = io.read_file(path) catch panic("cannot read: \{path\}")`.
 * **There is at most one `catch` per expression.** Chaining, as in `a() catch b() catch c`, is a syntax error: after the first `catch`, the subject is a `T`.
 
 ```kspl
@@ -2528,7 +2531,7 @@ A function's *frame* holds its local variables and by-value parameters, and is g
 **Two kinds of pointer into the frame are told apart**:
 
 * **A written address**: `x@`, `a[0]@`, `s.f@` of a local `s`, or `v@` of a parameter `v`.
-* **One the compiler makes**, with no `@` on the page. It stands in a slice over a local array or a run ([6.6.1](#661-compound-literal-forms)), and in a trait value such as a closure ([8.1.3](#813-closures)).
+* **One the compiler makes**, with no `@` on the page. It stands in a slice over a local array, a run ([6.6.1](#661-compound-literal-forms)) or a returned array, and in a trait value such as a closure ([8.1.3](#813-closures)).
 
 | How the pointer leaves | One the compiler makes | A written address |
 | :-- | :-- | :-- |
@@ -2574,7 +2577,7 @@ A field that no frame pointer set, and a number, pass. The mark is never cleared
 | In a local of the value's block or a deeper block | The container carries the mark, so returning it is refused | Not marked: a key over a local buffer handed to `remove` is kept by nothing |
 | Behind a pointer, in a global or in a local of an outer block | The warning [W0110] | The warning [W0110] |
 
-Keep what it points at as long as the container. Make a trait value in the container's arena (`arena.create(…)`), or let the container hold the concrete type (`List<|Sq|>`). Copy a slice's elements into a `List` made with that arena.
+Keep what it points at as long as the container. Make a trait value in the container's arena (`arena.create(Sq::{ … })`), or let the container hold the concrete type (`List<|Sq|>`). A closure cannot be kept so: put its captured values in a struct that implements `Callable1`, and keep that. Copy a slice's elements into a `List` made with that arena.
 
 **What passes**: a pointer parameter's target (`p$@`, `p.f@`), a global's address, and any other call's result (`builder.slice()`, `arena.alloc()`). A pointer handed to any other call that keeps it or returns it is not followed. Beyond these rules, the writer is responsible for not touching such memory.
 
@@ -2796,7 +2799,7 @@ flowchart TD
 
 **Which package holds a file is read the same way.** A file named by its path belongs to a package by the `ksplc.toml` files above it. The nearest one at or above its folder that names a package decides. Each `x/..` is folded by spelling first, so `pkg/../other/x.kspl` is walked as `other/x.kspl`. The fold does not look at the disk, so through a symbolic link `link`, `a/link/..` is read as `a`.
 
-**The entry file's name follows the same rules**: `main.kspl`, `./main.kspl` and `.\main.kspl` are one logical name.
+**The entry file's name follows the same rules**: `main.kspl`, `./main.kspl` and `.\main.kspl` are one logical name. So is every other path to it that ends inside the current folder. That is an absolute path, one that goes up and comes back (`../here/…`), or one through a symbolic link. A step in another letter case than the disk's is refused, as an import's is.
 
 **An import that writes no extension opens a `.kspl` file**: `import lib` opens `lib.kspl`. The extension is not part of a logical name, nor of the alias: `import lib.kspl` is `lib` too.
 
@@ -2867,13 +2870,18 @@ fn main()
 | :-- | :-- | :-- |
 | `impl<\|T\|> Checked<\|T\|>` | Yes | A template: every instantiation |
 | `impl Checked<\|I32\|> { ... }` | Yes | That one instantiation only |
-| `impl Map<\|U8[], T\|>` | Yes | A partial specification (the rule below) |
+| `impl<\|T\|> Map<\|U8[], T\|>` | Yes | A partial specification (the rule below) |
+| `impl<\|T: Trait\|> Checked<\|T\|>` | Yes | Every instantiation whose argument implements `Trait`. Another instantiation gets none of the block's methods |
 | `impl<\|T\|> T$[] { ... }` | Yes | Every slice at once, as an ordinary generic impl on `Slice<\|$T\|>` |
 | `impl U8[] { ... }` | Yes | One instantiation, by the rule below (`std/str`'s byte-sequence methods have this shape) |
+| `impl Celsius`, with `typedef Celsius = Reading` | Yes | The type that the typedef names |
+| `impl<\|T\|> Checked<\|List<\|T\|>\|>` | No, a compile error | A position binds a type parameter only where it is the parameter alone. Write a generic free function (`fn f<\|T\|>(x: Checked<\|List<\|T\|>\|>@)`) |
+| A fixed-length array (`impl I32[4]`) | No, a compile error | The methods would be found under the element's type, whatever the length. Put the array in a struct, or write the `impl` for the slice (`I32[]`) |
+| A function type written out (`impl fn(x: I32): I32`) | No, a compile error | Give it a name (`typedef Step = fn(x: I32): I32`), and write `impl Step` |
 | Type arguments on a non-generic type | No: `'X' is not a generic type, so it takes no type arguments here` | The `impl` block would attach to nothing |
 | `impl<\|T: Trait\|> T: Other_trait { ... }` (a blanket impl) | No, a compile error | A type parameter as the target gives monomorphization no type to build for. Write an `impl` per type, or put the constraint on a generic free function (`fn f<\|T: Trait\|>(x: T)`) |
 
-**One instantiation of a generic type can be an impl's target.** A target that contains the impl's own type parameters is a template; one without them names a single instantiation. It is judged per position: a position holding one of the impl's own type parameters binds to anything, and a concrete type must match. So a partial specification such as `impl Map<|U8[], T|>` works too.
+**One instantiation of a generic type can be an impl's target.** A target that contains the impl's own type parameters is a template; one without them names a single instantiation. It is judged per position: a position holding one of the impl's own type parameters binds to anything, and a concrete type must match. So a partial specification such as `impl<|T|> Map<|U8[], T|>` works too.
 
 * Where a type's immutability rides on a type argument (`struct Slice<|$T|>`), the target's `$` decides the instantiation ("The mutable mark (`$`) on a type argument" in [3.3](#33-structs-struct)).
 * Write `$` on the target for a method that **writes** to the elements (`impl U8$[]`). An unmarked target (`impl U8[]`) attaches to the immutable version, which a mutable slice reaches by the implicit conversion of [6.4](#64-type-conversion--and-implicit-casts).
@@ -2885,7 +2893,7 @@ fn main()
   * **So the choice is the same wherever the call is written.** A direct call, a trait value's method table and a call in generic code once its `T` is known all reach one method. For example, a `Map<|U8[], V|>` compares its keys with `U8[]`'s own `equals`.
   * Caution: **The two must mean the same thing.** The compiler does not check that the specific method gives the generic one's answer; it only picks it. Write the specific one for speed or for a type the generic body cannot take, never for another meaning.
 
-Caution: The blanket impl and type arguments on a non-generic type are refused where the `impl` is defined. **If they could be written, the `impl` block would be silently discarded**, and only a far-away use would report the method missing.
+Caution: What the table refuses is refused where the `impl` is defined. **If it could be written, the `impl` block would be silently discarded**, and only a far-away use would report the method missing.
 
 ### 9.4 Circular imports and visibility
 
@@ -2965,7 +2973,7 @@ The table lists the attributes, what each can stand before, and which backend ho
 | `#inline` | A function | C / LLVM | **An optimization hint** strongly recommending inlining; the behavior does not change. |
 | `#section("name")` | A function, a variable, a `const` | C / LLVM | **Places it in a named linker section**, such as a ROM bank. The name is letters, digits, `_` and `.` in a plain string (a compile error otherwise). It must match the linker's layout exactly (`.foo`, no dot added); a mismatched section lands at the default location. On a function it requires `#noinline` (a compile error otherwise). A C compiler without GNU C places it by two macros that the port defines. genc writes `KSPL_SECTION_OPEN(kind, name, ident, sym)` on the line before the definition and `KSPL_SECTION_CLOSE()` after it. `kind` is `P` for a function, `C` for a `const`, `D` for a variable with a value, `B` for one left all zeros. `name` is the string; `ident` drops a leading `.` and turns every other `.` into `_`. `sym` is the C symbol. |
 | `#noinline` | A function | C / LLVM | **Forbids inlining**: exactly one definition, never expanded into a caller. A compile error with `#inline`. |
-| `#naked` | A function | C / LLVM | **No compiler-built prologue or epilogue** (the stack frame's set-up and removal), for code that writes its own, such as a context switch. Its body holds only `__kspl_asm_volatile(...)` statements, and the assembly returns by itself. |
+| `#naked` | A function | C / LLVM | **No compiler-built prologue or epilogue** (the stack frame's set-up and removal), for code that writes its own, such as a context switch. Its body holds only `__kspl_asm_volatile(...)` statements, and the assembly returns by itself. gcc for Xtensa (ESP32) ignores the attribute, so write such code in an assembly file there. |
 | `#noreturn` | A function | C / LLVM / type checking | **The function never returns** (an infinite loop, a panic handler). As a `catch`'s substitute value, in the expression form or `fallback`, a call to it is not asked for a type. Elsewhere it is (`return panic(…)` is an error). **The promise is checked in the body**: a `return`, a `throw`, a `!` or a reachable end is a compile error. An `extern` declaration's promise is the foreign library's (`exit` in `std/libc`). |
 | `#gives_view` | A method | Lint | **What the method returns points into its receiver's memory** (a view, [8.4.6](#846-what-invalidates-a-view)). Lint [W0111] follows the view from the local that holds it. |
 | `#ends_views` | A method | Lint | **The method can move or release the memory its receiver owns**, which ends every view into it ([8.4.6](#846-what-invalidates-a-view)). Lint [W0111] reports a view used after it. |
@@ -2985,7 +2993,7 @@ error: attribute '#inline' does nothing here. It applies to functions
 
 **No attribute is interpreted by one backend and silently ignored by the other.** Each one the table lists works on both.
 
-**A struct takes no attribute but `#cfg`** (a compile error otherwise): it is laid out as C lays it out. An `extern struct`'s layout belongs to the C header, since the generated C emits only its forward declaration; hold it by pointer (`@`). A C type held by value is declared without `extern`, with its fields ([3.3](#33-structs-struct)).
+**A struct takes no attribute but `#cfg`** (a compile error otherwise): it is laid out as C lays it out. An `extern struct`'s layout belongs to the C header, since the generated C emits only its forward declaration. KSPL knows no size for it, so hold it by pointer (`@`). A value of it, a step of such a pointer (`p + 1`) and `sizeof` are compile errors. A C type held by value is declared without `extern`, with its fields ([3.3](#33-structs-struct)).
 
 **No attribute keeps ARC-managed types off a real-time path**: raise lint [W0601] to `error` instead (`--lint=W0601=error` or `ksplc.toml`).
 
@@ -3144,7 +3152,7 @@ OS and driver code reads and writes hardware registers at fixed memory addresses
 | :-- | :-- | :-- |
 | `__kspl_read_volatile(ptr: T@): T` | Always reads the address afresh, for a register the hardware changes | C / LLVM |
 | `__kspl_write_volatile(ptr: T@, value: T): Void` | Always writes the address, never dropped as overwritten later | C / LLVM |
-| `__kspl_asm_volatile(asm_str: String, ...)` | Embeds the assembler instruction its first argument, a string literal, holds; values can follow C-style | C. **Under `--to=llvm` only an instruction taking no values** (`hlt` / `nop` / `wfi`); values there are a compile error |
+| `__kspl_asm_volatile(asm_str: String, ...)` | Embeds the assembler text its first argument, a string literal, holds. Each string literal after it is one more line. The values after the strings (integers, `Bool`s, pointers) are inputs, each in a register: `%0` names the first. With values the text follows C's rule, so a `%` of its own is written `%%` | C. **Under `--to=llvm` only an instruction taking no values** (`hlt` / `nop` / `wfi`); values there are a compile error |
 
 The pointer these take is made from the register's address, so the function that makes it is marked `#raw_address` ([6.4](#64-type-conversion--and-implicit-casts)).
 
@@ -3216,7 +3224,7 @@ Two libraries are two arguments, each before the ones it uses (`##link("ssl", "c
 | a `..` past the package's top folder | No, a compile error: it leads out of the package |
 | `"missing.c"`, with no such file | No, a compile error at the directive |
 
-* **The C file must be one of the package's own files.** A package then carries its C with it, and the directive reaches no file outside. A link on the way and a letter case the disk does not spell are refused, as for an `import` ([9.1](#91-import-syntax-and-path-resolution)).
+* **The C file must be one of the package's own files.** A package then carries its C with it, and the directive reaches no file outside. A program run from another folder (`ksplc run ../app/…`) is in no package, so it names C files in its own folder and below. A link on the way and a letter case the disk does not spell are refused, as for an `import` ([9.1](#91-import-syntax-and-path-resolution)).
 * **Only a `##compile` the compile keeps names its files.** One in a group `#cfg` drops names nothing ([10.1](#101-dropping-in-bulk-with-cfg)), so each port can name its own file.
 * **A file named twice is compiled once.**
 * **The C compiler and its flags are the program's.** `ksplc run` and a compile to an executable compile each file as they compile the generated C, then link the objects together.
@@ -3281,7 +3289,7 @@ The rules that **cannot be decided at translation time** are checked while the p
 
 **A shift amount, a cast to an enum or an index fixed at translation time is caught then.** The shift amount and the cast give a compile error ([6.8](#68-integer-arithmetic-folding-overflow-division-shifts), [6.4](#64-type-conversion--and-implicit-casts)), and the index the warning `[W0101]`.
 
-**A fault the OS stops is not one of these stops.** A write through a null pointer, or a stack run out, is refused by the OS. With an OS, the runtime names it in one line opening `crash: ` (`crash: null pointer dereference (SIGSEGV at address 0x0)`), and the program ends as the fault ends it. The line carries the address the fault names, not `at <file>:<line>`.
+**A fault the OS stops is not one of these stops.** A read or a write through a null pointer, or a stack run out, is refused by the OS. With an OS, the runtime names it in one line opening `crash: ` (`crash: null pointer dereference (SIGSEGV at address 0x0)`), and the program ends as the fault ends it. The line carries the address the fault names, not `at <file>:<line>`.
 
 ## 14. What the implementation decides
 

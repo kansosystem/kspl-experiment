@@ -1,8 +1,8 @@
 /* The C runtime definitions for bare metal, included in one translation unit only.
  * freestanding.h holds the macros and static functions that generated code calls directly. */
 
-/* On Arm, clang inserts these AAPCS calls to initialize or copy structs at 4-byte or 8-byte
- * boundaries. libgcc does not provide them. Every freestanding compilation includes this runtime.
+/* On Arm, clang inserts these AAPCS calls where the C fills, copies or moves a struct or an array.
+ * libgcc does not provide them. Every freestanding compilation includes this runtime.
  * **They are weak, not `static` in a library**: the C compiler calls them by name from any object.
  * So the libraries of one image share the first copy the linker meets, and all copies are alike.
  * Caution: Keep these helpers out of std/mem.kspl. Clang's implicit calls are absent from KSPL's
@@ -11,27 +11,41 @@
  * memcpy at -O1 and up without -ffreestanding, lowered on ARM to the helper itself: a call that
  * never ends. */
 #if defined(__arm__)
-static void kspl_zero_bytes(void *dest, Sz n) {
+KSPL_NOINLINE static void kspl_fill_bytes(void *dest, Sz n, int value) {
     volatile unsigned char *d = (volatile unsigned char *)dest;
     for (Sz i = 0; i < n; i++) {
-        d[i] = 0;
+        d[i] = (unsigned char)value;
     }
 }
 
-static void kspl_copy_bytes(void *dest, const void *src, Sz n) {
+/* It serves memcpy and memmove both. With dest above src it starts at the last byte, so where the
+ * two overlap, each byte is read before it is overwritten. */
+KSPL_NOINLINE static void kspl_move_bytes(void *dest, const void *src, Sz n) {
     volatile unsigned char *d = (volatile unsigned char *)dest;
     const unsigned char *s = (const unsigned char *)src;
-    for (Sz i = 0; i < n; i++) {
-        d[i] = s[i];
+    if ((uintptr_t)dest <= (uintptr_t)src) {
+        for (Sz i = 0; i < n; i++) {
+            d[i] = s[i];
+        }
+        return;
+    }
+    for (Sz i = n; i > 0; i--) {
+        d[i - 1] = s[i - 1];
     }
 }
 
-KSPL_WEAK void __aeabi_memclr(void *dest, Sz n) { kspl_zero_bytes(dest, n); }
-KSPL_WEAK void __aeabi_memclr4(void *dest, Sz n) { kspl_zero_bytes(dest, n); }
-KSPL_WEAK void __aeabi_memclr8(void *dest, Sz n) { kspl_zero_bytes(dest, n); }
-KSPL_WEAK void __aeabi_memcpy(void *dest, const void *src, Sz n) { kspl_copy_bytes(dest, src, n); }
-KSPL_WEAK void __aeabi_memcpy4(void *dest, const void *src, Sz n) { kspl_copy_bytes(dest, src, n); }
-KSPL_WEAK void __aeabi_memcpy8(void *dest, const void *src, Sz n) { kspl_copy_bytes(dest, src, n); }
+KSPL_WEAK void __aeabi_memclr(void *dest, Sz n) { kspl_fill_bytes(dest, n, 0); }
+KSPL_WEAK void __aeabi_memclr4(void *dest, Sz n) { kspl_fill_bytes(dest, n, 0); }
+KSPL_WEAK void __aeabi_memclr8(void *dest, Sz n) { kspl_fill_bytes(dest, n, 0); }
+KSPL_WEAK void __aeabi_memset(void *dest, Sz n, int value) { kspl_fill_bytes(dest, n, value); }
+KSPL_WEAK void __aeabi_memset4(void *dest, Sz n, int value) { kspl_fill_bytes(dest, n, value); }
+KSPL_WEAK void __aeabi_memset8(void *dest, Sz n, int value) { kspl_fill_bytes(dest, n, value); }
+KSPL_WEAK void __aeabi_memcpy(void *dest, const void *src, Sz n) { kspl_move_bytes(dest, src, n); }
+KSPL_WEAK void __aeabi_memcpy4(void *dest, const void *src, Sz n) { kspl_move_bytes(dest, src, n); }
+KSPL_WEAK void __aeabi_memcpy8(void *dest, const void *src, Sz n) { kspl_move_bytes(dest, src, n); }
+KSPL_WEAK void __aeabi_memmove(void *dest, const void *src, Sz n) { kspl_move_bytes(dest, src, n); }
+KSPL_WEAK void __aeabi_memmove4(void *dest, const void *src, Sz n) { kspl_move_bytes(dest, src, n); }
+KSPL_WEAK void __aeabi_memmove8(void *dest, const void *src, Sz n) { kspl_move_bytes(dest, src, n); }
 #endif /* __arm__ */
 
 /* Reads the stack pointer (SP) for std/lang.kspl's panic record in .noinit.panic.

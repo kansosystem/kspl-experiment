@@ -81,10 +81,14 @@ function ksmdFilter(ks) {
   const OPS = [["is", "is"], ["not", "is not"], ["contains", "contains"], ["above", "is greater than"],
     ["below", "is less than"], ["empty", "is empty"], ["filled", "is not empty"]];
 
+  // What stands before the number of an amount of money, as `$`, `CA$` or `CHF ` (`write_symbol` in
+  // `ksmd/model/format.kspl`).
+  const MONEY = /^([-+]?)(?:[a-z]{0,2}\p{Sc}|[a-z]{3}\s?)(?=\d)/iu;
+
   // The number a condition's value means, as JavaScript reads it or as a number format shows it
-  // (`1,000`, `$5`, `50%`); NaN for none.
+  // (`1,000`, `CA$5`, `50%`); NaN for none.
   function numberOf(typed) {
-    const t = typed.trim().replace(/^([-+]?)[$¥€£₩]/, "$1").replace(/,(?=\d{3}(?!\d))/g, "");
+    const t = typed.trim().replace(MONEY, "$1").replace(/,(?=\d{3}(?!\d))/g, "");
     if (t.endsWith("%")) return numberOf(t.slice(0, -1)) / 100;
     return t === "" ? NaN : Number(t);
   }
@@ -219,10 +223,12 @@ function ksmdFilter(ks) {
   // Opens the panel under a column's heading cell.
   function open(block, column) {
     close();
-    ks.table.take();
+    // Where the person works now, to go back to: the cells chosen, or the text.
+    const from = ks.inTable() && ks.cell.block;
+    const again = ks.inTable() && ks.range.hold();
+    if (!ks.range.set(block, -1, column, null)) return;
     const wrap = ks.view.blocks()[block];
     const heading = wrap.querySelector(`th.name[data-c="${column}"]`);
-    ks.range.set(block, -1, column, null);
     const conds = condsOf(wrap);
     const cond = conds && conds.get(column);
     const el = ks.el("div", "filter-panel");
@@ -347,7 +353,10 @@ function ksmdFilter(ks) {
       ok.disabled = !takes();
     };
     sync();
-    more.addEventListener("toggle", sync);
+    more.addEventListener("toggle", () => {
+      sync();
+      ks.popup.fit(el, list); // its lines take room from the values, so OK stays in sight
+    });
     op.addEventListener("change", sync);
     arg.addEventListener("input", sync);
     list.addEventListener("change", (e) => {
@@ -385,13 +394,11 @@ function ksmdFilter(ks) {
     });
 
     const sortBy = (descending) => {
-      close();
+      ks.popup.close(el, true);
       ks.act("ksmd_web_sort", block, column, descending ? 1 : 0);
     };
     up.addEventListener("click", () => sortBy(false));
     down.addEventListener("click", () => sortBy(true));
-    // The focus goes back to the heading cell first: the panel takes it away with it, and in
-    // Read-only no action gives it back.
     clear.addEventListener("click", () => {
       ks.popup.close(el, true);
       set(block, column, null);
@@ -421,11 +428,18 @@ function ksmdFilter(ks) {
       }
     });
 
-    // Near the window's bottom, the value list grows shorter, so OK stays in sight. Esc and
-    // Cancel give the focus back to the heading cell, which the panel chose.
+    // Near the window's bottom, the value list grows shorter, so OK stays in sight. Every button
+    // and Esc give the choice and the focus back first, as the document's page of keys says: a
+    // letter typed next went over the column's name, which the panel chose. In Read-only no
+    // action gives the focus back.
     const p = { el, block, column };
-    ks.popup(el, "dialog", { at: heading, part: list, keep: ".filter-arrow", focus: search,
-      back: () => ks.range.focus(), onClose: () => { if (panel === p) panel = null; } });
+    const back = () => {
+      if (!again) return ks.leaveTable();
+      again(from);
+      return ks.range.focus(true);
+    };
+    ks.popup(el, "dialog", { at: heading, part: list, keep: ".filter-arrow", focus: search, back,
+      onClose: () => { if (panel === p) panel = null; } });
     panel = p;
   }
 
@@ -524,6 +538,7 @@ function ksmdFilter(ks) {
     apply,
     shown: shownText,
     plain: plainText,
+    dayOf,
     // Shows only the rows whose value in the column is the value of that cell.
     only: (block, row, column) => {
       const v = ks.view.blocks()[block].values[row][column];

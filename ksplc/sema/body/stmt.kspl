@@ -29,13 +29,16 @@ import ksplc/sema/body/stmt_escape { check_fallback_escape, check_frame_escape, 
     check_fn_value_binding, note_frame_pointer }
 import ksplc/sema/decl/{
     access as sema_decl_access,
+    collect as _sema_decl_collect,
     eval as sema_decl_eval,
     mono_queue as sema_decl_mono_queue,
     name as _sema_decl_name,
     resolve as sema_decl_resolve,
     trait_check as sema_decl_trait_check,
     type_check as sema_decl_type_check,
+    write_refusal as _sema_decl_write_refusal,
 }
+import ksplc/sema/session/c_boundary as _sema_session_c_boundary
 import ksplc/sema/session/ctx as sema_session_ctx { ., Sema_ctx, Sema_error }
 import ksplc/sema/type/{
     display as sema_type_display,
@@ -108,19 +111,6 @@ priv fn push_optional_label(ctx: Sema_ctx$@, name_node: Ast_node$@, stmt: Ast_no
 priv fn pop_optional_label(ctx: Sema_ctx$@, name_node: Ast_node@)
     if name_node != null && name_node.text.len > 0
         ctx.jump_stack.truncate(ctx.jump_stack.len - 1)
-priv fn reads_untyped_binding(node: Ast_node$@): Bool //<
-    //< Whether an expression reads a declared name of the unknown type
-    //< Such a binding's written type was reported missing, so the expression has no type either.
-    if node == null
-        return false
-    if node.is_path_or_ident() && node.def_node != null &&
-        sema_type_env.is_unknown(node.type_id)
-        return true
-    for child in node.children
-        if reads_untyped_binding(child)
-            return true
-    return false
-
 priv fn refuse_dropped_result(ctx: Sema_ctx$@, node: Ast_node$@, result_id: I32) //<
     //< Refuses a Result nobody takes apart: a statement's value, or one bound to a `_` name
     //< **A failure is dropped only where it is written down**: `catch {}` says so; a value left
@@ -288,7 +278,10 @@ impl Ast_node
             declared_id = type_node.resolve_type(ctx)!
 
         $expr_id: = I32::sema_type_env.Builtin_type_id.unknown
-        if expr_node.kind_id != .k_empty
+        if missing && sema_body_expr.lacks_own_type(expr_node)
+            // The type that `::{ … }` would take is the one reported.
+            expr_node.mark_left_out_names_used(ctx)
+        else if expr_node.kind_id != .k_empty
             prev_unread: = ctx.fn_ctx.catch_value_unread
             ctx.fn_ctx.catch_value_unread = id_node.text.starts_with("_")
             expr_id = expr_node.infer_expr(ctx, declared_id) catch e
@@ -333,8 +326,7 @@ impl Ast_node
         // `_` silences the unread-variable warning, and so would drop the failure with no word.
         if id_node.text.starts_with("_") && ctx.env.is_result(final_id)
             refuse_dropped_result(ctx, id_node, final_id)
-        if sema_type_env.is_void(ctx.env.get_real_type(final_id))
-            ctx.err(id_node, "variables cannot be of type 'Void'")
+        if ctx.refuses_no_size(id_node, final_id, "variables")
             final_id = I32::sema_type_env.Builtin_type_id.unknown
 
         if sema_type_env.is_unknown(final_id)
@@ -355,7 +347,8 @@ impl Ast_node
                             the indented block under it. To label a 'for', 'switch' or 'if', write \
                             the label on its line ('\{id_node.text\}: for i in ...')")
                 else if sema_body_resolve_path.refuse_non_value(ctx, expr_node) ||
-                    ctx.has_error_in_fn() || reads_untyped_binding(expr_node)
+                    ctx.has_error_in_fn() || ctx.resolving.has_refused_type ||
+                    sema_decl_type_check.reads_untyped_binding(expr_node)
                     say = false
                 else
                     ctx.clear_scratch()
@@ -420,25 +413,28 @@ impl Ast_node
             sema_body_lint_stmt.lint_constant_condition(ctx, cond_node, false)
             sema_body_lint_stmt.lint_multiline_call_subject(ctx, cond_node, "if")
 
-            switch ctx.try_eval_constexpr(cond_node)
-            case .some(v)
+            // Typed first: before that, `BAUD * 16` of a `U16` constant folds as a `U16`, not as it
+            // runs, and the branch that runs was then the one left out.
+            cond_node.infer_expr(ctx, I32::sema_type_env.Builtin_type_id.bool_type)!
+            if v: = ctx.try_eval_constexpr(cond_node)
                 is_static = true
                 static_val = v
-            default {}
-            cond_node.infer_expr(ctx, I32::sema_type_env.Builtin_type_id.bool_type)!
 
+        if is_static
+            left_out: = else_block if static_val != 0 else then_block
+            left_out.mark_left_out_names_used(ctx)
         if is_static && static_val != 0
             if then_block != null && then_block.infer_stmts_failed(ctx)
                 has_err = true
             if else_block != null
                 else_block.morph(.k_empty, "")
-                else_block.clear_children()
+                else_block.leave_out()
         else if is_static && static_val == 0
             if else_block != null && else_block.infer_stmts_failed(ctx)
                 has_err = true
             if then_block != null
                 then_block.morph(.k_stmt_block, "stmt_block")
-                then_block.clear_children()
+                then_block.leave_out()
         else
             if then_block != null && then_block.infer_stmts_failed(ctx)
                 has_err = true
@@ -546,11 +542,9 @@ impl Ast_node
         // Caution: **Do not include `ref_place` here.** What `at_ref` points at is immutable, and
         // treated as an lvalue the rejection would mention only the element's type.
         route: = ctx.index_route(recv_node, recv_type_id)
-        switch route
-        case .place
+        if route == .place
             sema_body_postfix.infer_subscript_of(left, ctx, recv_type_id)!
             return .inferred
-        default {}
         // A temporary that owns its elements took `at_ref` for the read, so the cause is the
         // temporary, not a read-only location.
         if ctx.env.receiver_needs_hoist(recv_node) &&
@@ -626,6 +620,9 @@ impl Ast_node
             op_node != null && !op_node.text.equals("=") && ctx.env.is_pointer(type_id)
         if ptr_step && !op_node.text.equals("+=") && !op_node.text.equals("-=")
             report_bad_ptr_compound_op(ctx, r, type_id, op_node.text)
+            throw .analysis_failed
+        if ptr_step &&
+            ctx.refuses_no_size(r, ctx.env.strip_ptr(type_id), "what a pointer steps over")
             throw .analysis_failed
         if op_node != null && !op_node.text.equals("=") &&
             sema_body_binary.refuses_fn_operator(ctx, r, op_node.text, type_id)
@@ -703,7 +700,8 @@ impl Ast_node
             if sema_body_short_fn.waiting_slots(ctx, child).is_none()
                 continue
             id_node: = child.get_var_decl_id()
-            if !id_node.text.is_made_name() && !ctx.has_error_in_fn()
+            if !id_node.text.is_made_name() && !ctx.has_error_in_fn() &&
+                !ctx.resolving.has_refused_type
                 ctx.clear_scratch()
                     .s("cannot find the types the function bound to '\{id_node.text\}' leaves out. \
                         No use of '\{id_node.text\}' gives them. \
@@ -750,9 +748,7 @@ impl Ast_node
 
     priv fn infer_stmt_break_continue(r: Ast_node$@, ctx: Sema_ctx$@): Void!Sema_error
         label_node: = r.get_jump_label()
-        $target_label: = ""
-        if label_node != null
-            target_label = label_node.text
+        target_label: = label_node.text if label_node != null else ""
 
         // **A `_` label cannot be a jump target.** `_` means "no name" and may repeat, so the
         // target is not determined.
@@ -817,8 +813,9 @@ impl Ast_node
         if expr_node != null
             expr_node.infer_expr(ctx, expected_id)!
             check_frame_escape(ctx, expr_node, "return")
-            sema_body_lint_stmt.lint_type_given(ctx, expr_node, expected_id,
-                "The return type already gives it.")
+            if !sema_body_short_fn.result_read_from_body(ctx)
+                sema_body_lint_stmt.lint_type_given(ctx, expr_node, expected_id,
+                    "The return type already gives it.")
         else
             is_void_ok: =
                 sema_type_env.is_void(expected_id) || sema_type_env.is_unknown(expected_id) ||
@@ -933,12 +930,22 @@ priv fn refuse_throw_outside_result(ctx: Sema_ctx$@, node: Ast_node$@): Void!Sem
 priv fn refuse_temporary_index_write(ctx: Sema_ctx$@, left: Ast_node$@, method: U8[]) //<
     //< Reports a write to an element of a temporary through a method that writes its receiver
     //< It is the rule a `Self$@` method call on a temporary follows (refuse_writing_receiver in
-    //< `../decl/access.kspl`), said in the terms of the `[]` the writer wrote.
+    //< `../decl/write_refusal.kspl`), said in the terms of the `[]` the writer wrote.
     ctx.clear_scratch()
         .s("cannot write to an element of a temporary object. The subscript writes through \
             '\{method\}', which takes its receiver as 'Self$@', so the write would affect a copy \
-            that is then discarded. Bind the object first (`$x: = ...;`) and write to 'x[i]'")
+            that is then discarded. Bind the object first (`$x: = ...`) and write to 'x[i]'")
     ctx.err(left, ctx.scratch.slice())
+
+impl Sema_ctx
+    priv fn index_get_can_miss(r: Self$@, recv: Ast_node@): Bool //<
+        //< Whether `recv[i]` reads an optional, as a Map's does
+        entry: = r.env.id_to_type
+            .get(r.env.get_clean_real_type(r.env.strip_ptr(recv.type_id)))
+        if entry == null
+            return false
+        get: = entry.peek_method("get").unwrap_or(null)
+        return get != null && r.env.is_option(get.type_id)
 
 priv fn infer_index_set(ctx: Sema_ctx$@, left: Ast_node$@, right: Ast_node$@,
     recv_node: Ast_node$@, index_node: Ast_node$@, method_sym: Sema_symbol$@,
@@ -947,21 +954,23 @@ priv fn infer_index_set(ctx: Sema_ctx$@, left: Ast_node$@, right: Ast_node$@,
     // `Index` / `Index_mut` exchange values, not places, so a compound assignment cannot be built.
     // If it were allowed, genc would pass the getter three arguments and C would fail.
     if !is_simple_assign
-        ctx.err(left,
-            "compound assignment is not supported for types that index through 'Index_mut'. Its \
-                'get'/'set' exchange values, not places. Write it as 'x.set(i, x.get(i) <op> v)'")
+        w: = ctx.clear_scratch()
+            .s("compound assignment is not supported for types that index through 'Index_mut'. Its \
+                'get'/'set' exchange values, not places. Write it as 'x.set(i, x.get(i)")
+        if ctx.index_get_can_miss(recv_node)
+            w.s(".unwrap_or(<first>)")
+        w.s(" <op> v)'")
+        ctx.err(left, w.slice())
         throw .analysis_failed
     // Caution: Check the receiver's write permission here. The `set` call skips the receiver check
     // that an ordinary call goes through (infer_call_args in sema/body/call.kspl). So `xs[i] = v`
     // on `xs: List<|T|>@` would pass with zero diagnostics, and the C discards const (Principle 2).
     // A temporary receiver gets the method call's rule: `set(r: Self$@, …)` would write a copy.
     if ctx.env.receiver_needs_hoist(recv_node)
-        switch ctx.env.method_receiver_permission(method_sym.node)
-        case .some(need)
+        if need: = ctx.env.method_receiver_permission(method_sym.node)
             if need.mut_ptr
                 refuse_temporary_index_write(ctx, left, "set")
                 throw .analysis_failed
-        case .none {}
     if ctx.place_is_readonly(recv_node)
         sema_body_write_perm.refuse_read_only_receiver(ctx, recv_node, recv_node)
     left.def_node = method_sym.node

@@ -310,7 +310,6 @@ impl E
 | :-- | :-- |
 | the user has written a method of that name | it would be defined twice |
 | a variant has that name (`variants()`, `from_variant_name()` and `from_tag()` only) | `E.x` reads the variant first, so the method could not be called |
-| an `enum` carrying a const generic | the type arguments' names are not restored |
 | `variants()`, `from_variant_name()` and `from_tag()` on an `enum` with a type parameter or a payload variant | a top-level constant cannot hold a generic type, and a variant with a payload is no value without its data. Sema reports a use of any of them by name (`refuse_variant_list` in `sema/body/dot.kspl`) |
 
 **What it makes is placed at the `enum`'s name, and is marked as made by the compiler.** Parsed from a string, its positions would land on whatever the file's first lines hold, such as an `import` line.
@@ -392,7 +391,12 @@ The list of expectations (`expected …`) holds **only words the user can type, 
 * **Whether it is never closed is decided over the rest of the text.** A bracket closed further on means the mistake is inside it (the case `laid_comma_missing_in_closed_call` in `tests/negative/laid.kspl`).
 * **A `{` is left out.** The one still open at the end is the outermost, not the one missing its `}`, and ksplc does not guess from the indentation.
 
-**A string left open to the end of the text is named where it opened.** An ordinary string can hold a line end, so the parser fails only where the text runs out. The error stands on the opening quote and gives no list of expectations (`parse_error_at` in `parse/syntax_msg.kspl`). A string that a later quote closes shows its mistake where that text ends.
+**A line that breaks off is named by its number.** A line ending in an operator, `=` or `,` takes the next one as its rest. So the failure lands on a line that is right by itself, such as `fn main()` below `const LIMIT: I32 =`. The Note names the line above and the mark it ends with (`append_unfinished_line_hint` in `parse/syntax_msg.kspl`).
+
+* **A deeper line gets no such Note**: it is the value the mark asks for, and the mistake is its own. A body below a heading (`if ready &&`) is the exception.
+* **A `:` at a line's end is left out.** It is Python's heading, which has a Note of its own.
+
+**A string left open to the end of the text is named where it opened.** An ordinary string can hold a line end, so the parser fails only where the text runs out. The error stands on the opening quote and gives no list of expectations (`parse_error_at` in `parse/syntax_msg.kspl`). A string that a later quote closes shows its mistake where that text ends. A character with no closing quote on its line is named where it opens as well (`unclosed_char_at`).
 
 **A missing `,` between two items is named.** Two items side by side inside a list's brackets get "a ',' may be missing before 'X'" (`append_missing_comma_hint` in `parse/syntax_msg.kspl`).
 
@@ -406,12 +410,14 @@ The list of expectations (`expected …`) holds **only words the user can type, 
 
 **Another language's habit is named with the line KSPL writes.** A model and a newcomer write Python's and JavaScript's forms first. The list of expectations names none of them. Each Note gives the line written in KSPL:
 
-| The habit | The function in `parse/syntax_habit.kspl` |
+| The habit | The function, in `parse/syntax_habit.kspl` unless it says otherwise |
 | :-- | :-- |
 | `while`, `loop`, `match`, `let`, `var`, `def`, `function` opening a statement | `append_statement_word_hint` |
 | a head's closing `:`, `elif`, `and`, `or`, `not` | `append_habits_hint`, which rewrites the line (`rewrite_habits`) |
 | `->` before a return type, a `:` after a function's head | `append_fn_head_hint` |
 | `i++`, `i--` | `append_step_hint` |
+| a value's braces without `::` (`P { … }`, `{ 1, 2 }`), a field set with `x: 1` | `append_value_braces_hint` |
+| a block in braces (`if x == 3 {` … `}`) | `block_brace_around` in `parse/syntax_msg.kspl`, which finds the line that opens the outermost one |
 
 * **A Note fires only where the failure stands at or after the habit.** A line that fails before it fails for another reason.
 

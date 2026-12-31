@@ -8,8 +8,9 @@
 
 function ksmdInput(ks) {
   const root = ks.root;
-  // A composition that has ended and waits to be taken: { el, before, at, spot, data }. `at` is
-  // where the caret stood in `before`, in UTF-16 units, and `data` what was composed.
+  // A composition that has ended and waits to be taken: { el, before, at, spot, erased, data }. `at`
+  // is where the caret stood in `before`, in UTF-16 units, `erased` whether chosen text went out as
+  // it began, and `data` what was composed.
   let ended = null;
 
   // Takes an ended composition into the model as one action.
@@ -19,10 +20,16 @@ function ksmdInput(ks) {
     ended = null;
     const after = ks.view.unitText(c.el);
     const before = c.before;
+    const block = ks.view.closest(c.el, ".b");
+    // Puts the chosen text back, chosen again, in place of what the browser wrote.
+    const restore = () => {
+      if (block) block.drawnFrom = "";
+      ks.act("ksmd_web_undo");
+    };
     // A composition given up changes no text, though the browser can leave a line break of its own
     // at the end. The block is drawn again as it was, with the caret where it stood.
     if (c.data === "" && (after === before || after === `${before}\n`)) {
-      const block = ks.view.closest(c.el, ".b");
+      if (c.erased) return restore();
       if (block) block.drawnFrom = "";
       ks.redraw("ksmd_web_render");
       return;
@@ -40,7 +47,9 @@ function ksmdInput(ks) {
     const inserted = after.slice(s, after.length - e);
     const from = ks.view.u8len(before.slice(0, s));
     const to = ks.view.u8len(before.slice(0, before.length - e));
-    if (c.spot[0] === ks.SPOT.TEXT) {
+    // The text composed then replaces the chosen one as typing does, in one step of undo.
+    if (c.erased && s === c.at && from === to) restore();
+    else if (c.spot[0] === ks.SPOT.TEXT) {
       ks.select([ks.SPOT.TEXT, c.spot[1], c.spot[2], from], [ks.SPOT.TEXT, c.spot[1], c.spot[2], to]);
     }
     else ks.select(c.spot, c.spot);
@@ -108,20 +117,27 @@ function ksmdInput(ks) {
   // **A press three times on a paragraph selects that paragraph alone.** The browser ends the
   // selection at the start of the next block, and so does a press twice behind a line's end. The
   // next key then joined the two, and a heading command changed both.
+  // Presses on no text, as behind a line's end or on an empty line, leave the caret there. The
+  // browser gives that one place two ends, and a composition took the letter before it for a
+  // selection.
   document.addEventListener("mouseup", (e) => {
     const s = window.getSelection();
     if (e.detail < 2 || s.isCollapsed || s.rangeCount === 0 || ks.table.owns(e.target)) return;
     const r = s.getRangeAt(0);
+    const first = ks.view.closest(r.startContainer, ".u");
     const next = ks.view.closest(r.endContainer, ".u");
-    if (!ks.view.closest(r.startContainer, ".u") || next === ks.view.closest(r.startContainer, ".u")) return;
-    if (next) {
-      const head = document.createRange();
-      head.setStart(next, 0);
-      head.setEnd(r.endContainer, r.endOffset);
-      if (ks.view.unitText(head.cloneContents()) !== "") return;
+    if (!first) return;
+    if (next !== first) {
+      if (next) {
+        const head = document.createRange();
+        head.setStart(next, 0);
+        head.setEnd(r.endContainer, r.endOffset);
+        if (ks.view.unitText(head.cloneContents()) !== "") return;
+      }
+      const last = Array.from(root.querySelectorAll(".u")).filter((u) => u !== next && r.intersectsNode(u)).pop();
+      if (last) s.setBaseAndExtent(r.startContainer, r.startOffset, last, last.childNodes.length);
     }
-    const last = Array.from(root.querySelectorAll(".u")).filter((u) => u !== next && r.intersectsNode(u)).pop();
-    if (last) s.setBaseAndExtent(r.startContainer, r.startOffset, last, last.childNodes.length);
+    if (s.toString() === "") s.collapseToStart();
   });
 
   root.addEventListener("beforeinput", (e) => {
@@ -162,12 +178,12 @@ function ksmdInput(ks) {
     if (ks.table.owns(e.target)) return;
     flush();
     ks.sync();
-    // Selected text goes out before the browser composes, as at a key press (`keydown`).
-    // Caution: **Not every composition has a key press before it.** Voice typing and handwriting
-    // press none, and Safari sends the key after this event. The browser then joined the selected
-    // blocks itself, and the text composed was lost. Over a table, the composition never ended,
-    // and nothing typed after it reached the document.
-    if (!collapsed()) ks.act("ksmd_web_erase", 1);
+    // Selected text goes out before the browser composes, and `flush` puts it back first. Left in,
+    // the browser joined the selected blocks itself, and the text composed was lost. Over a table,
+    // the composition never ended, and nothing typed after it reached the document.
+    // Caution: **Not at the key press before it.** The key that turns an input method on composes
+    // nothing, and it took the chosen text away. Voice typing and handwriting press no key at all.
+    const gone = collapsed() ? null : ks.act("ksmd_web_erase", 1);
     const s = window.getSelection();
     const el = s.rangeCount > 0 ? unitAt(s.focusNode) : null;
     if (!el) {
@@ -179,7 +195,7 @@ function ksmdInput(ks) {
     const from = s.getRangeAt(0);
     head.setEnd(...(el.contains(from.startContainer) ? [from.startContainer, from.startOffset] : [el, 0]));
     ks.composing = { el, before: ks.view.unitText(el), at: ks.view.unitText(head.cloneContents()).length,
-      spot: startOf(el) };
+      spot: startOf(el), erased: !!gone && gone.changed === 1 };
   });
 
   root.addEventListener("compositionend", (e) => {
@@ -196,15 +212,11 @@ function ksmdInput(ks) {
     // cell and takes its box out of the page, so `owns` no longer sees the table, and the date
     // went into the text at the hidden caret too.
     if (e.defaultPrevented || ks.table.owns(e.target)) return;
-    if (ks.imeKey(e)) {
-      // An input method starts: take the selected text out first, so it composes in one place.
-      if (!ks.composing && !collapsed()) {
-        ks.sync();
-        ks.act("ksmd_web_erase", 1);
-      }
-      return;
-    }
+    if (ks.imeKey(e)) return;
     flush();
+    // A key for the caret shows it, also where it moves nothing: Ctrl+Home at the document's start
+    // left the page where the wheel had taken it.
+    if (/^(Arrow|Home|End|Page|Delete|Backspace)/.test(e.key)) requestAnimationFrame(ks.showCaret);
     const mod = e.ctrlKey || e.metaKey;
     if (mod && !e.altKey && !e.shiftKey && (e.key === "End" || e.key === "Home")) {
       if (toEdge(e.key === "End")) e.preventDefault();
@@ -242,6 +254,8 @@ function ksmdInput(ks) {
     } else if (mod && e.altKey && /^Digit[0-6]$/.test(e.code) && !altGr(e, e.code.slice(5))) {
       const n = e.code.slice(5);
       name = n === "0" ? "p" : `h${n}`;
+    } else if (e.key === "F2" && e.shiftKey && !mod && !e.altKey) {
+      name = "note";
     } else if (e.key === "Tab" && !mod && inList()) {
       name = e.shiftKey ? "outdent" : "indent";
     }
@@ -273,8 +287,6 @@ function ksmdInput(ks) {
     const edge = all[end ? all.length - 1 : 0];
     if (edge.classList.contains("u") || edge.classList.contains("list")) return false;
     ks.place([ks.SPOT.BLOCK_GAP, end ? all.length : 0, 0, 0]);
-    const gap = root.querySelector(".gap");
-    if (gap) gap.scrollIntoView({ block: "nearest" });
     return true;
   }
 
@@ -464,9 +476,10 @@ function ksmdInput(ks) {
     }, true);
   }
 
-  // A press between blocks, or after the last, puts the caret in the gap there.
+  // A press between blocks, or after the last, puts the caret in the gap there. So does one beside
+  // a table's cells or on a divider, which are as wide as the page and take no caret inside.
   root.addEventListener("mousedown", (e) => {
-    if (e.target !== root) return;
+    if (e.target !== root && !e.target.matches(".b.table, .b.divider, .b.divider *")) return;
     e.preventDefault();
     flush();
     const all = ks.view.blocks();
@@ -498,4 +511,41 @@ function ksmdInput(ks) {
       gap.remove();
     }
   });
+
+  // **What is pressed stays under the pointer until the pointer leaves the place, or a key comes.**
+  // A press takes an empty line above away, or closes an open cell, and what stands below moves
+  // up. A hand that slipped by a pixel then chose another line, a second press another word, and
+  // a link got no click. The block pressed keeps that room above it, as its margin.
+  // A table's grid keeps no room: its cells act as the button goes down (`table.js`).
+  let held = null; // the block, its margin and its place on the page, and the pointer's in the window
+  const topOf = (el) => el.getBoundingClientRect().top + window.scrollY;
+  const moves = new MutationObserver(() => (held.el.isConnected ? steady() : letGo()));
+  function steady() {
+    // Once more, where the margin merges with the one above it.
+    for (let i = 0; i < 2; i++) {
+      const by = (held.top - topOf(held.el)) / ks.zoom.factor();
+      if (Math.abs(by) < 0.5) return;
+      held.el.style.marginTop = `${parseFloat(getComputedStyle(held.el).marginTop) + by}px`;
+    }
+  }
+  function letGo() {
+    if (!held) return;
+    moves.disconnect();
+    held.el.style.marginTop = held.margin;
+    held = null;
+  }
+  document.addEventListener("pointerdown", (e) => {
+    const el = ks.view.closest(e.target, ".li") || ks.view.closest(e.target, ".b");
+    if (!root.contains(e.target)) letGo();
+    if (!el || e.target.closest("table")) return;
+    const top = topOf(el);
+    letGo();
+    held = { el, top, margin: el.style.marginTop, x: e.clientX, y: e.clientY };
+    steady();
+    moves.observe(root, { childList: true, subtree: true });
+  }, true);
+  document.addEventListener("pointermove", (e) => {
+    if (held && e.buttons === 0 && ks.leftPress(e, held)) letGo();
+  }, true);
+  document.addEventListener("keydown", letGo, true);
 }

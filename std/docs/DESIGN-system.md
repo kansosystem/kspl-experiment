@@ -206,6 +206,8 @@ Caution: **Do not stop at only ignoring it.** The output is then silently discar
 
 Caution: **The exit code becomes 1 even where the program chose another.** The check runs inside `exit`, after the code is given, and the C library has no way to read it there.
 
+**A standard stream that is closed at the start stays closed for the program** (`prog >&-`, on POSIX). Its number would go to the first file the program opens, and what the program prints would land in that file. So the runtime opens `/dev/null` on that number before `main`, the wrong way round. A print to the stream is refused as before, and fails the exit. In a library, the streams stay with the host program.
+
 The implementation is "Standard output that could not be written fails the exit" in [`../../ksplc/gen/runtime/hosted_io.c`](../../ksplc/gen/runtime/hosted_io.c). The check is `make test-broken-pipe`.
 
 ### Parallel children's output comes through files, not pipes
@@ -478,7 +480,7 @@ Caution: **Do not measure elapsed time with the wall clock.** NTP or a user can 
 
 * **Every `Civil` holds its offset from UTC**, 0 for UTC. A date with no offset cannot be made, so a local time is never read as a UTC one, nor the other way round. Python's "naive" times are the warning: `utcnow()` gave one, and was deprecated for it.
 * **The arithmetic is Howard Hinnant's**, for every year, before 1970 and year 0 included. Its days are counted down for a negative time, so the second before 1970 is 23:59:59 on the last day of 1969.
-* Caution: **The local zone comes from `TZ` on POSIX**, read at each call. A C `setenv` in another thread at that moment can tear the read; Rust's `time` crate refused the local offset in threads for it. `sys.set_env` already stops while a thread runs, so only C code meets it. Windows's C runtime reads `TZ` once per process.
+* Caution: **The local zone comes from `TZ` on POSIX**, read at each call. A C `setenv` in another thread at that moment can tear the read; Rust's `time` crate refused the local offset in threads for it. `sys.set_env` already stops while a thread runs, so only C code meets it. On Windows the zone is the system's setting alone, with each year's own rule of summer time. The C runtime's `localtime` is not used there: it refuses a time before 1970 and reads every year by today's rule.
 
 ### A wait's sign means one thing everywhere
 
@@ -1081,6 +1083,7 @@ Caution: **Windows reports an earlier send's failure on a later receive, unless 
 
 * **A streamed reply needs its pieces as they come.** A model server writes its answer token by token for minutes. A reader that waits for the whole body shows nothing until then.
 * **A body comes by its length or in chunks, and in no other way.** A chunked body ends with a chunk of size 0, so one cut off early fails as `connection_closed`. A body that runs to the close cannot be told from one cut short, so it is refused.
+  * **A caller whose data tells its own end can ask for such a body** (`read_response_head`'s `to_close`), as a stream that ends with `[DONE]` does. The reader hands its bytes out and never says `done`: the close is `connection_closed`, so only the caller can call it whole.
 * **Chunks are read in a response only.** A server behind a proxy reads requests, and a chunked request is the usual way to smuggle a second one in. No client here sends one. **A lone `chunked` in a request is refused as `chunked_request`**, apart from the codings no reader takes (`unsupported_transfer_encoding`). A server can then ask for a length with a 411, where RFC 9112 §6.3 requires a 400 for the others.
 * **The buffer form, `parse_response`, reads a body by its length alone.** It serves a caller that cannot block, and none of those reads a stream. It refuses a chunked body by name, rather than read it as empty.
 * **The answer to a HEAD is read by `parse_response_to_head`**, which ends it at its head. It names the length or the chunks of a body it does not carry (RFC 9110 §9.3.2). A reader not told of the HEAD waits for that body. A separate reader mirrors `format_response_to_head`, so no other caller passes an input it does not use. No caller reads a HEAD's answer from a stream yet, so `std/http_body` has no such reader.

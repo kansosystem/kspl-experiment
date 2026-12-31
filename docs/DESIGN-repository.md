@@ -310,6 +310,8 @@ flowchart LR
 
 **By spelling, not by asking the filesystem.** The filesystem's way needs the file to exist. The fold by spelling has one documented caveat, a symbolic link followed by `..`, the price Python's `normpath` and Go's `filepath.Abs` also take.
 
+**Only the entry file's folder is asked of the disk, once** (`path_from_here` in `ksplc/base/locate.kspl`). A person or an editor names it from outside. That path can go through a link, go up and come back (`../here/…`), or be in another letter case. Read by its spelling, it lay outside the current folder. A file that two others import was then two modules, each with a counter of its own, and nothing said so. An import stays folded by its spelling, since a source must mean the same on every machine.
+
 **A `..` that climbs out of a package read from a place of its own stays.** Such a package is `std`, one that names itself, or one found under `--pkg-src-dir` or `lib/`. That folder need not stand at its name, so `ksdb/../x` folded to `x` would name the wrong file.
 
 ### A package's examples and benchmarks stand inside it
@@ -565,7 +567,7 @@ Caution: **Do not raise a level because a CI job went green.** A new job places 
 **The released Windows `ksplc.exe` is built with MSYS2's UCRT64 clang**, the toolchain Windows developers here use, not LLVM's clang targeting MSVC. (MSYS2 is a set of Unix-style tools for Windows. UCRT64 is its environment whose programs use the Universal C Runtime that ships with Windows 10.)
 
 * **What ships is what is used** ("'Supported' means someone uses it"). Otherwise the downloaded file would be the one Windows build nobody runs day to day.
-* **It needs nothing installed beside Windows.** The executable imports only DLLs Windows carries (the `api-ms-win-crt-*` set, `KERNEL32`, `SHELL32`, `WS2_32`), and uses Windows threads, not `winpthreads`. The release refuses an import found under MSYS2's tree (`.github/workflows/release.yml`, "Refuse a DLL that only MSYS2 carries").
+* **It needs nothing installed beside Windows.** The executable imports only DLLs Windows carries (the `api-ms-win-crt-*` set, `KERNEL32`, `WS2_32`), and uses Windows threads, not `winpthreads`. The release refuses an import found under MSYS2's tree (`.github/workflows/release.yml`, "Refuse a DLL that only MSYS2 carries").
 
 **MSYS2 holds two kinds of tool, and the build uses both.**
 

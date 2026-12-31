@@ -82,9 +82,14 @@ function ksmdSettings(ks) {
         if (text && !targets.has(text)) targets.set(text, { el, shows: el.dataset.number || text });
         continue;
       }
-      const caption = el.querySelector(el.classList.contains("table") ? ".table-caption" : "figcaption");
-      if (!caption) continue;
       const isTable = el.classList.contains("table");
+      const caption = el.querySelector(isTable ? ".table-caption" : "figcaption");
+      if (!caption) {
+        // A new table has a name and no caption, and a reference shows that name.
+        const name = isTable ? el.dataset.name : "";
+        if (name && !targets.has(name)) targets.set(name, { el, shows: name });
+        continue;
+      }
       const label = isTable ? (settings && settings.tl) || "Table" : (settings && settings.fl) || "Figure";
       delete caption.dataset.number;
       if (from > 0) {
@@ -136,7 +141,7 @@ function ksmdSettings(ks) {
     const panel = ks.panel("settings-panel", "Page setup", () => {
       const s = { paper: paperSel.value, land: Number(orient.value), header: header.value.trim(),
         footer: footer.value.trim(), numbers: Number(numbers.value), tl: tl.value.trim(), fl: fl.value.trim() };
-      ks.act("ksmd_web_settings", ks.put(JSON.stringify(s)));
+      return ks.act("ksmd_web_settings", ks.put(JSON.stringify(s)));
     });
     // Each list and field has a name of its own, which a screen reader says: a field's example
     // text goes once something is typed.

@@ -217,6 +217,7 @@ function ksmdMenus(ks) {
   // Opens a top menu; `focusFirst` puts the focus on its first item, or with "last" on its last.
   function openTop(name, focusFirst) {
     if (openName && openName !== name) closeTop();
+    context.hidden = true;
     const menu = name.nextElementSibling;
     ks.enableTable();
     menu.hidden = false;
@@ -274,10 +275,6 @@ function ksmdMenus(ks) {
     if (!back) back = a && a !== ks.root && ks.root.contains(a) ? a : ks.root;
   }
 
-  bar.addEventListener("mousedown", (e) => {
-    // A press in the bar must not take the selection away from the document.
-    if (e.target.closest("button")) e.preventDefault();
-  });
   context.addEventListener("mousedown", (e) => e.preventDefault());
 
   bar.addEventListener("click", (e) => {
@@ -319,12 +316,8 @@ function ksmdMenus(ks) {
     menu.addEventListener("click", (e) => {
       const el = e.target.closest("[data-cmd]");
       if (el && !el.disabled) {
-        const restore = back;
-        shut(false);
-        back = restore;
         // The focus goes back first, so the command acts on the selection the person left.
-        if (back && back.isConnected) back.focus();
-        back = null;
+        shut(!!back);
         ks.command(el.dataset.cmd);
         return;
       }

@@ -256,8 +256,6 @@ ifneq ($(PLATFORM),win32)
 endif
 
 # --- Linking Winsock (for std/net.kspl) --- Windows's TCP/UDP go through winsock2.
-# --- Linking shell32 (for taking the generated main's argv again) --- CommandLineToArgvW is in it;
-# mingw resolves it unasked, and it stays because ksplc names it (`make test-link-rules`).
 # --- The main thread's stack size (for max_parse_depth in lib/kspeg/rule.kspl) ---
 # The KSPEG parser recurses on the C stack, its depth assuming Linux's 8MB; Windows reserves 1MB.
 # The windowing subsystem for the artifact a person opens by a double-click: none but on win32.
@@ -269,7 +267,7 @@ ifeq ($(PLATFORM),win32)
     ifeq (,$(findstring -w64-,$(WIN_TARGET_TRIPLE)))
 $(error Build this project's artifacts with MSYS2 UCRT64's own compiler [$(CC)'s target is '$(WIN_TARGET_TRIPLE)'; UCRT64's is x86_64-w64-windows-gnu or x86_64-w64-mingw32]. A target of the MSYS layer (the POSIX emulation layer) makes a ksplc.exe that depends on msys-2.0.dll, where both path handling and fork become a different thing; LLVM's own Windows clang targets MSVC, which no job builds. Install `pacman -S --needed mingw-w64-ucrt-x86_64-clang` and confirm that /ucrt64/bin comes before /usr/bin on PATH (MSYS2 UCRT64's default). Fixing the problem of make hitting the native version by reordering PATH lands you in the MSYS layer's case)
     endif
-    LDLIBS += -lws2_32 -lshell32 -Wl,--stack,8388608
+    LDLIBS += -lws2_32 -Wl,--stack,8388608
     GUI_LDFLAGS := -mwindows
 endif
 
@@ -305,8 +303,8 @@ endef
 self-host: export SELF_HOST_HELP := $(self_host_help)
 ## Gates|self-host|See that the notation stage1 and stage2 emit does not differ by one byte
 self-host: $(DIFF_TXT)
-	@$(ksplc_step) compare-fires FIRES=$(TMP_DIR)/compare_fires SPLIT=1
-	@$(ksplc_step) verdict DIFF=$(DIFF_TXT) LABEL='self-hosting, $(BACKEND) backend' \
+	@$(MAKE) $(in_ksplc) compare-fires FIRES=$(TMP_DIR)/compare_fires SPLIT=1
+	@$(MAKE) $(in_ksplc) verdict DIFF=$(DIFF_TXT) LABEL='self-hosting, $(BACKEND) backend' \
 		|| { printf '%s\n' "$$SELF_HOST_HELP"; exit 1; }
 
 # --- Measuring performance (the four logs it hands to perf_guard) ---
@@ -369,35 +367,35 @@ $(SEED_EXE): $(SEED_C) | $(OUT_DIR)
 
 # **Each step of the chain is ksplc's own** (`ksplc/Makefile`), run from here (`RUN_FROM=..`): a
 # debugger joins `#line`'s `std` to the folder the C compiler ran in, or `std` frames lose source.
-ksplc_step = $(call pkg_make,ksplc) RUN_FROM=.. CC='$(CC)' CFLAGS='$(BOOT_CFLAGS)' \
+in_ksplc = $(call in_pkg,ksplc) RUN_FROM=.. CC='$(CC)' CFLAGS='$(BOOT_CFLAGS)' \
   ENTRY_FILE=ksplc/main.kspl FLAGS='$(KSPL_FLAGS) $(TARGET_FLAG)' SPLIT=$(SPLIT)
 
 # Caution: **Do not tidy this C**: `$(C_FMT)` is slow on it and nobody reads it; the seed is tidied.
 $(STAGE1_GEN): $(SEED_EXE) $(KSPL_SRCS)
 	@echo "# GENERATING STAGE 1 ($(BACKEND))..."
 	@mkdir -p $(dir $(STAGE1_OUT))
-	@$(ksplc_step) translate WITH=$(SEED_EXE) TO=$(STAGE1_OUT) RT=$(STAGE1_RT)
+	@$(MAKE) $(in_ksplc) translate WITH=$(SEED_EXE) TO=$(STAGE1_OUT) RT=$(STAGE1_RT)
 
 # **A `STAGE1_EXE` given on the command line is used as it is, never built**: a sub-make that
 # passes the compiler built in C down with `LLVM=1` would otherwise rebuild that file from the IR.
 ifneq ($(origin STAGE1_EXE),command line)
 $(STAGE1_EXE): $(STAGE1_GEN)
 	@echo "# BUILDING STAGE 1 EXECUTABLE..."
-	@$(ksplc_step) build WITH=$(SEED_EXE) FROM=$(STAGE1_OUT) RT=$(STAGE1_RT) EXE=$(STAGE1_EXE)
+	@$(MAKE) $(in_ksplc) build WITH=$(SEED_EXE) FROM=$(STAGE1_OUT) RT=$(STAGE1_RT) EXE=$(STAGE1_EXE)
 endif
 
 $(STAGE2_GEN): $(STAGE1_EXE) $(KSPL_SRCS)
 	@echo "# GENERATING STAGE 2 ($(BACKEND))..."
 	@mkdir -p $(dir $(STAGE2_OUT))
-	@$(ksplc_step) translate WITH=$(STAGE1_EXE) TO=$(STAGE2_OUT) RT=$(STAGE2_RT)
+	@$(MAKE) $(in_ksplc) translate WITH=$(STAGE1_EXE) TO=$(STAGE2_OUT) RT=$(STAGE2_RT)
 
 $(STAGE2_WHOLE): $(STAGE1_EXE) $(KSPL_SRCS)
 	@echo "# GENERATING THE WHOLE C OF STAGE 2 ($(BACKEND)), for the seed and the shipped build..."
-	@$(ksplc_step) translate WITH=$(STAGE1_EXE) TO=$(STAGE2_WHOLE) RT=$(STAGE2_RT) SPLIT=1
+	@$(MAKE) $(in_ksplc) translate WITH=$(STAGE1_EXE) TO=$(STAGE2_WHOLE) RT=$(STAGE2_RT) SPLIT=1
 
 $(STAGE2_EXE): $(STAGE2_GEN)
 	@echo "# BUILDING STAGE 2 EXECUTABLE..."
-	@$(ksplc_step) build WITH=$(STAGE1_EXE) FROM=$(STAGE2_OUT) RT=$(STAGE2_RT) EXE=$(STAGE2_EXE)
+	@$(MAKE) $(in_ksplc) build WITH=$(STAGE1_EXE) FROM=$(STAGE2_OUT) RT=$(STAGE2_RT) EXE=$(STAGE2_EXE)
 
 # One per backend: shared, a build by the other backend looked up to date and was installed.
 SHIP_EXE := $(OUT_DIR)/ksplc_ship$(if $(filter 1,$(LLVM)),_llvm).exe
@@ -416,16 +414,16 @@ SHIP_DIFF := $(LOG_DIR)/ship_diff.txt
 self-host-ship: $(SHIP_EXE)
 	@echo "# VERIFYING THE SHIPPED EXECUTABLE"
 	@mkdir -p $(LOG_DIR)
-	@$(ksplc_step) translate WITH=$(SHIP_EXE) TO=$(SHIP_OUT) RT=$(SHIP_RT) SPLIT=1
-	@$(ksplc_step) compare FROM=$(STAGE2_WHOLE) TO=$(SHIP_OUT) DIFF=$(SHIP_DIFF) SPLIT=1
-	@$(ksplc_step) compare-fires FIRES=$(TMP_DIR)/compare_fires SPLIT=1
-	@$(ksplc_step) verdict DIFF=$(SHIP_DIFF) LABEL='the shipped executable, $(BACKEND) backend'
+	@$(MAKE) $(in_ksplc) translate WITH=$(SHIP_EXE) TO=$(SHIP_OUT) RT=$(SHIP_RT) SPLIT=1
+	@$(MAKE) $(in_ksplc) compare FROM=$(STAGE2_WHOLE) TO=$(SHIP_OUT) DIFF=$(SHIP_DIFF) SPLIT=1
+	@$(MAKE) $(in_ksplc) compare-fires FIRES=$(TMP_DIR)/compare_fires SPLIT=1
+	@$(MAKE) $(in_ksplc) verdict DIFF=$(SHIP_DIFF) LABEL='the shipped executable, $(BACKEND) backend'
 
 # The old $(STAGE2_EXE) goes at the end: stale once stage2's C is remade, yet newer than stage1.exe.
 $(DIFF_TXT): $(STAGE1_GEN) $(STAGE2_GEN)
 	@echo "# VERIFYING SELF-HOSTING"
 	@mkdir -p $(LOG_DIR)
-	@$(ksplc_step) compare FROM=$(STAGE1_OUT) TO=$(STAGE2_OUT) DIFF=$(DIFF_TXT)
+	@$(MAKE) $(in_ksplc) compare FROM=$(STAGE1_OUT) TO=$(STAGE2_OUT) DIFF=$(DIFF_TXT)
 	@rm -f $(STAGE2_EXE)
 
 # Strips `#line` from stage2's whole C into the seed (C backend only): one added source line would shift

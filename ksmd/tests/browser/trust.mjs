@@ -7,7 +7,7 @@
 // `trust(t)` takes `served.mjs`'s helpers through `own.mjs`, and returns its sections.
 import fs from "fs";
 import path from "path";
-import { H, check, verdict } from "./drive.mjs";
+import { H, check, focusOf, verdict } from "./drive.mjs";
 
 const MINE = "pub fn tax(price: F64): F64 //< the price with its tax\n    return price * 1.1\n";
 // The same file after a colleague changed it in a shared folder.
@@ -158,8 +158,8 @@ export function trust({ withTab }) {
         // **The functions menu's Allow does the same**, and its Stop allowing takes the allow back.
         await fnPress(later, "allow");
         check(await calculated(later, "120"), "the functions menu's Allow builds the changed file", await cell(later));
-        check(await later.js("document.activeElement.classList.contains('status-functions')"),
-          "a press in the menu gives the focus back to the item");
+        check(await focusOf(later.js) === "doc", "a press in the menu gives the focus back to the text",
+          await focusOf(later.js));
         await fnPress(later, "stop");
         check(await blocked(later) && await fnShows(later, "trust/mine.kspl: Allow stopped.") &&
           await bar(later) === "" && await fnItem(later) === "ƒ mine.kspl ⚠",

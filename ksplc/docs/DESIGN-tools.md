@@ -172,8 +172,9 @@ Caution: **Do not reuse `latest_state`**, which is built from the half-typed tex
 | a namespace alias or a type name | `io.` / `Cup.` | the path node → for an import's alias, the names in that namespace; otherwise, the type |
 | none (a bare name) | `twi` | earlier declarations in the enclosing scope, the file's top level, the imports' aliases |
 | a lone `.` (a variant without its type) | `return .` / `case .` | the type the analysis expects there → that enum's variants; nothing where no type is expected |
+| a lone `.` that names a literal's field | `Cup::{ .` | the literal's type → its fields that are not written yet |
 
-**After a lone `.`, offer only the variants, and nothing where the expected type is unknown.** Only a variant can stand there, so a name of the scope is an error once chosen. The analysis already gives the `.variant` node the expected type, also for the synthesized name; a `case` takes its switch subject's type.
+**After a lone `.`, offer only the variants or the fields, and nothing where the expected type is unknown.** Nothing else can stand there, so a name of the scope is an error once chosen. The analysis already gives the `.variant` node the expected type, also for the synthesized name; a `case` takes its switch subject's type.
 
 Caution: **A namespace alias or a type name is not a postfix node** (normalization folds `io.out` into one path node). Handling only one of the two silently empties the other.
 
@@ -186,6 +187,8 @@ Caution: **Do not take a function's type from its symbol.** The symbol's `type_i
 ## Only the editor's parse recovers from a syntax error
 
 **When a file has a syntax error, the compiler stops that file at the first one. Where the editor is the reader, the file is read a second time with the recovering branches alive, and a tree is returned.** The grammar is a PEG (`kspl.kspeg`; a *PEG*, parsing expression grammar, tries each alternative in order). So half-written code (`p.`, say) still answers hover, jump to definition, references, renaming and the call hierarchy with one diagnostic, instead of five `null`s.
+
+**An import that cannot be read is passed over in the same way** (a typo in its path, a missing file). The editor reports it alone, and the file's own names still answer.
 
 ### Why signature help is not offered
 
@@ -282,7 +285,9 @@ Caution: **The workspace view must keep every body that can hold a site.** A cal
 
 **A declaration in another file has no types on its parameters, so its spelling is not taken from the node's text.** In the narrowed view, `type_id` stays 0 on the parameters and return of every declaration outside the open document, and the node's text is the post-desugaring text (`path: Slice<|U8|>`). That bypasses `display_str` ("A diagnostic points at 'the position the user wrote'" in [`DESIGN-diagnostics.md`](DESIGN-diagnostics.md)). Ask the node's own type id first, and the name only where there is none (`write_type_of` in `lsp/spell.kspl`; `check_hover_away` in `tests/support/lsp_spell.kspl`).
 
-**A call in a generic's body that nothing instantiates is resolved from the receiver's declaration.** This view instantiates only what the open document reaches, so the receiver stays a one-part path (`xs` of `xs.get`) with no type. The view's last pass resolves its declaration's type node, though. Find the receiver's declaration the way a local is found (`resolve_fallback_parent_def` in `lsp/nav.kspl`). Take its type by the instance's registration key (`std.list.List<|T|>`), with a `@` view unwrapped (`dot_receiver_of`).
+**A call in a generic's body that nothing instantiates is resolved from the receiver's declaration.** This view instantiates only what the open document reaches, so the receiver stays a one-part path (`xs` of `xs.get`) with no type. The view's last pass resolves its declaration's type node, though. Find the receiver's declaration the way a local is found (`resolve_fallback_parent_def` in `lsp/nav.kspl`). Take the name its type has in the type table, with a `@` view unwrapped (`dot_receiver_of`). Each later step reads the type back from that name. Caution: **The type parameters are entered in the table first** (`type_name_with_params`). A parameter whose name no other type uses has no type there, and `items: List<|Item|>` would have none either.
+
+**A type parameter's value has the methods of the parameter's bound**, and `Self` in a trait those of the trait (`bound_traits` in `lsp/nav.kspl`). Completion, hover and the jump all ask it.
 
 **A receiver that is a chain of fields is typed one field at a time, from the declarations** (`r.wo.weights.sgd_step(dwo, lr)`). Take the head's declared type: for `Self`, and for an `r` written with no type, the enclosing impl's. Then take each field's type from its struct's own declaration (`type_name_of` and `field_of` in `lsp/nav.kspl`). A field reached so answers its own hover and jump the same way. It is exact, not a guess: a KSPL struct is declared once, and an `impl` for one instance adds methods, never fields. Nor can the walk go round, since each step takes one more name written in the chain.
 
@@ -290,13 +295,19 @@ Caution: **The workspace view must keep every body that can hold a site.** A cal
 
 * a local with no type written takes its initializer's;
 * a call takes the declared return type of what it names (`call_type_name` in `lsp/nav.kspl`): `Self` as the receiver's type, and otherwise only a type sema resolved;
-* `catch` passes on what succeeded.
+* `catch` and `!` pass on what succeeded (`taken_out_name`).
+
+**An instance's type arguments take the place of its declaration's parameters** at each step (`member_type_name`, through sema's own `param_type_with`). So the `get` of a `List<|Cup|>` returns a `Cup`. Left as `T`, it would be read as the `T` of the function around the call.
 
 There is no overloading and no inheritance, so a method's name on a known type stands for one declaration (`member_of`). The rest stays bare: an operator's result (`dxq + dxk`), a call named through a path (`lora.make`), and a return type sema left unresolved.
 
 Caution: **Where sema changes what a call returns, these steps change with it**: nothing but this caution holds the copy to sema.
 
 **A function's own name is not a reference.** Looked up by its bare name, as `resolve_all_types` in `sema/decl/resolve.kspl` resolves identifiers, a method `put` would take the prelude's `std.lang.put`. So on a declaration's own name the definition is that declaration (`get_definition_node` in `lsp/nav.kspl`). The call hierarchy keeps no copy of that fallback of its own.
+
+## A trait's default body answers as the trait's method
+
+**An `impl` that leaves out a method with a default body holds a copy of it.** A call on the type is linked to that copy. The copy stands whole at the `impl`'s place, so that an error in it points at the type it fails for. A person reads and edits the one in the trait. So the jump, the hover's description and the call hierarchy ask for the trait's method (`trait_method_of` in `lsp/nav.kspl`). References and the call hierarchy ask where each node is written (`written_at`). Sema keeps that place in `default_origin`.
 
 ## A declaration shows as written, not as its last instantiation
 
@@ -432,8 +443,11 @@ sequenceDiagram
 
 * **The lock is the OS's** (`fs.File_lock`: `flock`, `LockFileEx`), which goes when its holder dies. A lock file made and removed by hand is left behind by a crash.
 * **The program runs outside the lock**, or a long-running script would stop every other run of it.
+* **On POSIX the program takes ksplc's place** (`run_in_place` in `tools/run_start.kspl`), since nothing is left for ksplc to do. As two processes, a signal sent to ksplc alone left the program running. The cost: `ps` and `pgrep -f` show the cached program's path, not the script's name. Windows cannot replace a process, so ksplc waits there.
+* **`ksplc clean` leaves a slot whose lock is held** (`is_built_in` in `base/cache.kspl`), or the build in it would lose its files.
 * **The executable is renamed over, never removed first**, so a run that starts it in between meets no gap. Windows refuses to replace a running program, so that one is renamed aside, and the next build removes it.
 * **The executable is put on the disk before the rename, and its size is recorded after it** (`prog.objs`, read by `exe_is_recorded`). A power cut can leave a name on an empty or cut file. An empty program would run as nothing and exit 0 on every later run. A program whose size differs from the record is built again.
+* **The older program's records go before the rename** (`prog.objs`, `deps`). A run killed in between then leaves a program with no record, which is built again. Left beside the newer program, they would agree with the older source once it is put back, and the newer program would run for it.
 
 **A program with no file (`ksplc run -`, `--eval=`) reaches the child compile on its standard input**, under the input `-` (`subproc.spawn_feed` in `generate_c`). As an argument, it would meet the command line's limit (32,767 characters on Windows).
 
@@ -452,6 +466,12 @@ sequenceDiagram
 **`--to` stays only for a device** (`/dev/null`), which has no name to read. Elsewhere it must agree with the name; letting one win would hide a typo in the other.
 
 **An option the kind cannot use is refused** (Principle 5). `--cflags` is refused where no C compiler of ksplc's runs. An executable refuses a compile's other options: it takes only what `append_child_ksplc` in `tools/run.kspl` passes on.
+
+**A build of an executable works under names of its own**, made from the output's whole name. It renames its files at the end (`build_program` in `tools/build.kspl`). Three cases need it:
+
+* **A person's C file can stand where the C goes.** Whoever ports `fib.c` to `fib.kspl` keeps the first as a reference. So the C takes that name only where nothing stands there, or a C ksplc wrote, as its first line says (`GENERATED_C_LINE` in `base/core.kspl`).
+* **Two outputs can have one stem.** `app.demo` and `app.full`, built at once by `make -j`, would both write `app.c`.
+* **The C compiler removes its output where the link fails.** A link straight to the output would lose the older program.
 
 ## The design of the tool settings
 

@@ -105,3 +105,17 @@ void kspl_atomic_store(Sz *ptr, Sz val) {
     * (volatile Sz *)ptr = val;
     __asm__ volatile("dmb" ::: "memory");
 }
+
+// The relaxed forms, for a count that orders nothing (std/thread's Counter_sz). Here they are the
+// ordered ones: the lock of an update brings its `dmb` anyway.
+Sz kspl_atomic_add_relaxed(Sz *ptr, Sz delta) {
+    return kspl_atomic_add(ptr, delta);
+}
+
+Sz kspl_atomic_cas_relaxed(Sz *ptr, Sz expected, Sz new_val) {
+    return kspl_atomic_cas(ptr, expected, new_val);
+}
+
+Sz kspl_atomic_load_relaxed(Sz *ptr) {
+    return kspl_atomic_load(ptr);
+}

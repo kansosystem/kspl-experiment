@@ -89,23 +89,24 @@ function ksmdPaste(ks) {
     table = { text, source };
   }
 
-  // Puts back the whole table a paste lost, where it read only the clipboard's text, as Edit,
-  // Paste does: the text of the last whole table copied gives that table's source again.
+  // Puts back what a paste lost where it read only the clipboard's text, as Edit, Paste does. The
+  // text of the last whole table copied gives that table's source again, and the text of the last
+  // cells copied gives their formulas and formats.
+  // Caution: **Not for `Ctrl`+`V`**, which brings a copy's own types. A 5 copied in another program
+  // went in as the formula of a cell copied before that showed 5.
   function restore(data) {
     const text = data.getData("text/plain");
-    if (table && text && !data.getData(KSMD_TYPE) && plain(text) === plain(table.text)) {
-      data.setData(KSMD_TYPE, table.source);
-    }
+    const same = (last) => !!last && text !== "" && plain(text) === plain(last.text);
+    if (same(table) && !data.getData(KSMD_TYPE)) data.setData(KSMD_TYPE, table.source);
+    if (same(copied) && !data.getData(KSMD_CELLS_TYPE)) data.setData(KSMD_CELLS_TYPE, copied.own);
   }
 
   // Lines of text as the clipboard may hand them back: line breaks as LF, and no break at the end.
   const plain = (t) => t.replace(/\r\n/g, "\n").replace(/\n$/, "");
 
-  // The cells copied in ksmd that a paste holds, or null: from the clipboard's own type, or from the
-  // page's last copy where only its text came.
-  function held(data, text) {
-    let own = data ? data.getData(KSMD_CELLS_TYPE) : "";
-    if (!own && copied && text && plain(text) === plain(copied.text)) own = copied.own;
+  // The cells copied in ksmd that a paste holds, or null.
+  function held(data) {
+    const own = data ? data.getData(KSMD_CELLS_TYPE) : "";
     if (!own || ks.tooLarge(own)) return null;
     try {
       const c = JSON.parse(own);
@@ -152,7 +153,7 @@ function ksmdPaste(ks) {
     const asValues = values;
     values = false;
     if (!ks.cell) return false;
-    const c = held(data, text);
+    const c = held(data);
     if (!c) return false;
     const r = ks.range.rect();
     // Paste values puts the values alone, as Excel's does; Ctrl+V brings the formats too.

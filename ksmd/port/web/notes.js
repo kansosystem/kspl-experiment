@@ -29,14 +29,14 @@ function ksmdNotes(ks) {
     el.title = `Note: ${note}`;
   }
 
-  // Where a note command acts: { cell } where a cell was worked in last, else { block } at the caret.
+  // Where a note command acts: { cell } where a cell was worked in last, else { block } at the
+  // caret; null with a picture chosen, which takes no note.
   function target() {
-    if (ks.where === "cell" && ks.cell) {
-      const wrap = ks.view.blocks()[ks.cell.block];
-      if (wrap && wrap.classList.contains("table") && ks.cell.row >= 0) {
-        return { cell: ks.cell, now: noteOf(wrap, ks.cell.row, ks.cell.column) };
-      }
+    const cell = ks.inTable() && ks.range.shown();
+    if (cell && cell.row >= 0) {
+      return { cell, now: noteOf(ks.view.blocks()[cell.block], cell.row, cell.column) };
     }
+    if (ks.picture.chosen()) return null;
     const s = window.getSelection();
     const at = s.rangeCount > 0 ? ks.view.spotAt(s.anchorNode, s.anchorOffset) : ks.sel && ks.sel.a;
     const block = at && at[0] === ks.SPOT.TEXT ? at[1] : -1;
@@ -47,6 +47,7 @@ function ksmdNotes(ks) {
 
   function set(t, text) {
     if (t.cell) return ks.act("ksmd_web_cell_note", t.cell.block, t.cell.row, t.cell.column, ks.put(text));
+    ks.sync();
     return ks.act("ksmd_web_block_note", t.block, ks.put(text));
   }
 
@@ -59,9 +60,7 @@ function ksmdNotes(ks) {
       return null;
     }
     if (resolve) return t.now ? set(t, "") : null;
-    const typed = window.prompt("Note. Leave it empty to resolve the note.", t.now);
-    if (typed === null) return null;
-    return set(t, typed.trim());
+    return ks.ask("Note. Leave it empty to resolve the note.", t.now, (typed) => set(t, typed.trim()));
   }
 
   ks.handle(["note", "note-resolve"], (name) => ask(name === "note-resolve"));

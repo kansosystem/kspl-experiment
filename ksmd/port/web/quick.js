@@ -98,28 +98,27 @@ function ksmdQuick(ks) {
       o.textContent = text;
       sel.appendChild(o);
     };
+    let act;
     if (name === "kind-list") {
       sel.title = "Kind of block";
       add("", "Kind of block");
       for (const kind of MENUS.find(([n]) => n === "Format")[1][0][1]) add(kind, COMMAND.get(kind).label);
       add("quote", "Quote");
-      sel.addEventListener("change", () => {
-        const kind = sel.value;
-        sel.value = "";
-        ks.command(kind);
-        ks.root.focus();
-      });
+      act = (kind) => ks.command(kind);
     } else {
       sel.title = "Font size of the chosen table cells; text takes none";
       add("", "Size");
       add("-", "Default");
       for (const size of QUICK_SIZES) add(size, size);
-      sel.addEventListener("change", () => {
-        const value = sel.value === "-" ? "" : sel.value;
-        sel.value = "";
-        ks.applyLook("size", value);
-      });
+      act = (size) => ks.applyLook("size", size === "-" ? "" : size);
     }
+    // The list gives the focus back: a digit typed next would choose another size in it.
+    sel.addEventListener("change", () => {
+      const value = sel.value;
+      sel.value = "";
+      act(value);
+      ks.focusBack(null);
+    });
     sel.setAttribute("aria-label", sel.title);
     return sel;
   }
@@ -183,10 +182,6 @@ function ksmdQuick(ks) {
     if (list.includes(e.target)) ks.popup.move(e, list, "ArrowLeft", "ArrowRight");
   });
 
-  bar.addEventListener("mousedown", (e) => {
-    // A tool must not take the selection away from the document or the cell.
-    if (e.target.closest("button")) e.preventDefault();
-  });
   bar.addEventListener("click", (e) => {
     const el = e.target.closest("[data-cmd]");
     if (el && !el.disabled) ks.command(el.dataset.cmd);

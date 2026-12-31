@@ -24,6 +24,8 @@ function ksmdBrowse(ks, local) {
   // The file a second press of Save replaces: { path, digest } of its bytes when it was chosen.
   let replacing = null;
   let done = null;
+  // Where the focus was before the dialog opened, which gets it back as the dialog closes.
+  let from = null;
   // The newest listing asked for. **A choice waits for it**: the name shows at once, and pressed
   // before the folder shows, it would land in the folder shown before. A listing asked for
   // earlier that arrives after it is let go, so the folder shown is the one last pressed.
@@ -158,6 +160,7 @@ function ksmdBrowse(ks, local) {
 
   function finish(answer) {
     box.close();
+    ks.focusBack(from);
     const d = done;
     done = null;
     if (d) d(answer);
@@ -192,6 +195,7 @@ function ksmdBrowse(ks, local) {
       const answer = new Promise((give) => {
         done = give;
       });
+      from = document.activeElement;
       box.showModal();
       name.focus();
       // **A folder that does not stand yet**, such as a document's data folder before its first

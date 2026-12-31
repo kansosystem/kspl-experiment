@@ -22,7 +22,8 @@ function ksmdContents(ks) {
   let heads = [];
   // What the list was built from, so an edit that changes no heading builds nothing.
   let built = null;
-  // The folded headings, each by its level, its shown text and its file.
+  // The folded headings, each by its level, its shown text, its file and its place among the
+  // headings that are equal in these.
   const folded = new Set();
 
   const shown = () => !panel.hidden;
@@ -37,7 +38,12 @@ function ksmdContents(ks) {
     };
     // A heading's number, where the document numbers headings (`settings.js`), stands before it.
     const named = (h) => (h.dataset.number ? `${h.dataset.number} ${h.textContent}` : h.textContent);
-    const keys = heads.map((h) => `${h.tagName}\u0000${named(h)}\u0000${from(h)}`);
+    const times = new Map();
+    const keys = heads.map((h) => {
+      const same = `${h.tagName}\u0000${named(h)}\u0000${from(h)}`;
+      times.set(same, (times.get(same) || 0) + 1);
+      return `${same}\u0000${times.get(same)}`;
+    });
     const key = keys.join("\u0001");
     if (key !== built) {
       built = key;
@@ -115,7 +121,7 @@ function ksmdContents(ks) {
   function current() {
     if (!shown()) return;
     const top = document.querySelector(".top");
-    // A heading scrolled to stands 8 pixels under the header (`scroll-margin-top`).
+    // A heading scrolled to stands 8 pixels under the header (`scroll-padding` in `page.css`).
     const line = (top ? top.getBoundingClientRect().bottom : 0) + 12;
     let lo = 0;
     let hi = heads.length;

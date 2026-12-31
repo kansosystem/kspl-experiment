@@ -40,6 +40,12 @@ function ksmdStart(root, bar, status, wasmBytes) {
     // that cancels one. **Chrome marks it `isComposing`; Safari sends its `compositionend` first,
     // then the key with `keyCode` 229 alone.** A box's Enter or Esc acts only on a key that is not.
     ks.imeKey = (e) => e.isComposing || e.keyCode === 229;
+    // Whether the pointer has left the place of a press `at`, now or before. A hand slips by a few
+    // pixels as it presses, and what stands under the pointer can move, so that alone is no drag.
+    ks.leftPress = (e, at) => {
+      at.left = at.left || Math.hypot(e.clientX - at.x, e.clientY - at.y) > 4;
+      return at.left;
+    };
     // A spot's place, its first item: in text, in the gap before a block, or in a list's gap.
     ks.SPOT = Object.freeze({ TEXT: 0, BLOCK_GAP: 1, ITEM_GAP: 2 });
     // A block's kind letter `k`; a gap's style takes the same letters.
@@ -173,7 +179,13 @@ function ksmdStart(root, bar, status, wasmBytes) {
       // A table that went takes the place with it, and the person works in the text again.
       if (ks.where === "cell" && !ks.inTable()) ks.setPlace("text");
       unplaced = quiet && !inDocument;
-      ks.view.showSelection(r.sel, !unplaced);
+      // **A change to the chosen picture keeps it chosen**, so its next command acts on it too. Its
+      // caption, say, follows its width. Any other action gives the focus to the text.
+      const p = ks.picture && ks.picture.chosen();
+      const stays = p && r.changed === 1 && r.blocks.length === 1 && r.from === p.block;
+      ks.view.showSelection(r.sel, !unplaced && !stays);
+      if (stays && !unplaced) p.fig.focus({ preventScroll: true });
+      const moved = !!ks.sel && String([ks.sel.a, ks.sel.f]) !== String([r.sel.a, r.sel.f]);
       ks.sel = r.sel;
       if (!quiet || !r.ok) ks.say(r.ok ? "" : r.why);
       // The menu and the quick access bar can each hold Undo and Redo.
@@ -186,8 +198,18 @@ function ksmdStart(root, bar, status, wasmBytes) {
         for (const f of ks.changed) f();
         if (api.onchange) api.onchange();
       }
+      if (moved && !quiet) ks.showCaret();
       return r;
     }
+    // **The page follows the caret a person's action moved, or a command acted at**, as where typing
+    // passes the window's foot, or goes on after the wheel took the caret out of sight.
+    ks.showCaret = () => {
+      if (document.activeElement === root && !pressing) ks.view.caretIntoSight();
+    };
+    // Scrolls to a cell the same way: one that is chosen, typed in or found.
+    ks.showCell = (el) => {
+      if (!pressing) el.scrollIntoView({ block: "nearest", inline: "nearest" });
+    };
 
     // Moves the editor's selection, and keeps it in `ks.sel` too. A press or an arrow key runs no
     // action, so `ks.sel` stood where the last action left it. Esc in a menu, a bar or a panel then
@@ -278,18 +300,61 @@ function ksmdStart(root, bar, status, wasmBytes) {
       if (ks.sel) ks.view.showSelection(ks.sel);
     };
     // Gives the focus back to `from`, where it was before a panel, a menu or a bar took it, as a
-    // dialog does. Where `from` is gone, as a cell the table drew again since, the chosen cell
-    // takes it, or else the text with its caret where the model holds it.
+    // dialog does. Where `from` is gone or stands in the document, the place the person works in
+    // takes it: an open cell, the chosen cell, a chosen picture, or else the text at its caret. So
+    // a right-click, which chooses another cell before its menu takes the focus, leaves that cell.
+    // Caution: **Give a text box its caret back too.** A press in a dialog takes the page's caret,
+    // and a box with the focus alone takes no key.
     ks.focusBack = (from) => {
-      if (from && from !== document.body && from !== ks.root && from.isConnected) {
-        from.focus({ preventScroll: true });
+      const open = ks.table.editing();
+      const picture = !ks.inTable() && ks.picture.chosen();
+      let to = from && from.isConnected && from !== document.body && !root.contains(from) ? from : null;
+      if (!to && open) to = open.input;
+      if (!to && picture) to = picture.fig.contains(from) ? from : picture.fig;
+      if (to) {
+        to.focus({ preventScroll: true });
+        const at = to.selectionStart;
+        if (typeof at === "number") to.setSelectionRange(at, to.selectionEnd, to.selectionDirection);
       } else if (ks.inTable()) {
-        ks.range.focus();
+        ks.range.focus(true);
       } else {
-        ks.root.focus({ preventScroll: true });
+        root.focus({ preventScroll: true });
         if (ks.sel) ks.view.showSelection(ks.sel);
       }
     };
+    // **What is typed has a place, whatever was pressed before it.** A press on a part that takes no
+    // keys leaves the focus on the page's body, where a key goes nowhere. So does a menu, a panel or
+    // a button that goes with the focus in it. Once the mouse's button is up, the place the person
+    // works in takes the focus. Not after a finger's press, which would open the keyboard on the
+    // screen, nor under a dialog, nor while text outside the document is chosen, as to copy it.
+    let held = false;
+    // **A press on the document scrolls nothing, whatever it does**, so the pointer stays over what
+    // was pressed: from the press until its click is answered (`showCaret`).
+    let pressing = false;
+    const regain = () => setTimeout(() => {
+      const a = document.activeElement;
+      const s = window.getSelection();
+      if (held || (a && a !== document.body) || document.querySelector("dialog[open]") ||
+        (!s.isCollapsed && !root.contains(s.anchorNode))) return;
+      if (ks.inTable() || root.isContentEditable) ks.focusBack(null);
+    }, 0);
+    // **A menu ends the press that opened it**: on Linux and a Mac the browser's own menu takes the
+    // button's release, so no `pointerup` comes.
+    for (const type of ["pointerdown", "pointerup", "pointercancel", "contextmenu"]) {
+      document.addEventListener(type, (e) => {
+        held = e.pointerType === "touch" || (e.buttons !== 0 && type !== "contextmenu");
+        if (type === "pointerdown") pressing = root.contains(e.target);
+        else setTimeout(() => { pressing = false; }, 0);
+        regain();
+      }, true);
+    }
+    document.addEventListener("focusout", regain);
+    // **A press on a button of the page's bars leaves the focus and the selection where they are**,
+    // so what is typed next goes on there. Only a key gives such a button the focus.
+    document.addEventListener("mousedown", (e) => {
+      const el = e.target.closest && e.target.closest("button, a");
+      if (el && el.closest(".menubar, .quick, .find, .contents, .status-bar")) e.preventDefault();
+    });
     // A button of the page's own: its name, its class, its tooltip and what a press does. Each
     // part left out, as null or "", is not set.
     ks.button = (label, cls, title, onClick) => {
@@ -300,6 +365,17 @@ function ksmdStart(root, bar, status, wasmBytes) {
       if (title) b.title = title;
       if (onClick) b.addEventListener("click", onClick);
       return b;
+    };
+    // Asks for words, `now` offered, and gives the answer to `act`, or returns null where the person
+    // gives up. **While `act` is refused it asks again**, with the reason above the question and the
+    // words as they were typed, so nobody types them twice.
+    ks.ask = (question, now, act) => {
+      for (let typed = now, why = ""; ;) {
+        typed = window.prompt(why + question, typed);
+        const r = typed === null ? null : act(typed);
+        if (!r || r.ok) return r;
+        why = `${r.why}\n\n`;
+      }
     };
     // An element of the page's own: its tag, its class and its text. A class left out, as null or
     // "", is not set, and neither is a text left out.
@@ -381,6 +457,46 @@ function ksmdStart(root, bar, status, wasmBytes) {
       if (localStorage.getItem("ksmd.readonly") === "1") ks.setReadOnly(true);
     } catch (_) { /* a browser that keeps nothing opens for editing */ }
 
+    // The place the person works in, as a function that goes back there once a file read again is
+    // shown: the cells chosen, the picture chosen or the caret. **It follows its block's element**,
+    // which a block the other program left alone keeps (`apply` in `view.js`). Among changed blocks
+    // it counts on from the last one kept above, and in a shorter text it stands at the end.
+    function placeHeld() {
+      const table = ks.inTable();
+      if (!table) ks.sync();
+      const [was, again, block] = [ks.view.blocks(), table && ks.range.hold(), table && ks.cell.block];
+      const [picture, sel] = [!table && ks.picture.chosen(), ks.sel];
+      const now = (b) => {
+        let k = b;
+        while (k >= 0 && !(was[k] && was[k].isConnected)) k -= 1;
+        return k < 0 ? b : ks.view.blocks().indexOf(was[k]) + b - k;
+      };
+      const spot = ([place, b, item, bytes]) => {
+        const all = ks.view.blocks();
+        const el = all[Math.min(now(b), all.length - 1)];
+        const units = !el ? [] : el.classList.contains("u") ? [el] : Array.from(el.querySelectorAll(":scope > .u"));
+        // The editor moves a gap that is no more to the nearest one (`select` in `ksmd/edit/editor.kspl`).
+        if (place === ks.SPOT.ITEM_GAP) return [place, Math.min(now(b), all.length), item, 0];
+        if (place !== ks.SPOT.TEXT || units.length === 0) return [ks.SPOT.BLOCK_GAP, Math.min(now(b), all.length), 0, 0];
+        const at = ks.view.pointIn(units[Math.min(item, units.length - 1)], bytes);
+        return ks.view.spotAt(at.node, at.offset);
+      };
+      return () => {
+        const a = document.activeElement;
+        const here = !a || a === document.body || root.contains(a);
+        const to = table && now(block);
+        if (table && (ks.view.blocks()[to] || root).classList.contains("table")) {
+          again(to);
+          if (here) ks.range.focus(true);
+        } else if (picture && picture.fig.isConnected) {
+          if (here) picture.fig.focus({ preventScroll: true });
+        } else if (!table && sel) {
+          ks.select(spot(sel.a), spot(sel.f));
+          run("ksmd_web_selection", true, []);
+        }
+      };
+    }
+
     const api = {
       // Opens a document's source, as text or as bytes; on refusal the open document stays, and
       // `line` and `column` name the place. `late` marks an open no one asked for at that moment,
@@ -412,7 +528,9 @@ function ksmdStart(root, bar, status, wasmBytes) {
           return said;
         }
         // **A file read again keeps the blocks it did not change** (`apply` in `view.js`), so a
-        // document a program rewrites each second does not flicker or lose its scroll.
+        // document a program rewrites each second does not flicker or lose its scroll, nor the
+        // place the person works in.
+        const back = late && placeHeld();
         if (!late) ks.root.textContent = "";
         ks.table.chooseCell(null);
         ks.cut.drop();
@@ -422,6 +540,7 @@ function ksmdStart(root, bar, status, wasmBytes) {
         if (!run("ksmd_web_render", late, [])) {
           return { ok: false, why: "The editor's memory ran out while it showed this document." };
         }
+        if (back) back();
         ks.say("");
         return said;
       },

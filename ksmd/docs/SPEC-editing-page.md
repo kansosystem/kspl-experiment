@@ -78,6 +78,8 @@
 * **The page is counted on the paper Page setup names, A4 where it names none.** The print dialog's own paper, margins or scale can change it. A document of more than 15,000 page elements shows no page.
 * **The zoom leaves the menus, the bars, the file and the print as they are.** View ▸ Zoom in (`Ctrl`+`Alt`+`=`), Zoom out (`Ctrl`+`Alt`+`-`) and Zoom 100% do the same. This browser keeps the level.
 
+**The window scrolls to what you type, move to or find**, clear of the header, the status bar and a table's names. A press on the document scrolls nothing.
+
 **The page follows the system's light or dark scheme.** Your own colours in a document print as you chose them.
 
 **Undo is `Ctrl`+`Z`, and Redo `Ctrl`+`Y`.** With nothing left to redo, `Ctrl`+`Y` or `F4` repeats the last command where you work now. In a cell open on a formula, `F4` turns a reference's `$` instead (Formulas below).
@@ -138,7 +140,7 @@
 | Add a row at the end | `Tab` in the last cell. `Tab` past a row's last cell goes on to the next row's first |
 | Edit a cell | Press twice, or press `F2`: the arrow keys then move the caret inside the cell. Typing on a chosen cell replaces its value. `↑` and `↓` then move to the next cell, and `←` and `→` do so from the edge of the text |
 | Edit a long formula | Press in the formula bar, under the quick access bar. It edits the chosen cell with the window's width |
-| Take the edit | `Enter`, `Tab`, or a press elsewhere. `Shift`+`Enter` takes it and moves up. On the last or first row, the cell stays chosen. `Esc` drops it |
+| Take the edit | `Enter`, `Tab`, or a press elsewhere in the document. `Shift`+`Enter` takes it and moves up. On the last or first row, the cell stays chosen. `Esc` drops it |
 | Give back the value you typed over | `Esc` or `Ctrl`+`Z`, while the cell you typed into is still open |
 | Type a line break in a cell | `Alt`+`Enter` |
 | Leave the table | `Esc`, a press in the text, or an arrow key past the first or last row. An arrow key puts the caret on the text after the table, or before it |
@@ -181,7 +183,8 @@
 * **To move rows, cut them by their row numbers, then right-click a row number and choose Insert cut rows.** Columns move the same way.
 * **Fill down (`Ctrl`+`D`) and Fill right (`Ctrl`+`R`) copy the first cells across the range.**
 * **A drag of the square at a range's corner goes on with a series**: `1, 2` gives `3, 4`, and `Item 1` gives `Item 2`. Anything else repeats.
-* **Delete, a copy, a fill and Remove row act on the rows in sight alone.** Rows a filter or a closed group hides keep their cells. Insert row above inserts one row for each row in sight. A cut over a hidden row is refused, and so is a paste of a cut onto one: show all rows first, or copy instead.
+* **Delete, a look, a fill, Remove row and Remove column act on the cells in sight alone.** The rows a filter hides, and the rows and columns a closed group hides, keep their cells. Insert row above inserts one row for each row in sight, and the columns likewise. A cut over a hidden row or column is refused, and so is a paste of a cut onto one. Show it first, or copy instead.
+* **A copy leaves out the hidden rows but holds the hidden columns**, as in Excel.
 * **A paste fills row after row from the chosen cell, hidden rows included**, as in Excel.
 
 ### Rows and columns
@@ -240,7 +243,7 @@
 
 * **A colour stands after `=`**: red, yellow, green, blue, orange, purple or gray. `=own` keeps colours the file gave, and `=none` gives none.
 * **Text after the last `=` that names no colour is part of the choice**, so `1+1=2` is a choice of its own.
-* **A number on the list is a number in the cell, and a date is a date.** So `sum` counts them. In quotes, as `"2"`, it is text.
+* **A number on the list is a number in the cell, and a date is a date.** So `sum` counts them. In quotes, as `"2"`, it is text. Typed `1.5` is the choice `1.50`.
 * **A value off the list is not taken**: put it right, or press `Esc`. A cell that already holds one shows a wavy underline.
 
 ### The table as a whole
@@ -470,7 +473,7 @@ A function returns `F64`, `I64`, `Bool`, `U8[]` or `Value`. It may throw a `Calc
 
 ## Limits
 
-**A document keeps the file's limits, such as a table's 256 columns.** They are "Limits" in [`SPEC-file-format.md`](SPEC-file-format.md#limits), and a diagram's are its "Diagrams" section. An edit past one of them is refused, and changes nothing. **The editor's memory holds at most 128 MiB.** Past it, the page asks you to save and open the document again. **Opened through the local server, a document over about 4 MB may not open**, since the page then holds a second copy of the source.
+**A document keeps the file's limits, such as a table's 256 columns.** They are "Limits" in [`SPEC-file-format.md`](SPEC-file-format.md#limits), and a diagram's are its "Diagrams" section. An edit past one of them is refused, and changes nothing. A question whose answer is refused, such as a note's, is asked again with the reason and your words. **The editor's memory holds at most 128 MiB.** Past it, the page asks you to save and open the document again. **Opened through the local server, a document over about 4 MB may not open**, since the page then holds a second copy of the source.
 
 ## Every command and its key
 

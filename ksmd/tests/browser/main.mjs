@@ -7,9 +7,9 @@
 // a diagram `diagrams.mjs`; help while a formula is typed, and its references' colours,
 // `formulas.mjs`; cells copied and pasted with their formulas or as values `pasting.mjs`; the
 // status bar `status.mjs`; the formula bar `bar.mjs`; the keys and what a screen reader is given
-// `keyboard.mjs`; a document crafted to run script `hostile.mjs`; the automated accessibility
-// checker, run in a few states, `axe.mjs`. Last, the run checks that the page
-// did nothing its Content-Security-Policy refuses.
+// `keyboard.mjs`; where the keys go once a menu, a panel or a dialog closes `focus.mjs`; a document
+// crafted to run script `hostile.mjs`; the automated accessibility checker, run in a few states,
+// `axe.mjs`. Last, the run checks that the page did nothing its Content-Security-Policy refuses.
 // An input method's composition is driven as one sends it (`Input.imeSetComposition`, then
 // `Input.insertText` to commit); a real input method on a real keyboard is not checked here.
 // Paste is a synthetic `paste` event holding plain text, since a headless browser has no clipboard.
@@ -35,6 +35,7 @@ import { pasting } from "./pasting.mjs";
 import { statusBar } from "./status.mjs";
 import { formulaBar } from "./bar.mjs";
 import { keyboard } from "./keyboard.mjs";
+import { focus } from "./focus.mjs";
 import { hostile } from "./hostile.mjs";
 import { policyListsItsScripts } from "./policy.mjs";
 import { sectionTimes } from "./times.mjs";
@@ -800,11 +801,14 @@ Object.assign(sections, tables({ page, media, js, settle, press, type, select, c
   rightClick, openCell }));
 Object.assign(sections, sizes({ page, media, js, settle, until, press, type, click, drag, menu, load, saves, source,
   openCell, doubleClickAt, rightClick, frames, resize }));
-Object.assign(sections, documents({ page, js, press, type, click, menu, load, saves, source }));
+Object.assign(sections, documents({ page, media, js, until, press, type, select, click, rightClick, menu, load, saves, source }));
 Object.assign(sections, diagrams({ page, js, settle, press, type, click, menu, load, saves, source }));
 Object.assign(sections, formulaHelp({ page, js, settle, until, press, type, click, menu, load, saves }));
 Object.assign(sections, pasting({ page, js, press, type, click, menu, load, saves }));
-Object.assign(sections, keyboard({ js, page, until, press, type, click, menu, load, saves, openCell, rightClick, select, settle }));
+Object.assign(sections, keyboard({ js, page, until, press, type, click, clickBelow, menu, load, saves, openCell, rightClick,
+  select, settle, doubleClickAt, resize }));
+Object.assign(sections, focus({ page, js, settle, press, type, click, menu, load, source, openCell, rightClick,
+  doubleClickAt, resize }));
 Object.assign(sections, formulaBar({ js, settle, until, press, type, click, menu, load, saves, openCell,
   rightClick }));
 Object.assign(sections, hostile({ page, browser, js, settle, load }));

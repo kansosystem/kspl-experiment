@@ -64,6 +64,7 @@ LLDB_WANTS = [
     ("_some_text", ('(U8[]?) .some("abc")',)),
     ("_no_text", ("(U8[]?) .none",)),
     ("_err", (".too_small",)),
+    ("_shape_err", (".too_flat",)),
     ("_texts", ('(U8[][2]) {',)),
     ("_view", (".square(side: 2)",)),
 ]

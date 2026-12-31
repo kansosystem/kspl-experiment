@@ -5,9 +5,10 @@
 // What a screen reader says is checked by the names, roles and states the page gives; no screen
 // reader runs here.
 // `keyboard(t)` takes the driver's calls and `main.mjs`'s helpers, and returns its sections.
-import { ALT, CTRL, H, SHIFT, cellAt, check, focusOf } from "./drive.mjs";
+import { ALT, CTRL, H, SHIFT, cellAt, check, focusOf, hiddenBy } from "./drive.mjs";
 
-export function keyboard({ js, page, until, press, type, click, menu, load, saves, openCell, rightClick, select, settle }) {
+export function keyboard({ js, page, until, press, type, click, clickBelow, menu, load, saves, openCell, rightClick,
+  select, settle, doubleClickAt, resize }) {
   const table = `${H}Text.\n\n:::table name="stock"\n| "item" | "n" | "price" |\n| "pear" | 3 | =B1*2 |\n` +
     `| "fig" | | 4 |\n| | | |\n| "plum" | 5 | 6 |\n:::\n`;
   const focus = () => focusOf(js);
@@ -20,6 +21,179 @@ export function keyboard({ js, page, until, press, type, click, menu, load, save
     return Math.min(...rs) + ":" + Math.min(...cs) + "-" + Math.max(...rs) + ":" + Math.max(...cs);
   })()`);
   return {
+    // **What a key or a command acts on stands in sight**, however far the wheel took the page: the
+    // caret or the cell, clear of the header, the status bar, the names and the columns that stay.
+    async actedOnInSight() {
+      const lines = Array.from({ length: 40 }, (_, i) => `line ${i + 1}`).join("\n\n");
+      const cells = (n, columns) => [':::table name="t" caption="Long"', `| ${Array(columns).fill('"a name"').join(" | ")} |`,
+        ...Array.from({ length: n }, () => `| ${Array(columns).fill(77).join(" | ")} |`), ":::\n"].join("\n");
+      const long = `[to it](#Long)\n\n${lines}\n\n${cells(40, 2)}\n${lines}\n`;
+      const code = `\`\`\`\n${"wide ".repeat(60)}\n\n${"code\n".repeat(30)}\`\`\`\n\n${lines}\n`;
+      const times = (n, ...keys) => async () => {
+        for (let i = 0; i < n; i += 1) await press(...keys);
+      };
+      const start = () => click("#doc p").then(() => press("Home"));
+      // Each place's source and the way there; then what is done there, with the page at that scroll.
+      const FAR = 4000;
+      const places = [["the caret", "one\n", () => clickBelow(), [[null, "12 lines typed", () => type("a\n".repeat(12) + "a")]]],
+        ["the caret", long, start, [[FAR, "a letter", () => type("a")], [FAR, "Delete", () => press("Delete")],
+          [FAR, "Enter", () => press("Enter")], [FAR, "Heading 1", () => press("1", CTRL | ALT)],
+          [FAR, "a divider", () => menu("divider")], [FAR, "Home", () => press("Home")],
+          [FAR, "Ctrl+Home", () => press("Home", CTRL)], [FAR, "Ctrl+Shift+Home", () => press("Home", CTRL | SHIFT)],
+          [FAR, "ArrowUp", () => press("ArrowUp")], [null, "ArrowDown 14 times", times(14, "ArrowDown")],
+          [null, "ArrowDown 20 times, then ArrowUp 12", () => times(20, "ArrowDown")().then(times(12, "ArrowUp"))]]],
+        ["the caret", cells(40, 2), () => clickBelow(), [[null, "Ctrl+Home above a table", () => press("Home", CTRL)]]],
+        ["the caret", code, () => click("#doc pre").then(() => press("Home", CTRL)), [
+          [null, "20 letters behind a wide line", () => press("End").then(() => type("a".repeat(20)))],
+          [FAR, "a letter on an empty line", () => press("ArrowDown").then(() => type("a"))],
+          [null, "End, then Home", () => press("End").then(() => press("Home"))]]],
+        ["the chosen cell", long, () => click(cellAt(20, 1)), [[0, "a digit", () => type("7")], [FAR, "a digit", () => type("7")],
+          [FAR, "F2", () => press("F2")], [0, "Delete", () => press("Delete")], [FAR, "Delete", () => press("Delete")],
+          [null, "ArrowUp 12 times", times(12, "ArrowUp")], [null, "ArrowDown 12 times", times(12, "ArrowDown")]]],
+        ["the chosen cell", cells(3, 30), () => click(cellAt(0, 0)), [[null, "ArrowRight 20 times", times(20, "ArrowRight")],
+          [null, "ArrowRight 20 times, then ArrowLeft 12", () => times(20, "ArrowRight")().then(times(12, "ArrowLeft"))]]]];
+      await resize(900, 400);
+      try {
+        for (const [place, body, go, acts] of places) {
+          for (const [scroll, what, act] of acts) {
+            await load(H + body);
+            await go();
+            if (scroll !== null) await js(`window.scrollTo(0, ${scroll})`);
+            await act();
+            await settle();
+            const by = await hiddenBy(js);
+            check(by === "", `${what}${scroll === null ? "" : `, the page scrolled to ${scroll}`}: ${place} stands in sight`, by);
+          }
+        }
+        await load(H + long);
+        await click("#doc p a", CTRL);
+        await settle();
+        const caption = await hiddenBy(js, "#doc .table-caption");
+        check(caption === "", "a link to a table shows it from its caption on", caption);
+        // Find's match in a cell, and in a block longer than the window, which Esc chooses.
+        for (const [what, body, word, sel] of [["a cell", long, "77", "#doc .found-now"], ["a code line", code, "code", ""]]) {
+          await load(H + body);
+          await click("#doc .b");
+          await press("Home", CTRL);
+          await menu("find");
+          await js("document.querySelector('.find-text').value = ''");
+          await type(word);
+          await press("Enter", SHIFT);
+          if (sel === "") await press("Escape");
+          const by = await hiddenBy(js, sel);
+          check(by === "", `${what} that Find goes back to stands in sight`, by);
+          await press("Escape");
+        }
+        // On Linux and a Mac the browser's own menu opens at a right press and takes its release, so
+        // none comes. On Windows the menu opens at the release.
+        const releaseComes = process.platform === "win32";
+        await load(`${H}one\n`);
+        await clickBelow();
+        const right = (type) => page("Input.dispatchMouseEvent", { type, x: 200, y: 200, button: "right",
+          buttons: type === "mousePressed" ? 2 : 0, clickCount: 1 });
+        await right("mousePressed");
+        if (releaseComes) await right("mouseReleased");
+        await settle(); // the browser sends its menu event a moment later
+        await type("a\n".repeat(12) + "a");
+        await settle();
+        const under = await hiddenBy(js);
+        if (!releaseComes) await right("mouseReleased");
+        check(under === "", "after a right press opened the browser's menu, what is typed stands in sight", under);
+        // A press scrolls nothing, though a cell far away is chosen, or open with a new value.
+        await js("window.__prompt = window.prompt; window.prompt = () => 'v'");
+        for (const [what, go, at] of [["a table's name", () => click(cellAt(1, 1)), ".table-name"],
+          ["a cell", () => openCell(cellAt(1, 1)).then(() => type("5")), 'td[data-r="0"]']]) {
+          await load(`${H}${cells(3, 2)}\n${lines}\n\n${cells(3, 2).replace('"t"', '"u"')}`);
+          await go();
+          const pressed = `document.querySelector('#doc .b.table:last-child ${at}')`;
+          const place = () => js(`(() => { const r = ${pressed}.getBoundingClientRect(); return [r.left + 5, r.top + 5]; })()`);
+          await js(`${pressed}.scrollIntoView({ block: "center" })`);
+          const [x, y] = await place();
+          for (const type of ["mousePressed", "mouseReleased"]) {
+            await page("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
+          }
+          await settle();
+          check(Math.abs((await place())[1] - y) < 1, `a press on ${what} leaves it under the pointer`, `${y} -> ${(await place())[1]}`);
+        }
+        await js("window.prompt = window.__prompt");
+      } finally {
+        await resize();
+      }
+    },
+
+    // A sort takes a range's rows apart. The range keeps its places, so a whole column stays whole:
+    // Percent went to three of its four cells, and Delete emptied cells never chosen.
+    async rangeAfterSort() {
+      const nums = (settings, rows) => `${H}:::table name="t"${settings}\n| "item" | "n" |\n${rows}:::\n`;
+      const start = nums("", '| "a" | 0.4 |\n| "b" | 0.1 |\n| "c" | 0.3 |\n| "d" | 0.2 |\n');
+      const sorted = '| "b" | 0.1 |\n| "d" | 0.2 |\n| "c" | 0.3 |\n| "a" | 0.4 |\n';
+      await load(start);
+      await click("#doc th.letter:nth-child(3)");
+      await menu("sort-up");
+      check(await range() === "0:1-3:1", "a column chosen by its letter is whole after a sort", await range());
+      await menu("format-percent");
+      await saves("and takes a format whole", nums(' formats=",percent:0"', sorted));
+      await load(start);
+      await click(cellAt(0, 0));
+      await click(cellAt(1, 1), SHIFT);
+      await menu("sort-up");
+      check(await range() === "0:0-1:1", "two rows a sort took apart leave the range at its places", await range());
+      await load(start);
+      await click(cellAt(1, 0));
+      await press("a", CTRL);
+      await press("a", CTRL);
+      await menu("sort-down");
+      check(await js("!!document.querySelector('#doc .whole-table')"), "a chosen table is whole after a sort", await range());
+      // Rows that stay together take the range along, and an added row between them belongs to it.
+      await load(nums("", '| "a" | 3 |\n| "b" | 1 |\n| "c" | 2 |\n'));
+      await click(cellAt(1, 1));
+      await click(cellAt(2, 1), SHIFT);
+      await menu("sort-up");
+      check(await range() === "0:1-1:1", "two rows a sort keeps together take the range along", await range());
+    },
+
+    // A number format is a column's own where its letter chose it, in a table of one row too. Cells
+    // dragged over keep it to themselves.
+    async formatByLetter() {
+      const cells = (settings, ...values) => `${H}:::table name="t"${settings}\n| "item" | "n" |\n${values.map((v) => `| "x" | ${v} |\n`).join("")}:::\n`;
+      await load(cells("", 0.5));
+      await click("#doc th.letter:nth-child(3)");
+      await menu("format-percent");
+      await saves("in a table of one row, the letter chooses the column", cells(' formats=",percent:0"', 0.5));
+      await load(cells("", 0.5, 0.7));
+      await click(cellAt(0, 1));
+      await press("ArrowDown", SHIFT);
+      await menu("format-percent");
+      await saves("cells chosen one by one take a format alone",
+        cells("", '0.5 {format="percent:0"}', '0.7 {format="percent:0"}'));
+    },
+
+    // Insert ▸ Today's date and Time now do in a cell what their keys do there; the note's key does
+    // in the text what Insert ▸ Note… does.
+    async sameByMenuAndKey() {
+      const day = async () => js("(() => { const d = new Date(); return [d.getFullYear(), String(d.getMonth() + 1).padStart(2, '0'), " +
+        "String(d.getDate()).padStart(2, '0')].join('-'); })()");
+      await load(`${H}one\n\n:::table name="t"\n| "a" |\n| 7 |\n:::\n`);
+      await click(cellAt(0, 0));
+      await menu("date");
+      await press("Enter");
+      await saves("Today's date from the menu goes into the chosen cell", `${H}one\n\n:::table name="t"\n| "a" |\n| ${await day()} |\n:::\n`);
+      for (const [what, act] of [["its key", () => press(";", CTRL)], ["Today's date from the menu", () => menu("date")]]) {
+        await load(`${H}:::table name="t"\n| "a" |\n| "Due " |\n:::\n`);
+        await openCell(cellAt(0, 0));
+        await act();
+        await type("!");
+        await press("Enter");
+        await saves(`in an open cell, ${what} puts the date at the caret`, `${H}:::table name="t"\n| "a" |\n| "Due ${await day()}!" |\n:::\n`);
+      }
+      await load(`${H}one\n`);
+      await js("window.__prompt = window.prompt; window.prompt = () => 'look again'");
+      await click("#doc p");
+      await press("F2", SHIFT);
+      check((await js("ksmd.source()")).includes("look again"), "Shift+F2 in a paragraph notes it", await js("ksmd.source()"));
+      await js("window.prompt = window.__prompt");
+    },
+
     // A chosen cell says its value and address, and its formula and note; the table is a grid.
     async cellNames() {
       await load(table);
@@ -224,8 +398,8 @@ export function keyboard({ js, page, until, press, type, click, menu, load, save
       check(await inside(".status-menu") && least !== most, "in the zoom's menu, Home and End go to the first and " +
         "last steps", `${most} ${least}`);
       await press("Escape");
-      check(await js("!document.querySelector('.status-menu') && document.activeElement.matches('.zoom-level')"),
-        "Esc closes it, and the zoom's level has the focus again");
+      check(await js("!document.querySelector('.status-menu')") && await focus() === "0:0",
+        "Esc closes it, and the cell has the focus again", await focus());
 
       await click("#doc p");
       await rightClick('.quick [data-cmd="find"]');
@@ -256,9 +430,8 @@ export function keyboard({ js, page, until, press, type, click, menu, load, save
       await click('#doc th.name[data-c="0"] .filter-arrow');
       check(await inside(".filter-panel"), "a column's arrow opens its filter, with the focus in it");
       await press("Escape");
-      check(await js("!document.querySelector('.filter-panel') && " +
-        "!!document.activeElement.closest('#doc th.name[data-c=\"0\"]')"),
-      "Esc closes the filter, and the column's name has the focus", await focus());
+      check(await js("!document.querySelector('.filter-panel')") && await focus() === "doc",
+        "Esc closes the filter, and the text has the focus again", await focus());
     },
 
     // The spreadsheet's keys on a chosen or an open cell.
@@ -462,6 +635,44 @@ export function keyboard({ js, page, until, press, type, click, menu, load, save
         await saves(`${name} on a chosen picture leaves the text before it`,
           `${H}First words.\n\n${image}${name === "a paste" ? "\nNew\n" : ""}`);
       }
+      await js("window.prompt = () => 'A note'");
+      for (const command of ["align-right", "look-clear", "note"]) {
+        const body = `${H}{align="center"}\nFirst words.\n\n${image}`;
+        await load(body);
+        await click("#doc p.u");
+        await click("#doc .figure");
+        await menu(command);
+        await saves(`${command} on a chosen picture leaves that text too`, body);
+      }
+      await load(`${H}First words.\n\n${image}`);
+      await click("#doc p.u");
+      await click("#doc .figure");
+      await menu("diagram");
+      await saves("a new diagram goes below it", `${H}First words.\n\n${image}\n:::diagram size="800,400"\n:::\n`);
+    },
+
+    // A picture stays chosen through its own commands, and a new diagram starts out chosen.
+    async pictureStaysChosen() {
+      const image = (more) => `${H}First words.\n\n:::image src="a.png" alt=""${more}\n:::\n`;
+      await load(image(""));
+      await click("#doc .figure");
+      await js("window.prompt = () => 'Cap'");
+      await menu("pic-caption");
+      await js("window.prompt = () => '40'");
+      await menu("pic-width");
+      await saves("one press on an image, then its caption and its width", image(' caption="Cap" width="40%"'));
+      await type("X");
+      await saves("and a letter goes into no text", image(' caption="Cap" width="40%"'));
+      await press("Delete");
+      await type("X");
+      await saves("Delete then removes it, and the next letter goes into the text", `${H}First words.X\n`);
+      await load(`${H}First words.\n`);
+      await click("#doc p");
+      await press("End");
+      await menu("diagram");
+      check(await js("document.querySelector('#doc .diagram').classList.contains('picked') && " +
+        "!document.querySelector('.menubar [data-cmd=\"pic-box\"]').disabled"),
+      "Picture, Draw, Box is ready once Insert, Diagram has put one in");
     },
 
     // Three presses select one block. The browser ends the selection at the next block's start.
@@ -508,8 +719,34 @@ export function keyboard({ js, page, until, press, type, click, menu, load, save
       await saves("and keeps it on a new line too", `${H}Hello\\\nX\n`);
     },
 
-    // Voice typing and handwriting compose with no key press before. What they give still takes the
-    // place of a selection over several blocks, and typing goes on after it.
+    // Two presses behind a line's end, or on an empty line, select nothing. The browser gives that
+    // one place two ends, and a composition or a cut took the letter before it for a selection.
+    async doubleClickOnNoText() {
+      const rest = "\n\nsecond line\n";
+      const compose = async () => {
+        await page("Input.imeSetComposition", { text: "か", selectionStart: 1, selectionEnd: 1 });
+        await page("Input.insertText", { text: "日本" });
+      };
+      const withKey = () => page("Input.dispatchKeyEvent",
+        { type: "rawKeyDown", key: "Process", windowsVirtualKeyCode: 229 }).then(compose);
+      for (const [what, act, typed] of [["a composition", withKey, "日本"], ["voice typing", compose, "日本"],
+        ["Ctrl+X", () => press("x", CTRL), ""]]) {
+        for (const [where, line, before] of [["behind a line's end", "#doc p", "item one"],
+          ["on an empty line", "#doc .gap", typed ? "item one\n\n" : "item one"]]) {
+          await load(`${H}item one${rest}`);
+          await select(0, 0, 8);
+          if (line === "#doc .gap") await press("Enter");
+          await doubleClickAt(...await js(`(() => { const r = document.querySelector('${line}').getBoundingClientRect();
+            return [r.right - 20, r.top + r.height / 2]; })()`));
+          await act();
+          await saves(`${what} after two presses ${where} takes nothing away`, `${H}${before}${typed}${rest}`);
+        }
+      }
+    },
+
+    // What is composed takes the place of the chosen text, as one step of undo. Given up, it leaves
+    // that text there and chosen, as the key that turns an input method on does.
+    // Voice typing and handwriting compose with no key press before, and act the same.
     async composedOverBlocks() {
       const table = ':::table name="t"\n| "a" |\n| 1 |\n:::\n';
       const all = () => press("a", CTRL);
@@ -517,7 +754,17 @@ export function keyboard({ js, page, until, press, type, click, menu, load, save
         await press("Home");
         for (let i = 0; i < n; i++) await press("ArrowRight", SHIFT);
       };
+      const lastWord = async () => {
+        await press("End");
+        for (let i = 0; i < 3; i++) await press("ArrowLeft", SHIFT);
+      };
+      await load(`${H}one two\n`);
+      await click("#doc p");
+      await lastWord();
+      await page("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Process", windowsVirtualKeyCode: 229 });
+      await saves("the key that turns an input method on leaves the chosen text", `${H}one two\n`);
       for (const [what, text, choose, rest] of [
+        ["a word", "one two\n", lastWord, "\n"],
         ["two paragraphs", "one\n\ntwo\n\nend\n", right(6), "o\n\nend\n"],
         ["a paragraph and an item", "one\n\n- two\n- end\n", right(7), "\n\n- end\n"],
         ["a table between two paragraphs", `one\n\n${table}\nend\n`, all, "\n"],
@@ -531,8 +778,14 @@ export function keyboard({ js, page, until, press, type, click, menu, load, save
           if (data) await page("Input.insertText", { text: data });
           else await page("Input.imeSetComposition", { text: "", selectionStart: 0, selectionEnd: 0 });
           await settle();
+          if (!data) await saves(`text given up over ${what} leaves the document as it was`, H + text);
           await type("X");
-          await saves(`text ${data ? "composed" : "given up"} over ${what} takes their place`, `${H}${data}X${rest}`);
+          await saves(`text ${data ? "composed" : "typed after one given up"} over ${what} takes their place`,
+            `${H}${what === "a word" ? "one " : ""}${data}X${rest}`);
+          if (!data) continue;
+          await press("z", CTRL);
+          await press("z", CTRL);
+          await saves(`and undo takes the letter, then the text composed over ${what}, back`, H + text);
         }
       }
     },
@@ -541,10 +794,11 @@ export function keyboard({ js, page, until, press, type, click, menu, load, save
     async keysAfterHiding() {
       const grid = (attr) => `${H}:::table name="t"${attr}\n| "a" | "b" | "c" |\n| 1 | 2 | 3 |\n| 4 | 5 | 6 |\n:::\n`;
       await load(grid(""));
+      await click(cellAt(0, 1));
       await click('#doc th.name[data-c="0"] .filter-arrow');
       await click(".filter-values label:nth-of-type(2) input");
       await click(".filter-panel .filter-ok");
-      check(await focus() === "-1:0", "a filter's OK gives the focus back to the heading cell", await focus());
+      check(await focus() === "1:1", "a filter's OK gives the focus back to the chosen cell, or the next in sight", await focus());
       await press("z", CTRL);
       await saves("so Ctrl+Z takes the filter back", grid(""));
       for (const [group, at, to] of [["rows 2", "1:2", "0:2"], ["columns B-C", "1:2", "1:0"]]) {

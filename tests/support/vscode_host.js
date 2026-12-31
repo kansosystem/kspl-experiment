@@ -144,14 +144,16 @@ const vscode = new Proxy({
         onDidChangeTextDocument: on('change'),
         onDidCloseTextDocument: on('close'),
         onDidChangeConfiguration: on('config'),
-        // One watcher stands for every pattern; each of its three events reaches `disk` with its
-        // kind, as the LSP numbers it.
-        createFileSystemWatcher: () => ({
-            onDidCreate: (fn) => on('disk')((uri) => uri.kind === 1 && fn(uri)),
-            onDidChange: (fn) => on('disk')((uri) => uri.kind === 2 && fn(uri)),
-            onDidDelete: (fn) => on('disk')((uri) => uri.kind === 3 && fn(uri)),
-            dispose() {},
-        }),
+        // A watcher tells of the files its pattern `**/{…}` names. Each of its three events
+        // reaches `disk` with its kind, as the LSP numbers it.
+        createFileSystemWatcher: (glob) => {
+            const names = glob.replace(/^\*\*\/\{?|\}$/g, '').split(',');
+            const holds = (uri) => names.some((name) => uri.fsPath.endsWith(name.replace('*', '')));
+            const heard = (kind, fn) =>
+                on('disk')((uri) => uri.kind === kind && holds(uri) && fn(uri));
+            return { onDidCreate: (fn) => heard(1, fn), onDidChange: (fn) => heard(2, fn),
+                onDidDelete: (fn) => heard(3, fn), dispose() {} };
+        },
     },
     window: {
         visibleTextEditors: [],
@@ -185,7 +187,7 @@ const wait = (ms) => new Promise((done) => setTimeout(done, ms));
 const token = { isCancellationRequested: false, onCancellationRequested: () => disposable };
 
 // One session: open during the handshake, edit, ask, ask to rename, edit and close at once, open
-// again, then three files change on disk. Formatting is asked between the rename and the close. The last wait outlasts the extension's own delay before it sends a change. So a change it
+// again, then several files change on disk. Formatting is asked between the rename and the close. The last wait outlasts the extension's own delay before it sends a change. So a change it
 // kept for the closed document would arrive before the end.
 async function session() {
     const ext = require(extPath);
@@ -228,7 +230,8 @@ async function session() {
     fire('close', doc('a.kspl', 3, 'unsaved'));
     fire('open', doc('a.kspl', 1, 'from disk'));
     // **A checkout changes many files at once**: they go to the server as one message.
-    for (const [name, kind] of [['lib.kspl', 2], ['new.kspl', 1], ['old.kspl', 3]]) {
+    for (const [name, kind] of [['lib.kspl', 2], ['new.kspl', 1], ['old.kspl', 3],
+        ['notes.txt', 2], ['ksplc.toml', 2]]) {
         const uri = Uri.file(path.join(root, name));
         uri.kind = kind;
         fire('disk', uri);

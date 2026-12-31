@@ -34,7 +34,7 @@ Each folder here holds one kind of thing, so a folder's name tells you whether `
 | `tests/support/` | The code a suite reads. Not what it runs against |
 | `tests/checkers/` | A checker `make` calls directly, passing its subject as an argument (below) |
 | `tests/debug/` | `make debug`'s entry point, `main.kspl`: it calls each package's `tests/all` in turn. One package alone is `make debug-<name>`, through that package's own `<package>/tests/main.kspl` |
-| `tests/freestanding/` | Fixtures for `make test-freestanding-math`. `probe.kspl` exports std/math's functions as built with no operating system (`#cfg(freestanding)`). `harness.c` calls them and compares each answer with the real libm. `http_parse.kspl` imports std/http with no OS for `make test-c-warnings` |
+| `tests/freestanding/` | Fixtures for `make test-freestanding-math`. `probe.kspl` exports std/math's functions as built with no operating system (`#cfg(freestanding)`). `harness.c` calls them and compares each answer with the real libm. `http_parse.kspl` imports std/http with no OS for `make test-c-warnings`, and `count_part.kspl` is a bare-metal part for it |
 | `tests/docs/` | This folder's documents (["Further reading"](#further-reading) below) |
 
 **Do not put a `.kspl` directly under `tests/`**: only this guide and `ksplc.toml` live there, which covers all of `tests/`.

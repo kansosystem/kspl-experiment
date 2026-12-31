@@ -132,12 +132,12 @@ function ksmdChoices(ks) {
   function ask(block, column) {
     const wrap = ks.view.blocks()[block];
     const now = (wrap.choiceColours && wrap.choiceColours[column]) || [];
-    const typed = window.prompt(`Choices for column ${ks.table.letters(column)}, separated by ` +
+    return ks.ask(`Choices for column ${ks.table.letters(column)}, separated by ` +
       `commas. A colour follows "=": ${Object.keys(CHOICE_COLOURS).join(", ")}, or none. Leave it ` +
-      "empty to take any value.", now.map(shown).join(", "));
-    if (typed === null) return null;
-    const pieces = typed.split(",").filter((p) => p.trim() !== "").map((p) => written(p, now));
-    return ks.act("ksmd_web_choices", block, column, ks.put(pieces.join(", ")));
+      "empty to take any value.", now.map(shown).join(", "), (typed) => {
+      const pieces = typed.split(",").filter((p) => p.trim() !== "").map((p) => written(p, now));
+      return ks.act("ksmd_web_choices", block, column, ks.put(pieces.join(", ")));
+    });
   }
 
   // Colours the table's rows by the chosen column's choices, or stops where it does so already.

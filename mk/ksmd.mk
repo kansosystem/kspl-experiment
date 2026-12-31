@@ -4,7 +4,7 @@
 # ==========================================
 
 # Caution: **Relative paths only**: the repository's place may hold what Windows's linker garbles.
-ksmd_make = $(call pkg_make,ksmd) OUT=../$(OUT_DIR)/ksmd
+in_ksmd = $(call in_pkg,ksmd) OUT=../$(OUT_DIR)/ksmd
 
 # **The builder of a person's own functions stands beside the server**, which runs it for the page
 # (`--builder`); it finds `ksplc` and ksmd's sources from there (`ksmd/port/own_build.kspl`).
@@ -24,11 +24,11 @@ $(KSMD_SERVER_EXE): $(STAGE1_EXE) $(call kspl_unrecorded,$(GEN_DIR)/ksmd_server)
 
 ## Run|ksmd-web|Build the ksmd editing page (out/ksmd/web/ksmd.html) and its wasm
 ksmd-web: $(STAGE1_EXE)
-	@$(ksmd_make) web
+	@$(MAKE) $(in_ksmd) web
 
 ## Run|ksmd-functions|Write ksmd's function table again from the signatures in ksmd/calc/functions.kspl
 ksmd-functions: $(STAGE1_EXE)
-	@$(call pkg_make,ksmd) functions OUT=../$(OUT_DIR)/ksmd
+	@$(MAKE) $(call in_pkg,ksmd) functions OUT=../$(OUT_DIR)/ksmd
 
 ## Run|ksmd-reference|Write the list of every command and its key in ksmd/docs/SPEC-editing-page.md from the page's own list (needs node)
 ksmd-reference:
@@ -36,7 +36,7 @@ ksmd-reference:
 
 ## Gates|test-ksmd-browser|Edit ksmd documents in a headless Chromium through real input events, and open and save files through ksmd's server
 test-ksmd-browser: $(STAGE1_EXE) $(KSMD_SERVER_EXE) $(KSMD_BUILDER_EXE)
-	@$(ksmd_make) test-browser SERVER=../$(KSMD_SERVER_EXE) BUILDER=../$(KSMD_BUILDER_EXE)
+	@$(MAKE) $(in_ksmd) test-browser SERVER=../$(KSMD_SERVER_EXE) BUILDER=../$(KSMD_BUILDER_EXE)
 # Where the browser's whole log is copied when it never answers (`launch` in ksmd/tests/browser/cdp.mjs).
 test-ksmd-browser: export KANSO_BROWSER_LOG := $(abspath $(LOG_DIR))/browser/test-ksmd-browser.log
 # Where every section's seconds are written (`sectionTimes` in ksmd/tests/browser/times.mjs): beside
@@ -45,7 +45,7 @@ test-ksmd-browser: export KANSO_SECTION_TIMES := $(abspath $(SUITE_LOG_DIR))/ksm
 
 ## Run|measure-ksmd|Time opening, editing and saving ksmd documents from a typical one to a large one, in KSPL and in a headless Chromium
 measure-ksmd: $(STAGE1_EXE) $(KSMD_SERVER_EXE)
-	@$(ksmd_make) measure SERVER=../$(KSMD_SERVER_EXE)
+	@$(MAKE) $(in_ksmd) measure SERVER=../$(KSMD_SERVER_EXE)
 
 # ==========================================
 # Opening a `.ksmd` from the desktop (`make ksmd`)
@@ -203,7 +203,7 @@ ifeq ($(PLATFORM),linux)
 install-desktop: export ABS_HELP := $(install_abs_help)
 install-desktop: ksmd-web $(KSMD_PROGRAMS) test-ksmd-desktop
 	@echo "# TYING .ksmd TO ITS LAUNCHER under $(DESKTOP_DATA)"
-	@case '$(DESKTOP_DATA)' in /*) ;; *) printf '%s\n' "$$ABS_HELP"; exit 1;; esac
+	@case $(call shq,$(DESKTOP_DATA)) in /*) ;; *) printf '%s\n' "$$ABS_HELP"; exit 1;; esac
 	$(if $(KSMD_TIE_DIR),$(call desktop_entry,$(KSMD_TIED_ENTRY),ksmd,$(notdir $(KSMD_EXE)),$(notdir $(KSMD_ICON)),$(KSMD_MIME_TYPE);,$(KSMD_REQUIRE_DESKTOP),"$(KSMD_TIE_DIR)"))
 	$(call desktop_install,$(DESKTOP_DATA),$(KSMD_TIED_ENTRY),$(KSMD_MIME),$(KSMD_ICON),$(KSMD_MIME_TYPE))
 	$(call desktop_refresh,$(DESKTOP_DATA))

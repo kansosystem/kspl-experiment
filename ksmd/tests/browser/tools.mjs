@@ -587,11 +587,16 @@ export function tools({ browser, page, media, js, settle, until, press, type, se
       await menu("note-resolve");
       await saves("Resolve note takes it away", table("1"));
       await click("#doc p");
+      await press("End");
       browser.answerPrompts("Too short?");
       await menu("note");
       browser.answerPrompts(null);
       await saves("in text, Note gives the paragraph a note", `${H}{note="Too short?"}\nPlan text.\n\n` +
         ':::table name="t"\n| "a" |\n| 1 |\n:::\n');
+      await type("!");
+      await saves("and what is typed next goes on where the caret stood", `${H}{note="Too short?"}\nPlan text.!\n\n` +
+        ':::table name="t"\n| "a" |\n| 1 |\n:::\n');
+      await menu("undo");
       check(await js("document.querySelector('#doc p.has-note').title") === "Note: Too short?",
         "and the paragraph is marked");
       await menu("undo");
@@ -610,10 +615,20 @@ export function tools({ browser, page, media, js, settle, until, press, type, se
         window.__box = [r.left + 4, r.top + r.height / 2];
       })()`);
       const [x, y] = await js("window.__box");
-      await page("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1 });
-      await page("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 });
-      await settle();
+      const pressBox = async () => {
+        await page("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1 });
+        await page("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 });
+        await settle();
+      };
+      await pressBox();
       await saves("a press on the box ticks it", `${H}- [x] Buy pens\n\nCall Sam\n`);
+      await click("#doc p");
+      await press("End");
+      await pressBox();
+      await pressBox();
+      await type("!");
+      await saves("and leaves the caret in the paragraph where it stands", `${H}- [x] Buy pens\n\nCall Sam!\n`);
+      await press("Backspace");
       await select(1, 0, 0);
       await js("(() => { const k = document.querySelector('.quick [data-quick=\"kind-list\"]'); " +
         "k.value = 'quote'; k.dispatchEvent(new Event('change')); })()");

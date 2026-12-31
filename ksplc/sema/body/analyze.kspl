@@ -18,6 +18,7 @@ import ksplc/sema/body/{large_value as _sema_body_large_value, lint_stack as sem
 import ksplc/sema/decl/resolve as _sema_decl_resolve
 import ksplc/sema/flow/{release as sema_flow_release, track as sema_flow_track}
 import ksplc/sema/session/ctx { Sema_ctx }
+import ksplc/sema/session/import_table as _sema_session_import_table
 import ksplc/sema/type/{
     arc as sema_type_arc,
     display as sema_type_display,
@@ -34,6 +35,11 @@ struct C_symbol_seen //< one declaration of a C symbol, for `check_c_symbols_agr
     sym: Sema_symbol$@
     signature: U8[] //< its type as C sees it, aliases resolved, compared between declarations
     shown: U8[] //< the same as KSPL spells it, for the message
+
+enum Leave_question //< who asks whether control can run on past a block, and what counts as leaving
+    fn_end //< the missing-return check: `return`, `throw`, an endless loop, a `#noreturn` call
+    block_end //< a catch block: `fallback`, `break` and `continue` too
+    every_build //< [H0801]: as block_end, but a branch a constant leaves out can run elsewhere
 
 impl Sema_ctx
     fn check_one_main(r: Self$@) //< checks that there is only one entry point
@@ -344,6 +350,10 @@ impl Sema_ctx
             if sym.name.starts_with("_") || sym.name.equals("main") ||
                 sym.name.equals("kspl_main")
                 continue
+            // A generic's body, or a branch that a constant leaves out, can be all that calls it.
+            if sym.flags.is_method &&
+                r.is_written_method(r.file_name, sym.name.fqn_last())
+                continue
 
             $kind_str: U8[] = "symbol"
             switch sym.kind
@@ -375,7 +385,7 @@ impl Ast_node
         if sema_type_env.is_void(base_ret_id) || sema_type_env.is_unknown(base_ret_id)
             is_void_ok = true
 
-        if !is_void_ok && !block.is_guaranteed_to_leave(false)
+        if !is_void_ok && !block.is_guaranteed_to_leave(.fn_end)
             ret_str: = ctx.env.display(ctx.fn_ctx.ret_id)
             shown: = ctx.shown_current_fn()
             ctx.clear_scratch()
@@ -407,7 +417,7 @@ impl Ast_node
         //< **C trusts the attribute and only warns** (`-Winvalid-noreturn`): a caller compiled on
         //< the promise runs on past the call into whatever follows it.
         $ok: = block.report_way_back(ctx)
-        if !block.is_guaranteed_to_leave(true)
+        if !block.is_guaranteed_to_leave(.block_end)
             ctx.clear_scratch()
                 .s("function '\{ctx.fn_ctx.name\}' is declared '#noreturn', but control may reach \
                     the end of its body. End it with a call that does not return (such as \
@@ -514,7 +524,8 @@ impl Ast_node
             .s(shown.sub_from(4 if is_literal else 8))
             .s(" can return a null pointer. This includes null literals, conditional expressions \
                 with a null branch, and locals assigned null. Return 'T?' to require callers to \
-                handle absence explicitly.")
+                handle absence explicitly. Where C or a new thread calls it, put 'extern' before \
+                'fn' instead.")
         ctx.hint(r, ctx.scratch.slice())
 
     priv fn contains_return_null(r: Self$@, body: Ast_node$@): Bool //<
@@ -598,12 +609,8 @@ impl Ast_node
                 r.get_ternary_false().is_null_side()
         return r.kind_id == .k_null
 
-    fn is_guaranteed_to_leave(r: Self$@, any_exit: Bool): Bool //<
-        //< Whether control cannot fall off the end of `r`
-        //< **Two questions, two sets of exits.** Without `any_exit` (the missing-return check)
-        //< `return`, `throw`, an endless loop and a `#noreturn` call count; C knows that call
-        //< does not return. With `any_exit` (a catch block, [H0801]: can control reach what
-        //< follows) `fallback`, `break` and `continue` count too.
+    fn is_guaranteed_to_leave(r: Self$@, asked: Leave_question): Bool //<
+        //< Whether control cannot fall off the end of `r`, by what counts for who asks
         // **Control continues after a statement a `break` leaves**, whatever its inside does:
         // `blk: { if c { break blk; } return 1; }` can still reach the end.
         if r == null || r.is_left_by_break()
@@ -612,7 +619,7 @@ impl Ast_node
         case .k_stmt_return, .k_stmt_throw
             return true
         case .k_stmt_fallback, .k_stmt_break, .k_stmt_continue
-            return any_exit
+            return asked != .fn_end
         case .k_stmt_for
             // **Control never leaves a loop with no condition and no `break`** (`con.exit(); for
             // {}` is how a freestanding probe stops), in a function body as in a catch block.
@@ -622,23 +629,27 @@ impl Ast_node
             return r.children.len > 0 && r.get_child(0).is_noreturn_call()
         case .k_stmt_block
             for child in r.children
-                if child.is_guaranteed_to_leave(any_exit)
+                if child.is_guaranteed_to_leave(asked)
                     return true
             return false
         case .k_stmt_if
-            then_block: = r.get_if_then_block()
-            else_block: = r.get_if_else_block()
-            return then_block != null && else_block != null &&
-                then_block.is_guaranteed_to_leave(any_exit) &&
-                else_block.is_guaranteed_to_leave(any_exit)
+            // Its branches are children 2 and 3, an empty node where no `else` is written. One that
+            // a constant condition leaves out never runs in this build, so only the other counts.
+            for i in Range.from(2, 4)
+                branch: = r.safe_get_child(i)
+                if branch != null && branch.is_left_out() && asked != .every_build
+                    continue
+                if !branch.is_guaranteed_to_leave(asked)
+                    return false
+            return true
         case .k_stmt_switch
-            return r.ret_stmt_switch(any_exit)
+            return r.ret_stmt_switch(asked)
         case .k_stmt_labeled_block
-            return r.children.len > 1 && r.get_child(1).is_guaranteed_to_leave(any_exit)
+            return r.children.len > 1 && r.get_child(1).is_guaranteed_to_leave(asked)
         default
             return false
 
-    priv fn ret_stmt_switch(r: Self$@, any_exit: Bool): Bool //<
+    priv fn ret_stmt_switch(r: Self$@, asked: Leave_question): Bool //<
         //< Whether every case of the switch, its default included, is sure to leave
         //< Note: has_default needs no check. sema/body/switch.kspl requires 'default' on a non-enum
         //< switch, or every variant covered without it (process_switch_exhaustiveness). So a switch
@@ -652,7 +663,7 @@ impl Ast_node
                 for $j: = i + 1; j < r.children.len; j += 1
                     c2: = r.get_child(j)
                     if c2.kind_id == .k_stmt_block
-                        has_ret = c2.is_guaranteed_to_leave(any_exit)
+                        has_ret = c2.is_guaranteed_to_leave(asked)
                         break
                     if c2.is_keyword("case") || c2.is_keyword("default")
                         break

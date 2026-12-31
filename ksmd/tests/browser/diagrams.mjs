@@ -109,5 +109,80 @@ export function diagrams({ page, js, settle, press, type, click, menu, load, sav
       check(await js("document.querySelectorAll('#doc .diagram svg [data-fig]').length") === 2,
         "the page draws each shape");
     },
+
+    // The box for a shape's words leaves the keys with the shape, or where a press went.
+    async wordsLeft() {
+      const shape = (words) => `${H}above\n\n:::diagram size="400,200"\nbox id="a" at="40,40" size="100,60" text="${words}"\n:::\n`;
+      const written = async (words) => {
+        await load(shape("One"));
+        await pressIn(80, 70);
+        await pressIn(80, 70);
+        await type(words);
+      };
+      const none = shape("One").replace(/box.*\n/, "");
+      for (const [what, words, keys] of [["Esc", "Two", ["Escape"]], ["Ctrl+Enter", "", ["Enter", CTRL]]]) {
+        await written(words);
+        await press(...keys);
+        await press("Delete");
+        check(await source() === none, `after ${what} in a shape's words, Delete takes the shape away`,
+          JSON.stringify(await source()));
+      }
+      await written("Two");
+      await click("#doc p");
+      await type("X");
+      check(await source() === shape("Two").replace("above", "aboveX"), "a press in a paragraph takes a shape's words, " +
+        "and what is typed next goes there", JSON.stringify(await source()));
+    },
+
+    // A change to the document lets a chosen shape go, on the page too: Delete then took a letter
+    // of the text, with the shape still drawn as chosen.
+    async shapeLetGo() {
+      await load(`${H}above\n\n:::diagram size="400,200"\nbox id="a" at="40,40" size="100,60" text="One"\n:::\n`);
+      await click("#doc p");
+      await type("X");
+      await pressIn(80, 70);
+      await press("z", CTRL);
+      check(await js("document.querySelectorAll('#doc .dg-chosen').length") === 0, "an undo in the text lets a chosen shape go");
+    },
+
+    // A change elsewhere lets a picked tool go: a drag of a shape then drew a new box over it.
+    async toolLetGo() {
+      const drawn = (at) => `${H}above\n\n:::diagram size="400,200"\nbox id="a" at="${at}" size="100,60" text="One"\n:::\n`;
+      await load(drawn("40,40"));
+      await click("#doc .diagram");
+      await menu("pic-box");
+      await click("#doc p");
+      await press("End");
+      await type("X");
+      await dragIn(80, 70, 120, 110);
+      await saves("a diagram's tool goes with an edit of the text", drawn("80,80").replace("above", "aboveX"));
+      await load(drawn("40,40"));
+      await pressIn(80, 70);
+      await click("#doc p");
+      await dragIn(80, 70, 120, 110);
+      await saves("a shape pressed, left and dragged at once moves", drawn("80,80"));
+      const chart = (draw) => `${H}above\n\n:::table name="t"\n| "a" | "n" |\n| "x" | 1 |\n:::\n\n` +
+        `:::chart table="t" kind="bar" labels="a" values="n"\n${draw}:::\n`;
+      await load(chart('draw shape="rect" from="100,40" to="180,100"\n'));
+      await click("#doc .chart");
+      await menu("pic-line");
+      await click("#doc p");
+      await press("End");
+      await type("X");
+      check(await js("document.querySelectorAll('.drawing-now').length") === 0, "and so does a chart's");
+    },
+
+    // Words over a line or a chart stand on a ground, from the moment the document opens.
+    async groundsAtOpening() {
+      const width = (at) => js(`Array.from(document.querySelectorAll('${at}'), (r) => r.getBBox().width)[0] || 0`);
+      await load(`${H}:::diagram size="600,300"\nbox id="a" at="40,60" size="100,60"\nbox id="b" at="320,60" size="100,60"\n` +
+        'arrow from="a" to="b" text="pressed"\n:::\n');
+      check(await width("#doc .dg-label-ground") > 20, "an arrow's words stand on a ground at opening",
+        await width("#doc .dg-label-ground"));
+      await load(`${H}:::table name="t"\n| "a" | "b" |\n| "x" | 1 |\n:::\n\n:::chart table="t" kind="bar" labels="a" ` +
+        'values="b"\ndraw shape="rect" from="40,40" to="200,90" text="pressed"\n:::\n');
+      check(await width("#doc .drawing rect:nth-child(2)") > 20, "so do the words drawn over a chart",
+        await width("#doc .drawing rect:nth-child(2)"));
+    },
   };
 }

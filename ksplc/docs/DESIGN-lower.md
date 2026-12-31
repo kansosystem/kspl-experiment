@@ -50,7 +50,7 @@ The steps, one by one:
 
   They extend the same `impl Ast_node` (`lower_expr_postfix`, `lower_cleanup_stmt`, `lower_loop_jump` and so on). The `Ast_node.lower` dispatch in `lower/root.kspl` calls them, and they recurse back through `r.lower(lctx)`. So the tree is walked once.
 * **`generate_trait_thunks` in `lower/vtable.kspl` is an independent second pass.** One flat loop over `root.children` finds each `.k_decl_impl`. It gathers the thunk functions (`decl_fn`) and the vtables (`decl_const`) into a side list. It then `add_child`s them to the root (`root_file`), where the backend emits them as plain functions and constants. It has two inputs (["An upcast, not conformance, decides what gets a vtable"](#an-upcast-not-conformance-decides-what-gets-a-vtable)).
-  * **`lower_root.run` calls it after its walk, with the walk's own context.** A thunk is built already lowered, so it adds its own counts. It copies a managed value through a pointer in two cases. One is a receiver taken by value; the other is a pointer a method returns where the trait returns a value. Each copy gets its retain through `Arc_take`. The ARC helpers that retain makes join the walk's, and are added once.
+  * **`lower_root.run` calls it after its walk, with the walk's own context.** A thunk is built already lowered, so it adds its own counts. It copies a managed value through a pointer in two cases. One is a receiver taken by value; the other is a pointer a method returns where the trait returns a value. Each copy gets its retain as any other does (`arc_retain`). The ARC helpers that retain makes join the walk's, and are added once.
 * **The ABI mangling (`lower/abi.kspl`) is the last pass that synthesizes.** *Mangling* turns a name into one that cannot collide ([the glossary](DESIGN-compiler.md#the-glossary)). It runs after the thunk generation, so its walk (`apply_abi_recursive`) covers the new nodes too. Sema itself does no string rewriting.
   * **It gives every declaration its final C name, and both backends write that name as it stands** (`transform_decl_name`). Neither backend adds a prefix or recognizes `main`.
 
@@ -74,9 +74,10 @@ The steps, one by one:
   * A place its consumer reaches by address (a receiver taking `Self@`) fixes only its address. So the callee still sees the writes that the later arguments make.
   * Caution: **Count everything Lower hoists as acting** (`&&`, a conditional, `catch`, `!`, a user operator). Hoisted, it runs ahead of the expression around it.
   * **Only inside a function body.** A temporary moved out of a top-level initializer would land at file scope.
-* **A slice that a branch makes from an array literal points into a temporary at the statement's level** (`lower_lasting_array` in `lower/expr.kspl`).
+* **A slice over an array with no name points into a temporary of the block it stands in** (`hold_unnamed_array` in `lower/expr.kspl`). The array is a call's result, a part of one, or what a ternary gives. C keeps a call's result only to the end of its statement, so a read after `s: = I32[]::table()` would be undefined.
+* **Where a branch makes the slice, that temporary stands at the statement's level.**
   * The branches are a ternary's, a catch's substitute and a `fallback`. Each assigns its value inside a block of its own.
-  * Written in place, the array is a C compound literal, and C ends its life with that block. A read after the branch is then undefined.
+  * An array literal needs it there too. It is a C compound literal, and C ends its life with that block.
   * Where the branch is inside another branch, the outer one's level holds it (`lasting_decls` in `lower/ctx.kspl`). `branch_array_lines` in `tests/prog/equiv_shapes.kspl` reads each shape after the branch.
   * An array of counted values gives its counts back where the statement's block ends (`Lasting` in `lower/ctx.kspl`). A flag says whether the branch ran.
 * **Verifying the types (`lower/verify.kspl`)** ends the order. One pass confirms that `x$`'s and `x@`'s types agree in pointer depth, and a mismatch stops with an ICE. Why lower needs it is the file's opening comment. A mistake can otherwise break only on Win64 (["Stores and arguments are emitted at 'the receiver's type'"](DESIGN-backends.md#stores-and-arguments-are-emitted-at-the-receivers-type)).
@@ -146,10 +147,10 @@ Caution: **Call it after the functions have been dropped.** A type named only in
 | `type_id` | Sema resolves source types; Lower assigns types to synthesized nodes | Lower, both backends and editor queries; IDs belong to the command's semantic environment |
 | `def_node` | Sema links uses to declarations; Lower links synthesized references | Lower, pruning, LLVM local identity and editor navigation; valid while the command's AST arena lives |
 | `sym_ptr` | Sema attaches a declaration's symbol | Semantic resolution and later declaration queries; type-erased because base cannot import Sema; valid in the same command |
-| `ival` | Parse records parentheses. Normalization and Sema mark synthesized forms. Normalization gives an import's path its written length, and a group's file the length of its name: the place a note marks. Sema resolves member slots and the field each struct-literal initializer writes. Lower marks propagated throws, a field it fills in place, and the variant a `switch` label or a payload read names | Read according to node kind by lint, Lower or a backend; the parse cache preserves the parse-stage payload only |
+| `ival` | Parse records parentheses. Normalization and Sema mark synthesized forms. Normalization gives an import's path its written length, and a group's file the length of its name: the place a note marks. Sema resolves member slots and the field or array element each initializer of a literal writes. Lower marks propagated throws, a field it fills in place, and the variant a `switch` label or a payload read names | Read according to node kind by lint, Lower or a backend; the parse cache preserves the parse-stage payload only |
 | a declaration's identifier `text` | Lower's ABI pass writes the final C name | Both backends write it as it stands |
 
-**`ival` keeps kind-specific facts in one existing word**, so a fact only a few kinds need costs no node a field. A member slot and a struct-literal field index save LLVM a second lookup by name. A propagated throw tells both outputs to extend the error trace; that mark is named once in `base/ast_ext.kspl`.
+**`ival` keeps kind-specific facts in one existing word**, so a fact only a few kinds need costs no node a field. A member slot saves LLVM a second lookup by name. Both backends read an initializer's place there, so neither counts positions again. A propagated throw tells both outputs to extend the error trace; that mark is named once in `base/ast_ext.kspl`.
 
 **A `switch` reaches the backends resolved.** Lower groups each arm and records the variant each label names. It declares the payload bindings as ordinary locals ("A switch reaches the backends grouped, its subject named" in [`DESIGN-backends.md`](DESIGN-backends.md)).
 
@@ -199,22 +200,21 @@ A `retain` goes into **every position where a value is copied and the copy can o
 
 Caution: A variable declaration, an argument and a `return` are not enough. Struct-literal fields, array-literal elements, enum payloads and assignment into an existing binding count too. At each, a missed retain frees a value still in use.
 
-**A receiver passed by value is an argument too** (`arc_receiver_takes`). The callee releases every managed parameter it takes by value, `r: Self` included. So `key.hash()` on a struct holding an `Rc` gives up a count the caller never handed over. A receiver taken by pointer (`Self$@`, `Self@`) takes nothing.
+**A receiver passed by value is an argument too** (`arc_receiver_takes`). The callee releases every managed parameter it takes by value, `r: Self` included. So `key.hash()` on a struct holding an `Rc` gives up a count the caller never handed over. A receiver taken by pointer (`Self$@`, `Self@`) takes nothing. Through a pointer, `p.hash()` passes a copy of `p$`. `add_receiver_value` in `lower/expr.kspl` writes that `$` before the operands are ordered, so the copy is counted, and is read before the arguments run.
 
 **Each way to call counts its arguments the same way.** Each reads its parameters from what it calls:
-* A call through a function value has no declaration to read. The value may be a variable, a field, a parameter, an anonymous function or a method. `add_arc_call_args` reads its parameters from the callee's function type instead.
+* A call through a function value has no declaration to read. The value may be a variable, a field, a parameter, an element, another call's result, an anonymous function or a method. `add_arc_call_args` reads its parameters from the callee's function type instead. Caution: **Ask `named_fn` which of the two it is, never `def_node`.** The node of `pick()` or `fs[0]` carries the function that made the value.
 * A user operator and a subscript through a method build their call by hand. They add each operand as that method's parameter (`add_method_operand` in `lower/expr.kspl`, `arc_param_takes` in `lower/arc.kspl`). So `a + b`, `-a`, `x: = bag[i]` and `bag[i] = v` take what `a.add(b)`, `bag.get(i)` and `bag.set(i, v)` would.
 * A subscript through `Index.get` is that call's new value, not a place in its receiver. So `x: = bag[i]` takes the count the call brings, and `bag[i].f()` holds it in a temporary that is released.
 * A trait value's thunk copies the value where it reads one through a pointer (["The internal flow"](#the-internal-flow-flatten-add-vtables-mangle-prune-verify)).
 
-**The verdict lives in one place, `Arc_take` in `lower/arc.kspl`.** Every taker decides with it before lowering, and places the retain with it after lowering:
-* A place is retained at its own type.
-* A read that only the lowered form names is retained once lowered.
-* A new value brings its own count.
+**The verdict lives in one place, `arc_owes` in `lower/arc.kspl`.** Every taker asks it before lowering, and places the retain after lowering (`arc_retain`):
+* A value read from memory owes a retain.
+* A new value (a call's result, a literal, a conditional) brings its own count.
 
 A value written for a `T!E` (`return rc.get().name` in a function that can fail) is taken by the Result made from it. So `lower_result_wrap` places that retain, and the Result then counts as a new value.
 
-A managed read is classified as an ordinary place copy first. Only then do `Arc_take.decide` and the freshness check ask `arc_read_once_lowered` about the remaining reads.
+**The verdict names every kind of expression that gives a value** (`arc_brings_count`), and stops the compiler at one it does not know. A read taken for a new value would go without its count, and its release would free a value still in use.
 
 **The retain goes where the copy is made, never earlier**: in `two(a, mk(k)!)`, a retain of `a` ahead of `mk(k)!` is never given back when `mk(k)!` leaves. The operands of a call, a compound literal, an enum's payload and an assignment go through `Operand_order` (`lower/order.kspl`), which knows which operand is taken (`add_value`):
 
@@ -226,38 +226,33 @@ A managed read is classified as an ordinary place copy first. Only then do `Arc_
 
 Caution: **Call `Operand_order.finish` after lowering the consumer.** Without it a taken operand's retain is never placed; `free` stops the compiler with an ICE.
 
-**An assignment also releases the value it overwrites.** **The release waits until the right side is lowered, retained and held in a temporary** (`retain; tmp = x; release(dst); dst = tmp`). `finish_arc_assign` places the release. So `head = Rc(Node::{ .next = head })` retains `head` before the release frees it. The temporary also lets `head = head.get().next` read before the old value goes.
+**A local's release is registered at its declaration, whether it has a value there or not.** Declared alone (`$x: Rc<|I32|>`), it holds the zero value until an assignment sets it, and a release does nothing to that. A `for` that declares a counted variable goes into a block of its own, after the declaration (`lower_stmt_for`). C's own scope for that variable has no end where a release could stand.
 
-**It targets reads from a place expression**, one that points at existing memory:
-* an identifier or a path;
-* a chain of `.` and `[` rooted in one;
-* a dereference `<expression>$`.
+**An assignment also releases the value it overwrites, and it does so last** (`retain; old = dst; dst = x; release(old)`). `finish_arc_assign` places the release. So `head = Rc(Node::{ .next = head })` retains `head` before the release can free it, and `head = head.get().next` reads before the old value goes. Caution: **The new value must stand in its place first.** A release can run a type's own code, which pushes to the list the place is in and so moves it. It can also end the place itself, as clearing one link of a ring of owners does.
 
-An expression with a call inside (`f().x`) must not be a place expression: it reads part of a temporary already counted.
+**A field, an element and a `$` read memory, whatever stands before them.** A pointer leads to existing memory however it was computed. Taken as new, `x: = b.get().v` would get no retain, and `x`'s release would free a value the box still holds. One `.` alone is no read: `.value` moves a value out of raw storage (`Raw_value<|T|>`).
 
-| Expression | A place expression? | Retained when copied? |
-| :-- | :-- | :-- |
-| `x`, `a.b`, `xs[i]`, `p$`, `(p + i)$` | yes | yes |
-| `f().x`, `f()[i]` (a part of a fresh value) | no clone can be made, but once lowered it reads the temporary holding `f()` | yes, once lowered, where something takes it |
-| `b.get().v`, `f()$` (through a pointer a call returns) | no clone can be made, but it reads existing memory | yes, once lowered |
-| `xs.view()[i]`, `xs[g()]` (an element of a list a call gives, or at an index one gives) | no clone can be made, but it reads existing memory | yes, once lowered |
+**The retain names the read a second time, so a read that runs something is held in a temporary first.** Otherwise `xs[next()]` would run `next()` twice. Lowering holds it, once `Operand_order` has fixed the operands' order, and the retain clones what is left:
 
-**A read through a pointer a call returns is a copy of existing memory, not a fresh value** (`arc_read_once_lowered`). Taken as fresh, `x: = b.get().v` would get no retain, and `x`'s release would free a value the box still holds. A clone would run the call twice, so:
-1. `Operand_order` fixes the operands' order.
-2. Lowering moves the pointer into a temporary (`arc_needs_pointer_hoist` in `lower_expr_postfix`). For an element, that is the pointer `at` gives (`arc_needs_place_hold`), or the index of an array. An index that only reads through `at` (`arr()[xs[0].n]`) moves too, since lowering makes that read a call.
-3. The retain clones the lowered read (`arc_retain_lowered`).
+| Expression | What is held |
+| :-- | :-- |
+| `x`, `a.b`, `p$`, `a[i]` in an array | nothing |
+| `f().x`, `f()[i]` (a part of a new value) | the value `f()` gives (`lower_arc_part_of_fresh`) |
+| `b.get().v`, `f()$` (through a pointer that something computes) | the pointer (`arc_needs_pointer_hoist`) |
+| `xs[i]`, `xs.view()[i]` (an element that a method, `at`, gives) | the pointer that `at` gives (`arc_needs_place_hold`) |
+| `a[g()]`, `a[Sz::(p \|\| q)]` (an array's index that something computes) | the index (`hoist_running_index`) |
 
-**A Result built around a place, or unwrapped from one by `!`, reads that place.** `return e.value` in a `V!E` function wraps `e.value`, and `r!` takes `r`'s payload while `r` still owns it. The verdict looks through the wrap and the `!` and retains the place.
+**A `!` and a cast to the value's own type give what their operand gives.** `r!` takes `r`'s payload while `r` still owns it, so `r!` and `r!.a` are reads. The verdict looks through both. The retain names what stands inside the cast (`arc_named`), since a cast has no address in C.
+
+**Lowering copies a success out of its Result, and a copy that is lent holds a count of its own** (`arc_needs_owner`). A slice over `r!`, a view that a method gives of it, and an operand before a call can all outlast what `r` holds. `r = other` would release it under them. The scope's exit gives the count back, as it does for a new value that is lent.
 
 **Each way a branching value can go hands over a count of its own** (`lower_into_block`, `lower_expr_catch_chain`, `lower_fallback_stmt` in `lower/expr.kspl`). A ternary's branch, a catch's substitute and a `fallback` retain a place they read. A catch's success retains a payload a binding still owns (`r catch …`). So a ternary and a catch are fresh values, and the verdict does not look through a catch. Otherwise `return a if c else b` would release `a` twice.
 
 **A `switch` arm's binding holds a count of its own** (`register_arc_arm_bindings`). A retain goes at the arm's start, and the release waits in `arc_scope_pending` for the arm's block. Without it, an arm that reassigns its subject (`s = .none`) would free the payload under the binding. Why the language counts it is "Why a `switch` arm's binding holds its own count" in [`../../docs/DESIGN-programming-language.md`](../../docs/DESIGN-programming-language.md).
 
-**A dereference does not demand a place expression of its receiver**, since a pointer leads to existing memory however it was computed. Demanding it lets `(p + i)$` slip through: a `List`'s `get` steals the stored count, and its `set` leaks. For the receiver the verdict looks only for a call (`arc_has_call`).
-
 Caution: **Do not make a `return`'s retain depend on there being a cleanup.** With no cleanup, `return p.field` comes one short, and the caller's release frees memory still in use.
 
-**An assignment whose left side is not a place expression is an error.** For `rc.get().f = x`, the release would run the call twice or leak. The error asks for `p: = rc.get()`, then `p.f = x` (the case `arc_assign_through_call` in `tests/negative/pointer.kspl`).
+**An assignment whose left side contains a call is an error.** For `rc.get().f = x`, the release would run the call twice or leak. The error asks for `p: = rc.get()`, then `p.f = x` (the case `arc_assign_through_call` in `tests/negative/pointer.kspl`).
 
 **Liveness is checked with `Weak_rc.upgrade()`, not by reading the value**, which freed memory can still hold.
 

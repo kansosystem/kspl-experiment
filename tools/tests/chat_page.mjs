@@ -6,12 +6,13 @@
 // alone, on usual and on hostile text; asking; the answer growing; the checked answer; a stopped
 // answer; a model's answer holding markup, shown as text; Japanese,
 // with an Excel source placed by its sheet and row;
-// a save that meets another tab's write; a reload; a turn the reader cannot show; a question whose
-// save is never answered, or answered late; lines ksagent
-// refuses; an answer ksagent could not record; and an ask file past its cap. Last, markup put
-// into the page runs nothing, the built page's policy lists the hash of each of its scripts, and
-// the page did nothing that policy refuses. The browser and its driver are ksmd's
-// (`ksmd/tests/browser/`).
+// a save that meets another tab's write; a reload; a turn the reader cannot show; a question
+// whose save is never answered, answered late, or lost while the person types on or opens
+// another conversation; a list of conversations that comes late or not at all; Ask again pressed
+// over and over; lines ksagent refuses; an answer ksagent could not record; and an ask file past
+// its cap. Last, markup put into the page runs nothing, the built page's policy lists the hash
+// of each of its scripts, and the page did nothing that policy refuses. The browser and its
+// driver are ksmd's (`ksmd/tests/browser/`).
 // A real input method is not driven: Enter during a Japanese composition is checked by review only.
 // Usage: node tools/tests/chat_page.mjs <browser> <ksagent_chat.exe> <work folder> <chat.html>
 import { spawnSync } from "child_process";
@@ -504,6 +505,9 @@ async function main() {
     await ask("How much paid leave, once more?");
     check(await d.until(`${stateOf(broke + 1)} === 'checked'`),
       "the page goes on: the next question is answered", await d.js(stateOf(broke + 1)));
+    const oneLine = `${turn(broke + 1)}.querySelector('.sources li').textContent`;
+    check((await d.js(oneLine)).startsWith("rules/leave.md line 3receives"),
+      "a source of one line names it alone, as the console does", await d.js(oneLine));
 
     // A request the local server takes and never answers ends at the page's time limit, the page
     // says so, and the next look that gets through clears the notice. Such a request ends after
@@ -643,6 +647,10 @@ async function main() {
     fs.writeFileSync(otherAsk, '{"type": "question", "id": "other-1", "text": "Asked in the other conversation"}\n');
     check(await d.reload("document.documentElement.dataset.chat === 'ready'"), "the page reloads with the other conversation listed");
     const shownIds = "[...document.querySelectorAll('.turn')].map((t) => t.dataset.id).join()";
+    // The press of a conversation in the list, as an expression that is false where the list does
+    // not hold it. **Two steps in one evaluation leave no time between them**, on any machine.
+    const openChat = (chat) => "(() => { const a = [...document.querySelectorAll('#chats a')]" +
+      `.find((x) => x.textContent === '${chat}'); if (a) a.click(); return Boolean(a); })()`;
     await d.until(`document.querySelectorAll('.turn').length === ${lost + 1}`);
     await d.js(`(() => {
       const plain = window.fetch;
@@ -662,11 +670,32 @@ async function main() {
     fs.appendFileSync(path.join(root, `${name}.chat.jsonl`),
       '{"type": "question", "id": "late-1", "text": "Recorded while the page switched"}\n');
     check(await d.until("window.slowHit === true"), "the page starts reading the old chat file");
-    await d.js("[...document.querySelectorAll('#chats a')].find((a) => a.textContent === 'other').click()");
+    await d.js(openChat("other"));
     check(await d.until("window.slowDone !== undefined && Date.now() - window.slowDone > 2500"),
       "the held read comes back, and two looks pass");
     check(await d.js(shownIds) === "other-1",
       "the other conversation shows only its own turn", await d.js(shownIds));
+    // **The list marks the conversation that is open**, though the list asked for the one opened
+    // before it comes back last: the first list asked for here is held for 800 ms.
+    await d.js(`(() => {
+      const plain = window.fetch;
+      window.fetch = async (url, how = {}) => {
+        const got = await plain(url, how);
+        if (String(url).startsWith("/api/list") && !window.listHeld) {
+          window.listHeld = "held";
+          await new Promise((r) => setTimeout(r, 800));
+          window.listHeld = "back";
+        }
+        return got;
+      };
+    })()`);
+    await d.js(`${openChat(name)}; ${openChat("other")}`);
+    check(await d.until("window.listHeld === 'back'"), "the list asked for first comes back last");
+    // The fixed wait proves that the late list changes nothing.
+    await wait(300);
+    const marked = "[...document.querySelectorAll('#chats a[aria-current]')].map((a) => a.textContent).join()";
+    check(await d.js(marked) === "other" && await d.js("document.title") === "other - ksagent",
+      "the list marks the conversation that is open", `${await d.js(marked)}, open: ${await d.js("document.title")}`);
     // A turn whose question goes from the files goes from the page too. Its stop comes with it, so
     // ksagent never takes it, and only the ask file holds it.
     fs.appendFileSync(otherAsk, '{"type": "question", "id": "other-2", "text": "Asked, then taken out"}\n' +
@@ -732,6 +761,125 @@ async function main() {
       fs.readFileSync(path.join(root, f), "utf8").includes("Asked in left"));
     check(await waitFor(() => askedIn().length > 0) && askedIn().join() === path.basename(left),
       "a question whose save outlasts its conversation on the page is saved in that conversation", askedIn().join());
+    check(await d.until("[...document.querySelectorAll('#chats a')].some((a) => a.textContent === 'left')"),
+      "once it is saved, that conversation stands in the list",
+      await d.js("document.getElementById('chats').textContent"));
+
+    // A save that is lost while the person types the next question. **What they typed stays**, and
+    // the lost question comes back once the box is empty.
+    await browser.page("Page.navigate", { url: `${child.base}?chat=lost` });
+    check(await d.until("document.documentElement.dataset.chat === 'ready'"), "a conversation to lose saves in opens");
+    await d.js(UNANSWERED);
+    await d.js(`(() => {
+      const plain = window.slowly(window.fetch.bind(window));
+      window.fetch = (url, how = {}) => (window.lose && how.method === "PUT" ? window.unanswered(how) :
+        plain(url, how));
+      window.lose = true;
+    })()`);
+    const askedOf = (chat) => disk(`${chat}.ask.jsonl`).split("\n").filter((l) => l !== "")
+      .map((l) => JSON.parse(l).text || JSON.parse(l).type).join("/");
+    const send = (text) => `document.getElementById('text').value = '${text}'; ` +
+      "document.getElementById('ask').requestSubmit()";
+    await d.js(`${send("Lost while the next is typed")}; ${box} = 'Typed meanwhile'`);
+    check(await d.until(`${notice}.includes('may not be saved')`) && await d.js(box) === "Typed meanwhile" &&
+      (await d.js(notice)).includes("“Lost while the next is typed” comes back"),
+      "what is typed while a save is lost stays, and the notice names the lost question",
+      `${await d.js(box)} / ${await d.js(notice)}`);
+    await d.js("window.lose = false; document.getElementById('text').focus()");
+    await d.press("Enter");
+    check(await d.until(`${box} === 'Lost while the next is typed'`),
+      "once the box is empty, the lost question comes back into it", await d.js(box));
+    await d.press("Enter");
+    check(await waitFor(() => askedOf("lost") === "Typed meanwhile/Lost while the next is typed") &&
+      await d.until(`${box} === '' && ${notice} === ''`),
+      "asked again, it is saved, and the notice clears", `${askedOf("lost")} / ${await d.js(notice)}`);
+    // Lost after the person opened another conversation, a question waits in its own, which stands
+    // in the list though no file holds it yet.
+    await d.js("window.lose = true; document.getElementById('new').click()");
+    const fresh = await d.js("new URLSearchParams(location.search).get('chat')");
+    await d.js(`${send("Lost in a new conversation")}; ${openChat("lost")}`);
+    check(await d.until(`${notice}.includes('“Lost in a new conversation”, sent in ${fresh}, may not be saved')`) &&
+      await d.js(box) === "", "a question lost after another conversation opened is not put into that one",
+      `${await d.js(box)} / ${await d.js(notice)}`);
+    await d.js("window.lose = false");
+    check(await d.js(openChat(fresh)) && await d.until(`${box} === 'Lost in a new conversation'`),
+      "its own conversation stands in the list, and gives it back", await d.js(box));
+    await d.js("document.getElementById('text').focus()");
+    await d.press("Enter");
+    check(await waitFor(() => askedOf(fresh) === "Lost in a new conversation") && !askedOf("lost").includes("Lost in"),
+      "asked again, it is saved there and nowhere else", `${askedOf(fresh)} / ${askedOf("lost")}`);
+
+    // A start whose list of conversations cannot be read, twice here: the page opens one all the
+    // same, and a later look reads the list.
+    const { identifier } = await browser.page("Page.addScriptToEvaluateOnNewDocument", { source: `(() => {
+      const plain = window.fetch;
+      window.listsLost = 0;
+      window.fetch = (url, how) => (String(url).startsWith("/api/list") && window.listsLost < 2 ?
+        (window.listsLost++, Promise.reject(new TypeError("Failed to fetch"))) : plain(url, how));
+    })()` });
+    await browser.page("Page.navigate", { url: `${child.base}?chat=other` });
+    check(await d.until("window.listsLost > 0 && document.documentElement.dataset.chat === 'ready' && " +
+      "!document.getElementById('text').disabled") && await d.until(`${shownIds} === "other-1"`),
+      "a page whose list of conversations cannot be read still opens one, and takes a question",
+      await d.js(`document.title + ' / ' + document.getElementById('text').disabled + ' / ' + ${notice}`));
+    check(await d.until("window.listsLost === 2 && [...document.querySelectorAll('#chats a')]" +
+      `.some((a) => a.textContent === 'left') && ${notice} === ''`), "a later look reads the list",
+      await d.js("document.getElementById('chats').textContent"));
+    await browser.page("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+
+    // **Ask again asks once, however it is pressed.** The second press of a double-click can meet
+    // the new question's Stop, since the log scrolls; and Enter held down presses over and over.
+    // ksagent answers nothing here, as the chat file holds a line it cannot read: so the question
+    // waits through every press.
+    fs.writeFileSync(path.join(root, "again.chat.jsonl"),
+      `${Array.from({ length: 12 }, (_, i) => answered(`s${i}`, "stopped")).join("")}{broken\n`);
+    await browser.page("Page.navigate", { url: `${child.base}?chat=again` });
+    check(await d.until("document.querySelectorAll('.turn').length === 12"), "a conversation of stopped answers opens");
+    const askAgain = (n) => `${turn(n)}.querySelector('.actions button')`;
+    const sent = () => disk("again.ask.jsonl").split("\n").filter((l) => l !== "").map((l) => JSON.parse(l).type).join();
+    const [px, py] = await d.js(`(() => { const r = ${askAgain(11)}.getBoundingClientRect(); ` +
+      "return [r.left + r.width / 2, r.top + r.height / 2]; })()");
+    for (const clickCount of [1, 2]) {
+      for (const type of ["mousePressed", "mouseReleased"]) {
+        await browser.page("Input.dispatchMouseEvent", { type, x: px, y: py, button: "left", clickCount });
+      }
+      // A fixed wait, on purpose: a person's second press comes this long after the first.
+      if (clickCount === 1) await wait(150);
+    }
+    // Once the question is saved, a fixed wait proves that no other record follows.
+    await waitFor(() => sent() !== "");
+    await wait(800);
+    check(sent() === "question", "a double-click on Ask again asks one question, and stops nothing", sent());
+    await d.js(`${askAgain(10)}.focus()`);
+    for (let k = 0; k < 4; k++) await d.press("Enter");
+    await waitFor(() => sent() !== "question");
+    await wait(800);
+    check(sent() === "question,question", "Enter pressed over and over on Ask again asks one question", sent());
+    // **A question that ksagent gave up on can be asked again from the first turn too**, though
+    // that turn's button has asked it once: the button waits only while the question is open.
+    const gaveUp = JSON.parse(disk("again.ask.jsonl").split("\n").filter((l) => l !== "").at(-1)).id;
+    fs.writeFileSync(path.join(root, "again.live.json"),
+      JSON.stringify({ id: gaveUp, phase: "stopped", why: "the disk is full", text: "" }));
+    check(await d.until(`[...document.querySelectorAll('.turn')].at(-1).textContent.includes('the disk is full')`),
+      "an answer that ksagent could not record says so");
+    await d.js(`${askAgain(10)}.click()`);
+    check(await waitFor(() => sent() === "question,question,question"),
+      "Ask again asks once more after ksagent gave up", sent());
+
+    // A list of conversations that never comes back holds no answer back: it goes on growing.
+    const growing = JSON.parse(disk("again.ask.jsonl").split("\n").filter((l) => l !== "").at(-1)).id;
+    await d.js(`(() => {
+      const plain = window.fetch;
+      window.fetch = (url, how) => (String(url).startsWith("/api/list") ? new Promise(() => {}) : plain(url, how));
+    })()`);
+    await d.js(`${openChat("other")}; ${openChat("again")}`);
+    for (const text of ["First words", "First words and more"]) {
+      fs.writeFileSync(path.join(root, "again.live.json"),
+        JSON.stringify({ id: growing, phase: "writing", tools: "", text }));
+      check(await d.until(`[...document.querySelectorAll('.turn')].at(-1).textContent.includes('${text}')`),
+        `an answer grows while no list comes: ${text}`,
+        await d.js("[...document.querySelectorAll('.turn')].at(-1).textContent"));
+    }
 
     // On a phone's width, a long conversation scrolls in its own place, with the box under it.
     fs.writeFileSync(path.join(root, "long.chat.jsonl"),

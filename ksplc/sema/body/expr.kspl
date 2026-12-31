@@ -21,6 +21,7 @@ import ksplc/sema/body/{
     literal as sema_body_literal,
     postfix as sema_body_postfix,
     resolve_path as sema_body_resolve_path,
+    short_fn as sema_body_short_fn,
     stmt as sema_body_stmt,
     stmt_escape as sema_body_stmt_escape,
     struct_literal as sema_body_struct_literal,
@@ -33,7 +34,9 @@ import ksplc/sema/decl/{
     resolve as sema_decl_resolve,
     trait_check as sema_decl_trait_check,
     type_check as sema_decl_type_check,
+    write_refusal as _sema_decl_write_refusal,
 }
+import ksplc/sema/session/c_boundary as _sema_session_c_boundary
 import ksplc/sema/session/ctx { Sema_ctx, Sema_error }
 import ksplc/sema/type/{
     def as sema_type_def,
@@ -77,7 +80,7 @@ impl Ast_node
         // k_expr_catch / k_result_wrap / k_expr_catch_chain build or unpack a Result, so they see
         // the expected Result unchanged. Any other expression gets only the inner value type,
         // except a `.variant` (implicit_variant_target).
-        $effective_expected: = expected_id
+        $effective_expected: = ctx.known_type(expected_id)
         if ctx.env.is_result(effective_expected)
             k: = r.kind_id
             if k == .k_expr_implicit_dot || k == .k_implicit_enum
@@ -139,7 +142,7 @@ impl Ast_node
         default
             type_id = infer_unknown_expr_type(r, ctx, effective_expected)
 
-        return r.settle_expected(ctx, type_id, expected_id)!
+        return r.settle_expected(ctx, ctx.known_type(type_id), ctx.known_type(expected_id))!
 
     fn infer_value(r: Self$@, ctx: Sema_ctx$@): I32!Sema_error //<
         //< Infers an expression a statement asks a value of, with no type expected of it
@@ -228,12 +231,10 @@ priv fn infer_char_expr(node: Ast_node$@, ctx: Sema_ctx$@, expected_id: I32): I3
 priv fn infer_sizeof_expr(node: Ast_node$@, ctx: Sema_ctx$@, _expected_id: I32): I32!Sema_error
     inner: = node.get_sizeof_target()
     if inner != null
-        switch inner.sizeof_named_value(ctx)
-        case .some(value)
+        if value: = inner.sizeof_named_value(ctx)
             value.infer_expr(ctx, I32::sema_type_env.Builtin_type_id.unknown)!
             node.set_child(1, value)
             return I32::sema_type_env.Builtin_type_id.size_type
-        case .none {}
         if inner.kind_id == .k_type_expr
             // The declaration pass leaves a target naming a bound name to here
             // (validate_all_type_exprs in `../decl/type_check.kspl`). So a bound name out of scope
@@ -248,6 +249,7 @@ priv fn infer_sizeof_expr(node: Ast_node$@, ctx: Sema_ctx$@, _expected_id: I32):
             inner.resolve_type(ctx)!
         else
             inner.infer_expr(ctx, I32::sema_type_env.Builtin_type_id.unknown)!
+        ctx.refuses_no_size(inner, inner.type_id, "the operand of 'sizeof'")
     return I32::sema_type_env.Builtin_type_id.size_type
 
 priv fn infer_offsetof_expr(node: Ast_node$@, ctx: Sema_ctx$@, _expected_id: I32): I32!Sema_error //<
@@ -310,6 +312,20 @@ priv fn infer_string_expr(node: Ast_node$@, ctx: Sema_ctx$@, expected_id: I32): 
         return expected_id
     return read_only_id
 
+fn lacks_own_type(node: Ast_node$@): Bool //<
+    //< Whether an expression takes its type from its place: a `::{ … }` or a `.variant`, alone, as
+    //< a branch, or before an operator
+    switch node.kind_id
+    case .k_expr_ternary
+        return lacks_own_type(node.get_ternary_true()) ||
+            lacks_own_type(node.get_ternary_false())
+    case .k_expr_unary
+        return lacks_own_type(node.get_unary_target())
+    case .k_expr
+        return lacks_own_type(node.get_binary_left())
+    default
+        return sema_body_short_fn.takes_place_type(node)
+
 priv fn infer_unary_expr(node: Ast_node$@, ctx: Sema_ctx$@, expected_id: I32): I32!Sema_error
     inner: = node.get_unary_target()
     op: = node.get_unary_op().text
@@ -319,13 +335,12 @@ priv fn infer_unary_expr(node: Ast_node$@, ctx: Sema_ctx$@, expected_id: I32): I
     ctx.fn_ctx.literal_negated = op.equals("-") && inner.kind_id == .k_integer
     // A number is negated or inverted at its own width, as a binary operation computes at its
     // operands' (`infer_binary_expr` in `binary.kspl`): `x: I16 = -a` with `a: I8` holding -128
-    // is -128, widened afterwards. Only an operand with no width of its own takes the expected
-    // type.
-    $pass_id: = expected_id
-    if (op.equals("-") || op.equals("~")) && !sema_type_env.is_unknown(expected_id) &&
-        ctx.env.is_numeric(expected_id) && !sema_body_literal.is_untyped_numeric_expr(inner)
-        pass_id = I32::sema_type_env.Builtin_type_id.unknown
-    inner_type_id: = inner.infer_expr(ctx, pass_id)!
+    // is -128, widened afterwards. Only an operand with no type of its own takes the expected
+    // type. A type's own `!` or `-` can give another type than its operand's.
+    takes_expected: =
+        lacks_own_type(inner) || sema_body_literal.is_untyped_numeric_expr(inner)
+    inner_type_id: = inner.infer_expr(ctx,
+        expected_id if takes_expected else I32::sema_type_env.Builtin_type_id.unknown)!
     ctx.fn_ctx.literal_negated = outer_negated
 
     // Caution: **Do not let `-` or `~` on a `Bool` pass.** On C's `_Bool`, `-true` and `~true`
@@ -440,7 +455,11 @@ priv fn infer_ternary_expr(node: Ast_node$@, ctx: Sema_ctx$@, expected_id: I32):
     $final_id: = t_id if !sema_type_env.is_unknown(t_id) else f_id
 
     if !sema_type_env.is_unknown(t_id) && !sema_type_env.is_unknown(f_id) && t_id != f_id
-        if ctx.env.is_numeric(t_id) && ctx.env.is_numeric(f_id)
+        // An element of a read-only array beside a value of the same type (`levels[1] if b else
+        // Level.high`): the read-only side, as below.
+        if ctx.env.get_clean_real_type(t_id) == ctx.env.get_clean_real_type(f_id)
+            final_id = t_id if ctx.env.is_const(t_id) else f_id
+        else if ctx.env.is_numeric(t_id) && ctx.env.is_numeric(f_id)
             final_id = ternary_numeric_type(ctx, true_node, t_id, false_node, f_id)
             if sema_type_env.is_unknown(final_id)
                 ctx.clear_scratch().s("ternary operator branches have incompatible types: ")
@@ -625,9 +644,12 @@ priv fn infer_catch_chain(node: Ast_node$@, ctx: Sema_ctx$@, expected_id: I32): 
         return base_id
     if target_expr == null
         return base_id
-    $exp_for_fb: = expected_id
-    if sema_type_env.is_unknown(exp_for_fb) || sema_type_env.is_void(exp_for_fb)
-        exp_for_fb = base_id
+    // **The substitute stands in for the value, so it has the value's type**, not the wider one a
+    // place takes: `x: I32 = o catch 300` with `o: U8?` made the 300 a `U8`, 44. A read-only place
+    // takes a read-only substitute, and one that takes a result can be handed one.
+    takes_place: =
+        ctx.env.is_result(expected_id) || ctx.env.is_const_compatible(base_id, expected_id)
+    exp_for_fb: = expected_id if takes_place else base_id
     // Caution: **Set the same flag as the `fallback` statement.** It lets a `#noreturn` call pass
     // at a value position (sema/body/coerce.kspl); without it here, only `catch panic(…)` would be
     // rejected.
@@ -670,7 +692,7 @@ priv fn infer_option_catch(ctx: Sema_ctx$@, catch_node: Ast_node$@, opt_id: I32,
         ctx.fn_ctx.catch_on_option = prev_on_option
         ctx.symtab.exit_scope()
     block.infer_stmts(ctx)!
-    if !block.is_guaranteed_to_leave(true)
+    if !block.is_guaranteed_to_leave(.block_end)
         ctx.clear_scratch()
             .s("the 'catch' block on an optional ('\{shown\}') can reach its end. End it with \
                 'return', 'throw', 'break', 'continue' or a call that does not return, such as \
@@ -733,7 +755,7 @@ priv fn infer_catch_block(ctx: Sema_ctx$@, subject: Ast_node$@, catch_node: Ast_
     // silently leave the zero value, while `catch alt()` produces one, so the two spellings would
     // silently differ (Principle 8 in `../../../docs/DESIGN-principles.md`).
     if !value_unread && !sema_type_env.is_void(base_id) && !sema_type_env.is_unknown(base_id) &&
-        !block.is_guaranteed_to_leave(true)
+        !block.is_guaranteed_to_leave(.block_end)
         ctx.clear_scratch()
             .s("'catch' is expected to produce '\{ctx.env.display(base_id)\}', but control may \
                 reach the end of its block without 'fallback'")
@@ -783,7 +805,7 @@ priv fn refuse_variant_without_enum(ctx: Sema_ctx$@, node: Ast_node$@, expected_
 priv fn infer_implicit_enum_expr(node: Ast_node$@, ctx: Sema_ctx$@, expected_id: I32):
     I32!Sema_error
     if sema_type_env.is_unknown(expected_id) || sema_type_env.is_void(expected_id)
-        ctx.err(node,
+        sema_decl_type_check.err_unless_refused(ctx, node,
             "cannot infer the enum type for an implicit variant. The context does not provide an \
                 expected type.")
         return expected_id
@@ -799,7 +821,8 @@ priv fn infer_implicit_enum_expr(node: Ast_node$@, ctx: Sema_ctx$@, expected_id:
     node.ice_assert(variant_node != null, "implicit_enum is missing variant node")
     variant_name: = variant_node.text
     variant_def: = enum_def.get_variant(variant_name) catch
-        ctx.clear_scratch().s("enum '\{enum_name\}' has no variant named '\{variant_name\}'")
+        ctx.clear_scratch()
+            .s("enum '\{ctx.env.display(expected_id)\}' has no variant named '\{variant_name\}'")
         ctx.err(node, ctx.scratch.slice())
         return expected_id
     variant_node.def_node = variant_def.node

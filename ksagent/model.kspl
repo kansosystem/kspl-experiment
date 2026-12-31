@@ -2,8 +2,9 @@
 //< It speaks the chat-completions protocol many local servers share: `POST /v1/chat/completions`
 //< with `"tools"`, and `"stream": true` (`Exchange`). **A reply that comes whole is read too**,
 //< for a server that does not stream. http, or https with the server's certificate checked, and
-//< a reply chunked or with its length. Why is "The model server" in `ksagent/docs/DESIGN-agent.md`.
-import ksagent/defaults
+//< a reply that is chunked, names its length, or is a stream ended by `[DONE]`. Why is "The model
+//< server" in `ksagent/docs/DESIGN-agent.md`.
+import ksagent/{answer, defaults}
 import ksagent/events { Event_reader }
 import kscrypt/tls
 import std/{chars, http, http_body, json, net, strfmt as _strfmt, strnum, sys}
@@ -17,9 +18,8 @@ priv const SEND_WAIT_MS: I32 = 30000 //< how long sending one request may take
     //< The reply's wait is the person's `--timeout`; a send only waits for the server to read.
 priv const DETAIL_BYTES: Sz = 300 //< how much of a refusal's body a message shows
 priv const MAX_CALLS: Sz = 64 //< the most tool calls one reply may ask for; more is refused
-    //< A model asks for one call at a time, or a few at once to read several files. A stream
-    //< names each call by its number, so without a cap a reply of a few MiB could open millions
-    //< of empty calls, and each one would run.
+    //< A model asks for one call at a time, or a few at once to read several files. Without a cap,
+    //< a reply of a few MiB could open many thousands of empty calls, and each one would run.
 
 struct Server //< where the model server is, and what each request to it carries
     secure: Bool //< whether the URL is `https://`, so TLS carries each request
@@ -68,7 +68,7 @@ fn parse_url( //< the server a `--model-url` names, or why it cannot be used
         throw "the model URL must name a host: a name or an IPv4 address"
     if port < 1I64 || port > 65535I64
         throw "the port in the model URL is out of range (1-65535)"
-    key: = sys.get_env(defaults.API_KEY_ENV).unwrap_or("")
+    key: = sys.get_env(defaults.API_KEY_ENV).unwrap_or("").trim_spaces()
     return Server::{ .secure = secure, .host = arena.dup_str(host), .port = I32::port,
         .ca_file = ca_file, .base = arena.dup_str(base), .model = model, .timeout_ms = timeout_ms,
         .api_key = key, .stream = true }
@@ -125,7 +125,7 @@ enum Model_error //< why a request to the model server got no usable reply
     unreachable //< nothing answers at the address
     tls(error: tls.Tls_error) //< an https connection could not be made safe, so nothing was sent
     timed_out //< no whole reply arrived within the timeout
-    no_length //< the reply is neither chunked nor names its length, so its end cannot be told
+    no_length //< a reply sent whole is neither chunked nor names its length: is it all there?
     status(code: I32, detail: U8[]) //< the server refused the request
     broke_off(detail: U8[]) //< the reply began, then stopped short or with an error
     bad_reply(detail: U8[]) //< the reply cannot be read
@@ -172,14 +172,84 @@ impl Model_error
 // ==========================================
 
 struct Growing_call //< one tool call as its pieces arrive
+    number: I64 //< the `index` its pieces name; -1 where they name none
     id: U8[]
     name: U8[]
     arguments: Str //< the arguments' JSON text so far
 
 struct Partial //< a reply as far as it has arrived
-    reasoning: Str //< the model's thinking (`reasoning_content`), which goes no further
-    content: Str //< its text
-    calls: List<|Growing_call|> //< its tool calls, by their index
+    reasoning: Str //< the model's thinking, which goes no further
+    content: Str //< its text; read it through `text`
+    calls: List<|Growing_call|> //< its tool calls, in the order they came
+    priv thinks: Bool //< whether `content` stands inside a `<think>` not closed yet
+
+priv const THINK_OPEN: U8[] = "<think>" //< what opens the thinking a server leaves in the text
+priv const THINK_CLOSE: U8[] = "</think>" //< what closes it
+
+impl Partial
+    fn new(arena: Arena$@): Partial //< a reply of which nothing has arrived
+        return Partial::{ .reasoning = Str(), .content = Str(),
+            .calls = List<|Growing_call|>(arena), .thinks = false }
+
+    fn text(r: Self$@): U8[] //< its text so far, without the model's thinking
+        return "" if r.thinks else r.content.slice()
+
+    fn add_text(r: Self$@, piece: U8[]) //< adds a piece of the text, and takes the thinking out
+        //< **A server that does not read a model's thinking sends it in the text**, up to a
+        //< `</think>`. Some models have the `<think>` in their prompt, so none comes. Such a close
+        //< counts only at a line's start, since a sentence can name the mark.
+        $from: = r.content.len - THINK_CLOSE.len
+        r.content.s(piece)
+        $text: = r.content.slice()
+        opening: = text.trim_start()
+        if !r.thinks && opening.starts_with(THINK_OPEN)
+            r.thinks = true
+            r.content.drop_prefix(text.len - opening.len + THINK_OPEN.len)
+            text = r.content.slice()
+        if from < 0 || r.thinks
+            from = 0
+        for
+            at: = text.sub_from(from).find_str(THINK_CLOSE) catch
+                break
+            from += at
+            if r.thinks || from == 0 || text[from - 1] == '\n'
+                if r.thinks
+                    r.reasoning.s(text.sub(0, from))
+                r.content.drop_prefix(from + THINK_CLOSE.len)
+                r.thinks = false
+                return
+            from += 1
+        // What can still be the start of a `</think>` waits for the next piece.
+        done: = text.len - THINK_CLOSE.len + 1
+        if r.thinks && done > 0
+            r.reasoning.s(text.sub(0, done))
+            r.content.drop_prefix(done)
+
+    priv fn call_of(r: Self$@, number: I64, id: U8[], name: U8[], arena: Arena$@):
+        Growing_call$@!Model_error //<
+            //< The call a piece belongs to: the last one of its number, or a new one
+            //< **A piece with another id and a name opens a call of its own**: some servers give
+            //< every call the number 0. An id alone tells nothing, since others give each piece of
+            //< one call a new id, or an empty one.
+        $at: = r.calls.len - 1
+        for at >= 0 && number >= 0I64 && (r.calls.ptr + at).number != number
+            at -= 1
+        if at >= 0
+            g: = r.calls.ptr + at
+            if id.len == 0 || name.len == 0 || g.id.len == 0 || g.id.equals(id)
+                return g
+        if r.calls.len == MAX_CALLS
+            throw too_many_calls(arena)
+        r.calls
+            .push(Growing_call::{ .number = number, .id = "", .name = "", .arguments = Str() })
+        return r.calls.ptr + (r.calls.len - 1)
+
+impl Partial: Manual_free //< `free()` lets go the texts it holds
+    fn free(r: Self$@) //< frees its thinking, its text and its calls' arguments
+        r.reasoning.free()
+        r.content.free()
+        for i in Range(r.calls.len)
+            (r.calls.ptr + i).arguments.free()
 
 enum Step //< what one wait for the reply gave
     grew //< more of the reply arrived
@@ -195,7 +265,7 @@ struct Exchange //< one request to the model server, its reply arriving piece by
     reader: Event_reader
     body: Str //< a whole reply's body
     partial: Partial
-    finished: Bool //< whether a piece named a finish reason, or `[DONE]` came
+    finished: Bool //< whether a piece named a finish reason
     cut: Bool //< whether a piece named the finish reason `length`
     scratch: Arena$@ //< one event's JSON, emptied after each
     arena: Arena$@
@@ -217,16 +287,14 @@ fn open(server: Server@, body: U8[], arena: Arena$@): Exchange$@!Model_error //<
         link.free()
         throw http_failure(e)
     got: =
-        http_body.read_response_head(conn, arena, MAX_REPLY_BYTES, server.timeout_ms) catch e
+        http_body.read_response_head(conn, arena, MAX_REPLY_BYTES, server.timeout_ms, true) catch e
             link.free()
             throw http_failure(e)
     x: = arena
         .create(Exchange::{ .link = link, .head = got,
         .events = got.headers.find("Content-Type").unwrap_or("").starts_with("text/event-stream"),
-        .reader = Event_reader(), .body = Str(),
-        .partial = Partial::{ .reasoning = Str(), .content = Str(),
-        .calls = List<|Growing_call|>(arena) }, .finished = false, .cut = false,
-        .scratch = Arena(16 * 1024), .arena = arena })
+        .reader = Event_reader(), .body = Str(), .partial = Partial(arena), .finished = false,
+        .cut = false, .scratch = Arena(16 * 1024), .arena = arena })
     if got.status != 200
         x.events = false
         for
@@ -234,16 +302,24 @@ fn open(server: Server@, body: U8[], arena: Arena$@): Exchange$@!Model_error //<
                 break
             if step == Step.whole
                 break
-        detail: = refusal_detail(arena.dup_str(x.body.slice()), arena)
+        $detail: = refusal_detail(arena.dup_str(x.body.slice()), arena)
+        if to: = got.headers.find("Location")
+            detail = arena.text().s("it is at ").s(to).s(". Name that server with --model-url.")
+                .take()
         x.free()
         throw .status(got.status, detail)
+    if !x.events && got.headers.find("Content-Length").is_none() &&
+        got.headers.find("Transfer-Encoding").is_none()
+        x.free()
+        throw .no_length
     return x
 
 impl Exchange
     fn next(r: Self$@, wait_ms: I32): Step!Model_error //<
         //< Waits up to `wait_ms` for more of the reply, and reads what came
         //< **A stream must end with a finish reason or `[DONE]`**: one whose body ends first was
-        //< cut off, and fails as `broke_off`.
+        //< cut off, and fails as `broke_off`. **`[DONE]` ends the reply at once**: a server of
+        //< HTTP/1.0 names no other end, and closes the connection after it.
         piece: = r.head.body.next(wait_ms) catch e
             throw http_failure(e)
         switch piece
@@ -254,23 +330,21 @@ impl Exchange
                 r.body.s(bytes)
                 return .grew
             r.reader.add(bytes)
-            r.read_events(false)!
-            return .grew
+            return .whole if r.read_events(false)! else .grew
         case .done
             if !r.events
                 return .whole
-            r.read_events(true)!
-            if !r.finished
+            if !r.read_events(true)! && !r.finished
                 throw .broke_off("the stream ended before the reply did")
             return .whole
 
-    priv fn read_events(r: Self$@, over: Bool): Void!Model_error //< applies each whole event
+    priv fn read_events(r: Self$@, over: Bool): Bool!Model_error //<
+        //< Applies each whole event; true once `[DONE]` came
         for
             data: = r.reader.next(over) catch
-                return
+                return false
             if data.equals("[DONE]")
-                r.finished = true
-                continue
+                return true
             defer r.scratch.reset()
             doc: = json.parse(data, r.scratch) catch
                 throw .bad_reply("an event of the stream is not JSON")
@@ -280,35 +354,23 @@ impl Exchange
 
     priv fn apply(r: Self$@, choice: json.Value): Void!Model_error //<
         //< Adds one piece's delta to the reply
-        //< **Thinking comes as `reasoning_content`**, as `llama-server` sends it, or as
-        //< `reasoning`. A call's pieces are joined by their `index`; one with no index joins the
-        //< last call, or opens one where it brings an id.
+        //< **Thinking comes as `reasoning_content`**, as `llama-server` sends it, as `reasoning`,
+        //< or in the text (`add_text`). A call's pieces are joined by `call_of`.
         d: = choice.get("delta")
         r.partial.reasoning.s(d.get("reasoning_content").as_str().unwrap_or(""))
         r.partial.reasoning.s(d.get("reasoning").as_str().unwrap_or(""))
-        r.partial.content.s(d.get("content").as_str().unwrap_or(""))
+        r.partial.add_text(d.get("content").as_str().unwrap_or(""))
         calls: = d.get("tool_calls").arr_list(r.scratch)
-        for i in Range(calls.len)
-            c: = calls.get(i)
-            $at: = r.partial.calls.len
-            if n: = c.get("index").as_int64()
-                at = Sz::n
-            else if c.find("id").is_none() && at > 0
-                at -= 1
-            if at < 0
-                continue
-            if at >= MAX_CALLS
-                throw too_many_calls(r.arena)
-            for r.partial.calls.len <= at
-                r.partial.calls
-                    .push(Growing_call::{ .id = "", .name = "", .arguments = Str() })
-            g: = r.partial.calls.ptr + at
-            if id: = c.get("id").as_str()
-                g.id = r.arena.dup_str(id)
+        for c in calls
             f: = c.get("function")
-            if name: = f.get("name").as_str()
-                if g.name.len == 0
-                    g.name = r.arena.dup_str(name)
+            id: = c.get("id").as_str().unwrap_or("")
+            name: = f.get("name").as_str().unwrap_or("")
+            g: = r.partial
+                .call_of(c.get("index").as_int64().unwrap_or(-1I64), id, name, r.arena)!
+            if id.len > 0
+                g.id = r.arena.dup_str(id)
+            if g.name.len == 0
+                g.name = r.arena.dup_str(name)
             if args: = f.get("arguments").as_str()
                 g.arguments.s(args)
         if !choice.get("finish_reason").equals(.null_val)
@@ -318,7 +380,7 @@ impl Exchange
     fn reply(r: Self$@): Reply!Model_error //< the whole reply, once `next` said it is whole
         if !r.events
             return parse_reply(r.body.slice(), r.arena)
-        $out: = Reply::{ .content = r.arena.dup_str(r.partial.content.slice()),
+        $out: = Reply::{ .content = r.arena.dup_str(r.partial.text()),
             .calls = List<|Call|>(r.arena), .cut = r.cut }
         for i in Range(r.partial.calls.len)
             g: = r.partial.calls.ptr + i
@@ -336,10 +398,7 @@ impl Exchange: Manual_free //< `free()` closes the connection and lets go what i
         r.link.free()
         r.reader.free()
         r.body.free()
-        r.partial.reasoning.free()
-        r.partial.content.free()
-        for i in Range(r.partial.calls.len)
-            (r.partial.calls.ptr + i).arguments.free()
+        r.partial.free()
         r.scratch.free()
 
 priv fn tls_line(error: tls.Tls_error, server: Server@, where: U8[], arena: Arena$@): U8[] //<
@@ -386,11 +445,9 @@ priv fn http_failure(error: http.Http_error): Model_error //<
     //< what a failure of `std/http` means here
     switch error
     case .io(net_error)
-        switch net_error
-        case .timed_out
+        if net_error == .timed_out
             return .timed_out
-        default
-            return .broke_off("the connection failed midway")
+        return .broke_off("the connection failed midway")
     case .unsupported_close_delimited
         return .no_length
     case .connection_closed
@@ -403,27 +460,31 @@ priv fn http_failure(error: http.Http_error): Model_error //<
         return .bad_reply("the reply is not well-formed HTTP")
 
 priv fn refusal_detail(body: U8[], arena: Arena$@): U8[] //<
-    //< What a refusal says: its JSON `error.message` or `error`, or the start of its body
+    //< What a refusal says, on one line: its JSON `error.message` or `error`, or the start of its
+    //< body, such as an HTML page
     doc: = json.parse(body, arena) catch
-        return body.utf8_head(DETAIL_BYTES)
+        return answer.collapse_spaces(body.utf8_head(DETAIL_BYTES), arena)
     err: = doc.val.get("error")
-    if text: = err.as_str()
-        return text.utf8_head(DETAIL_BYTES)
-    if text: = err.get("message").as_str()
-        return text.utf8_head(DETAIL_BYTES)
-    return body.utf8_head(DETAIL_BYTES)
+    said: = err.get("message").as_str() catch err.as_str().unwrap_or(body)
+    return answer.collapse_spaces(said.utf8_head(DETAIL_BYTES), arena)
 
 fn parse_reply(body: U8[], arena: Arena$@): Reply!Model_error //<
     //< The text and the tool calls of `choices[0].message`
-    //< **The arguments can come as JSON text or as an object**; both are kept as text.
+    //< **The arguments can come as JSON text or as an object**; both are kept as text, and none as
+    //< empty.
     doc: = json.parse(body, arena) catch
         throw .bad_reply("it is not JSON")
     choice: = doc.val.get("choices").get_at(0)
     msg: = choice.get("message")
     if msg.find("role").is_none() && msg.find("content").is_none()
+        // A gateway can put the refusal of the server behind it into a reply of HTTP 200.
+        if !doc.val.get("error").equals(.null_val)
+            throw .broke_off(refusal_detail(body, arena))
         throw .bad_reply("it holds no choices[0].message")
-    $reply: = Reply::{ .content = msg.get("content").as_str().unwrap_or(""),
-        .calls = List<|Call|>(arena), .cut = is_cut(choice) }
+    defer $read: = Partial(arena)
+    read.add_text(msg.get("content").as_str().unwrap_or(""))
+    $reply: = Reply::{ .content = arena.dup_str(read.text()), .calls = List<|Call|>(arena),
+        .cut = is_cut(choice) }
     calls: = msg.get("tool_calls").arr_list(arena)
     if calls.len > MAX_CALLS
         throw too_many_calls(arena)
@@ -433,7 +494,7 @@ fn parse_reply(body: U8[], arena: Arena$@): Reply!Model_error //<
         $args: U8[] = ""
         if text: = f.get("arguments").as_str()
             args = text
-        else
+        else if !f.get("arguments").equals(.null_val)
             defer $b: = Str()
             f.get("arguments").dump(b@)
             args = arena.dup_str(b.slice())

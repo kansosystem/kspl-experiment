@@ -116,6 +116,7 @@ void ksos_port_switch(void* from, void* to) {
 // when CLKSOURCE is set (ksos_port_tick_start), so a cycle is the unit. It is 0 until then.
 // g_run_whole adds one period for each time SysTick reached 0. COUNTFLAG (CTRL bit 16) records
 // that, and reading CTRL clears it, so each wrap is counted once, by whichever reading sees it.
+// So a VAL of 0 is the first unit of the new period, whose wrap is counted already.
 // Caution: **Read it at least once per period**, or a second wrap is lost behind the first.
 // SysTick_Handler reads it on every tick for that reason.
 static uint32_t g_run_reload;
@@ -133,12 +134,13 @@ uint32_t ksos_port_run_counter(void) {
     uint32_t ctrl = *(volatile uint32_t*)0xE000E010u;   // SysTick->CTRL; clears COUNTFLAG
     uint32_t val = *(volatile uint32_t*)0xE000E018u;
     // A wrap before the CTRL read shows in COUNTFLAG. One between the CTRL read and the second
-    // VAL read shows as VAL going up, and leaves COUNTFLAG set: read CTRL again to clear it.
-    if ((ctrl & (1u << 16)) != 0u || before < val) {
+    // VAL read shows as VAL reaching 0 or going up, and leaves COUNTFLAG set: read CTRL again to
+    // clear it.
+    if ((ctrl & (1u << 16)) != 0u || (before != 0u && (val == 0u || before < val))) {
         g_run_whole += g_run_reload;
         (void)*(volatile uint32_t*)0xE000E010u;
     }
-    uint32_t now = g_run_whole + (g_run_reload - 1u - val);
+    uint32_t now = g_run_whole + (val == 0u ? 0u : g_run_reload - val);
     ksos_port_irq_restore(primask);
     return now;
 }
@@ -152,6 +154,7 @@ uint32_t ksos_port_tick_start(uint32_t reload) {
     if (reload == 0 || reload > (1u << 24)) {
         return 0;
     }
+    g_run_whole = ksos_port_run_counter(); // a new rate keeps the time counted so far
     g_run_reload = reload;
     // SHPR3: PendSV (bits23:16) and SysTick (bits31:24) share the lowest priority. So SysTick
     // tail-chains after a PendSV in progress rather than preempting it.

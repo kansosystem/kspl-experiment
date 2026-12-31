@@ -25,7 +25,9 @@ import ksplc/sema/decl/{
     access as _sema_decl_access,
     eval as sema_decl_eval,
     trait_check as sema_decl_trait_check,
+    write_refusal as _sema_decl_write_refusal,
 }
+import ksplc/sema/session/c_boundary as _sema_session_c_boundary
 import ksplc/sema/session/ctx { Sema_ctx, Sema_error }
 import ksplc/sema/type/{
     display as sema_type_display,
@@ -198,7 +200,10 @@ fn infer_binary_expr(node: Ast_node$@, ctx: Sema_ctx$@, expected_id: I32): I32!S
     $pass_left_id: = expected_id
     // Caution: **Nor does an expected pointer reach the left.** `p + n` passed as a `Void$@` would
     // convert `p` first and step by bytes instead of by `p`'s element.
-    if is_cmp || is_logical || is_strict_bitwise || ctx.env.is_pointer(expected_id)
+    // **Nor does any other type reach a left side that has its own**: `m * v` can give another type
+    // than `m`'s, and only the whole is held against the place.
+    if is_cmp || is_logical || is_strict_bitwise || ctx.env.is_pointer(expected_id) ||
+        !is_numeric_expected(ctx, expected_id) && !sema_body_expr.lacks_own_type(left_node)
         pass_left_id = I32::sema_type_env.Builtin_type_id.unknown
     // **The outer expected type does not reach a numeric operation's operands** ("Integer
     // arithmetic" in docs/SPEC-programming-language.md). They compute at their own width, and
@@ -253,8 +258,8 @@ fn infer_binary_expr(node: Ast_node$@, ctx: Sema_ctx$@, expected_id: I32): I32!S
         case .user(method_sym)
             node.def_node = method_sym.node
             ctx.refuse_writing_receiver(left_node, method_sym.node, op_text)
-            if !right_done
-                right_node.infer_expr(ctx, I32::sema_type_env.Builtin_type_id.unknown)!
+            // `a + b` is `a.add(b)`, so `b` is checked and converted as that call's argument.
+            right_node.infer_expr(ctx, ctx.operator_right_param_id(method_sym))!
             node.type_id = method_sym.type_id
             return method_sym.type_id
         case .failed
@@ -272,6 +277,9 @@ fn infer_binary_expr(node: Ast_node$@, ctx: Sema_ctx$@, expected_id: I32): I32!S
         right_type_id = right_node.infer_expr(ctx, pass_right_id)!
     if sema_body_resolve_path.refuse_non_value(ctx, right_node)
         return I32::sema_type_env.Builtin_type_id.unknown
+    // **An operand of unknown type was reported where it began**, so the other is not judged.
+    if sema_type_env.is_unknown(left_type_id)
+        return left_type_id
     if refuses_target_operator(ctx, node, trait_name, left_type_id, right_type_id) ||
         refuses_fn_operator(ctx, node, op_text, right_type_id) ||
         refuses_operator_operand(ctx, node, op_text, right_type_id, false) ||
@@ -316,6 +324,9 @@ fn infer_binary_expr(node: Ast_node$@, ctx: Sema_ctx$@, expected_id: I32): I32!S
         (ctx.env.is_pointer(left_type_id) || ctx.env.is_pointer(right_type_id)) &&
         !pointer_arith_ok(ctx, op_text, left_type_id, right_type_id)
         report_bad_pointer_arith(ctx, node, op_text, left_type_id, right_type_id)
+        return I32::sema_type_env.Builtin_type_id.unknown
+    if !is_cmp && !is_logical && ctx.env.is_pointer(left_type_id) &&
+        ctx.refuses_no_size(node, ctx.env.strip_ptr(left_type_id), "what a pointer steps over")
         return I32::sema_type_env.Builtin_type_id.unknown
     if !is_cmp && !is_logical && ctx.env.is_pointer(left_type_id) &&
         !ctx.env.is_pointer(right_type_id) && refuses_step_from_null(ctx, node, left_node)
@@ -561,7 +572,9 @@ fn refuses_operator_operand(ctx: Sema_ctx$@, node: Ast_node$@, op: U8[], type_id
         //< trait value has no C operator, so letting one through gives the C compiler's `invalid
         //< operands` (Principle 5). The caller asks after an operator trait found no
         //< implementation, on each operand. A type parameter is not one of these kinds.
-    if refuses_slice_operand(ctx, node, op, type_id)
+    if refuses_slice_operand(ctx, node, op, type_id) ||
+        ctx.refuse_unopened_operand(ctx.env.get_clean_real_type(type_id),
+        ctx.env.display(type_id), op, node)
         return true
     $is_array: = false
     $is_tagged: = false
@@ -610,6 +623,12 @@ fn compound_right_expected(ctx: Sema_ctx$@, right_node: Ast_node$@, left_type_id
         //< assignment" in docs/SPEC-programming-language.md. Caution: **Not a shift amount**, which
         //< keeps its own type, nor any other value. So `y <<= x` (`y: U8`, `x: I32`) passes, as `y
         //< = y << x` does.
+    if !ctx.env.is_numeric(left_type_id) && !ctx.env.is_bool(left_type_id)
+        // Refused, whatever `b` is. A `b` that takes its type from its place is given `a`'s, or
+        // the error would be that it has none.
+        if sema_body_expr.lacks_own_type(right_node)
+            return left_type_id
+        return I32::sema_type_env.Builtin_type_id.unknown
     bin_op: = op_text.sub(0, op_text.len - 1)
     if !bin_op.is_shift_op() && ctx.env.is_numeric(left_type_id) &&
         sema_body_literal.is_untyped_numeric_expr(right_node)
@@ -625,7 +644,11 @@ fn refuses_compound_operands(ctx: Sema_ctx$@, node: Ast_node$@, op_text: U8[],
         //< nothing rewrites `a += b`, so C's operator would land on a struct.
     bin_op: = op_text.sub(0, op_text.len - 1)
     is_shift: = bin_op.is_shift_op()
-    if refuses_operand_types(ctx, node, bin_op, op_text, left_type_id, right_type_id, is_shift)
+    // Where `a` takes no operator, `b`'s type says nothing about the fault (`text += "b"`).
+    judged_right: =
+        (right_type_id
+        if ctx.env.is_numeric(left_type_id) || ctx.env.is_bool(left_type_id) else left_type_id)
+    if refuses_operand_types(ctx, node, bin_op, op_text, left_type_id, judged_right, is_shift)
         return true
     if is_shift
         check_const_shift_amount(ctx, left_type_id, right_node)
@@ -643,9 +666,15 @@ fn refuses_compound_operands(ctx: Sema_ctx$@, node: Ast_node$@, op_text: U8[],
     if ctx.env.is_array(left_type_id)
         return refuses_operator_operand(ctx, node, op_text, left_type_id, false)
     shown: = ctx.env.display(left_type_id)
-    ctx.clear_scratch()
+    has_op: = ctx.env
+        .has_implemented_operator_trait(ctx.env.get_clean_real_type(left_type_id),
+        op_trait_name(bin_op, false))
+    w: = ctx.clear_scratch()
         .s("compound assignment '\{op_text\}' applies to numbers and 'Bool', not to '\{shown\}'; ")
-        .s("write 'a = a \{bin_op\} b' (an operator trait is called through that form)")
+    if has_op
+        w.s("write 'a = a \{bin_op\} b' (an operator trait is called through that form)")
+    else
+        w.s("it has no '\{bin_op\}' of its own either, so call one of its methods instead")
     ctx.err(node, ctx.scratch.slice())
     return true
 

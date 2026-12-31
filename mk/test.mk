@@ -81,18 +81,19 @@ debug-tools: $(STAGE1_EXE)
 		DEBUG_EXE_DIR=$(TEST_DIR) $(C_FMT_OFF)
 	./$(TEST_DIR)/debug_tools.exe
 
-# **The one way to call a package's `Makefile`**: $(call pkg_make,<package>) <target> [<var>=<val>]
-# Caution: **Keep the leading `+`**: make passes its job slots only to a line it sees as a sub-make,
-# and a `$(MAKE)` reached through a variable is not seen, so the child warns and runs at `-j1`.
+# **The one way to call a package's `Makefile`**:
+#   $(MAKE) $(call in_pkg,<package>) <target> [<var>=<val>]
+# Caution: **Write `$(MAKE)` in the recipe's own line**: make passes its job slots only to a line it
+# sees as a sub-make, and MSYS2's make sees neither `$(MAKE)` nor a `+` that a variable holds.
 # The libraries a package uses are found in the `lib/` beside the `std` named here.
-pkg_make = +KSPLC_STD_DIR="$(abspath std)" \
-  $(MAKE) --no-print-directory -C $(call pkg_dir,$(1)) KSPLC="$(abspath $(STAGE1_EXE))" \
+in_pkg = --no-print-directory -C $(call pkg_dir,$(1)) \
+  KSPLC_STD_DIR="$(abspath std)" KSPLC="$(abspath $(STAGE1_EXE))" \
   RUNNER="$(abspath $(SEED_EXE))" UNDER="$(abspath $(STAGE1_EXE))" \
   SCRATCH="$(abspath $(TMP_DIR))/$(1)-suites" FUZZ_SEEDS="$(abspath .)"
 
 define own_make_rule
 debug-$(1): $$(STAGE1_EXE) $$(SEED_EXE)
-	@$$(call pkg_make,$(1)) test
+	@$$(MAKE) $$(call in_pkg,$(1)) test
 endef
 $(foreach p,$(OWN_MAKE_PKGS),$(eval $(call own_make_rule,$(p))))
 
@@ -155,12 +156,12 @@ endef
 $(foreach s,$(ALL_SUITES),$(eval $(call suite_rule,$(s))))
 
 test-%: $(STAGE1_EXE) $(SEED_EXE)
-	@$(call pkg_make,ksplc) test-$*
+	@$(MAKE) $(call in_pkg,ksplc) test-$*
 
 FUZZ_PKGS := $(foreach m,$(shell grep -l '^test-fuzz:' $(wildcard */Makefile lib/*/Makefile)), \
   $(notdir $(patsubst %/Makefile,%,$(m))))
 $(addprefix test-,$(addsuffix -fuzz,$(FUZZ_PKGS))): test-%-fuzz: $(STAGE1_EXE) $(SEED_EXE)
-	@$(call pkg_make,$*) test-fuzz
+	@$(MAKE) $(call in_pkg,$*) test-fuzz
 .PHONY: $(addprefix test-,$(addsuffix -fuzz,$(FUZZ_PKGS)))
 
 # --- The BLAS backend built and run for real ---
@@ -168,7 +169,7 @@ $(addprefix test-,$(addsuffix -fuzz,$(FUZZ_PKGS))): test-%-fuzz: $(STAGE1_EXE) $
 # are all that `BLAS=1` changes; every other package would only repeat `make debug`.
 ## Gates|test-blas|Build and run ksai's unit tests on OpenBLAS (`BLAS=1`), the one package using it
 test-blas: $(STAGE1_EXE) $(SEED_EXE)
-	@$(call pkg_make,ksai) test-unit BLAS=1
+	@$(MAKE) $(call in_pkg,ksai) test-unit BLAS=1
 .PHONY: test-blas
 
 # --- A deep fuzzing run with a fresh seed ---
@@ -178,12 +179,14 @@ test-blas: $(STAGE1_EXE) $(SEED_EXE)
 FUZZ_LONG_TRIALS ?= 2000
 FUZZ_LONG_SEED ?= $(shell date +%s)
 fuzz_long_args := FUZZ_ARGS="--trials=$(FUZZ_LONG_TRIALS) --seed=$(FUZZ_LONG_SEED)"
-## Measure-and-inspect|fuzz-long|Fuzz every reader deep, and draw the property check long, with a fresh seed (`FUZZ_LONG_TRIALS=` / `FUZZ_LONG_SEED=`)
+## Measure-and-inspect|fuzz-long|Fuzz every reader deep, and draw the property check and the generated programs long, with a fresh seed (`FUZZ_LONG_TRIALS=` / `FUZZ_LONG_SEED=`)
 fuzz-long: $(STAGE1_EXE) $(SEED_EXE)
 	@echo "# FUZZING DEEP: $(FUZZ_LONG_TRIALS) rounds a reader, seed $(FUZZ_LONG_SEED)"
-	$(foreach p,$(FUZZ_PKGS),$(call pkg_make,$(p)) test-fuzz $(fuzz_long_args)$(nl))
-	$(call pkg_make,ksplc) test-fuzz $(fuzz_long_args)
-	$(call pkg_make,ksplc) test-property PROPERTY_ARGS="--n=600 --seed=$(FUZZ_LONG_SEED)"
+	$(foreach p,$(FUZZ_PKGS),$(MAKE) $(call in_pkg,$(p)) test-fuzz $(fuzz_long_args)$(nl))
+	$(MAKE) $(call in_pkg,ksplc) test-fuzz $(fuzz_long_args)
+	$(MAKE) $(call in_pkg,ksplc) test-property PROPERTY_ARGS="--n=600 --seed=$(FUZZ_LONG_SEED)"
+	$(MAKE) $(call in_pkg,ksplc) test-random-equiv \
+	  RANDOM_EQUIV_ARGS="--n=100 --counted=1000 --seed=$(FUZZ_LONG_SEED)"
 .PHONY: fuzz-long
 
 # --- How much of the source the tests reach, measured by hand ---
@@ -288,7 +291,7 @@ coverage: $(STAGE1_EXE) $(SEED_EXE)
 	cd ksplc && $(call coverage_env,ksplc) "$(COV_ABS)/ksplc_cov.exe" run \
 		"$(abspath ksplc/tests/main.kspl)" > "$(COV_ABS)/ksplc_tests.log" 2>&1 \
 		$(call cov_failed,ksplc's tests,$(COV_DIR)/ksplc_tests.log)
-	$(call pkg_make,ksplc) test-suites UNDER="$(COV_ABS)/ksplc_cov.exe" \
+	$(MAKE) $(call in_pkg,ksplc) test-suites UNDER="$(COV_ABS)/ksplc_cov.exe" \
 		LLVM_PROFILE_FILE="$(COV_ABS)/ksplc-%p$(COV_MODE).profraw" > "$(COV_ABS)/ksplc_suites.log" 2>&1 \
 		$(call cov_failed,ksplc's suites,$(COV_DIR)/ksplc_suites.log)
 	$(call coverage_env,ksplc) "$(COV_ABS)/ksplc_cov.exe" std/tests/main.kspl \
@@ -400,7 +403,7 @@ test-extract-ksplc: test-extract-ksplc-core test-extract-ksplc-rest
 # Caution: **LLVM's verifier does not match a call against its `define`**: only a stack argument
 # (Win64's fifth on) breaks. **The checker is built by the seed**, or a mistake enters both sides.
 # **A narrow argument shows only in a run**: its C must be built by clang (`$(CC)`) at -O2, which
-# reads the whole register ("A narrow integer is widened at every call" in
+# reads the whole register ("A narrow integer is widened where it is handed over" in
 # ksplc/docs/DESIGN-backends.md).
 ## Gates|test-llvm-abi|See in the IR whether the direct caller's argument types agree with the `define` side
 test-llvm-abi: $(STAGE1_EXE) $(SEED_EXE)

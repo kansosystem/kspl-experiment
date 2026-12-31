@@ -84,6 +84,7 @@ An alias is shown by its own name, unresolved: resolving it would name a type th
 **An undefined type is the unknown type**, as a refused typedef is. The report records the name (`Resolving_state.missing_types`), and `is_reported_missing` in `sema/decl/resolve.kspl` reads it. As a type of its own, each use added "expected 'int', but got 'I32'", which suggests `int` exists.
 
 * **Only the report can tell an undefined name from a type parameter**, since it knows the parameters in scope. A resolver that asked again took a generic's `N` for undefined.
+* **A message that this report explains is held back, yet counted as met** (`Diag_state.hold_back`). So `has_error_in_fn` holds back what follows from it in the same function. Dropped uncounted, it left the next message to say something wrong.
 
 ## No diagnostic that depends on a generic's type argument
 
@@ -112,6 +113,8 @@ In the `T=F32` instance, `F32$@::(a)` is an identity cast, so [I0301] fires. In 
 **A generic's body is checked once per instantiation, so an error there can come from the caller's type argument.** So the error carries one Note per instantiation it stands in, innermost first, up to the caller's own line (`instance_notes` in `sema/session/ctx.kspl`). Each Note names the instance and the line that asked for it (`in 'app.smaller<|app.Pt|>', instantiated at app.kspl:8:12`).
 
 * **The first to ask is named.** A body is queued once (`queue_fn_body`). Its record keeps what asked for it and which body was being analysed then (`Pending_inst.site` / `from`).
+* **A method is named by its first call.** Its body is queued with its type, whose first place is often a line of the library. The first call takes that place's part (`note_first_call` in `sema/decl/mono_queue.kspl`).
+* **A type's instance is named as well.** A field or a variant of a generic type can be wrong for one argument (the elements of `I32[2][]`). `Generic_state.making` holds the instances being filled in, each with the type that asked for it.
 * **Once per error.** An error in a body is reported once whichever instance finds it ("error in an instance" in `report_core`), so the Notes are the first instance's.
 
 ## The pass/fail verdict is checked apart from each diagnostic

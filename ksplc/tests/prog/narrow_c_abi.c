@@ -26,3 +26,14 @@ PROBE int64_t narrow_c_abi_call_back(int64_t v) {
     sum += narrow_c_abi_back_bool(v);
     return sum;
 }
+
+/* C that widens nothing, as on AArch64 Linux and Windows, where the reader does. Both sides are
+ * declared 64 bits wide here, so the register keeps its high bits on every machine. */
+int64_t narrow_c_abi_take_i8(int64_t c);
+int64_t narrow_c_abi_take_u16(int64_t c);
+
+PROBE int64_t narrow_c_abi_wide(int64_t v) { return v; }
+
+PROBE int64_t narrow_c_abi_pass_wide(int64_t v) {
+    return narrow_c_abi_take_i8(v) + narrow_c_abi_take_u16(v);
+}

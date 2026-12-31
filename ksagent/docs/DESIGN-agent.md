@@ -28,7 +28,7 @@ Words used here:
 
 **The system prompt is the main control over a small model**, so it states each rule once, in a short numbered sentence. It tells the model to answer only from the tools' results, in the question's language. When the files do not hold the answer, the model calls `answer` with the text `NOT_FOUND` and no sources. **That text is a marker, not a sentence**: a small model copies one word reliably. ksagent then writes the not-found sentence itself, in the question's language.
 
-**Plain text with no `answer` call is asked once to become one** (`REMIND_ANSWER`). A small model often ends that way, with even its sources written as text, which no check can read. One reminder turns most of these into a checked answer, and a second would only cost time. **If the model answers in plain text again, that text counts as an answer with no sources.** It is marked unverified, since it can still help the person.
+**Plain text with no `answer` call is asked once to become one** (`REMIND_ANSWER`). A small model often ends that way, with even its sources written as text, which no check can read. One reminder turns most of these into a checked answer, and a second would only cost time. **If the model answers in plain text again, that text counts as an answer with no sources.** It is marked unverified, since it can still help the person. **An `answer` call with no text is refused as the call's result**, so that no empty answer stands as a checked one.
 
 **An end with no source, before any reading tool, is sent back once to look** (`REMIND_LOOK`). A small model often skips the files: it greets back, or copies the not-found answer of an earlier turn. An `answer` call with no sources is then refused as the call's result, and plain text gets this reminder in place of `REMIND_ANSWER`. **An answer with sources is checked at once**, since its quotes are checked against the files anyway. A second end without looking stands, so the loop never circles.
 
@@ -76,7 +76,7 @@ Caution: **The check shows that the words stand at those lines, not that they ba
 * **The path must stay under the root, in a form every OS reads alike.** `fs.join_under` refuses an absolute path, a `..` step and a link anywhere on the path. It also refuses every form Windows reads as another name, such as a `\`, a name shaped like a short name (`PROGRA~1`) or a wildcard. The refusal names its reason, so the model can give the path again. kssrv's static serving uses the same check. The forms are "A path from outside goes through one door" in `std/docs/DESIGN-system.md`.
 * **A name that starts with a dot is hidden.** A root that is a checkout holds `.git/` and `.env`. `fs.join_under` checks each segment, by its long name too, because Windows opens `.git` by its short name `GIT~1`.
 * **Only text is read.** A file with a NUL byte, or one that is not valid UTF-8, is skipped by a search and refused by a read. A Word or Excel file is read as its text view ("Word and Excel files" below).
-* **The answer names each document that could not be read, and why** (`files.Unread`). An old Shift_JIS text, a `.doc` or a PDF can hold the answer, and "not found" alone would hide that. A binary file, such as a picture, is skipped without a line, since a folder can hold many.
+* **The answer names each document that could not be read, and why** (`files.Unread`). An old Shift_JIS text, a `.doc` or a PDF can hold the answer, and "not found" alone would hide that. So can a file whose name no tool takes, such as `What is leave?.md`. A binary file, such as a picture, is skipped without a line, since a folder can hold many.
 
 ## Word and Excel files
 
@@ -232,7 +232,8 @@ flowchart LR
 * **Each control has a name a screen reader says, and keys alone reach each one.** The conversations are a list in a navigation region, and a notice is read out at once. Each turn is an article named by its question, so a screen reader goes from turn to turn. The box to ask in has a name of its own, since its placeholder goes once text is typed. Tab goes from the box to Ask. `make test-ksagent-chat` reads each name and region from the browser's accessibility tree. It also runs axe-core, an automated accessibility checker, on the page empty and with a checked answer; any violation fails it.
 * **The page's colours are roles in [`ksagent/page/chat.css`](../page/chat.css)**, as ksmd's page has them. So `make test-conventions` measures each pair that meets on the page, in the light and the dark scheme, against 4.5:1. The build puts the style inside the page. A colour written in a page's `.html` is refused, since the check reads only CSS files.
 * **A page shows only the turns its conversation's files hold.** A read that comes back after the person opened another conversation is dropped. A turn whose question goes from the files goes from the page.
-* **A request to the local server gives up after 15 seconds, and the page says so.** The next look that gets through removes the notice. A slow model never makes a request slow, since the answer reaches the page through files. Only the request that holds the server open has no limit.
+* **A request to the local server gives up after 15 seconds, and the page says so.** The next look that gets through removes the notice. A look reads the list of conversations too, until it comes. So a page that cannot read the list at its start still opens a conversation. A slow model never makes a request slow, since the answer reaches the page through files. Only the request that holds the server open has no limit.
+* **A question whose save fails goes back into the text box once the box is empty.** Put there at once, it would join the words typed meanwhile, and the two would go out as one question. Until then, the notice names it. The question keeps its id: asked again, it stands in the file once, even where the first save reached the file late. It goes back in its own conversation alone. Where the person opened another one meanwhile, the notice names the question and its conversation. The list holds that conversation, though it may have no file yet.
 
 ### Opening the page
 
@@ -248,7 +249,7 @@ flowchart LR
 | :-- | :-- | :-- |
 | Requests to the model per question | 12 | A small model that has not found the answer in a dozen calls rarely finds it later. Each round can take a minute |
 | Bytes of one request | 64 KiB | The whole conversation goes out on every round. This bounds what the model must read. It fits the context of 32k tokens the launcher starts llama-server with: Japanese takes about 3 bytes a token, and the rest holds the reply. A context twice as long would not fit a graphics card of 6 GB |
-| Tool calls in one reply | 64 | A model asks for one call at a time, or a few at once to read several files. A stream names each call by its number, so without a cap a reply of a few MiB could open millions of empty calls |
+| Tool calls in one reply | 64 | A model asks for one call at a time, or a few at once to read several files. Without a cap, a reply of a few MiB could open many thousands of empty calls |
 | Lines or bytes of one read | 400 lines or 32 KiB | One read fills no context alone. The last line says where to read on. A first line longer than this comes cut at a character's start, with a line that says so; otherwise no read could show it |
 | Hits of one search | 50 | A longer list buries the right line. The last line says that the list was cut |
 | A hit's text | 200 bytes | A long line would push the other hits out. `read` gives the line whole |
@@ -278,9 +279,10 @@ flowchart LR
   * **A server with its own certificate is trusted with `--model-ca`**, the PEM file of the CA that made it. Such a server, on a home or office network, is the case a switch would be wanted for. Naming its CA keeps the check on.
   * **Whether a CA has withdrawn a certificate (revocation) is not checked.** A server's own CA publishes no list of withdrawn certificates, and public CAs now shorten their certificates' lives instead.
   * **So ksagent links OpenSSL on every platform**, as kssrv's HTTPS does. Its server for the chat page links none. A build that left https out would be an option that compiles and does nothing (Principle 5). What it gives up: a machine without OpenSSL cannot build ksagent.
-* **A reply's end must be told.** A chunked reply ends with its last chunk, and another one names its `Content-Length`. A reply that runs to the close is refused, since one cut short reads the same.
+* **A reply's end must be told.** A chunked reply ends with its last chunk, and another one names its `Content-Length`. **A stream's `[DONE]` tells it too**, so a stream that runs to the close is read, as a server of HTTP/1.0 sends it. One that closes before `[DONE]` broke off, and a whole reply that runs to the close is refused: cut short, each reads the same.
 * **A stream must end with a finish reason or `[DONE]`.** One whose body ends first broke off, and so does one that brings an `error` event. Either ends the question with a line that says so, and no part of it counts as an answer.
 * **A reply whose finish reason is `length` is used in no part**, whole or streamed. The server's length limit cut it, and a call cut short can still be valid JSON, such as `{"path": "a.md"}` cut before its lines. It would run with the wrong arguments, or answer with half a text. The question ends as `stopped`, with a line saying the limit cut the reply. Asking again would most often meet the same limit.
+* **A call whose arguments are not a JSON object goes back with `{}` in their place.** A server reads the arguments of the earlier turns too, and refuses the whole request where it cannot. The call's result tells the model what was wrong with them.
 * **An API key comes only from the environment variable `KSAGENT_API_KEY`.** The command line shows in the process list, so an option would expose the key.
 * **A server that cannot be reached, or fails, ends the question with one line** saying what went wrong and what to do. The chat file records the answer as `failed` with that line, so the person waiting on the page sees it.
 
@@ -307,7 +309,7 @@ flowchart LR
 * Once the turn is recorded, the live file says `done` and holds no text; where it cannot be recorded, it says `stopped`, and why. The page shows each as "What a turn shows" above says.
 * A process stopped by Ctrl+C leaves the live file as it last was. The chat file holds no answer for the question, so the next `watch` asks it again. The page's 15-second line keeps the turn from saying for good that the model is writing.
 
-**The thinking shows on the console and nowhere else**, as a sign that the model works. It is the model's draft, not its answer, so the live file and the chat file leave it out.
+**The thinking shows on the console and nowhere else**, as a sign that the model works. It is the model's draft, not its answer, so the live file and the chat file leave it out. **A server that does not read a model's thinking leaves it in the text**, between `<think>` and `</think>`. ksagent takes it out there. Where a model's prompt holds the `<think>`, only the `</think>` comes, so the live file shows the thinking until then.
 
 **Stopping an answer:**
 

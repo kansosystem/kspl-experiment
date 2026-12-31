@@ -768,7 +768,7 @@ It is refused at line 5, column 4.
 [Red]{fill="#c00000"} text
 ```
 
-It is refused at line 3, column 6.
+It is refused at line 3, column 7.
 
 ## Notes
 
@@ -1231,6 +1231,7 @@ It is refused at line 5, column 4.
 | `=date(2026, 1, 1)+1e300` | the date falls outside the years 1 to 9999 |
 | `=round(1, 16)` | round: the result is too large, or a value is outside the range it takes |
 | `=#REF!` | a reference lost its cell, when its row or column was removed |
+| `=sum(#REF!)` | a reference lost its cell, when its row or column was removed |
 | `=t.Z9` | a reference names no cell |
 | `=min(B1:B2)` | min found no numbers |
 | `=sum_if(A1:A2, B1="Pens")` | the condition holds no range |
@@ -1725,7 +1726,7 @@ It is refused at line 5, column 8.
 * **An entry is a condition, `;`, then the colours.** `<5` is below 5, `>5` above 5, `=5` or `=Done` equal to it, and `empty` an empty cell.
 * **The text after `=` is 1 to 100 bytes**, with no `,`, `;`, `"`, `\` or control character, and no space at either end.
 * **`color:` is the text's colour and `fill:` the background's**, one or both, in that order. A colour is `#` and six hex digits, and the writer writes it in lower case.
-* **The rule reads each cell's calculated value.** It compares text without regard to case, and a number at the 15 digits it shows.
+* **The rule reads each cell's calculated value.** It compares text without regard to case, a number at the 15 digits it shows, and a date by its day.
 * **The rule's colours stand over the cell's own look** while the rule holds.
 * **`scale;from:#ffffff to:#ffef9c` is a colour scale.** The least number takes the first fill, and the greatest the second. The numbers between take a fill between.
 * **The columns that hold the same scale share one least and one greatest number.** A cell that holds no number takes no fill.
@@ -1969,7 +1970,7 @@ It is refused at line 3, column 19.
 | `in:` and values separated by `\|` | Rows whose cell shows one of the values. An empty value stands for an empty cell |
 | `out:` and values separated by `\|` | Rows whose cell shows none of the values |
 | `is:`, `not:` or `contains:`, and a value | Rows whose cell shows that text, any other text, or text that holds it |
-| `above:` or `below:`, and a value | Rows whose number is greater or less, or whose date is later or earlier. The value can be written as a cell shows it: `1,000`, `50%` or `2026/2/1`. Text compares as text, and an empty cell meets neither |
+| `above:` or `below:`, and a value | Rows whose number is greater or less, or whose date is later or earlier. The value can be written as a cell shows it: `1,000`, `CA$5`, `50%` or `2026/2/1`. Text compares as text, and an empty cell meets neither |
 | `empty`, `filled` | Rows whose cell is empty, or holds a value |
 
 * **A value is the text the cell shows, in lower case.** The comparison does not regard case.

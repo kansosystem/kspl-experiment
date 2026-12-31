@@ -12,7 +12,7 @@ import ksplc/base/{
 }
 import ksplc/gen/c/ctx as gen_c_ctx { ., Genc_ctx }
 import ksplc/gen/c/{literal as gen_c_literal, stmt as _gen_c_stmt}
-import ksplc/gen/embed as gen_embed
+import ksplc/gen/{embed as gen_embed, runtime as gen_runtime}
 import ksplc/lower/prune as lower_prune
 import ksplc/sema/body/large_value as _sema_body_large_value
 import ksplc/sema/type/{env as sema_type_env, naming as sema_type_naming, query as sema_type_query}
@@ -35,8 +35,8 @@ priv fn extern_word(item: Ast_node$@): U8[] //< the storage word of an item `ext
     //< **std's `extern` declarations declare the runtime** (the reason a `kspl_*` function's body
     //< is in `gen/runtime/`). `KSPL_LINK` sets the runtime's linkage: in a library it is `static`.
     //< C refuses a `static` definition after an `extern` declaration. Any other declares C's.
-    //< **On bare metal, a library leaves outside what the image supplies**: a port's hook, an
-    //< atomic its core lacks, and libc's functions but those std defines itself.
+    //< **On bare metal, a library leaves outside what it does not hold**: a port's hook, an atomic
+    //< its core lacks, libc's functions but those std defines itself, and what only an OS gives.
     if !base_core.is_library() || !base_locate.is_std_file(item.loc.file())
         return "extern "
     if !base_core.config.is_freestanding || item.sym_ptr == null
@@ -47,9 +47,10 @@ priv fn extern_word(item: Ast_node$@): U8[] //< the storage word of an item `ext
     for hook in PORT_HOOKS
         if sym.name.equals(hook)
             return "extern "
-    if item.loc.file().equals("std/libc") && !sym.flags.is_published_by_program
-        return "extern "
-    return "KSPL_LINK "
+    is_held: =
+        sym.flags.is_published_by_program ||
+        !item.loc.file().equals("std/libc") && gen_runtime.defines(sym.name)
+    return "KSPL_LINK " if is_held else "extern "
 
 impl Ast_node
     priv fn is_exported(r: Ast_node$@): Bool //< whether the definition takes `KSPL_EXPORT`
@@ -215,7 +216,7 @@ impl Ast_node
                         cg.s("KSPL_UNUSED ")
 
                     // **A `$` array parameter is written by the type its body sees**, whose
-                    // elements follow the `$` (declare_param in sema/body/infer.kspl). The written
+                    // elements follow the `$` (resolve_param in sema/body/infer.kspl). The written
                     // type's C is `const`, and the same struct, so a prototype still matches.
                     if item.has_mut_binding_marker() && cg.env.is_array(item.type_id)
                         cg.t(item.type_id).s(" ").nm(p_name)
@@ -497,9 +498,7 @@ impl Ast_node
     fn const_goes_before_type(r: Ast_node$@, cg: Genc_ctx@, type_id: I32): Bool //<
         //< Whether, for a KSPL `const` declaration, C's `const` goes before the type name
         //< Where no type is written (`r == null`), the type ID alone decides it.
-        if cg.type_name_carries_const(type_id)
-            return false
-        return !r.const_goes_in_declarator()
+        return !cg.type_name_carries_const(type_id) && !r.const_goes_in_declarator()
 
     priv fn emit_struct_enum_fwd(r: Ast_node$@, cg: Genc_ctx$@)
         name: = r.get_decl_id_text()
@@ -646,26 +645,47 @@ impl Ast_node
         r.emit_param_list(cg, out_id)
         cg.s(")")
 
-fn emit_single_complex_type(cg: Genc_ctx$@, type_id: I32)
-    info: = cg.env.get_info(type_id)
-    m_str: = cg.mangled_in_scratch(type_id)
+fn emit_array_struct(cg: Genc_ctx$@, type_id: I32) //<
+    //< Defines the struct that a fixed-length array is in C
+    //< The version with immutable elements has no definition. It is an alias sharing the struct tag
+    //< with the plain type, already typedef'd in emit_complex_types_fwd.
+    elem: = cg.env.strip_array(type_id)
+    if cg.env.is_const(elem)
+        return
+    size: = sema_type_query.stored_elements(cg.env.array_len(type_id))
+    cg.s("struct \{cg.mangled_in_scratch(type_id)\} {\n    ")
+    cg.t(elem).s(" data[\{size\}];\n};\n")
 
-    switch info
-    case .array(base_id, size)
-        // The version with immutable elements has no definition. It is an alias sharing the struct
-        // tag with the plain type, already typedef'd in emit_complex_types_fwd.
-        if size != -1 && !cg.env.is_const(base_id)
-            // C does not allow a zero-length array (`data[0]` is a GNU extension). A zero-element
-            // array type comes only from an empty literal (`T[_]::{}`; sema rejects a written
-            // `T[0]`). So nothing can observe one element here (.len is 0, and no subscript passes
-            // the bounds check).
-            c_size: = 1 if size == 0 else size
-            cg.s("struct \{m_str\} {\n    ")
-            cg.t(base_id).s(" data[\{c_size\}];\n};\n")
+priv fn emit_complex_types_fwd(cg: Genc_ctx$@) //<
+    //< The names of the arrays and the function types
+    //< **They stand before everything that can name one**, a program's `typedef` included. A name
+    //< in them needs only the declarations above: C lets a declarator name an incomplete type.
+    defer $seen: = sema_type_naming.Mangle_seen(cg.env)
+
+    // **A type is admitted only once it is to be emitted** (`Mangle_seen.admit`).
+    for type_id in cg.env.complex_types
+        switch cg.env.get_info(type_id)
+        case .array(_base_id, size)
+            if size != -1 && seen.admit(type_id)
+                emit_array_typedef_fwd(cg, type_id, cg.mangled_in_scratch(type_id))
+        default {}
+    for type_id in cg.env.complex_types
+        emit_fn_typedef(cg, type_id, seen@)
+
+priv fn emit_fn_typedef(cg: Genc_ctx$@, type_id: I32, seen: sema_type_naming.Mangle_seen$@) //<
+    //< The `typedef` of the function type that `type_id` names, through pointers and `$` marks too
+    //< **C has no forward form of it**, so those of the function types in its signature come first.
+    //< A declarator alone cannot stand where a type is written by name (a generic's field, a
+    //< return, an inferred local).
+    switch cg.env.get_info(type_id)
+    case .pointer(base_id), .const_of(base_id)
+        emit_fn_typedef(cg, base_id, seen)
     case .fn_type(sig)
-        // A function pointer has a C name only through a typedef. A declarator alone cannot appear
-        // where a type is written by name (a generic's field, a return, an inferred local).
-        name: = base_core.arena.dup_str(m_str)
+        if !seen.admit(type_id)
+            return
+        emit_fn_typedef(cg, sig.ret_id, seen)
+        for p_id in sig.params
+            emit_fn_typedef(cg, p_id, seen)
         // A large result goes through a pointer, as `emit_c_declarator` writes it.
         out: = cg.sema.is_large_value(sig.ret_id)
         cg.s("typedef ")
@@ -673,7 +693,7 @@ fn emit_single_complex_type(cg: Genc_ctx$@, type_id: I32)
             cg.s("void")
         else
             cg.t_ret(sig.ret_id)
-        cg.s(" (*").s(name).s(")(")
+        cg.s(" (*").s(cg.mangled_in_scratch(type_id)).s(")(")
         if out
             cg.out_param(sig.ret_id, false)
             if sig.params.len > 0
@@ -686,17 +706,6 @@ fn emit_single_complex_type(cg: Genc_ctx$@, type_id: I32)
             cg.t(sig.params.get(i))
         cg.s(");\n")
     default {}
-
-priv fn emit_complex_types_fwd(cg: Genc_ctx$@)
-    defer $seen: = sema_type_naming.Mangle_seen(cg.env)
-
-    // **A type is admitted only once it is to be emitted** (`Mangle_seen.admit`).
-    for type_id in cg.env.complex_types
-        switch cg.env.get_info(type_id)
-        case .array(_base_id, size)
-            if size != -1 && seen.admit(type_id)
-                emit_array_typedef_fwd(cg, type_id, cg.mangled_in_scratch(type_id))
-        default {}
 
 priv fn emit_array_typedef_fwd(cg: Genc_ctx$@, type_id: I32, m_slice: U8[]) //<
     //< The forward typedef of a fixed-length array's struct, named `m_slice`

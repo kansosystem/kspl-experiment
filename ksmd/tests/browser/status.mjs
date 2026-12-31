@@ -4,7 +4,7 @@
 // The page count is checked against the pages the browser's own print to PDF makes of the same
 // document.
 // `statusBar(t)` takes the driver's calls and `main.mjs`'s helpers, and returns its sections.
-import { ALT, CTRL, H, SHIFT, check } from "./drive.mjs";
+import { ALT, CTRL, H, SHIFT, check, focusOf } from "./drive.mjs";
 
 const FENCE = "```";
 
@@ -89,8 +89,9 @@ export function statusBar({ page, media, js, until, press, type, select, click, 
       await click('.status-menu [role=menuitemcheckbox]:nth-child(1)');
       await shows(".figures", "Count 4 · Min 1 · Sum 7.5", "ticking Min and unticking Average change the figures at once");
       await press("Escape");
-      check(await js("!document.querySelector('.status-menu') && document.activeElement.matches('.figures')"),
-        "Esc closes the menu, and the focus goes back to the figures");
+      check(await js("!document.querySelector('.status-menu')") && await focusOf(js) === "0:0",
+        "Esc closes the menu, and the focus goes back to the chosen cells", await focusOf(js));
+      await js("document.querySelector('.figures').focus()");
       await press("Enter");
       check(await js("document.activeElement.matches('.status-menu [role=menuitemcheckbox]')"),
         "Enter on the figures opens the menu from the keyboard");
@@ -98,6 +99,7 @@ export function statusBar({ page, media, js, until, press, type, select, click, 
       await press("Enter");
       await shows(".figures", "Count 4 · Numerical count 3 · Min 1 · Sum 7.5", "and Down and Enter tick the next figure");
       await press("Escape");
+      check(await js("document.activeElement.matches('.figures')"), "opened by a key, the menu gives the focus back to the figures");
       await reload();
       await chooseAll();
       await shows(".figures", "Count 4 · Numerical count 3 · Min 1 · Sum 7.5", "the browser keeps the choice");

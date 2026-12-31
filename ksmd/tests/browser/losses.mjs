@@ -1,8 +1,8 @@
 // The served page, at each place where unsaved edits could be lost or a file overwritten: a
 // document the reader refuses, a file changed while a save waits, a reload, a step the source
 // limits refuse, a cell value the editor refuses, a draft the browser cannot hold, leaving the
-// page with nothing held, and a key typed while a draft is written. `losses(t)` takes
-// `served.mjs`'s helpers, and returns its sections.
+// page with nothing held, a key typed while a draft is written, and one typed as a dialog closes.
+// `losses(t)` takes `served.mjs`'s helpers, and returns its sections.
 import fs from "fs";
 import path from "path";
 import { CTRL, H, check } from "./drive.mjs";
@@ -22,8 +22,12 @@ const FULL = "IDBObjectStore.prototype.put = function () { " +
 const HOLD_WRITES = "(() => { const send = window.fetch; window.fetch = function (url, how) { " +
   "if (!how || how.method !== 'PUT' || window.putFree) return send.call(window, url, how); " +
   "return new Promise((go) => { window.putGo = () => go(send.call(window, url, how)); }); }; })();";
+// Loses the answer to the first write, though the server wrote the file.
+const LOSE_ANSWER = "(() => { const send = window.fetch; let lost = false; window.fetch = async function (url, how) { " +
+  "const got = await send.call(window, url, how); if (lost || !how || how.method !== 'PUT') return got; " +
+  "lost = true; throw new TypeError('Failed to fetch'); }; })();";
 
-export function losses({ withTab, idle, said, noticed, choose, typeAtEnd, openInDialog }) {
+export function losses({ withTab, idle, said, noticed, choose, typeAtEnd, openInDialog, grayPng }) {
   const held = (d) => d.until("document.querySelector('.menubar .state').textContent.includes('draft')");
   const state = (d) => d.js("document.querySelector('.menubar .state').textContent");
   const docName = (d) => d.js("document.querySelector('.menubar .doc-name').textContent");
@@ -35,6 +39,22 @@ export function losses({ withTab, idle, said, noticed, choose, typeAtEnd, openIn
   };
 
   return {
+    // A picture another program saved again shows as it is now, though the document says the same.
+    async pictureSavedAgain(ctx) {
+      const file = path.join(ctx.root, "pics/again.png");
+      fs.writeFileSync(file, grayPng(60, 40));
+      fs.writeFileSync(path.join(ctx.root, "again.ksmd"), `${H}:::image src="pics/again.png" alt="A"\n:::\n`);
+      await withTab(ctx, "?doc=again.ksmd", async (d) => {
+        const wide = (n) => d.until(`(document.querySelector('figure[data-to] img') || {}).naturalWidth === ${n}`);
+        const before = await wide(60);
+        fs.writeFileSync(file, grayPng(90, 30));
+        await focus(d);
+        check(before && await wide(90), "a picture whose file changed shows the new one once the page is looked at again",
+          await d.js("String((document.querySelector('figure[data-to] img') || {}).naturalWidth)"));
+      });
+      for (const name of ["pics/again.png", "again.ksmd"]) fs.unlinkSync(path.join(ctx.root, name));
+    },
+
     // A refused document never becomes the one a save writes to.
     async refusedOpen(ctx) {
       const before = ctx.disk("top.ksmd");
@@ -205,6 +225,52 @@ export function losses({ withTab, idle, said, noticed, choose, typeAtEnd, openIn
       fs.rmSync(path.join(ctx.root, "later.ksmd"), { force: true });
     },
 
+    // The message of such a save names Esc, so the cell takes the keys, wherever the person was.
+    async refusedCellLeft(ctx) {
+      fs.writeFileSync(path.join(ctx.root, "long.ksmd"), CELLS);
+      const open = "document.querySelector('#doc .cell-input')";
+      await withTab(ctx, "?doc=long.ksmd", async (d) => {
+        await d.openCell('#doc td[data-r="0"][data-c="0"]');
+        await d.js(`(() => { const i = ${open}; i.value = ${JSON.stringify(LONG)}; ` +
+          "i.dispatchEvent(new Event('input', { bubbles: true })); })()");
+        await d.click("#doc > p");
+        await d.press("End");
+        await d.type(" More.");
+        await d.press("s", CTRL);
+        await idle(d);
+        check(await d.js(`!!${open} && document.activeElement === ${open}`),
+          "a save from the text gives the keys to the open cell it cannot write", await said(d));
+        await d.press("Escape");
+        await d.press("s", CTRL);
+        await idle(d);
+        check(ctx.disk("long.ksmd") === CELLS.replace("Text.", "Text. More."),
+          "so Esc drops its text, and the next save writes the rest", `${await said(d)} ${JSON.stringify(ctx.disk("long.ksmd"))}`);
+      });
+      fs.rmSync(path.join(ctx.root, "long.ksmd"), { force: true });
+    },
+
+    // A save's answer was lost on the way, though the server wrote the file. The file then holds
+    // this page's own text, so the next save has nothing to ask, nor has a look at the page.
+    async answerLost(ctx) {
+      const file = path.join(ctx.root, "lost.ksmd");
+      const said1 = "(document.querySelector('.menubar .state').textContent || 'saved')";
+      for (const [what, again] of [["the next save", (d) => d.press("s", CTRL).then(() => idle(d))], ["a look at the page", focus]]) {
+        fs.writeFileSync(file, `${H}One.\n`);
+        await withTab(ctx, "?doc=lost.ksmd", async (d) => {
+          await typeAtEnd(d, 0, " More.");
+          await d.press("s", CTRL);
+          await idle(d);
+          const first = await said(d);
+          await again(d);
+          check(first.includes("could not be saved") && ctx.disk("lost.ksmd") === `${H}One. More.\n` &&
+            !(await noticed(d)).includes("changed on disk") && await d.js(said1) === "saved",
+          `after a save whose answer was lost, ${what} finds the edits in the file`,
+          `${first} | ${await said(d)} | ${await noticed(d)} | ${await d.js(said1)}`);
+        }, LOSE_ANSWER);
+      }
+      fs.rmSync(file, { force: true });
+    },
+
     // The browser keeps drafts, but its storage is full: no step may act as if one were held.
     async fullStore(ctx) {
       const before = ctx.disk("top.ksmd");
@@ -259,6 +325,37 @@ export function losses({ withTab, idle, said, noticed, choose, typeAtEnd, openIn
         await e.press("s", CTRL);
         await idle(e);
         fs.writeFileSync(path.join(ctx.root, "top.ksmd"), before);
+      });
+    },
+
+    // A key typed as a dialog on files closes goes where the person worked. A press on the dialog's
+    // button takes the page's caret, and the browser gives back the focus alone.
+    async typedAfterDialog(ctx) {
+      fs.writeFileSync(path.join(ctx.root, "asked.ksmd"), CELLS);
+      await withTab(ctx, "?doc=asked.ksmd", async (d) => {
+        const open = "document.getElementById('browse').open";
+        let n = 10;
+        for (const [command, button] of [["file-open", "cancel"], ["include", "cancel"], ["functions", "cancel"],
+          ["file-save-as", "cancel"], ["file-save-as", "ok"]]) {
+          for (const place of ["the chosen cell", "the text"]) {
+            const cell = place === "the chosen cell";
+            n += 1;
+            await d.click(cell ? '#doc td[data-r="0"][data-c="1"]' : "#doc p");
+            if (!cell) await d.press("End");
+            await d.menu(command);
+            await d.until(open);
+            await d.js(`document.querySelector('#browse .browse-name').value = 'asked-${n}'`);
+            await d.click(`#browse [data-browse="${button}"]`);
+            await d.until(`!${open}`);
+            await d.type(String(n));
+            if (cell) await d.press("Enter");
+            await idle(d);
+            const got = await d.js("ksmd.source()");
+            check(got.includes(cell ? `| ${n} |` : `${n}\n`),
+              `after a press on ${button} in the dialog of ${command}, what is typed goes into ${place}`, got);
+          }
+        }
+        for (const name of ["asked", "asked-19", "asked-20"]) fs.rmSync(path.join(ctx.root, `${name}.ksmd`), { force: true });
       });
     },
 

@@ -1,0 +1,175 @@
+//< A compile whose output names an executable (`ksplc <input.kspl> <output>`)
+//< It calls ksplc itself for the C, as `ksplc run` does (`run.kspl`), then the C compiler once.
+//< **No cache**: the caller, a Makefile, decides when to build.
+//< **A build works under names of its own, made from the output's whole name**, and its files take
+//< their last names once the program is built. So a failed build leaves the older program, and a
+//< person's C file beside the output stays. Two builds of one output take turns (`hold_output`).
+import ksplc/base/{cache as base_cache, core as base_core, locate as base_locate}
+import ksplc/tools/{libs as tools_libs, run as tools_run, run_start as tools_run_start}
+import std/{filepath, fs, io, str, sys}
+import std/list { List }
+import std/mem { Arena }
+
+priv const BUILD_OPT_FLAGS: U8[][3] = ::{ "-O2", "-g", "-fno-eliminate-unused-debug-types" } //<
+    //< The defaults, as a program ships: optimised, and `-g`, without which no crash is located
+    //< `--cflags` goes after them, so its `-O0` wins (the C compiler takes the last).
+    //< **The debug types stay, used or not**: a KSPL enum's case names sit in a C enum no variable
+    //< has as its type, so without the flag a debugger shows a case as its bare number.
+
+priv struct Build_files //< the paths of what one build writes, while it works or at its end
+    exe: U8[]
+    c: U8[] //< the generated C
+    libs: U8[] //< the C files and the libraries the program names
+
+fn build_program(input: U8[], output: U8[], cflags: U8[]) //<
+    //< It translates input to C, then compiles and links output
+    //< **This function does not return**: it exits with 0, or with the failing step's code. The
+    //< output's name was checked to name an executable (`output_kind` in `../cli.kspl`), so it is
+    //< no device, and the C beside it is never the output itself.
+    defer arena: = Arena(64 * 1024)
+    if !fs.exists(input)
+        io.err().s("ksplc: no such file: \{input\}\n")
+        sys.exit(1)
+    tools_run.exit_if_refused("ksplc", input)
+    dir: = filepath.get_dir_name(output)
+    if dir.len > 0
+        fs.mkdir_all(dir) catch e
+            io.err().s("ksplc: cannot make the folder \{dir\}: \{e\}\n")
+            sys.exit(1)
+    _lock: = hold_output(output, arena) // let go by the OS as ksplc ends
+    own: = arena.text().s(output).s(".ksplc").take()
+    made: = Build_files::{ .exe = arena.text().s(own).s(".exe").take(),
+        .c = arena.text().s(own).s(".c").take(),
+        .libs = arena.text().s(own).s(".libs").take() }
+    $gen: = List<|U8[]|>(arena)
+    tools_run.append_child_ksplc(gen@, arena)
+    gen.push(arena.text().s("--emit-libs=").s(made.libs).take())
+    gen.push(input)
+    gen.push(made.c)
+    code: = tools_run_start.spawn_or_exit(gen@, "ksplc", "")
+    if code != 0
+        sys.exit(code)
+    $named_libs: = List<|U8[]|>(arena)
+    if !tools_libs.append_named_libs(made.libs, named_libs@, arena)
+        io.err().s("ksplc: the compile left no list of libraries (\{made.libs\})\n")
+        sys.exit(1)
+    if tools_libs.report_own_assembler("ksplc", named_libs@)
+        fs.remove_path(made.c) catch {}
+        fs.remove_path(made.libs) catch {}
+        sys.exit(1)
+    stem: = filepath.strip_last_ext(output)
+    windows: = tools_run.target_kind(arena).windows
+    kept: = Build_files::{ .exe = tools_run_start.linked_name_on(output, windows, arena),
+        .c = arena.text().s(stem).s(".c").take(),
+        .libs = arena.text().s(stem).s(".libs").take() }
+    keeps_c: = may_replace(kept@, named_libs@, arena)
+    // The order the link needs: the C first, then the C files `##compile` names, compiled in this
+    // same step with the same flags. The program's libraries go before the common ones (they can
+    // need `-lm`), as `ksplc run` links. GNU ld resolves from the left only.
+    $cc: = List<|U8[]|>(arena)
+    cc.push(tools_run.cc_name())
+    cc.push(tools_run.RUN_CFLAGS)
+    cc.push_all(U8[][]::BUILD_OPT_FLAGS)
+    if keeps_c // a debugger is told the name the C has afterwards
+        cc
+            .push(arena.text().s("-fdebug-prefix-map=").s(made.c).c('=').s(kept.c).take())
+    // **`--sanitize` is the one way to ask**: `-fsanitize=` in `--cflags` is refused
+    // (`check_sanitize` in `../cli.kspl`).
+    if base_core.config.sanitize.len > 0
+        cc
+            .push(arena.text().s("-fsanitize=").s(base_core.config.sanitize).take())
+    for w in cflags.split(' ', arena)
+        if w.len > 0
+            cc.push(w)
+    cc.push(made.c)
+    cc.push_all(named_libs.slice())
+    tools_run.append_link_libs(cc@, arena)
+    tools_run.append_exe_flags(cc@, arena)
+    cc.push("-o")
+    cc.push(made.exe)
+    cc_code: = tools_run_start.spawn_or_exit(cc@, tools_run.cc_name(), "")
+    if cc_code != 0
+        fs.remove_path(made.libs) catch {}
+        io.err().s("ksplc: the C compiler failed on \{made.c\}")
+        for word in named_libs
+            if tools_libs.names_c_file(word)
+                io.err().s(" or on the C files a ##compile names")
+                break
+        io.err().c('\n')
+        sys.exit(cc_code)
+    // **The program takes its name first**, and then the C it was built from.
+    if !take_name(made.exe, kept.exe)
+        tools_run_start.report_unwritten(kept.exe)
+        for path in U8[][]::{ made.exe, made.c, made.libs }
+            fs.remove_path(path) catch {}
+        sys.exit(1)
+    move_debug_folder(made.exe, kept.exe, arena)
+    if !keeps_c
+        fs.remove_path(made.c) catch {}
+        fs.remove_path(made.libs) catch {}
+    else if !take_name(made.c, kept.c) || !take_name(made.libs, kept.libs)
+        io.err().s("ksplc: cannot write \{kept.c\} or \{kept.libs\}\n")
+        sys.exit(1)
+    sys.exit(0)
+
+priv const MAX_BUILD_SLOTS: Sz = 256 //< how many outputs' locks the cache keeps
+priv const BUILD_SLOT_SPARE_SECS: I64 = 3600 //< a lock used this recently stays, past that count
+
+priv fn hold_output(output: U8[], arena: Arena$@): fs.File_lock? //<
+    //< The output's lock, once no other build of the same output holds it
+    //< **The names a build works under are the output's**, so two builds at once would take each
+    //< other's files. The OS releases the lock if ksplc dies. It lies in the cache, since beside
+    //< the output it would stay for good. **Without a cache folder the build goes on unlocked.**
+    defer $root: = str.Str()
+    if !base_cache.append_cache_root(root@) ||
+        base_cache.refused_root(root.slice(), arena).len > 0
+        return .none
+    slots: = filepath.join(root.slice(), base_cache.BUILD_KIND, arena)
+    hex: = base_cache.hash_hex(base_locate.canonical_path(output))
+    slot: = filepath.join(slots, U8[]::hex, arena)
+    is_new: = !fs.is_dir(slot)
+    fs.mkdir_all(slot) catch
+        return .none
+    if is_new
+        base_cache.prune_dirs(slots, base_cache.HASH_HEX_LEN, MAX_BUILD_SLOTS,
+            BUILD_SLOT_SPARE_SECS, slot, arena)
+    lock: =
+        fs.File_lock.take(filepath.join(slot, base_cache.LOCK_NAME, arena)) catch
+            return .none
+    return .some(lock)
+
+priv fn may_replace(kept: Build_files@, named: List<|U8[]|>@, arena: Arena$@): Bool //<
+    //< Whether the C and the list take their names beside the program
+    //< They do where nothing stands there, or a C that ksplc wrote. **A C file the program names
+    //< stays**, one ksplc wrote included (a library's, by `##compile`).
+    at: = base_locate.canonical_path(kept.c)
+    for word in named
+        if tools_libs.names_c_file(word) && base_locate.canonical_path(word).equals(at)
+            return false
+    if !fs.exists(kept.c)
+        return !fs.exists(kept.libs)
+    head: =
+        io.read_file_capped(kept.c, base_core.GENERATED_C_LINE.len, arena) catch ""
+    return head.equals(base_core.GENERATED_C_LINE)
+
+priv fn take_name(from: U8[], to: U8[]): Bool //<
+    //< renames one of the build's files; false if it cannot
+    //< **A file no longer there is no failure**: another build of this output has just moved it.
+    fs.rename_path(from, to) catch
+        return !fs.exists(from)
+    return true
+
+priv fn move_debug_folder(from: U8[], to: U8[], arena: Arena$@) //<
+    //< Gives the debug information clang leaves beside a program on macOS the program's name
+    //< A debugger looks for the folder `<program>.dSYM`, and in it for a file of the same name.
+    made: = arena.text().s(from).s(".dSYM").take()
+    if !fs.is_dir(made)
+        return
+    inside: = filepath.join(made, "Contents/Resources/DWARF", arena)
+    fs.rename_path(filepath.join(inside, filepath.get_file_name(from), arena),
+        filepath.join(inside, filepath.get_file_name(to), arena)) catch {}
+    kept: = arena.text().s(to).s(".dSYM").take()
+    base_cache.remove_cache_dir(kept, DEBUG_FOLDER_LEVELS, arena)
+    fs.rename_path(made, kept) catch {}
+
+priv const DEBUG_FOLDER_LEVELS: Sz = 5 //< folders in a `.dSYM`, one in another, itself included

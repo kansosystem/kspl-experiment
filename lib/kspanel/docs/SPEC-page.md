@@ -325,6 +325,7 @@ data: {"n":7,"set":[{"id":9,"cells":[{"row":4,"column":2,"text":"●","tint":"gr
 * **It shows a splitter's divider as a `separator` that takes the focus.** It sends the divider's place when a drag ends, and at each arrow key, Home or End.
 * **It hides a part with `display: none`**, so the part takes no room. The focus inside it moves first to the next control in sight, or else to the one before.
 * **With `follow`, it changes the window's size by the part's room.** That is the part's width in a row or a splitter whose panes stand side by side, and else its height. The room is the part's own length, its label's and the divider's, with the gap before each. The page measures it as the part hides, and grows the window by the same room as it shows again.
+* **A press of a button that holds, let go beside it or taken to scroll the page, is no press.** Its `down` then has no `false`, and the next `true` takes its place.
 * **It puts the menu bar above the window's parts.** A menu opens on a press or a key, not under a passing pointer. Escape closes it, and gives the focus back.
 * **It opens a part's own menu on that part's `contextmenu` event**, unless Shift is held with the right button.
 * **It shows a question in the browser's own modal dialog.** A message's first button has the focus first. Escape sends the answer that gives the question up, the last button's. The dialog stays until a frame takes it away.

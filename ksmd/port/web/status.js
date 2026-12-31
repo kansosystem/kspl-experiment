@@ -158,7 +158,7 @@ function ksmdStatus(ks) {
       }
       menu.appendChild(b);
     }
-    ks.popup(menu, "menu", { at: from, above: true, from, back: () => from.focus() });
+    ks.popup(menu, "menu", { at: from, above: true, from });
   }
 
   ks.status = {

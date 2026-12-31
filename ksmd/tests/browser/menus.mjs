@@ -32,6 +32,22 @@ export function menus({ browser, page, js, until, press, type, select, click, cl
       "and 1,000 compares as the number the column shows so");
     check(await above(["0.1", "0.75"], ' formats="percent:0"', "50%") === "01",
       "and 50% as the number a column of percent shows so");
+    for (const [code, five] of [["INR", "₹5.00"], ["CNY", "CN¥5.00"], ["CAD", "CA$5.00"], ["CHF", "CHF 5.00"], ["BRL", "BRL\u00a05"]]) {
+      check(await above(["4", "9.99", "70", "1234.5"], ` formats="currency:${code}:2"`, five) === "0111",
+        `and ${five} as that amount`, await rowsShown(js));
+    }
+  },
+
+  // A colour rule Equal to a value meets the cell that shows it, a date and true as well as text.
+  async ruleOfEachKind() {
+    for (const [value, cells, want] of [["2026-02-01", ["2026-02-01", "2026-02-02", '"2026-02-01"'], "101"],
+      ["2026/2/1", ["2026-02-01", "2026-02-02"], "10"], ["true", ["=1<2", "=2<1"], "10"], ["Done", ['"done"', '"Do"'], "10"],
+      ["#DIV/0!", ["=1/0", "0"], "10"]]) {
+      await load(`${H}:::table name="t" rules="=${value};fill:#ffc7ce"\n| "a" |\n${cells.map((c) => `| ${c} |\n`).join("")}:::\n`);
+      const met = await js("Array.from(document.querySelectorAll('#doc tbody td'))" +
+        ".map((td) => (getComputedStyle(td).backgroundColor === 'rgb(255, 199, 206)' ? 1 : 0)).join('')");
+      check(met === want, `a rule Equal to ${value} colours the cells that show it`, met);
+    }
   },
 
   // A group's button takes the open cell first, as a menu's command does: where the column refuses

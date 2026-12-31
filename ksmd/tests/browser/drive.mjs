@@ -43,7 +43,6 @@ export const H = "%ksmd 2\n\n";
 export const check = (ok, what, detail) => verdict.check(ok, what, detail);
 // The selector of the document's first cell at data row `r` and column `c`.
 export const cellAt = (r, c) => `#doc td[data-r="${r}"][data-c="${c}"]`;
-// The text that cell shows, read through a tab's `js`.
 // Where the keys go: the chosen cell as "row:column", the document as "doc", or else the focused
 // element's name, class or tag.
 export const focusOf = (js) => js(`(() => {
@@ -54,6 +53,28 @@ export const focusOf = (js) => js(`(() => {
   return a.getAttribute("aria-label") || a.className || a.tagName;
 })()`);
 
+// What hides the place the keys go to, the caret or the cell that holds the focus, or the element
+// at `sel`: a bar at the window's edge, a table's names or the columns that stay. "" for nothing.
+export const hiddenBy = (js, sel = "") => js(`(() => {
+  const box = (e) => e.getBoundingClientRect();
+  const at = ${sel ? `document.querySelector('${sel}')` : 'document.activeElement.closest("#doc :is(td, th)")'};
+  const s = getSelection();
+  if (!at && s.rangeCount === 0) return "no caret";
+  const n = s.focusNode;
+  const caret = document.createRange();
+  if (!at) caret.setStart(n, s.focusOffset);
+  // An empty line shows its placeholder's place.
+  const r = at ? box(at) : caret.getClientRects().length ? box(caret) : box(n.childNodes[s.focusOffset] || n);
+  const head = at && at.closest("tbody") && at.closest("table").tHead;
+  const over = { "the header": box(document.querySelector(".top")).bottom - r.top,
+    "the status bar": r.bottom - box(document.querySelector(".status-bar")).top,
+    "the table's names": head ? box(head).bottom - r.top : 0,
+    "the first column": head && at.dataset.c !== "0" ? box(head.rows[0].cells[1]).right - r.left : 0,
+    "the window's right edge": r.right - document.documentElement.clientWidth, "its left edge": -r.left };
+  return Object.keys(over).filter((k) => over[k] > 1).map((k) => k + " by " + Math.round(over[k])).join(", ");
+})()`);
+
+// The text that cell shows, read through a tab's `js`.
 export const cellText = (js, r, c) => js(`document.querySelector('${cellAt(r, c)}').textContent`);
 // Which data rows show, from the top, as 1 for shown and 0 for hidden: every table's rows in the
 // document, or those of the table `within` selects.
@@ -254,8 +275,8 @@ export function driver(page) {
   }
 
   // A press at an element's middle. An element of the document that stands out of sight, or
-  // under the header, is scrolled into the middle of the room under the bars first, as a person
-  // scrolls to it.
+  // behind the header, its table's heading or the status bar, is scrolled into the middle of the
+  // room between them first, as a person scrolls to it.
   // So is an element of a dialog that scrolls, where its sticky buttons can cover it.
   async function click(selector, modifiers = 0) {
     const box = await sighted(selector);
@@ -276,14 +297,20 @@ export function driver(page) {
   async function sighted(selector) {
     return js(`(() => {
       const el = document.querySelector(${JSON.stringify(selector)});
-      const top = document.querySelector('.top').getBoundingClientRect().bottom;
+      // A table's heading stays in sight over its rows, so a cell behind it takes no press.
+      const heading = el.closest('tbody') && el.closest('table').tHead;
+      const top = document.querySelector('.top').getBoundingClientRect().bottom +
+        (heading ? heading.getBoundingClientRect().height : 0);
+      const foot = document.querySelector('.status-bar').getBoundingClientRect().top;
       let r = el.getBoundingClientRect();
       const dialog = el.closest('dialog');
-      // **A cell in the document has its middle put at the middle of the room under the page's
-      // bars**, not of the window, so a cell taller than the room still has its middle in sight. In a window 200 pixels tall the middle of the window stood under the bars on
-      // Windows, whose fonts make them taller, and the press hit the formula bar.
-      if (el.closest('#doc') && (r.top < top || r.bottom > window.innerHeight)) {
-        window.scrollBy(0, r.top + r.height / 2 - (top + window.innerHeight) / 2);
+      // **A cell in the document has its middle put at the middle of the room between the page's
+      // bars**, not of the window, so a cell taller than the room still has its middle in sight.
+      // In a window 200 pixels tall the middle of the window stood under the bars on Windows,
+      // whose fonts make them taller, and the press hit the formula bar. The status bar counts
+      // too: a cell behind it takes no press.
+      if (el.closest('#doc') && (r.top < top || r.bottom > foot)) {
+        window.scrollBy(0, r.top + r.height / 2 - (top + foot) / 2);
         r = el.getBoundingClientRect();
       } else if (dialog && dialog.scrollHeight > dialog.clientHeight) {
         el.scrollIntoView({ block: "center" });

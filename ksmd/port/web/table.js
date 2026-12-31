@@ -274,9 +274,10 @@ function ksmdTable(ks) {
   }
 
   // Measures each table's row numbers, so its first column stays in sight just right of them
-  // (`--first-left` in `tools.css`). Every width is read first, then every one is set, so the page
-  // is laid out once. A table an include shows is measured too: it scrolls sideways as well.
-  // A width on the screen is divided by the document's zoom, which scales the property again.
+  // (`--first-left` in `tools.css`), and all that stays, which a cell scrolled to is to clear.
+  // Every size is read first, then every one is set, so the page is laid out once. A table an
+  // include shows is measured too: it scrolls sideways as well.
+  // A size on the screen is divided by the document's zoom, which scales the property again.
   // The columns stay only in a table the page can scroll past sideways (`pinned`): one whose left
   // edge lies within the page's sideways scroll.
   function pin() {
@@ -285,13 +286,15 @@ function ksmdTable(ks) {
     const page = document.scrollingElement;
     const room = page.scrollWidth - page.clientWidth;
     const reads = wraps.map((wrap) => {
-      const corner = wrap.querySelector("thead tr:first-child > th:first-child");
+      const head = wrap.grid.tHead;
+      const [numbers, first] = [0, 1].map((c) => head.rows[0].cells[c].getBoundingClientRect().width / zoom);
       const left = wrap.getBoundingClientRect().left + window.scrollX;
-      return [corner ? corner.getBoundingClientRect().width / zoom : 0, room > left];
+      return [room > left, { "first-left": numbers, "first-end": numbers + first,
+        "names-height": head.getBoundingClientRect().height / zoom }];
     });
     wraps.forEach((wrap, i) => {
-      wrap.style.setProperty("--first-left", `${reads[i][0]}px`);
-      wrap.classList.toggle("pinned", reads[i][1]);
+      wrap.classList.toggle("pinned", reads[i][0]);
+      for (const [name, px] of Object.entries(reads[i][1])) wrap.style.setProperty(`--${name}`, `${px}px`);
     });
   }
   // A change of the window, the zoom or the contents' width can make the page scroll sideways, or
@@ -392,35 +395,37 @@ function ksmdTable(ks) {
 
   function rename(block) {
     const was = ks.view.blocks()[block].dataset.name;
-    const name = window.prompt("Table name", was);
-    if (name === null || name === was) return null;
-    return ks.act("ksmd_web_rename_table", block, ks.put(name));
+    return ks.ask("Table name", was,
+      (name) => (name === was ? null : ks.act("ksmd_web_rename_table", block, ks.put(name))));
   }
 
   // Sets the number format of the chosen cells as one step, as Excel does; a currency asks for its
-  // code. Whole columns, chosen by their letters, take it as the column's own, which new rows
+  // code. Whole columns, chosen by their letters or as the table, take it as their own, which new rows
   // follow too; the cells' own formats there go. General and the plain date are a cell's
   // `general`, which shows its value as calculated over any format of its column.
   function format(block, name) {
     const r = ks.range.rect();
-    const rows = size(block).rows;
-    const whole = r.r1 <= 0 && r.r2 === rows - 1 && (r.r2 > r.r1 || r.r1 < 0);
+    const lines = ks.range.lines();
+    const whole = ks.range.whole() || (!!lines && !lines.rows);
+    // The hidden rows, which cells' own formats pass over, go before the text of one.
+    const kept = ks.range.hiddenRows(block, r.r1, r.r2).join(",");
+    const after = (text) => [kept.length, ks.put(kept + text) - kept.length];
     const kinds = { "format-none": "", "format-number": "number:2", "format-grouped": "grouped:0",
       "format-percent": "percent:0", "format-date": "", "format-date-slash": "date:yyyy/mm/dd" };
     if (name in kinds) {
       if (whole) return ks.act("ksmd_web_column_format", block, r.c1, r.c2, ks.put(kinds[name]));
-      return ks.act("ksmd_web_cell_look", block, r.r1, r.c1, r.r2, r.c2, 5, ks.put(kinds[name] || "general"));
+      return ks.act("ksmd_web_cell_look", block, r.r1, r.c1, r.r2, r.c2, 5, ...after(kinds[name] || "general"));
     }
     if (name === "format-more" || name === "format-fewer") {
       const more = name === "format-more" ? 1 : 0;
       if (whole) return ks.act("ksmd_web_column_places", block, r.c1, r.c2, more);
-      return ks.act("ksmd_web_cell_places", block, r.r1, r.c1, r.r2, r.c2, more);
+      return ks.act("ksmd_web_cell_places", block, r.r1, r.c1, r.r2, r.c2, more, ks.put(kept));
     }
-    const code = window.prompt("Currency code, such as USD, EUR or JPY", "USD");
-    if (code === null) return null;
-    const typed = ks.put(code.trim().toUpperCase());
-    if (whole) return ks.act("ksmd_web_column_currency", block, r.c1, r.c2, typed);
-    return ks.act("ksmd_web_cell_currency", block, r.r1, r.c1, r.r2, r.c2, typed);
+    return ks.ask("Currency code, such as USD, EUR or JPY", "USD", (typed) => {
+      const code = typed.trim().toUpperCase();
+      if (whole) return ks.act("ksmd_web_column_currency", block, r.c1, r.c2, ks.put(code));
+      return ks.act("ksmd_web_cell_currency", block, r.r1, r.c1, r.r2, r.c2, ...after(code));
+    });
   }
 
   // Marks the cell the table commands act on, while no cell is open.
@@ -513,21 +518,23 @@ function ksmdTable(ks) {
   function askCaption(block) {
     const wrap = ks.view.blocks()[block];
     const cap = wrap.querySelector(".table-caption");
-    const typed = window.prompt("Caption, shown above the table. Leave it empty for none.",
-      cap ? cap.textContent : "");
-    if (typed === null) return null;
-    return ks.act("ksmd_web_table_caption", block, ks.put(typed.trim()));
+    return ks.ask("Caption, shown above the table. Leave it empty for none.", cap ? cap.textContent : "",
+      (typed) => ks.act("ksmd_web_table_caption", block, ks.put(typed.trim())));
   }
 
-  // Asks for the chosen cell's link; an empty answer takes it away.
-  function askLink() {
-    const c = ks.cell;
+  // Asks for the chosen cell's link; an empty answer takes it away. A cell that holds no text takes
+  // no answer, so it is told before the question.
+  function askLink(c) {
     const wrap = ks.view.blocks()[c.block];
-    const now = wrap.links.get(`${c.row} ${c.column}`) || "https://";
-    const to = window.prompt("Link the cell's text to an https:, http: or mailto: address. Leave it " +
-      "empty to take the link away.", now);
-    if (to === null) return null;
-    return ks.act("ksmd_web_cell_link", c.block, c.row, c.column, ks.put(to.trim()));
+    const link = wrap.links.get(`${c.row} ${c.column}`);
+    const text = wrap.values[c.row][c.column][0] === ks.CELL.TEXT && !ks.cellText(c.block, c.row, c.column).startsWith("=");
+    if (!link && !text) {
+      ks.say("Only a cell that holds text takes a link. Type its text first.");
+      return null;
+    }
+    return ks.askLink("Link the cell's text to an https:, http: or mailto: address. Leave it " +
+      "empty to take the link away.", link || "https://",
+    (to) => ks.act("ksmd_web_cell_link", c.block, c.row, c.column, ks.put(to)));
   }
 
   // What a screen reader says of a chosen cell: its value and address as its name, as a
@@ -560,8 +567,8 @@ function ksmdTable(ks) {
 
   // The commands on a table's rows and columns, and on the table as a whole. Each acts on every
   // row or column the range spans, as one step: with rows 2 to 3 chosen, Insert row above inserts
-  // two rows, as Excel does. A row that a filter or a closed group hides counts for none: Remove
-  // row leaves it, and Insert row above inserts one row for each row in sight. While rows of the
+  // two rows, as Excel does. A row or a column that is hidden counts for none: Remove row leaves
+  // it, and Insert row above inserts one row for each row in sight. While rows of the
   // table are cut, Insert row above inserts them instead, and Insert column left the columns
   // (`CUT_FORMS` in `commands.js`). A filter stays, and shows a new row until it is chosen again
   // (`filter.js`).
@@ -575,10 +582,10 @@ function ksmdTable(ks) {
     const r = ks.range.rect();
     const first = rows ? Math.max(r.r1, 0) : r.c1;
     const last = rows ? Math.max(r.r2, 0) : r.c2;
-    const hidden = rows ? ks.range.hiddenRows(c.block, first, last) : [];
-    const removes = what === E.REMOVE_ROWS;
+    const hidden = (rows ? ks.range.hiddenRows : ks.range.hiddenColumns)(c.block, first, last);
+    const removes = what === E.REMOVE_ROWS || what === E.REMOVE_COLUMNS;
     return ks.act("ksmd_web_table_edit", c.block, what, after ? last + 1 : first,
-      last - first + 1 - (removes ? 0 : hidden.length), ks.put(removes ? hidden.join(",") : ""));
+      last - first + 1 - (removes ? 0 : hidden.length), ks.put(rows && removes ? hidden.join(",") : ""));
   };
   ks.handle(["row-above", "row-below", "row-remove"], editLines,
     { table: true, repeat: true, when: (c) => c.row >= 0 });
@@ -648,7 +655,7 @@ function ksmdTable(ks) {
     // An action taken by an earlier listener of the same event can do so, as Enter in a cell's
     // box or a paste on a chosen cell. The event still belongs to the cell, or the text took it too.
     owns: (target) => !!(target && target.closest && target.closest(".table, td[data-r], th[data-r]")),
-    // Keeps the open cell open while the focus is elsewhere, or lets it be taken again on a blur.
+    // Keeps the open cell open while the focus is elsewhere, or lets a focus elsewhere take it.
     hold: box.hold,
     // Opens a cell with text typed in and part of it selected, as AutoSum leaves its formula.
     openWith: box.openWith,

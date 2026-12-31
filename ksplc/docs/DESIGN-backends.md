@@ -80,7 +80,7 @@ A Result (`T!E`) is `std/lang`'s enum `Result<|T, E|>`, laid out as any enum wit
 
 The sources `ksplc/gen/runtime/{core,hosted,freestanding}.{h,c}` and `hosted_*.c` are built into ksplc with `embed` (as in "Keeping the grammar and the AST node kinds in step" in [`DESIGN-compiler.md`](DESIGN-compiler.md)). genc writes the hosted or the freestanding set into every generated `.c`, unconditionally. **So their reachability differs from an ordinary KSPL file's**, which reaches the output only if the entry file imports it, directly or not.
 
-That matters for the calls clang inserts where the KSPL source shows none, such as `__aeabi_memclr4` (ARM's AAPCS helpers) and `kspl_bounds_check`. Written as a KSPL `pub fn`, such a helper vanishes whenever its file is unreachable. So the helpers that must not appear in KSPL's call graph live in `runtime/*.c` (`kspl_atomic_add` / `kspl_atomic_cas`, the AAPCS memclr/memcpy family, `kspl_get_sp` and so on).
+That matters for the calls clang inserts where the KSPL source shows none, such as `__aeabi_memclr4` (ARM's AAPCS helpers) and `kspl_bounds_check`. Written as a KSPL `pub fn`, such a helper vanishes whenever its file is unreachable. So the helpers that must not appear in KSPL's call graph live in `runtime/*.c` (`kspl_atomic_add` / `kspl_atomic_cas`, the `__aeabi_mem*` family, `kspl_get_sp` and so on).
 
 **Each target is split into a declaration half (`.h`) and a body half (`.c`).**
 
@@ -176,14 +176,26 @@ Caution: **Keep the reference a call.** A `declare` alone, or one listed in `@ll
 C needs a name declared before it is used. So `emit_file_node` writes everything in a strict *topological* order, each item after what it needs. The C compiler's forward-reference errors (undeclared identifier, incomplete type) are ruled out by construction.
 
 1. **Forward declarations** (`emit_forward_declarations`) of structs, enums, compound types, aliases and externs.
+   * **A function type's typedef stands among them** (`emit_fn_typedef`). C cannot name a function-pointer type without one, and a generic's field, a return type or an inferred local writes the type by name. A typedef has no forward form, so it comes before everything that can name it, a program's own `typedef` included. It waits only for the function types in its signature, since a declarator can name an incomplete struct.
 2. **Bodies in dependency order** (`collect_pending_nodes` → `resolve_pending_queues`). Struct, enum and trait bodies, and the compound-type structs (slice, array), pass through a dependency queue (`dep_queue`) and come out topologically sorted. A true cycle falls back to forced output.
-   * **A function type's typedef goes on the same queue** (`emit_single_complex_type`). C cannot name a function-pointer type without one, and a generic's field, a return type or an inferred local writes the type by name. A typedef has no forward form, so whatever names one, even through a pointer, waits for it (`fn_typedef_named_by` in `ksplc/gen/c/root.kspl`). The typedef itself waits only for other function types, since a declarator can name an incomplete struct.
 3. **All function prototypes** (`emit_function_prototypes`), always before the variables and constants, so a generated vtable constant can name a thunk in its initializer.
 4. **Global variables and vtable constants** (`emit_top_level_vars`), also in dependency order. A C static initializer can only name what is defined above it. `const M: Sz = n * 3;` with `n` declared later would fail with "initializer element is not a compile-time constant". Step 2's work-list scheme emits a variable once its initializer names nothing unemitted, and emits a cycle as it stands (sema's `check_static_initializer` reports it). Type annotations are not examined: sema has folded array lengths to numbers.
 5. **Function and method bodies**, and the stmt_blocks (`emit_functions_and_impls`).
 6. **`main`** (`emit_main_function`).
 
-**A `#line` goes before every statement, not only where the line changes** (`emit_stmt` in `gen/c/stmt.kspl`). C counts each line past a directive as one more source line. Lower expands one line into several statements (`x: = f()!` becomes a temporary, an `if` and a `throw`). So the `throw`'s `KSPL_RECORD_TRACE` would read two lines past the `!`. A loop's `for` gets one of its own after its init. **The route a `!` records is genllvm's too**: it calls the same runtime functions with the line `sema.line_of` gives and the file `recorded_name_to` writes (`base/locate.kspl`). **Both take the function's name from `traced_name_to`** (`lower/abi.kspl`): `ksxml.tree.read`, not the C name. Only the compiler knows where a C name's module ends. The path a frame records can hold any folders before a package.
+**A `#line` goes before every statement, not only where the line changes** (`emit_stmt` in `gen/c/stmt.kspl`). C counts each line past a directive as one more source line. Lower expands one line into several statements (`x: = f()!` becomes a temporary, an `if` and a `throw`). So the `throw`'s `KSPL_RECORD_TRACE` would read two lines past the `!`. A loop's `for` gets one of its own after its init.
+
+**A closing brace holds code too, so it takes a line.** Without one, a debugger stepped from the end of a loop into the function below it. A breakpoint there stopped here as well.
+
+| The brace that ends | The code in it | The line it takes |
+| :-- | :-- | :-- |
+| a loop | the jump back | the loop's own |
+| a branch or a `case` | the jump past the others | its last statement's, which has run by then |
+| a function | the return | the heading's. An early `return` reaches it too, so the last statement may never have run |
+
+The C `main` takes its lines from the runtime's `hosted.c`, so no breakpoint in the program stops in the start-up code.
+
+**The route a `!` records is genllvm's too**: it calls the same runtime functions with the line `sema.line_of` gives and the file `recorded_name_to` writes (`base/locate.kspl`). **Both take the function's name from `traced_name_to`** (`lower/abi.kspl`): `ksxml.tree.read`, not the C name. Only the compiler knows where a C name's module ends. The path a frame records can hold any folders before a package.
 
 **The generated C is kept free of warnings**, or a new one goes unnoticed. `make test-c-warnings` (`tests/suite/c_warnings_test.kspl`) compiles the generated C of ksplc, of `make debug`'s executable and of `--freestanding` with `-std=c99 -pedantic -Wall -Wextra -O2 -fsyntax-only` on every C compiler found, and fails on a single warning. `-pedantic` holds the C to ISO C99 ("The generated C is ISO C99, and GNU C too"). It also builds the `--freestanding` C as a compiler without GNU C would, as that section says.
 
@@ -296,6 +308,12 @@ The verdict is two functions in `gen/c/expr.kspl`, used by both `emit_binary_exp
 | A cast whose target is an aggregate (an immutable element read as its own type) | The operand alone (`emit_as_cast` in `gen/c/expr_postfix.kspl`) | C casts to a scalar type only |
 
 * **The same C builds in GNU C mode** (`-std=gnu11`), which gcc and clang take where no `-std` is given. It builds as C23 too, which gcc reads there from version 15 on. A person who builds the C by hand, or inside a GNU-mode build, then meets no error far from the KSPL name. That mode predefines `linux` and `unix`, and `i386` on 32-bit x86, as macros. So a name spelled like one takes the suffix, as a name with no lower-case letter does (`is_gnu_macro` in `base/c_name.kspl`). The words that only those modes keep as keywords take it too (`asm`, `nullptr`; `is_later_c_keyword`). `tests/suite/decl_macros_test.kspl` builds in GNU mode every name the C compiler lists there.
+* **What a C compiler can get wrong is turned off in the C itself**, by a pragma (`gen/runtime.kspl`, `gen/c/root.kspl`). So it stays off in a build made by hand.
+  * clang and gcc can join `a * b + c` into one operation, which rounds once. gcc does so in its default mode, not in `-std=c99`.
+  * gcc's points-to analysis can drop a store that counts an owner. The value is then freed while it is used. `make test-random-equiv` found it.
+  * gcc assumes that an `I64@` and an `F64@` never meet, though a cast can make them meet. clang has no pragma for this, so its builds need `-fno-strict-aliasing`.
+  * clang drops a read through a pointer it can prove null, and the program goes on with 0. It has no pragma for this either, so its builds need `-fno-delete-null-pointer-checks`. The LLVM backend marks each function `null_pointer_is_valid`, which means the same. The cost is under 0.4% of the instructions, measured on ksplc and on a program of loops, a map and a list.
+  * On an Arm core, any such pragma turns on again what gcc turns off for that core. So the C turns each one off again. On a Cortex-M0, `-fipa-ra` is one: with it, a caller trusts a register that the callee overwrites, and the program stops. The others only cost bytes.
 * **What stays compiler-specific is named and guarded.** `KSPL_UNUSED`, `KSPL_EXPORT` and `KSPL_SECTION` expand to GNU attributes or nothing (`runtime/core.h`). `KSPL_SECTION_OPEN` and `KSPL_SECTION_CLOSE` are empty unless a port defines them as its compiler's pragmas. The runtime's attributes, `__thread` (`KSPL_PER_THREAD`), `__atomic_*` builtins, `__builtin_frame_address` and `asm_volatile`'s `__asm__ volatile` are GNU C, which gcc and clang both take. MSVC's `cl.exe` takes none of them, so Kanso's build refuses that toolchain.
 
 **Bare-metal C also builds without GNU C**, since some chips have no gcc or clang (Renesas RX has CC-RX). The hosted runtime still needs GNU C. What each form becomes, and what the port supplies, is "2.2.3 Bare-metal C for a compiler without GNU C" in [`SPEC-tools.md`](SPEC-tools.md).
@@ -428,9 +446,18 @@ Bounds, division, shift and enum-tag checks keep their comparisons inline, so ea
 
 Caution: Do not borrow `is_export` to prevent a double prefix. `is_export` also means "pass by the C ABI", so the thunks alone would use the C ABI, and caller and callee would disagree. The symptom is "`io.out().s(...)` prints nothing". The meanings are split into `is_premangled` (emit the name as it is) and `is_export` / `is_ext` (pass by the C ABI).
 
-### A narrow integer is widened at every call
+### A narrow integer is widened where it is handed over
 
-**A value narrower than 32 bits (`U8`, `I8`, `U16`, `I16`, `Bool`) carries `zeroext` or `signext` wherever it is passed or returned**: in a `declare`, a `define` and a `call`. clang's C relies on the other side to widen it. On x86-64 and Apple arm64, `int f(uint8_t c) { return c; }` reads the whole register. LLVM widens only where the attribute tells it to, so without it a C function read what the high bits held before. A program built with `--to=llvm` that passed a `U8` to clang-built C got a wrong answer.
+**A value narrower than 32 bits (`U8`, `I8`, `U16`, `I16`, `Bool`) carries `zeroext` or `signext` where KSPL hands it over**: as an argument of a `call`, and as the return of a `define`. **Where KSPL receives one, no attribute stands**: on a `define`'s parameter, a `call`'s result and a `declare`.
+
+The two kinds of machine disagree on who widens it:
+
+| Machine | Who widens a narrow value |
+| :-- | :-- |
+| x86-64 Linux, macOS | the side that hands it over. clang's `int f(uint8_t c) { return c; }` reads the whole register |
+| AArch64 Linux, Windows x64 | the side that receives it. C leaves in the high bits what stood there |
+
+The attribute on what is handed over makes LLVM widen it. The same attribute on what is received makes LLVM **trust** it. On AArch64 Linux, a `(int8_t)-1` from clang's C arrived in KSPL as 255. **So KSPL widens what it gives and trusts nothing it gets**, and no table of machines is needed.
 
 * An unsigned value and a `Bool` widen with zeros, a signed one with its sign. One place decides it: `Genllvm_ctx.ext_attr`.
 
@@ -485,7 +512,7 @@ Caution: **Decide the position on the same grounds as the code that emits the de
 
 ## A sanitizer reaches LLVM IR through the marks ksplc writes
 
-**clang's `-fsanitize=address`, `thread` and `memory` instrument only a function marked for them** (`sanitize_address`, `sanitize_thread`, `sanitize_memory`), and clang's own front end writes the mark as it reads C. `--to=llvm`'s IR passes through no front end, so without a mark, a sanitized build watches only the runtime's C. `--sanitize=<names>` is ksplc doing the front end's share: `emit_sanitize_attrs` in `gen/llvm/ctx.kspl` writes the marks on **every** `define`, the hand-written ones too (`emit_by_hand` in `gen/llvm/module.kspl` for the run-time checks, and `main`). A naked function is marked as well, as clang marks a C one.
+**clang's `-fsanitize=address`, `thread` and `memory` instrument only a function marked for them** (`sanitize_address`, `sanitize_thread`, `sanitize_memory`), and clang's own front end writes the mark as it reads C. `--to=llvm`'s IR passes through no front end, so without a mark, a sanitized build watches only the runtime's C. `--sanitize=<names>` is ksplc doing the front end's share: `emit_fn_marks` in `gen/llvm/ctx.kspl` writes the marks on **every** `define`, the hand-written ones too (`emit_by_hand` in `gen/llvm/module.kspl` for the run-time checks, and `main`). A naked function is marked as well, as clang marks a C one.
 
 **One way to ask, on the subcommand that needs it** (Principles 5 and 6). Which subcommands take `--sanitize`, and what is refused, is §2.2.2 of [`SPEC-tools.md`](SPEC-tools.md). The reasons:
 
@@ -549,5 +576,14 @@ For example, genllvm's type mapping applies `strip_const` before judging, since 
 **A hand-written program checks only the shapes its writer thought of.** The largest group of ksplc's past faults were programs it accepted and a C compiler or LLVM then refused, warned about, or ran differently. So `tests/suite/random_equiv_test.kspl` writes programs from seeds and builds each one six ways: clang and gcc at `-O0` and `-O2`, and the LLVM IR at the same two levels.
 
 * **Each program is valid by construction** (`tests/support/random_prog.kspl`, its expressions in `random_prog_expr.kspl`). The generator tracks each value's type, so every operation is one the language accepts. A divisor is made odd, a shift amount masked into range, an index taken modulo its length, and a loop bounded. A loop counter sits near an edge of its type, and its step may need a call worked out first.
-* **The oracle is agreement, not a computed answer.** Every build must print the same and end with the same code. ksplc must say nothing about the program. The C builds use `harness_build.WARN_CFLAGS`, the warnings `make test-c-warnings` holds the tree to, with `-Werror`. One build of each family also traps on C's undefined arithmetic.
-* **About one program in three is written to stop.** It ends on a division by zero, a shift past the width, an index past the length or a cast to no tag. Every build must then stop with the same `panic:` line.
+* **The oracle of a program about numbers is agreement, not a computed answer.** Every build must print the same and end with the same code. ksplc must say nothing about the program. The C builds use `harness_build.WARN_CFLAGS`, the warnings `make test-c-warnings` holds the tree to, with `-Werror`. One build of each family also traps on C's undefined arithmetic.
+* **About one of these programs in three is written to stop.** It ends on a division by zero, a shift past the width, an index past the length or a cast to no tag. Every build must then stop with the same `panic:` line.
+
+**A second kind of program is about counted values** (`tests/support/random_counted.kspl`): `Rc`, and any type with `Ref_counted`. Agreement says too little there. Both backends share the lowering that counts, so they agree on a wrong count.
+
+* **The generator runs each program as it writes it**, so it knows every line the program must print (`random_counted_model.kspl` holds the values, `random_counted_expr.kspl` the expressions). It writes structs, enums, optionals, arrays, lists, traits, closures, `defer`, `catch`, loops and early returns.
+* **It reads and makes a value in each way the language has.** A read goes through a field, an element, a pointer, a cast, a kept Result, or a user's own `at` with an index that computes. A value also comes from a function that a call handed out, a local set after its declaration, and a loop's own variable.
+* **Every value in it can tell a wrong count.** A `Cell` marks its block as gone at the last release, and a later read says so. Each line gives how many blocks are left and how many reads came too late. Both must be 0. `Rc` holds real memory, so one of the three builds runs under the address, leak and undefined-behaviour sanitizers.
+* **It also shows a call that runs twice, or out of order.** Each call mixes its argument into a checksum, which the line prints too.
+* **It is measured by the faults of the past.** Undoing the fix of one, alone, must turn some of its programs red. Where none does, the shape is missing from the generator.
+* **A program holds only what ksplc accepts today.** An array cannot be captured, nor stand in a `List` or an `Rc`, so no program asks for one there.

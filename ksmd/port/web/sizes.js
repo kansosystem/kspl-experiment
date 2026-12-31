@@ -69,10 +69,28 @@ function ksmdSizes(ks) {
     fontFamily: m.plain.fontFamily,
   });
 
-  // The text a cell's width is measured by: a number's or a date's digits are drawn all of one
-  // width (`tabular-nums`), which a canvas does not do, so each counts as a 0.
-  const measuredText = (td) => (td.classList.contains("number") || td.classList.contains("date")
-    ? td.textContent.replace(/\d/g, "0") : td.textContent);
+  // The width of a number's or a date's text. Its digits are drawn all of one width
+  // (`tabular-nums`), and some fonts, such as Inter, widen `-` with them. A canvas does neither, so
+  // each character is measured once on the page, by its font.
+  const tabular = new Map();
+  function numberWidth(text, font) {
+    let px = 0;
+    for (const ch of text) {
+      const key = `${font} ${ch}`;
+      if (!tabular.has(key)) {
+        const span = ks.el("span", "number-measured");
+        span.style.font = font; // which sets the digits' form back
+        span.style.fontVariantNumeric = "tabular-nums";
+        span.textContent = ch;
+        document.body.appendChild(span);
+        tabular.set(key, span.getBoundingClientRect().width);
+        span.remove();
+      }
+      px += tabular.get(key);
+    }
+    return px;
+  }
+  const isNumber = (td) => td.classList.contains("number") || td.classList.contains("date");
 
   // The width of a data cell's text in pixels; the text of its box while it is open. A cell's
   // text stays until it is drawn again, so its width is kept on it, by its font: a column laid
@@ -82,7 +100,7 @@ function ksmdSizes(ks) {
     if (input) return textWidth(input.value, cellFont(td, m));
     const font = cellFont(td, m);
     if (!td.measured || td.measured.font !== font) {
-      td.measured = { font, px: td.textContent === "" ? 0 : textWidth(measuredText(td), font) };
+      td.measured = { font, px: td.textContent === "" ? 0 : (isNumber(td) ? numberWidth : textWidth)(td.textContent, font) };
     }
     return td.measured.px;
   }
@@ -304,6 +322,7 @@ function ksmdSizes(ks) {
   // The columns an edge's change reaches: where the chosen cells run through every data row of
   // their columns (Ctrl+A, the corner, or column letters) and the edge's column is one of them,
   // all of those columns, as in Excel; else that column alone. Rows likewise, across every column.
+  // A hidden one among them keeps its size.
   function reach(block, rows, line) {
     const c = ks.cell;
     if (!c || c.block !== block || !ks.range.any()) return [line];
@@ -314,9 +333,8 @@ function ksmdSizes(ks) {
     const first = rows ? Math.max(0, r.r1) : r.c1;
     const last = rows ? r.r2 : r.c2;
     if (!whole || line < first || line > last) return [line];
-    const out = [];
-    for (let i = first; i <= last; i++) out.push(i);
-    return out;
+    const hidden = (rows ? ks.range.hiddenRows : ks.range.hiddenColumns)(block, first, last);
+    return Array.from({ length: last - first + 1 }, (_, k) => first + k).filter((i) => !hidden.includes(i));
   }
 
   // Gives `columns` the width written in `width`, in characters, or lets them fit their text where
@@ -358,12 +376,11 @@ function ksmdSizes(ks) {
   function askWidth(block) {
     const wrap = ks.view.blocks()[block];
     const r = ks.range.rect();
-    const typed = window.prompt("Column width, in characters (0.5 to 255). Leave it empty to fit " +
-      "the text", String(charsOf(wrap, r.c1)));
-    if (typed === null) return null;
-    const columns = [];
-    for (let c = r.c1; c <= r.c2; c++) columns.push(c);
-    return setWidths(block, columns, typed.trim());
+    const hidden = ks.range.hiddenColumns(block, r.c1, r.c2);
+    const columns = Array.from({ length: r.c2 - r.c1 + 1 }, (_, k) => r.c1 + k)
+      .filter((c) => !hidden.includes(c));
+    return ks.ask("Column width, in characters (0.5 to 255). Leave it empty to fit the text",
+      String(charsOf(wrap, r.c1)), (typed) => setWidths(block, columns, typed.trim()));
   }
 
   // Alt+Right makes a cell's column one character wider, and Alt+Left one narrower.
@@ -388,10 +405,8 @@ function ksmdSizes(ks) {
       return null;
     }
     const now = wrap.heights[rows[0]] || "";
-    const typed = window.prompt("Row height, in points (6 to 409). Leave it empty to fit the lines",
-      String(now));
-    if (typed === null) return null;
-    return setHeights(block, rows, typed.trim());
+    return ks.ask("Row height, in points (6 to 409). Leave it empty to fit the lines", String(now),
+      (typed) => setHeights(block, rows, typed.trim()));
   }
 
   // Gives `rows` the height written in `height`, in points, or takes it away where it is empty,
@@ -485,7 +500,9 @@ function ksmdSizes(ks) {
     if (!e.target.closest || e.target.closest(".include") || e.button !== 0 || ks.readOnly) return;
     const col = e.target.closest(".col-edge");
     const row = e.target.closest(".row-edge");
-    const bordered = !col && !row && e.detail >= 2 && e.target.closest(".table [data-r], .table th.letter");
+    // The fill handle stands at a cell's border, and a second press on it opens the cell.
+    const bordered = !col && !row && e.detail >= 2 && !e.target.closest(".fill-handle") &&
+      e.target.closest(".table [data-r], .table th.letter");
     const column = bordered ? borderAt(e, bordered) : -1;
     if (!col && !row && column < 0) return;
     e.preventDefault();

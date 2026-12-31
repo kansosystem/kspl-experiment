@@ -178,22 +178,18 @@ function ksmdFind(ks) {
     }
   }
 
-  // Scrolls the current match into sight.
+  // Scrolls the current match into sight, itself and not only its block, which can be longer than
+  // the window.
   function reveal() {
     const m = found[at];
     if (!m) return;
-    const el = m.kind === "c" ? cellOf(m) : m.el;
-    if (!el) return;
     if (m.kind === "c") {
-      el.scrollIntoView({ block: "nearest", inline: "nearest" });
+      const el = cellOf(m);
+      if (el) ks.showCell(el);
       return;
     }
     const [range] = rangesOf([m]);
-    if (!range) return;
-    const r = range.getBoundingClientRect();
-    if (r.top < bar.getBoundingClientRect().bottom || r.bottom > window.innerHeight - 40) {
-      el.scrollIntoView({ block: "center" });
-    }
+    if (range) ks.view.intoSight(range.getBoundingClientRect(), true);
   }
 
   // Whether one place, as a list of numbers, comes before another.
@@ -335,9 +331,6 @@ function ksmdFind(ks) {
     if (!bar.hidden && box.value !== "") refresh(false);
   });
 
-  bar.addEventListener("mousedown", (e) => {
-    if (e.target.closest("button")) e.preventDefault();
-  });
   bar.addEventListener("click", (e) => {
     const b = e.target.closest("[data-find]");
     if (!b) return;

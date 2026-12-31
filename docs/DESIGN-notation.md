@@ -45,7 +45,7 @@ By the heading's column alone, the line at 4 would join the block, while a perso
 
 * **The refusal carries no diagnostic code.** A code can be switched off, and what would go quiet is a difference in what runs ("1. Diagnostic codes, and the errors that have none" in [`../ksplc/docs/SPEC-diagnostics.md`](../ksplc/docs/SPEC-diagnostics.md)).
 
-**Only a space counts as a column** ("2.5 Blocks and statement ends" in [`SPEC-programming-language.md`](SPEC-programming-language.md)). A tab's width is an editor setting, so a line could line up on screen while the columns differ. The tab gets no diagnostic code, since a syntax error comes first; `ksplc/tests/layout_test.kspl` pins that.
+**Only a space counts as a column** ("2.5 Blocks and statement ends" in [`SPEC-programming-language.md`](SPEC-programming-language.md)). A tab's width is an editor setting, so a line could line up on screen while the columns differ. So a line indented with a tab is an error, with no diagnostic code to switch off. Read at column 0, the second declaration under a `#cfg` would leave its group, and every platform would compile it.
 
 Note: **Japanese input most easily slips in the ideographic space** (U+3000). The line looks correctly indented, so `odd_indent_name` in `ksplc/parse/syntax_msg.kspl` adds a Note naming the character.
 

@@ -41,6 +41,7 @@ struct Tcp_conn
     rx_pending_off: Sz
     rx_pending_len: Sz
     peer_state: Peer_state
+    ack_owed: Bool //< the link had no room for the last ACK, so the next recv or send carries it
 
 impl Tcp_conn
     fn init(r: Self$@, link: netlink.Link, ends: net.Ends, our_seq: U32, peer_seq: U32) //<
@@ -58,6 +59,7 @@ impl Tcp_conn
         r.rx_pending_off = 0
         r.rx_pending_len = 0
         r.peer_state = .open
+        r.ack_owed = false
 
 // Compatible with mbedtls_ssl_send_t: ctx is taken as a Tcp_conn@. It sends buf[0..min(len,1400))
 // as a PSH|ACK segment and returns how many bytes it actually sent (a partial send is allowed).
@@ -75,15 +77,17 @@ extern fn tcp_stream_send(ctx: Void$@, buf: U8@, len: Sz): I32
     if seg_len == 0 || !conn.link.send_frame(U8[]::conn.tx_scratch, seg_len)
         return 0
     conn.our_seq += U32::n
+    conn.ack_owed = false // every segment carries the ACK
     return I32::n
 
 priv fn send_ack(conn: Tcp_conn$@) //< tells the peer everything before peer_seq has arrived
-    //< Without it the peer resends what it sent, and stops sending once its window is full. The
-    //< outcome is not waited on: a lost ACK is sent again when the peer's resend arrives.
+    //< Without it the peer resends what it sent, and stops sending once its window is full. An ACK
+    //< lost on the way is sent again when the peer's resend arrives. One the link had no room for
+    //< goes with the next call: a peer whose timer runs out waits longer each time.
     seg_len: = net.build_tcp_segment(U8$[]::conn.tx_scratch, conn.ends, conn.our_seq,
         conn.peer_seq, net.TCP_FLAG_ACK, "")
-    if seg_len > 0
-        _sent: = conn.link.send_frame(U8[]::conn.tx_scratch, seg_len)
+    sent: = seg_len > 0 && conn.link.send_frame(U8[]::conn.tx_scratch, seg_len)
+    conn.ack_owed = !sent
 
 priv fn take_pending(conn: Tcp_conn$@, buf: U8$@, len: Sz): Sz //<
     //< Returns as much of the payload left in rx_scratch as fits the buffer
@@ -112,6 +116,8 @@ priv fn take_pending(conn: Tcp_conn$@, buf: U8$@, len: Sz): Sz //<
 // returns mbedtls_err_net_conn_reset on every call.
 extern fn tcp_stream_recv(ctx: Void$@, buf: U8$@, len: Sz): I32
     conn: = Tcp_conn$@::ctx
+    if conn.ack_owed
+        send_ack(conn)
     // Leftover data goes out before a new frame is read, or the stream's order would be swapped.
     if conn.rx_pending_len > 0
         return I32::take_pending(conn, buf, len)
@@ -128,13 +134,19 @@ extern fn tcp_stream_recv(ctx: Void$@, buf: U8$@, len: Sz): I32
     seg: = net.parse_tcp_segment(U8[]::conn.rx_scratch, rx_len, conn.ends.dst_ip,
         conn.ends.dst_port, conn.ends.src_port)
     if !seg.ok
+        // **The peer asks for our address again now and then.** Unanswered, it stops sending here.
+        reply: = net.build_arp_reply(U8$[]::conn.tx_scratch, U8[]::conn.rx_scratch, rx_len,
+            conn.ends.src_ip, conn.ends.src_mac)
+        if reply > 0
+            _sent: = conn.link.send_frame(U8[]::conn.tx_scratch, reply)
         return MBEDTLS_ERR_SSL_WANT_READ
     fin: = (seg.flags & net.TCP_FLAG_FIN) != 0
     if seg.seq != conn.peer_seq
         // A resend of what was taken (our ACK was lost), or a segment past one lost. The repeated
-        // ACK tells the peer where the stream stands. A bare ACK gets no answer. Otherwise two ends
-        // would ACK each other's ACKs for ever.
-        if seg.payload_len > 0 || fin
+        // ACK tells the peer where the stream stands. An empty segment one below the expected seq
+        // asks whether this end still lives (RFC 9293, 3.8.4). Any other bare ACK gets no answer,
+        // or two ends would ACK each other's ACKs for ever.
+        if seg.payload_len > 0 || fin || seg.seq + 1 == conn.peer_seq
             send_ack(conn)
         return MBEDTLS_ERR_SSL_WANT_READ
     // Caution: **Take RST only at the expected seq.** At any other a third party could guess one

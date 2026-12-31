@@ -32,7 +32,7 @@ endif
 # **Bring the separator over to `/` first**: MSYS2's bash eats `\m` in `C:\msys64\home\<user>`,
 # making a folder **in the repository** while `mkdir`/`cp` succeed; `override` beats `PREFIX=`.
 ifneq (,$(findstring \,$(PREFIX)))
-    override PREFIX := $(or $(shell cygpath -u '$(PREFIX)' 2>/dev/null),$(subst \,/,$(PREFIX)))
+    override PREFIX := $(or $(shell cygpath -u $(call shq,$(PREFIX)) 2>/dev/null),$(subst \,/,$(PREFIX)))
 endif
 
 ifeq ($(PLATFORM),win32)
@@ -183,6 +183,8 @@ endef
 # **Where ksmd cannot be built it is a note**, so `ksplc` still installs with a C compiler and Make
 # alone. The page needs clang's wasm32 tools, which building ksplc does not; `ksmd/Makefile`'s
 # `web-tools` says what is missing. ksmd's server links no OpenSSL, so it needs nothing more.
+# Caution: **A recipe calls it as `+$(install_ksmd_probe)`**, and `install_desktop_step` likewise:
+# without the `+` there, under `-j` the builds warn and run one at a time (`in_pkg`, `mk/test.mk`).
 define install_ksmd_probe
 	@rm -f "$(KSMD_INSTALL_MARK)"; ok=1; \
 	tools=$$($(MAKE) --no-print-directory -C ksmd web-tools 2>&1) || ok=0; \
@@ -231,15 +233,15 @@ install: self-host self-host-ship install-lsp
 	@# Caution: **Do not proceed unless it is an absolute path.**
 	@# A relative one succeeds, inside the repository,
 	@# and shows only as PATH not working
-	@case '$(PREFIX)' in /*|[A-Za-z]:/*) ;; *) printf '%s\n' "$$ABS_HELP"; exit 1;; esac
-	$(install_ksmd_probe)
+	@case $(call shq,$(PREFIX)) in /*|[A-Za-z]:/*) ;; *) printf '%s\n' "$$ABS_HELP"; exit 1;; esac
+	+$(install_ksmd_probe)
 	@# **Always quote the place**: a Windows home can hold whitespace (`C:/Users/First Last`).
 	@$(install_compiler_and_std)
 	@echo "# installed -> $(PREFIX)/bin/$(INSTALL_NAME)"
 	@echo "# installed -> $(PREFIX)/lib/kspl/std"
 	@echo "# installed -> $(PREFIX)/lib/kspl/lib"
 	$(install_ksmd_link)
-	$(install_desktop_step)
+	+$(install_desktop_step)
 	@$(MAKE) --no-print-directory install-check
 
 # **On Linux, `make install` then ties `.ksmd` to the installed launcher** (`install-desktop` in

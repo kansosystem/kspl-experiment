@@ -89,12 +89,13 @@ function ksmdPopup(ks) {
   // - `focus`: what takes the focus as it opens; a menu's ticked item or first item by default.
   // - `back`: what gives the focus back as it closes; by default, where the focus was.
   // - `onClose`: what runs as it closes.
-  // `close(true)` gives the focus back; Esc and Tab in a menu do so, and a press outside does not.
+  // `close(true)` gives the focus back. A press outside leaves that to what was pressed, or where
+  // it took no focus, to the page (`regain` in `core.js`).
   function popup(el, role, how = {}) {
     // **A second press on the button a pop-up stands open from closes it**, as a menu bar's menu
     // does. Each button that opened one asked first whether it was open, and some did not.
     if (open && how.from && open.how.from === how.from) {
-      open.close(false);
+      open.close(true);
       return null;
     }
     if (open) open.close(false);
@@ -139,7 +140,7 @@ function ksmdPopup(ks) {
     if (open.el.contains(t) || (from && from.contains(t)) || (keep && t.closest && t.closest(keep))) return;
     open.close(false);
   }, true);
-  window.addEventListener("resize", () => open && open.close(false));
+  window.addEventListener("resize", () => open && open.close(true));
 
   ks.popup = Object.assign(popup, {
     place,
@@ -167,7 +168,8 @@ function ksmdPanels(ks) {
   }, true);
   // A panel of class `cls` (`rule-panel`), named `label` for a screen reader. Making it closes
   // the open panel of its class. `show` adds Apply (`rule-apply`) and Cancel, and puts it on the
-  // page. Apply closes it, then runs `onApply`, which can still read the panel's fields.
+  // page. Apply closes it, then runs `onApply`, which can still read the panel's fields. Where that
+  // is refused, the panel comes back with what was typed.
   ks.panel = (cls, label, onApply) => {
     for (const p of open) if (p.el.className === cls) p.close();
     const el = ks.el("div", cls);
@@ -179,7 +181,14 @@ function ksmdPanels(ks) {
       p.close();
       ks.focusBack(from);
     };
-    p.apply = ks.button("Apply", cls.replace(/-panel$/, "-apply"), null, () => { back(); onApply(); });
+    p.apply = ks.button("Apply", cls.replace(/-panel$/, "-apply"), null, () => {
+      back();
+      const r = onApply();
+      if (r && !r.ok) {
+        p.show();
+        p.apply.focus();
+      }
+    });
     const cancel = ks.button("Cancel", null, null, back);
     el.addEventListener("keydown", (e) => {
       if (e.key !== "Escape" || ks.imeKey(e)) return;
