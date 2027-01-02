@@ -308,6 +308,17 @@ export function focus({ page, js, settle, press, type, click, menu, load, source
         await press("Escape");
         check(await focusOf(js) === "0:0" && await source() === src, "and Esc puts its text back", await focusOf(js));
       }
+      // A press in the text gives the keys to the text, and Esc puts the cell's text back from there.
+      await load(`${src}\nWords\n`);
+      await openCell(cellAt(0, 0));
+      await press("a", CTRL);
+      await type("zz");
+      await click("#doc p");
+      const box = () => js("(document.querySelector('#doc .cell-input') || {}).value || ''");
+      const kept = await box();
+      await press("Escape");
+      check(kept === "zz" && await box() === "" && await focusOf(js) === "doc", "after a press in the text, a " +
+        "refused cell stays open, and Esc puts its text back from there", `${kept}, ${await box()}, ${await focusOf(js)}`);
     },
 
     // An answer the editor refuses is asked for again: the reason stands above the question, and the

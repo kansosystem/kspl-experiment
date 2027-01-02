@@ -69,6 +69,17 @@ Caution: **A next argument that starts with `-` is never taken as the value.** I
 
 `panic` (`std/lang`) flushes standard output before `abort()`. But into a pipe (CI's log collection, `| tee`), the C library writes only when its buffer is full. An abnormal exit, death by a signal included, loses everything not flushed. So **the log's last line is not necessarily where the program died**. So a program whose main clue is how far it got, such as the test harness, calls `io.set_line_buffered()` (the next section).
 
+### A stop tells the program's hook, then ends the program
+
+**Every stop calls `panic_hook`**: a `panic`, a failed `assert`, a run-time check, a misused lock. With an OS they all go through one function of the C runtime, `kspl_stop`. So each has the same line, the same call and the same end.
+
+* **Why a hook and not a signal handler alone**: a handler for `SIGABRT` learns that the program stops, never why. A server wants the reason in its own file, and a program that loads a library wants to save first.
+* **The hook runs as ordinary code**, on the thread that stopped. The stop came from a check, so memory is as it was. After a crash it is not: the handler there writes its one line and nothing else.
+* **The program ends whatever the hook does.** The exit code is the same, unless the hook calls `sys.exit` itself. A hook that could go on would let a wrong value through.
+* **No stop waits for another.** With an OS, a second one, inside the hook or on another thread, ends the program at once. Waiting could last for ever, where the hook waits for the thread that stopped.
+* **What the program's streams still hold is written out last, for a second at most.** So a line that the hook writes to a log arrives. The limit is for a program where another thread waits for input. That thread holds its stream, and the C library waits for each stream in turn.
+* **The text is at most 2,048 bytes.** A longer reason is cut, never the place. It is built on the stack, since a stop can come from the allocator.
+
 ### A freestanding panic leaves a record for the next start
 
 On freestanding, `panic` sets its message, the stack pointer and a piece of the stack aside in RAM that start-up does not clear. After a warm reset, `std/panic_record` reads it once.
@@ -97,6 +108,11 @@ Caution: **The code that keeps the record must not itself crash.** `kspl_get_sp`
 **Why not unbuffered, or line-buffered everywhere**: into a pipe, that costs a system call per string or per line. Another program usually reads a program's output from a pipe, in blocks. A watched run that wants each line at once asks with `io.set_line_buffered()`.
 
 **Reading does not flush standard output.** On a terminal, the C library already writes waiting output before a read waits. **Into a pipe** (`prog | tee log`), a program that prompts calls `io.out().flush()` before it reads. A flush at every read would cost a filter a system call per byte.
+
+**`io.read_line(arena)` gives one line, and three answers stay apart**: an empty line is `""`, the input's end is none, and a failed read is an error.
+
+* **The line comes without its `\n` or `\r\n`.** Kept, it would end every name a person types, and a comparison with `"yes"` would fail.
+* **A line longer than `max` is `too_large`, and the next call reads the line after it.** The rest of it would otherwise come as a line of its own. The limit is that of `read_stdin`, so a pipe that never ends a line cannot fill the memory.
 
 ### A write to a freed file stream stops the program
 

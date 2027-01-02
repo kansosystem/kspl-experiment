@@ -34,9 +34,20 @@ The language rules are "2.3 Literals" and "6.8 Integer arithmetic: folding, over
 **An error for an undefined name says what to write instead, where it can tell.**
 
 * **Another language's name gets KSPL's spelling**: `True` gets `true`, `print` gets `io.out().s(…)`, and the type `int` gets `I32`.
-* **A name one typo away from one in scope is offered** (`Hint: did you mean 'count'?`). One typo is at most one edit per three characters, so a name of one or two letters gets no offer. An edit is an insertion, a deletion, a change or a swap of two neighbours. **Where two names are equally near, neither is offered.** A misspelled field or method offers the type's member the same way.
+* **A value given for a text is told how it becomes one**, and a text given for a number or a character: `out.s(5)` gets `out.s("\{x\}")`, and `find_char(",")` gets `','`.
+* **A name of the standard library is shown with its import line**: `List` gets `import std/list { List }`, and `"a b".starts_with("a")` gets `import std/chars`.
+* **A member that another language names otherwise is told as KSPL writes it**: `xs.append(5)` gets `.push(…)`, and `text.length` gets `.len`.
+* **A variant written as elsewhere is told as KSPL writes it**: `red` and `RED` get `.red`, after the enum's name too, and `Some(3)` gets `.some`.
+* **A misspelt name is offered the right one** (`Hint: did you mean 'count'?`). It can be a local, a type, a field, a method, a variant, an import's alias or a name of an imported file. At most one edit per three characters counts as a misspelling. An edit is an insertion, a deletion, a change or a swap of two neighbours. **A letter in the other case is no edit**: `p.ID` is offered `id`, while another name of one or two letters gets no offer. **Where two names are equally near, neither is offered.**
+* **A name that another file of the standard library has is told with that file**: `read_file` asked of `std/fs` gets `io.read_file`.
+* **An import that names no file is offered the one it likely meant**: `import math` gets `import std/math`, and `import ./hepler` beside `helper.kspl` gets `import ./helper`.
+* **A member of a method's own type, written alone, is told its receiver**: `return width` gets `r.width`.
+* **A type of the program that lacks a trait is told the line to write**: `"\{point\}"` gets `impl Point: Formattable`, and a list, which has no such line, gets `for x in xs`.
+* **An argument of the wrong type is told its parameter's name**: `step(true, seats)` gets "it is given to 'seats' of 'step(seats, dashing)'". A call that takes one argument leaves no doubt, so it gets none.
+* **A write through a `T@` is told what to declare otherwise**: the parameter (`T$@`, or `Self$@` for a receiver), or the name whose address it holds (`$box`).
 * **`x = 5` with no `x` declared names the declaration**, `x: = 5`. A name one typo away in scope is offered instead: `cuont = 4` with `count` in scope is a misspelling.
 * **An undefined type is one error.** Its uses add no type mismatch.
+* **A body that ends with a value and no `return` is told to write it**: `fn(x; ) { x * 2 }` gives nothing back. Where the call reads its type from that body, this is the one error.
 
 ## 2. The list of warnings (W)
 
@@ -182,12 +193,13 @@ An `if` or `for` condition is a boolean literal, as in `if true` / `if false` or
 * **Fix**: drop the condition from `for true`, leaving a bare `for`, and delete `for false` (it never runs).
 
 ### [W0206] An unused private symbol
-A `priv` function, struct or the like is never referred to within its file.
+A `priv` function, constant, variable, struct or typedef is never referred to within its file.
 * **Fix**: delete it, or, where it is kept on purpose for later, start its name with `_`.
 * **Every file the compile reads is checked**, an imported one too. So a lint of one entry point finds a dead helper in any file it imports. **A call from its own body is no use**: nothing else can start a function that only calls itself.
 * **Not reported**:
   * a helper or a method that only a generic's body names, although no caller instantiates the generic;
-  * a method that a conformance (`impl T: Trait`) requires, called or not.
+  * a method that a conformance (`impl T: Trait`) requires, called or not;
+  * an enum, a trait and a type with an `impl`: their own methods name them.
 * **A `#cfg` leaves out what one build does not hold.** A helper that only a hosted function calls is unused in a freestanding build. Put the same `#cfg` on the helper.
 
 ### [W0207] A local variable or parameter nobody reads
@@ -195,8 +207,8 @@ A local variable or a parameter is **never read**. Reading counts, not the name 
 * **Fix**: delete the variable, or, where a trait's constraint requires the parameter, start its name with `_` (`_x`). Where only the length is needed, declare a `const` rather than an array. Where the only read is under a `#cfg` this build leaves out, put the same `#cfg` on the declaration; the message names it.
 
 ### [W0208] A variable assigned but never read
-A variable is assigned (`x = …`, `x += …`) but never read anywhere in its function. **It is decided per variable, not per store.** Once the variable is read somewhere, a store a later one overwrites unread (`d = 4` then `d = 5`) is not reported.
-* **Fix**: where it is deliberate, start the name with `_`.
+A variable is assigned (`x = …`, `x += …`) but never read anywhere in its function. **It is decided per variable, not per store.** Once the variable is read somewhere, a store a later one overwrites unread (`d = 4` then `d = 5`) is not reported. **A change to the variable's own value is no read of it**: `x += 1`, `v.field = 1`, or an element of its own array. So a changed copy is found (`$foe: = foes[at]`, then `foe.hp -= 5`, which leaves `foes` as it was).
+* **Fix**: to change the element itself, write through its place (`foes[at].hp -= 5`) or hold its address (`foe: = foes[at]@`). Where the store is deliberate, start the name with `_`.
 
 ### [W0209] A `//<` continuation that continues nothing
 A line holding only a `//<` and its text continues the `//<` above it, as part of that declaration's summary. A run must be contiguous: a blank line or a plain `//` comment ends it. Where no `//<` stands on the line above, there is no run to join. The text then reaches neither the editor's hover nor the record: a mark written with no effect.
@@ -475,7 +487,7 @@ A parameter written `T$@` (a pointer that may write) is never written through: n
   | The use | Why |
   | :-- | :-- |
   | `p.f = v`, `p$ = v`, `p[i] = v`, `(p + i)$ = v`, `p.ptr[i] = v` | The target is written. **A pointer field counts as part of it**: the rule cannot tell a buffer `p` owns (a `List`'s) from one it borrows |
-  | `p.m()`, or `p.list.push(x)`, with a `Self$@` method | The whole path must be writable, even past a pointer field |
+  | `p.m()`, or `p.list.push(x)`, with a `Self$@` method | The method writes `p`'s target, or what a pointer in it points at, which counts as part of it |
   | `p.ptr`, `p.items` or `p$` read as a value, where it is or holds a writable pointer or slice | The receiver can write what `p` owns through it |
   | `p.f@`, `U8$[]::p.arr` | A writable pointer or view into the target is handed out |
   | `p` passed, assigned, returned or made a trait value | The receiver may write through it. **Anything unclear counts as a write** |

@@ -21,8 +21,9 @@ function ksmdDrawings(ks) {
   const STEP = 3;
   let tool = null; // { fig, shape } while a shape waits to be drawn
   let colour = COLOURS[0][0];
-  // { block, index } of the chosen shape. Any change to the document lets it go, as the shape at
-  // that place can then be another, or none.
+  // { fig, index } of the chosen shape. Any change to the document lets it go, as the shape at
+  // that place can then be another, or none. **It holds the picture's element, not its place**, as
+  // `diagram.js` does.
   let chosen = null;
   let drag = null; // what a press started: a new shape, or a chosen one moving
 
@@ -77,7 +78,6 @@ function ksmdDrawings(ks) {
     // How many of the picture's pixels one pixel on the page spans, so heads and words keep a
     // size a person reads.
     const k = w / shown;
-    const block = blockOf(fig);
     const list = extra ? [...fig.drawings, extra] : fig.drawings;
     list.forEach((d, i) => {
       const g = node("g", { class: "drawing", "data-i": i });
@@ -99,8 +99,13 @@ function ksmdDrawings(ks) {
           "stroke-linecap": "round" }));
         if (d.shape === "arrow") g.appendChild(head(d, stroke, k));
       }
+      // A wide line on the outline, which a press can hit though the outline is thin, or dashed.
+      const hit = g.firstChild.cloneNode();
+      hit.setAttribute("stroke", "transparent");
+      hit.setAttribute("stroke-width", 10 * k);
+      g.appendChild(hit);
       // The chosen shape's outline turns to dashes (`.drawing-chosen` in `diagram.css`).
-      if (chosen && chosen.block === block && chosen.index === i && d !== extra) {
+      if (chosen && chosen.fig === fig && chosen.index === i && d !== extra) {
         g.classList.add("drawing-chosen");
         g.style.setProperty("--dashes", `${10 * k} ${6 * k}`);
       }
@@ -148,7 +153,7 @@ function ksmdDrawings(ks) {
   // Chooses a shape, or none. A chosen shape takes the keyboard's focus from the text or a field,
   // so Delete then takes the shape away and no text.
   function choose(fig, index) {
-    chosen = index === null ? null : { block: blockOf(fig), index };
+    chosen = index === null ? null : { fig, index };
     for (const f of ks.root.querySelectorAll(".figure, .chart")) paint(f);
     const layer = chosen && fig.querySelector("svg.drawings");
     if (layer) layer.focus({ preventScroll: true });
@@ -176,7 +181,7 @@ function ksmdDrawings(ks) {
 
   // The chosen shape's place in this picture's list, or -1 after saying to choose one.
   function chosenIn(fig) {
-    const at = chosen && chosen.block === blockOf(fig) ? chosen.index : -1;
+    const at = chosen && chosen.fig === fig ? chosen.index : -1;
     if (at < 0 || at >= fig.drawings.length) {
       ks.say("Choose a shape first: press on it.");
       return -1;
@@ -208,7 +213,7 @@ function ksmdDrawings(ks) {
   // Picture ▸ Colour: the colour of new shapes, and of the chosen one.
   function paintWith(fig, value) {
     colour = value;
-    if (chosen && chosen.block === blockOf(fig) && chosen.index < fig.drawings.length) {
+    if (chosen && chosen.fig === fig) {
       const color = colour === COLOURS[0][0] ? "" : colour;
       return send(fig, fig.drawings.map((x, i) => (i === chosen.index ? { ...x, color } : x)), chosen.index);
     }
@@ -217,7 +222,7 @@ function ksmdDrawings(ks) {
 
   // What the Picture menu ticks for this picture: its tool, and the colour in use.
   function state(fig) {
-    const at = chosen && chosen.block === blockOf(fig) && chosen.index < fig.drawings.length ? chosen.index : -1;
+    const at = chosen && chosen.fig === fig ? chosen.index : -1;
     const shown = at >= 0 ? fig.drawings[at].color || COLOURS[0][0] : colour;
     return { tool: tool && tool.fig === fig ? tool.shape : null, colour: shown };
   }
@@ -267,22 +272,19 @@ function ksmdDrawings(ks) {
       color, text: "", points: kept };
   }
   // Where a drag ends with Shift held: a square's other corner, or a line's end on a multiple of
-  // 45 degrees, kept inside the picture.
+  // 45 degrees. The step along each axis is one length, which shrinks to the room on both, so a
+  // square stays square, and a line keeps its angle, at the picture's edge.
   function held(shape, from, to, [w, h]) {
     const dx = to[0] - from[0];
     const dy = to[1] - from[1];
-    const clamp = (v, hi) => Math.max(0, Math.min(hi, Math.round(v)));
-    if (shape === "rect") {
-      // The side shrinks to the room on both axes, so a square stays square at the picture's edge.
-      const sx = Math.sign(dx || 1);
-      const sy = Math.sign(dy || 1);
-      const room = Math.min(sx > 0 ? w - from[0] : from[0], sy > 0 ? h - from[1] : from[1]);
-      const side = Math.min(Math.max(Math.abs(dx), Math.abs(dy)), room);
-      return [from[0] + sx * side, from[1] + sy * side];
-    }
+    const square = shape === "rect";
     const a = Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) * (Math.PI / 4);
-    const len = Math.hypot(dx, dy);
-    return [clamp(from[0] + Math.cos(a) * len, w), clamp(from[1] + Math.sin(a) * len, h)];
+    const sx = square ? Math.sign(dx || 1) : Math.round(Math.cos(a));
+    const sy = square ? Math.sign(dy || 1) : Math.round(Math.sin(a));
+    const room = (s, at, hi) => (s === 0 ? Infinity : s > 0 ? hi - at : at);
+    const long = square ? Math.max(Math.abs(dx), Math.abs(dy)) : Math.hypot(dx, dy) / Math.hypot(sx, sy);
+    const step = Math.min(Math.round(long), room(sx, from[0], w), room(sy, from[1], h));
+    return [from[0] + sx * step, from[1] + sy * step];
   }
   // A shape moved by the distance between two spots, kept inside `bounds`.
   function moved(fig, d, from, to) {
@@ -349,8 +351,8 @@ function ksmdDrawings(ks) {
       return;
     }
     if (!chosen || (e.key !== "Delete" && e.key !== "Backspace") || ks.readOnly || typing()) return;
-    const fig = ks.view.blocks()[chosen.block];
-    if (!fig || !fig.drawings || chosen.index >= fig.drawings.length) return;
+    const { fig } = chosen;
+    if (!fig.isConnected) return;
     e.preventDefault();
     e.stopPropagation();
     const at = chosen.index;

@@ -74,8 +74,10 @@ function ksmdImages(ks) {
     const move = (m) => {
       // The pointer moves in the window's pixels, which the zoom scales; the text's width does not.
       const px = Math.max(16, (start.width + m.clientX - x0) / ks.zoom.factor());
-      percent = Math.max(1, Math.min(100, Math.round((px / full) * 100)));
       fig.classList.add("sized");
+      // The share holds the space beside the picture too, so its corner stays under the pointer.
+      const beside = parseFloat(getComputedStyle(fig).paddingRight);
+      percent = Math.max(1, Math.min(100, Math.round(((px + beside) / full) * 100)));
       fig.style.setProperty("--image-width", `${percent}%`);
       ks.say(`Width ${percent}% of the text`);
     };

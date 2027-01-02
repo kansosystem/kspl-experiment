@@ -65,7 +65,8 @@ ksplc writes the C, then compiles and links it with the libraries this platform 
 | To run it in PowerShell | The same line, with `.\ksplc.exe` and `hello.exe` |
 | A normal build | Nothing: it builds optimised, with `-g` (debug information) |
 | To pass flags to the C compiler | `--cflags=…`; they come after ksplc's own |
-| To step through it in a debugger | `--cflags=-O0` (no optimization) |
+| To step through it in a debugger, or to build sooner for a short look | `--cflags=-O0` (no optimization) |
+| To see which lines a run reaches | Build with `CC=gcc` and `--cflags="--coverage -O0"`, run `hello` once, then `gcov hello.ksplc.gcda`. `hello.kspl.gcov` marks each line the run left out with `#####` |
 | To stop it at a bad memory access, and name the line | `--sanitize=address` (the C compiler's address sanitizer; `--cflags` does not take `-fsanitize=`) |
 
 Its steps, and how to take them apart, are in [`ksplc/docs/SPEC-tools.md`](../ksplc/docs/SPEC-tools.md).

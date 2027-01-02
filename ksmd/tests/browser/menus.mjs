@@ -101,6 +101,9 @@ export function menus({ browser, page, js, until, press, type, select, click, cl
     check(!await shown(`${view} > .menu`) && await js("document.activeElement.id === 'doc'"),
       "Esc closes it, and the focus is back in the document");
     await click(`${edit} > .menu-name`);
+    await click(".menubar .doc-name");
+    check(!await shown(`${edit} > .menu`), "a press in the bar beside the menus' names closes every menu");
+    await click(`${edit} > .menu-name`);
     await clickBelow();
     check(!await shown(`${edit} > .menu`), "a press outside closes every menu");
     await select(0, 0, 0);
@@ -709,9 +712,10 @@ export function menus({ browser, page, js, until, press, type, select, click, cl
       return [{ x: at[0], y: at[1] }];
     };
     let finger = await where();
-    const tap = async () => {
-      await page("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: finger });
-      await page("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    // A tap at the time `timestamp`, in seconds: a double tap stays one, however slow the machine is.
+    const tap = async (timestamp) => {
+      await page("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: finger, timestamp });
+      await page("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [], timestamp });
     };
     await page("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
     try {
@@ -724,8 +728,9 @@ export function menus({ browser, page, js, until, press, type, select, click, cl
       "a long press on a cell chooses it and opens the table's menu");
       await press("Escape");
       finger = await where();
-      await tap();
-      await tap();
+      const now = Date.now() / 1000;
+      await tap(now);
+      await tap(now + 0.1);
       check(await until("document.activeElement.getAttribute('aria-label') === 'Cell B1'"),
         "a double tap opens the cell");
       // The menu takes the open cell's text, and its box goes: the finger lifts from a box that

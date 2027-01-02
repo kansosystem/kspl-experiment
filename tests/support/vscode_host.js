@@ -20,7 +20,8 @@ const { EventEmitter } = require('events');
 const extPath = path.resolve(process.argv[2]);
 const extDir = path.dirname(extPath);
 // Function declarations, function types and closures share the keyword scope.
-const grammar = require(path.join(extDir, 'tmLanguage.json')).repository.functions;
+const rules = require(path.join(extDir, 'tmLanguage.json')).repository;
+const grammar = rules.functions;
 const fnPattern = new RegExp(grammar.match);
 for (const [source, name] of [
     ['pub typedef Erase_sector = fn(at: Sz): Bool', undefined],
@@ -35,6 +36,19 @@ for (const [source, name] of [
 if (fnPattern.test('fn_extra') || fnPattern.test('myfn(x)'))
     throw Error('an identifier was mistaken for the fn keyword');
 
+// A string left open colours its own line alone, and an escape is one that ksplc takes.
+for (const [text, want] of [['x: = "abc', true], ['x: = "', true], ['x: = "abc \\', false]]) {
+    if (new RegExp(rules.strings.end).test(text.replace('"', '')) !== want)
+        throw Error('a string ends in the wrong place: ' + text);
+}
+for (const [text, want] of [
+    ['\\n', true], ['\\0', true], ['\\u{3042}', true], ['\\u3042', false], ['\\-', false], ['\\x', false],
+]) {
+    for (const rule of [rules.strings.patterns[1], rules.characters.patterns[0]])
+        if (new RegExp(rule.match).test(text) !== want)
+            throw Error('coloured wrongly as an escape, or not as one: ' + text);
+}
+
 // Which lines make Enter go one level in. VS Code tests the line without its line break.
 const enters = new RegExp(require(path.join(extDir, 'language-configuration.json'))
     .indentationRules.increaseIndentPattern);
@@ -42,6 +56,7 @@ for (const [line, want] of [
     ['fn main()', true], ['    if a > b', true], ['    default', true], ['    defer', true],
     ['    n: = parse(s) catch', true], ['    n: = parse(s) catch e', true], ['    call(', true],
     ['    defer $x: = List<|I32|>(null)', false], ['    default {}', false], ['    free() catch {}', false],
+    ['    text: U8[] =', true], ['    // =====', false],
     ['    n: = parse(s) catch 0', false], ['    // left to the catch', false], ['    x: = 1', false],
 ]) {
     if (enters.test(line) !== want) throw Error('Enter indents wrongly after: ' + line);

@@ -21,7 +21,7 @@ Every KSPL development tool is a subcommand of one executable, `ksplc`: you type
 | `ksplc clean` | empties the disk cache ksplc made | [7. Querying and tidying up](#7-querying-and-tidying-up-ksplc-info--ksplc-clean) |
 | `ksplc emit-runtime <output.c>` | writes only the C runtime's source, as one translation unit, for LLVM IR to link | [2.10.5 Writing the runtime for LLVM IR](#2105-writing-the-runtime-for-llvm-ir-ksplc-emit-runtime) |
 | `ksplc explain [<code>]` | prints that code's section of the diagnostics specification: what it means and what to do. With no code it lists every code and its title. Any other word is refused | [`SPEC-diagnostics.md`](SPEC-diagnostics.md) |
-| `ksplc doc <file>[.<name>]` | prints what a file, one entry or a folder publishes, rendered from the source; with `--imported-by`, where the file is imported | [7.4 ksplc doc](#74-ksplc-doc-what-a-file-publishes-as-a-reference) |
+| `ksplc doc <file>[.<name>]` | prints what a file, one entry or a folder publishes, rendered from the source. `--imported-by` lists where the file is imported, and `--used-by` where the entry is used | [7.4 ksplc doc](#74-ksplc-doc-what-a-file-publishes-as-a-reference) |
 
 The words in the table: *semantic analysis* works out every type and name, and *Lower* prepares the code for output. A *diagnostic* is a message about your code: an error, a warning, an information or a hint ([§5.2](#52-the-diagnostics-four-weights)). A *translation unit* is one `.c` file as the C compiler reads it.
 
@@ -103,7 +103,7 @@ clang main.ll kspl_runtime.c -o main
 
 #### 2.2.1 Naming the machine the output is for (`--machine`)
 
-`--machine=<triple>` names the machine the program will run on, by the triple its C compiler names that machine by (clang's `-target`). Without it, the output is for the machine ksplc itself runs on.
+`--machine=<triple>` names the machine the program will run on, by the triple its C compiler names that machine by (clang's `-target`). Without it, the output is laid out for the machine ksplc itself runs on.
 
 ```sh
 ksplc --freestanding --machine=thumbv7m-none-eabi app.kspl app.c
@@ -405,6 +405,8 @@ Caution: **Keep the shared header in the same directory as the unit `.c` files**
 
 **The guide for N is the core count**. The cap of 256 stops a mistyped order of magnitude and is not a recommendation.
 
+Caution: **Pass `-flto=thin` to clang on every compile line and on the link line, where the program's speed counts.** Without it, no function of one unit is inlined into another: ksplc itself then takes 1.4 times as long.
+
 **It cannot be combined with LLVM IR** (an error): the LLVM backend cannot split translation units. Nor with `--library`, whose functions the units would need to reach in each other ([§2.10.1](#2101-building-a-library---library)).
 
 ### 2.7 The cache of the parse result
@@ -572,7 +574,7 @@ The rest behaves as in a program:
 * allocation;
 * formatting numbers, which reads no C locale;
 * writing to standard output: the C runtime's `stdout`, the program's own where both link one C runtime;
-* a panic: standard output flushed, the message on standard error, then `abort`.
+* a panic: standard output flushed, the message on standard error, then `abort`. The library has a `panic_hook` of its own, called before the `abort`. The program can hand it a function that saves its work.
 
 **On Windows an `extern` function is marked `__declspec(dllexport)`** in a library, which every toolchain needs to export it from a DLL. Linked statically, the functions are exported from the program's executable too.
 
@@ -682,6 +684,7 @@ fn main()
     io.out().s("\{greet_api.greet_hello(3)\}\n")
 ```
 
+* **A running program can load the shared library too**, with no C between: `dlopen` or `LoadLibrary` finds each `pub extern fn` by its name, and so does Python's `ctypes`.
 * **The libraries `ksplc info link-libs` answers go on every link line** that holds a library built from KSPL: its runtime needs them. A shared library takes them when it is linked.
 * **On Windows a DLL comes with its import library, and holds the compiler's helpers itself**: `-shared -static-libgcc -o greet.dll -Wl,--out-implib,libgreet.dll.a`, and the program finds `greet.dll` beside it. Without `-static-libgcc` a DLL links MinGW's `libgcc_s_seh-1.dll` (the runtime's thread-local data calls into it), which a customer's machine without MinGW cannot load. An executable takes these helpers in by default.
 
@@ -698,7 +701,7 @@ clang -fno-strict-aliasing prog.c @prog.libs $(ksplc info link-libs) -o prog
 * **The files come first, so the same step compiles them with the same flags.** gcc and clang assemble a `.s` or `.S` file in that step too. A `.src` file is for CC-RX's assembler (`asrx`), so a build for the RX passes that file to `asrx` instead. Each path is the one the compile read the file from, relative to the folder the compile ran in. `/` separates its folders. A path holding a space or a quote is written in `"…"`, with `\"` and `\\` inside, as clang and gcc read a response file. A path opening with `-` takes `./`.
 * **The program's libraries go before `info link-libs`'s**: a library the program names can itself need `-lm`, and GNU ld resolves only from the left.
 * **The libraries every program needs are not in the file**: they follow the C compiler's target, which the compile never asks about; `ksplc info link-libs` answers them.
-* **The order**: a file's C files and libraries before those of the files it imports, and within a file as written. One named twice is written once, at its first place. A `##compile` or a `##link` in a group `#cfg` dropped names nothing.
+* **The order**: a file's C files and libraries before those of the files it imports, and within a file as written. One named twice is written once. A library stands before every one that a kept `##link` names after it, whichever file is read first. Two that name each other have no such order. A `##compile` or a `##link` in a group `#cfg` dropped names nothing.
 * **LLVM IR takes the same file** (`--to=llvm`): the C files are compiled beside the IR and its runtime ([§2.10.5](#2105-writing-the-runtime-for-llvm-ir-ksplc-emit-runtime)).
 * **A failed compile writes no file, and a file that cannot be written fails the compile.** A build reading a stale or missing one would link the wrong libraries.
 * `ksplc run` does the same internally ([§2.5](#25-running-as-a-script-ksplc-run)).
@@ -766,7 +769,7 @@ It does in one step what `ksplc <input> <output.c>`, `--emit-libs`, `info exe-fl
 | `##link` ([§2.10.4](#2104-writing-out-the-files-and-libraries-the-program-names---emit-libs)), then `info link-libs` | the libraries the program names, then the common ones |
 | `info exe-flags` | the executable's build options |
 
-**It takes `--cflags`, `--sanitize`, `--define`, `--std-dir` and `--pkg-src-dir` alone.** The executable is built for the machine ksplc runs on, as one translation unit, with `main` required. So every other option of a compile would change nothing, and is refused. They are `--emit-deps`, `--emit-libs`, `--machine`, `--split`, `--lint`, `--diagnostic-format`, `--stats`, `--freestanding`, `--program`, `--library` and `--closed`. **`--cflags` is refused where the output is C or LLVM IR**, which no C compiler of ksplc's reads. **Standard input (`-`) is refused as the input**: the C is written beside the executable, under its name.
+**It takes `--cflags`, `--sanitize`, `--define`, `--std-dir` and `--pkg-src-dir` alone.** The executable is built as one translation unit, with `main` required, for the machine that the C compiler builds for ([§2.2.1](#221-naming-the-machine-the-output-is-for---machine)). So every other option of a compile would change nothing, and is refused. They are `--emit-deps`, `--emit-libs`, `--machine`, `--split`, `--lint`, `--diagnostic-format`, `--stats`, `--freestanding`, `--program`, `--library` and `--closed`. **`--cflags` is refused where the output is C or LLVM IR**, which no C compiler of ksplc's reads. **Standard input (`-`) is refused as the input**: the C is written beside the executable, under its name.
 
 **No subcommand builds an executable.** `ksplc build a.kspl a`, the form of earlier versions, answers in one line with the form above and exits with 1.
 
@@ -792,13 +795,18 @@ ksplc fmt src/main.kspl
 
 # format the file in place
 ksplc fmt --in-place src/main.kspl src/utils.kspl
+
+# write nothing, and name each file that is not laid out
+ksplc fmt --check src/main.kspl src/utils.kspl
 ```
+
+**`--check` is for a hook or a build server.** Standard output holds the name of each file that `--in-place` would change, one to a line, and nothing else. The exit code is 1 where there is one, and 0 where every file is laid out. It does not go with `--in-place`.
 
 **`-` in place of the files formats standard input** (`ksplc fmt - < main.kspl`), for an editor or a pipe holding text that is not saved. It takes no other file and no `--in-place`. `ksplc lint -` likewise analyses standard input. A diagnostic names the text `-`.
 
 **In-place formatting writes a temporary file before replacing the source**, keeping its permission bits, so a failed write leaves the original intact. Symbolic links are refused; format the target directly. Replacement changes only the named file, not other hard links to its old content.
 
-**Standard output holds the formatted text alone. Every line about the run goes to standard error**: a file's diagnostics, the list of the files that failed and the closing `fmt/failed: …` line. The exit code says whether every file was formatted.
+**Standard output holds the formatted text alone. Every line about the run goes to standard error**: a file's diagnostics, the list of the files that failed and the closing `fmt/failed: …` line. The exit code says whether every file was formatted; with `--check`, whether every file was laid out already.
 
 **A comment line past the column limit is cut at its last space that fits.** The words cut off go to the start of the paragraph's next line, or onto a line of their own. A line within the limit is not touched. These lines are never cut, and never joined by carried words:
 * a trailing comment, a `///` or `//!` line;
@@ -932,7 +940,7 @@ flowchart LR
 * **Jump to definition**: from a use to its declaration, including a typedef or an enum variant in another file.
   * **Where the server finds nothing, nothing happens**; the VS Code extension does not search the text instead.
   * On a name where it is declared, it jumps to the definition of the variable's type.
-  * On a call of a method that an `impl` takes from its trait's default body, it jumps to that body, in the trait. Hover and the call hierarchy answer for the trait's method there too.
+  * On a call of a method that an `impl` takes from its trait's default body, it jumps to that body, in the trait. The call hierarchy answers for the trait's method there too, and hover shows the description written there. The signature in the hover is this type's own.
   * **On an import's path it opens the file the compiler reads for it** (`import std/io` opens `std/io.kspl`), found as the compiler finds it.
 * **Finding references**: every place in the project that uses the name. It matches on the declaration a name points at, not on its spelling. The results are ordered by file name, line, then column. `context.includeDeclaration` is followed exactly as asked, and the declaration counts where the option is absent.
 * **Renaming**: renames a function or a variable across the project, without confusing it with a same-named declaration hidden further in. It changes the same places finding references returns. **A name a selective import brings in is renamed on the import line too** (`import lib { helper }`). An enum's variant is renamed where it is written after the enum's name (`Color.red`) too. Caution: **A `.red` in the body of a generic nothing calls stays as it is**, since its type is not known there.
@@ -1340,6 +1348,7 @@ ksplc doc <file>[.<name>] [--surface-scope=pub|all] [--std-dir=DIR] [--pkg-src-d
 ksplc doc <folder>
 ksplc doc --emit-surface=<FILE> <file> [--surface-scope=pub|all]
 ksplc doc --imported-by <file>
+ksplc doc --used-by <file>.<name>
 ```
 
 It prints, as Markdown on standard output, each declaration that a file, an entry or a folder publishes. It reads them straight from the source. With it comes what its `//<` says of it, of its parameters and of what it returns. **The reference is never written to disk**: the description in the source is the one copy. `--emit-surface=` writes the file's record instead, for comparing versions ([§2.9.4](#294-writing-out-the-published-api---emit-surface)).
@@ -1350,14 +1359,20 @@ It prints, as Markdown on standard output, each declaration that a file, an entr
 | a file, a `.`, and an entry's key (`std/mem.Arena.alloc`) | that entry alone; asked for a type (`std/mem.Arena`), the type and its members |
 | a folder (`std`, `ksai`) | every file under it that publishes something, one line each with how many entries it holds and its summary; `tests/` and build output are not read |
 | `--imported-by` and a file (`std/io`) | each place that imports the file, as `path:line: the import's first line`, in name order |
+| `--used-by` and an entry (`std/mem.Arena.dup_str`) | each line that uses it, as `path:line: the line`, in name order |
 
 * **A name resolves as an `import` resolves it**: a `std/` name against `--std-dir` / `KSPLC_STD_DIR`, any other against `--pkg-src-dir` / `KSPLC_PKG_SRC_DIR` or the current folder ([§2.9](#29-source-crossing-the-boundary-its-place-and-what-is-recorded)).
 * **A name is made logical first**, as a compile makes its input's name. Each `\` is read as `/`. A `./` in front, a `/` at the end and each `.` part are dropped. So `lib/kspeg/`, `./lib/kspeg` and `lib/kspeg` list one folder, and its files are named `kspeg/engine` in each.
 * **The entry begins at the first `.` after the last `/`**, since a logical name holds no `.`. **A name written with its extension (`std/io.kspl`) is the file `std/io`**, as a shell's completion writes it; no entry called `kspl` is looked for. A last part of `.` or `..` is a folder, not an entry: `ksplc doc .` lists the current folder, its files named from it.
 * **An entry is named as code calls it**, with no type arguments: `std/list.List.push` finds the method keyed `List<|T|>.push`, and `std/list.List` brings it with the type. A name written with them finds the same entry.
 * **It reads what the record reads** ([§2.9.4](#294-writing-out-the-published-api---emit-surface)): the source alone, with no analysis. So it answers in a fraction of a second and cannot disagree with `SURFACE.txt`. `--surface-scope=all` shows what is not `pub` as well.
-* **A name that resolves to nothing is an error** (exit 1), naming what was looked for, and so is an entry the file does not publish. A file in a folder that cannot be read is named in the listing, not dropped.
+* **A name that resolves to nothing is an error** (exit 1), naming what was looked for, and so is an entry the file does not publish. Where the standard library has that name, the error gives the command for it: `ksplc doc List` names `std/list.List`. A file in a folder that cannot be read is named in the listing, not dropped.
 * **What is declared without `pub` names `--surface-scope=all`**: a file that publishes nothing, an entry declared without `pub`, and a folder where no file publishes. An application's files publish nothing, so an empty answer would leave its reader nowhere to go. An entry declared nowhere does not name it.
-* **An enum lists the members the compiler adds to it**, each with a one-line description ending `(made by the compiler)`. Every enum has `variant_name()`. One with no type parameters and no payload also has `variants()`, `from_variant_name()` and `from_tag()`. A member the file writes itself is shown as written. The record holds the same rows.
+* **An enum lists the members the compiler adds to it**, each with a one-line description ending `(made by the compiler)`. Every enum has `variant_name()`. One with no type parameters and no payload also has `variants()`, `from_variant_name()` and `from_tag()`, and a row saying that it can be a `Map`'s key. A member the file writes itself is shown as written. The record holds the same rows.
 * **`--imported-by` resolves each import as the compiler does**, from its own file. So it finds a file inside a group (`import std/{fs, io}`) and one a relative path names, which a text search for `import std/io` misses. It reads every `.kspl` under the current folder, `tests/` included, and std's folder where that stands elsewhere. A name that is not one file is an error (exit 1).
+* **`--used-by` finds the declaration's uses, not its spelling.** A text search for `.put(` finds every type's `put`; `--used-by shop.Till.put` lists the calls on a `Till` alone.
+  * It asks the question that the editor's "Find all references" asks ([§4](#4-the-language-server-ksplc-lsp)), so the two lists agree. The declaration itself is left out.
+  * It takes what the file declares, `pub` or not: a function, a type, a method, a field, an enum's variant or a constant.
+  * It analyses each file under the current folder whose text holds the name, so a common name takes seconds.
+  * Caution: **Code under a `#cfg` flag that is not given is not seen.** Give the flag with `--define=`.
 * **A link in a description resolves from the source's folder**, as it does in the source. A dotted name of an entry of the same file becomes a link to it; another file's stays text, and `ksplc doc` on that file shows it.

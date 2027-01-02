@@ -31,13 +31,14 @@
 
 ## What the window holds
 
-**The window is three answers about a page and a browser.**
+**The window is four answers about a page and a browser.**
 
 | Call | What it answers |
 | :-- | :-- |
 | `start_window` | Starts Chrome or Edge in app mode on this system, or says that none was found |
 | `start_tab` | Opens the page in a tab of the default browser, or says that no tool for it started |
 | `page_text` | Writes the page that is handed over, which moves on to the URL with the token |
+| `page_dir` | Names the folder the page goes in: the caller's own, or a snap's where the browser is one. A snap reads neither `/tmp` nor a hidden folder under home |
 
 **The lists of browsers and tools, and both commands, take the system as a parameter.** A test on Linux then checks Windows's and macOS's answers too.
 

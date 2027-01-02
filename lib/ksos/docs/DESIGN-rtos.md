@@ -313,7 +313,7 @@ The timer is SysTick. PendSV is set to the lowest priority, so it *tail-chains* 
 
 **The run counter is SysTick's count, with one period added at each wrap.** Every Cortex-M has SysTick, the QEMU boards included. The DWT's cycle counter is missing on Armv6-M. SysTick counts the CPU clock (`ksos_port_tick_start` sets its clock source), so the unit is a CPU cycle.
 
-* **Each wrap is counted once.** SysTick's COUNTFLAG records a wrap, and reading it clears it. A wrap between the two reads of the count shows as the count going up instead.
+* **Each wrap is counted once.** SysTick's COUNTFLAG records a wrap, and reading it clears it. So the counter reads the count first, and the flag once after it. A clear flag says that every wrap before that count is added already. A set one adds a period, and the count is read again.
 * Caution: **Read the counter at least once per SysTick period**, or a second wrap hides behind the first. `SysTick_Handler` reads it on every tick for that reason.
 
 **QEMU (`qemu-system-arm`, `mps2-an385`) runs it as the real chip would.** The demos print through ARM semihosting (a debug channel that asks the emulator to print), and end QEMU through it. **The exit carries the verdict.** On a 32-bit core semihosting's exit takes a reason, and QEMU exits with 0 only for "the application ended". A run exits with 1 where its checks failed, where it never reached them, or where it panicked (`exit` and `on_panic` in `lib/ksos/demo/common/semihost_console.kspl`).

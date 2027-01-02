@@ -269,7 +269,7 @@ static int run_stop(const char* name, int which) {
     return 1;
 }
 
-// The reason is hosted's (`kspl_bounds_fail` in ksplc/gen/runtime/hosted.c) without `panic: `.
+// The reason is hosted's (`kspl_bounds_fail` in ksplc/gen/runtime/hosted_stop.c) without `panic: `.
 // The place is the file's last two path parts and the line; a line of 0 means probe.kspl's stop.
 static void check_stop(const char* name, int which, const char* reason, const char* place,
     size_t line) {
@@ -351,9 +351,9 @@ static void heap_timer(long usec) {
 }
 
 static void check_heap_from_interrupt(void) {
-    // The reason is cut to make room for the place, whose line moves with std/freestanding.kspl.
+    // The reason is cut to make room for the place: the handler's own line, which moves.
     const char* want = "mem: heap locked; alloc from an interrupt handler, or from a preempting task";
-    const char* place = " at std/freestanding:";
+    const char* place = " at freestanding/probe:";
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
     sa.sa_handler = heap_interrupt;

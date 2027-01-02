@@ -9,6 +9,7 @@
 import fs from "fs";
 import path from "path";
 import { CTRL, H, SHIFT, check } from "./drive.mjs";
+import { DOT } from "./pictures.mjs";
 
 // The part holds a table, so each change to it shows a table again: a table whose values stay
 // is not drawn again (`apply` in `ksmd/port/web/view.js`).
@@ -37,8 +38,6 @@ const WATCH = `(() => { window.__drawn = 0; new MutationObserver((l) => {
 const HOLD_IMAGES = `(() => { const send = window.fetch; window.fetch = (u, o) =>
   o && o.method === "PUT" && String(u).includes(".png") ?
     new Promise((go) => { window.__go = () => go(send(u, o)); }) : send(u, o); })()`;
-// A PNG of one pixel.
-const DOT = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
 
 export function redraws({ withTab }) {
   return {
@@ -169,7 +168,7 @@ export function redraws({ withTab }) {
         await d.js(HOLD_IMAGES);
         await d.select(0, 0, 16);
         await d.js(`(() => {
-          const b = Uint8Array.from(atob("${DOT}"), (c) => c.charCodeAt(0));
+          const b = Uint8Array.from(atob("${DOT.toString("base64")}"), (c) => c.charCodeAt(0));
           const data = new DataTransfer();
           data.items.add(new File([b], "dot.png", { type: "image/png" }));
           document.getElementById("doc").dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));

@@ -13,8 +13,8 @@ export function diagrams({ page, js, settle, press, type, click, menu, load, sav
       ".getBoundingClientRect(); return [r.left, r.top]; })()");
     return [left + x, top + y];
   };
-  const mouse = (type, [x, y], buttons = 0) =>
-    page("Input.dispatchMouseEvent", { type, x, y, button: "left", buttons, clickCount: 1 });
+  const mouse = (type, [x, y], buttons = 0, more = {}) =>
+    page("Input.dispatchMouseEvent", { type, x, y, button: "left", buttons, clickCount: 1, ...more });
   // A press at one place in the diagram, a move to another in steps, and a release there.
   async function dragIn(x0, y0, x1, y1) {
     const a = await at(x0, y0);
@@ -31,6 +31,16 @@ export function diagrams({ page, js, settle, press, type, click, menu, load, sav
     await mouse("mousePressed", p, 1);
     await mouse("mouseReleased", p);
     await settle();
+  }
+  // Two presses as a double-click's: they carry times 0.1 s apart, however slow the machine is.
+  async function pressTwice(x, y) {
+    const now = Date.now() / 1000;
+    for (const timestamp of [now, now + 0.1]) {
+      const p = await at(x, y);
+      await mouse("mousePressed", p, 1, { timestamp });
+      await mouse("mouseReleased", p, 0, { timestamp });
+      await settle();
+    }
   }
   // The diagram's lines in the saved source, without its opening and closing lines.
   const parts = async () => {
@@ -63,8 +73,7 @@ export function diagrams({ page, js, settle, press, type, click, menu, load, sav
       check((await parts()).includes('box id="s2" at="500,230"') && (await parts()).endsWith('arrow from="s1" to="s2"'),
         "a moved box keeps its arrow", await parts());
       // Two presses on a shape write its words; Ctrl+Enter takes them.
-      await pressIn(100, 80);
-      await pressIn(100, 80);
+      await pressTwice(100, 80);
       check(await js("document.activeElement.classList.contains('diagram-text')"),
         "a second press on a shape opens a box for its words");
       await type("MENU");
@@ -84,8 +93,7 @@ export function diagrams({ page, js, settle, press, type, click, menu, load, sav
       await settle();
       check(await parts() === before, "a shape's drag that the browser cancels moves nothing", await parts());
       // A tab in the words, as a spreadsheet's copy has, becomes spaces.
-      await pressIn(100, 80);
-      await pressIn(100, 80);
+      await pressTwice(100, 80);
       await js("document.activeElement.value = 'MENU\\t1', 0");
       await press("Enter", CTRL);
       check((await parts()).includes('text="MENU    1"'), "a tab in a shape's words becomes spaces", await parts());
@@ -115,8 +123,7 @@ export function diagrams({ page, js, settle, press, type, click, menu, load, sav
       const shape = (words) => `${H}above\n\n:::diagram size="400,200"\nbox id="a" at="40,40" size="100,60" text="${words}"\n:::\n`;
       const written = async (words) => {
         await load(shape("One"));
-        await pressIn(80, 70);
-        await pressIn(80, 70);
+        await pressTwice(80, 70);
         await type(words);
       };
       const none = shape("One").replace(/box.*\n/, "");
@@ -132,6 +139,54 @@ export function diagrams({ page, js, settle, press, type, click, menu, load, sav
       await type("X");
       check(await source() === shape("Two").replace("above", "aboveX"), "a press in a paragraph takes a shape's words, " +
         "and what is typed next goes there", JSON.stringify(await source()));
+    },
+
+    // An arrow's bends, and a shape's and the area's size, each by its handle. The dot that adds a
+    // bend stands where a person presses twice for the arrow's words, and such a press still opens them.
+    async handles() {
+      const joined = (more, a = "100,60", size = "600,300") => `${H}:::diagram size="${size}"\nbox id="a" at="40,100" ` +
+        `size="${a}"\nbox id="b" at="400,100" size="100,60"\narrow from="a" to="b"${more}\n:::\n`;
+      await load(joined(""));
+      await pressIn(200, 130);
+      await dragIn(270, 130, 270, 40);
+      await saves("a chosen arrow is bent by the dot halfway along it", joined(' via="270,40"'));
+      await dragIn(270, 40, 300, 60);
+      await saves("a bend moves by a drag", joined(' via="300,60"'));
+      await pressTwice(300, 60);
+      await saves("two presses on a bend take it away", joined(""));
+      await press("Escape");
+      await pressTwice(270, 130);
+      await type("yes");
+      await press("Enter", CTRL);
+      await saves("two presses on an arrow's middle open its words", joined(' text="yes"'));
+      await load(joined(""));
+      await pressIn(90, 130);
+      await dragIn(139, 159, 169, 179);
+      await saves("a shape takes its size from its corner", joined("", "130,80"));
+      await dragIn(595, 295, 100, 100);
+      await saves("the area shrinks as far as its shapes let it", joined("", "130,80", "500,180"));
+    },
+
+    // Another program writes above a chosen shape: the keys still act on that shape. Delete took the
+    // whole diagram away.
+    async chosenKept() {
+      for (const [what, figure, spot, mine] of [
+        ["shape", ':::diagram size="400,150"\nbox id="a" at="20,40" size="60,40"\nbox id="b" at="110,40" size="60,40"\n:::\n',
+          "[data-fig='0'] rect", /box id="a".*\n/],
+        ["drawn rectangle", ':::table name="t"\n| "a" | "n" |\n| "x" | 1 |\n:::\n\n:::chart table="t" kind="bar" labels="a" ' +
+          'values="n"\ndraw shape="rect" from="100,40" to="180,100"\n:::\n', ".drawing rect", /draw .*\n/]]) {
+        await load(`${H}one\n\n${figure}`);
+        const p = await js(`(() => { const e = document.querySelector("#doc ${spot}"); e.scrollIntoView({ block: "center" });
+          const r = e.getBoundingClientRect(); return [r.left + 1, r.top + r.height / 2]; })()`);
+        await mouse("mousePressed", p, 1);
+        await mouse("mouseReleased", p);
+        await settle();
+        await js(`ksmd.load(${JSON.stringify(`${H}zero\n\none\n\n${figure}`)}, true)`);
+        await settle();
+        await press("Delete");
+        await saves(`Delete takes the chosen ${what} alone, after another program wrote above it`,
+          `${H}zero\n\none\n\n${figure}`.replace(mine, ""));
+      }
     },
 
     // A change to the document lets a chosen shape go, on the page too: Delete then took a letter

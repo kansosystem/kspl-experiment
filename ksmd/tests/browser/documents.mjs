@@ -195,6 +195,17 @@ export function documents({ page, media, js, until, press, type, select, click, 
       const rect = (await source()).match(/draw shape="rect" from="(\d+),(\d+)" to="(\d+),(\d+)"/);
       check(!!rect && Math.abs(Math.abs(rect[3] - rect[1]) - Math.abs(rect[4] - rect[2])) <= 1,
         "with Shift held, a rectangle is a square", rect && rect[0]);
+      // The chosen shape's outline is dashed. A press on a gap let it go, and the drag moved nothing.
+      const missed = await js(`(() => { const r = document.querySelector("#doc .drawing-chosen rect").getBoundingClientRect();
+        return Array.from({ length: Math.floor(r.height) - 4 }, (_, k) => document.elementFromPoint(r.left + 1, r.top + 2 + k))
+          .filter((e) => !e.closest(".drawing-chosen")).length; })()`);
+      check(missed === 0, "every place on a chosen shape's outline takes the press", `${missed} do not`);
+      await click("#doc .chart");
+      await menu("pic-line");
+      await dragPath([at(0.02, 0.05), at(0.55, 0.98)], SHIFT);
+      const line = (await source()).match(/draw shape="line" from="(\d+),(\d+)" to="(\d+),(\d+)"/);
+      check(!!line && line[3] - line[1] === line[4] - line[2] && Number(line[4]) === 300,
+        "and a line keeps to 45 degrees at the picture's edge", line && line[0]);
       // A 101st shape is refused, and the page names the limit.
       const full = `${chart}${'draw shape="line" from="1,1" to="9,9"\n'.repeat(100)}:::\n`;
       await load(full);

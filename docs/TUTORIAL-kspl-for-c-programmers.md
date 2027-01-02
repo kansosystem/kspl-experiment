@@ -108,7 +108,7 @@ priv fn mean(total: I32, count: Sz): I32
     return total / I32::count
 ```
 
-**Every integer type names its width: `I8` to `I64`, `U8` to `U64`, and `Sz`.** A value converts by itself only where nothing can be lost, as from `I32` to `Sz`. A narrowing is written as a cast, `I32::count`. A signed and an unsigned type of one width do not mix at all.
+**Every integer type names its width: `I8` to `I64`, `U8` to `U64`, and `Sz`.** A value converts by itself only where nothing can be lost, as from `I32` to `Sz`. A narrowing is written as a cast, `I32::count`, which cuts as C's does. `I32.fit(count)`, after `import std/checked_int`, stops instead where the number does not fit. A signed and an unsigned type of one width do not mix at all.
 
 **An overflow wraps in two's complement, signed or not.** C leaves a signed overflow undefined. To be told about one, `std/checked_int` has `checked_add` and its siblings ("6.8 Integer arithmetic" in the specification).
 
@@ -475,7 +475,7 @@ extern fn abs(value: I32): I32
 
 **`extern fn` with no body declares a C function, and the call goes straight to it.** The types must be C's own: `I32` is `int32_t`, and `Void@` is `const void *`.
 
-**`Sz` is not `size_t`.** So a function that the C headers declare with `size_t`, such as `qsort`, cannot be declared this way. A library other than libc is named in the file with `##link("name")`. "11 C interoperability" in the specification has the rest.
+**Write C's `size_t` as `Sz`.** The two have the same width, and only the sign differs, so pass no negative value. A library other than libc is named in the file with `##link("name")`. "11 C interoperability" in the specification has the rest.
 
 **What you gain:** An existing C library stays usable, with one declaration for each function you call and no wrapper to generate.
 

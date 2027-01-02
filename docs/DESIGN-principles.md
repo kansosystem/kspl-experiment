@@ -206,10 +206,19 @@ What KSPL leaves out, and what to write instead, is "Appendix A: Features not ca
 | **An octal literal**, and a decimal integer that starts with `0` | "A decimal integer does not start with 0" below |
 | **Link flags in the source** | A flag forces one machine's link line on every machine, and can run code at build time. See "The libraries a file needs are named in the file" in [`DESIGN-programming-language.md`](DESIGN-programming-language.md) |
 | **A name declared by assigning it** | A misspelled assignment would declare a second name in silence. A declaration's `:` shows where a name begins |
+| **A type before its name** | A name of a few letters comes first, and a type of any length follows it. A variable, a parameter, a field and a result all read in that one order |
+| **A mark or a word in front of a type or a value** | A mark that follows applies left to right, so a chain needs no parentheses ("Why taking an address and dereferencing are postfix" in [`DESIGN-programming-language.md`](DESIGN-programming-language.md)) |
+| **`class`** | A type's fields stand in one place, and an `impl` adds methods to any type, a built-in one too. A `class` would be a second way to declare the same thing |
 | **Python's heads** | A head ends with its line, so a `:` would be a second end. `fn` and `else if` are C's spelling ("The spelling of reserved words is taken from C" in [`DESIGN-notation.md`](DESIGN-notation.md)) |
 | **`and`, `or` and `not`** | Each operator has one spelling, C's |
 | **`++` and `--`** | A change inside another expression hides when it happens. `i += 1` already writes it as a statement |
 | **Another language's names for values and types** | Each value and type has one name. A type's name starts with a capital letter (`I32`), a value's with a small one (`true`) |
+| **Another language's names for members** | Each job has one method. A text is joined in a writer, which allocates nothing, so `+` would hide a copy |
+| **A statement outside every function** | A program starts in one place, `fn main()`. A file that another one imports runs nothing |
+| **C's preprocessor** | It changes the text before the parse, so no tool could read a file alone. `import`, `const` and `#cfg` do its jobs inside the grammar |
+| **`public`, `export`, `private`** | Each reach has one word, `pub` or `priv` |
+| **`goto`** | A jump into the middle of a block would leave no answer to which values live there. A `break` with a label leaves blocks, and enters none |
+| **`union`** | A read of the member that was not written last goes unnoticed. An `enum` with data keeps which one it holds |
 | **A postfix `if` / a conditional `break`** | The action before its condition runs against reading top to bottom |
 | **A deprecation mark** | A feature that stops paying its way is removed outright (Principle 1). A period of warnings would keep two ways alive |
 
@@ -221,9 +230,14 @@ What KSPL leaves out, and what to write instead, is "Appendix A: Features not ca
 
 **`\{` and `\}` are among the ten because interpolation is written `\{` … `\}`**, as in `"n=\{n\}"`. So a bare `{` stands as it is, with no doubling (`{{`). `'\{'` is the matching form in a character literal.
 
-**`\uXXXX` takes exactly four hex digits** ("2.3.3 Writing a code point with `\uXXXX`" in [`SPEC-programming-language.md`](SPEC-programming-language.md)). A greedy `\x` changes meaning when another hex digit follows, so KSPL has no hex escape. A braced `\u{0041}` would be confusable with interpolation's `\{`.
+**`\u{…}` holds one to six hex digits, and its braces say where they end** ("2.3.3 Writing a code point with `\u{…}`" in [`SPEC-programming-language.md`](SPEC-programming-language.md)). Without braces, there are two rules, and each fails in silence:
 
-**Nothing above U+FFFF and no surrogate is written with `\u`.** A surrogate half is UTF-16's, and in UTF-8 it is only an invalid byte sequence. Such a character is written directly into the UTF-8 source.
+* **A fixed count of four** ends at U+FFFF, and reads `"\u1D159"` as U+1D15 and a `9`.
+* **As many digits as follow** lets the text join the number: `"\u00C1da"` would be U+C1DA. A `\x` with no end changes meaning in the same way, so KSPL has no hex escape.
+
+Interpolation's `\{` stays apart from it, since the `u` stands between the `\` and the brace. The form without braces is an error that shows the braced one, and not a second spelling (Principle 6).
+
+**No surrogate is written with `\u`.** A surrogate half is UTF-16's, and in UTF-8 it is only an invalid byte sequence. One escape writes a whole character, so no pair is needed.
 
 #### There is no `Char` type
 

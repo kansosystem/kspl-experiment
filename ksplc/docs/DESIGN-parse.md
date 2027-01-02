@@ -192,7 +192,7 @@ Read their reasons at `desugar_node` in `parse/desugar.kspl` before adding a Des
 | :-- | :-- | :-- |
 | **Parse / normalizing** | removing wrappers, moving modifiers, folding the type postfixes (`@` `$@` `[]`), dropping by `#cfg` | `normalize_ast` in `parse/normalize.kspl` |
 | | giving each `name: T = v` the shape later stages read (a `var` or `let` keyword, the name, the type, the value) | `flatten_var_decl_lists` in `parse/normalize_decl.kspl` (called by `normalize_by_kind` in `parse/normalize.kspl`) |
-| **Parse / loading** | synthesizing an `enum`'s `variant_name()`, `variants()`, `from_variant_name()` and `from_tag()` | `append_enum_members` in `parse/load.kspl` (["Synthesizing an `enum`'s members"](#synthesizing-an-enums-members)) |
+| **Parse / loading** | synthesizing an `enum`'s `variant_name()`, `variants()`, `from_variant_name()`, `from_tag()`, `equals()` and `hash()` | `append_enum_members` in `parse/load.kspl` (["Synthesizing an `enum`'s members"](#synthesizing-an-enums-members)) |
 | **Desugar** | string interpolation → a method chain | `desugar_string_call` in `parse/desugar.kspl` |
 | | a format specifier's SPEC `\{v:SPEC\}` → the arguments of `fmt_spec` / `fmt_plus` / `fmt_prec` / `fmt_hex` | `build_call` in `parse/format_spec.kspl` |
 | | `for x in`'s **collection expression** moved aside into a temporary variable | `desugar_for_in_loop` in `parse/desugar.kspl` |
@@ -304,12 +304,15 @@ impl E
 * **The lookup compares bytes itself**, since the `enum`'s file need not import `std/str`.
 * **`from_tag` compares each tag as an `I64`**, before any narrowing, as the cast `E::n` does. Every tag fits `I64`, an `enum E: U64`'s included.
 
+**It also gets `equals(r: E, other: E): Bool` and `hash(r: E): U32`**, which make it a `Map`'s key (`write_key_methods`). The `hash` is written out as `spread_u64` in `std/list.kspl` computes it, since the file need not import that. For the same reason the conformance to `Hashable` is not written but recorded in sema, where it is first asked for (`conforms_as_key` in `sema/decl/trait_check.kspl`).
+
 **It is not synthesized** in these cases:
 
 | case | why |
 | :-- | :-- |
 | the user has written a method of that name | it would be defined twice |
-| a variant has that name (`variants()`, `from_variant_name()` and `from_tag()` only) | `E.x` reads the variant first, so the method could not be called |
+| a variant has that name (not for `variant_name()`) | `E.x` reads the variant first, so the method could not be called |
+| `equals()` and `hash()`, where either case above holds for one of them | equal keys must hash alike, so the two come together |
 | `variants()`, `from_variant_name()` and `from_tag()` on an `enum` with a type parameter or a payload variant | a top-level constant cannot hold a generic type, and a variant with a payload is no value without its data. Sema reports a use of any of them by name (`refuse_variant_list` in `sema/body/dot.kspl`) |
 
 **What it makes is placed at the `enum`'s name, and is marked as made by the compiler.** Parsed from a string, its positions would land on whatever the file's first lines hold, such as an `import` line.
@@ -393,7 +396,7 @@ The list of expectations (`expected …`) holds **only words the user can type, 
 
 **A line that breaks off is named by its number.** A line ending in an operator, `=` or `,` takes the next one as its rest. So the failure lands on a line that is right by itself, such as `fn main()` below `const LIMIT: I32 =`. The Note names the line above and the mark it ends with (`append_unfinished_line_hint` in `parse/syntax_msg.kspl`).
 
-* **A deeper line gets no such Note**: it is the value the mark asks for, and the mistake is its own. A body below a heading (`if ready &&`) is the exception.
+* **A line deeper than the value's first line gets no such Note.** It is the value the mark asks for, and the mistake is its own. A body below a heading (`if ready &&`) is the exception. Nor does a line inside a written bracket get one.
 * **A `:` at a line's end is left out.** It is Python's heading, which has a Note of its own.
 
 **A string left open to the end of the text is named where it opened.** An ordinary string can hold a line end, so the parser fails only where the text runs out. The error stands on the opening quote and gives no list of expectations (`parse_error_at` in `parse/syntax_msg.kspl`). A string that a later quote closes shows its mistake where that text ends. A character with no closing quote on its line is named where it opens as well (`unclosed_char_at`).
@@ -408,18 +411,33 @@ The list of expectations (`expected …`) holds **only words the user can type, 
 * **The error stands after the statement's last code**, a comment left out, and says `expected ';' after this statement` (`missing_stmt_end_at` in `parse/syntax_msg.kspl`).
 * **It fires only where a `;` was expected, the failure opens its line, and the braces stand inside a `(` or `[`.** A line indented too deep outside every bracket keeps its own message (the cases `laid_closure_statement_end_missing*` and `laid_deeper_line_is_no_missing_end` in `tests/negative/laid.kspl`).
 
+**A block without braces inside a bracket is named.** Its first word reads as the next item of the list, so the note about a missing `,` would lead the wrong way. It fires where a `{` could come at a line's start, or where the word there opens a statement (`BODY_WORDS` in `parse/syntax_msg.kspl`).
+
 **Another language's habit is named with the line KSPL writes.** A model and a newcomer write Python's and JavaScript's forms first. The list of expectations names none of them. Each Note gives the line written in KSPL:
 
 | The habit | The function, in `parse/syntax_habit.kspl` unless it says otherwise |
 | :-- | :-- |
-| `while`, `loop`, `match`, `let`, `var`, `def`, `function` opening a statement | `append_statement_word_hint` |
+| `while`, `loop`, `do`, `match`, `when`, `let`, `var`, `auto`, `def`, `function`, `class`, `record`, `interface`, C's `for (…; …; …)`, Python's `for i, x in …` and `impl T for P` opening a line | `append_statement_word_hint` |
+| a method inside its `struct`, a base type on its head, a value beside a field, a named function inside another | `append_place_hint` and `append_head_hint` in `parse/syntax_place.kspl` |
+| a reserved word as a name (`default: I32`) | `append_reserved_name_hint` in `parse/syntax_place.kspl` |
+| a type before its name (`int x = 5`, `const char *s`, `int xs[3]`), no `:` between them (`x I32`), a function type with no names (`fn(I32): I32`) | `append_type_first_hint` |
+| a word before a value or a name: `new P()`, `try f()`, `mut x`, `static X`, `await f()`, `lambda x`; `public`, `export`, `raise`, `with`, `delete`, `goto`, `union`, `if let`; C's `#include`, `#define` and `#if` | `append_prefix_word_hint` |
+| a mark in front, where KSPL's follows: `&x`, `*p`, `*I32`, `[]I32`, `[1, 2]`; and `p->x`, `(I64)x`, `f"…"`, `# comment`, a tuple, `x => x + 1`, `if x = 5`, `x is None`, `y: = if a { 1 } else { 2 }` | `append_prefix_mark_hint` |
+| the `$` of a name that changes, written again where the name is used (`$x = 2`) | `append_dollar_hint` |
+| an argument with its name (`f(b=2)`) | `append_named_argument_hint` |
+| two names before one `=`: `x, y = y, x`, Go's `v, err := f()` | `one_per_part_note` in `parse/syntax_msg.kspl` |
 | a head's closing `:`, `elif`, `and`, `or`, `not` | `append_habits_hint`, which rewrites the line (`rewrite_habits`) |
 | `->` before a return type, a `:` after a function's head | `append_fn_head_hint` |
 | `i++`, `i--` | `append_step_hint` |
-| a value's braces without `::` (`P { … }`, `{ 1, 2 }`), a field set with `x: 1` | `append_value_braces_hint` |
-| a block in braces (`if x == 3 {` … `}`) | `block_brace_around` in `parse/syntax_msg.kspl`, which finds the line that opens the outermost one |
+| a value's braces without `::` (`P { … }`, `{ 1, 2 }`), a field set with `x: 1`, a map written as `{"a": 1}` | `append_value_braces_hint` |
+| `a > b ? a : b`, `x as I64` | `forbidden_spelling_hint` in `parse/syntax_msg.kspl` |
+| any other start of a line outside a function: a script's statement, C's `int main(void) {`, Java's `package` | `append_top_level_hint` |
+| a character that only looks like an ASCII one (a no-break space, a curly quote, a full-width `（`), or that shows nothing | `append_non_ascii_hint` in `parse/syntax_literal.kspl` |
+| a block in braces (`if x == 3 {` … `}`), its `{` on the head's line or the next | `block_brace_around` in `parse/syntax_msg.kspl`, which finds the line that opens the outermost one |
 
 * **A Note fires only where the failure stands at or after the habit.** A line that fails before it fails for another reason.
+* **A new Note gets its row in `tests/support/habit_rows.kspl`**: a program, and a part of what it is told. One run of `ksplc fmt` reads them all. A Note that must stay silent has its case in `tests/negative/habits.kspl`.
+* **A slip of the hand comes before a habit.** A line's first word that is one typo from a word that opens a line is offered that word (`append_near_word_hint`). In a struct the first word is a field's name, so it is not asked there.
 
 ## Every place a source enters reads it the same way
 
@@ -442,6 +460,6 @@ Fixed at one place only, the others answer about a different program. A language
 
 ## A literal's escapes are decided in one place
 
-**What each backslash escape in a string means (`\n`, `\uXXXX`) is decided in one place, and every other place asks it**: `is_known_escape` in `base/literal.kspl` rejects an unknown one. Beside it, `literal_escape_byte` decides the byte, and `literal_fault` gives `\uXXXX`'s three rejections one answer (too few digits, a surrogate, too wide for a character literal).
+**What each backslash escape in a string means (`\n`, `\u{…}`) is decided in one place, and every other place asks it**: `is_known_escape` in `base/literal.kspl` rejects an unknown one. Beside it, `literal_escape_byte` decides the byte. `literal_fault` gives each rejection of `\u{…}` one answer: wrong braces or digits, a number that is no character, and too wide for a character literal.
 
-**`\uXXXX` is not one byte**: UTF-8 stores a character in one to four bytes. So the place it is counted (`byte_len` in `literal_span` of `base/literal.kspl`) and the two places it is emitted (`gen/c/literal.kspl` and `gen/llvm/ctx.kspl`) must agree. One pair holds the mapping to UTF-8: `codepoint_len` / `codepoint_byte` in `std/chars`, the counterpart of the reader's `next_codepoint`.
+**`\u{…}` is not one byte**: UTF-8 stores a character in one to four bytes. So the place it is counted (`byte_len` in `literal_span` of `base/literal.kspl`) and the two places it is emitted (`gen/c/literal.kspl` and `gen/llvm/ctx.kspl`) must agree. One pair holds the mapping to UTF-8: `codepoint_len` / `codepoint_byte` in `std/chars`, the counterpart of the reader's `next_codepoint`.

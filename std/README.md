@@ -52,6 +52,7 @@ Caution: **Do not add line counts to this table**: every edit changes them, and 
 | `url` `channel`, `map` `reactor`, `diff`, `timed_steps`, `net` | 5 (6 on a freestanding build, through `mem`) |
 | `regex_node` | 6 (7 on a freestanding build) |
 | `str` `regex` | 8 (9 on a freestanding build) |
+| `letters` | 9 (10 on a freestanding build) |
 | `io` | 9 (10 on a freestanding build) |
 | `filepath` `sys` `json` `fs` `subproc` `http` `http_body` `jsonrpc` `argparse` `verdict` `fuzz`, which use those above | 9+ |
 

@@ -73,11 +73,15 @@ An alias is shown by its own name, unresolved: resolving it would name a type th
 
 ## An undefined name: one error, saying what to write
 
-**An undefined name's error says what to write, as far as ksplc can tell** ("1. Diagnostic codes, and the errors that have none" in [`SPEC-diagnostics.md`](SPEC-diagnostics.md)). `append_name_hint` in `sema/body/resolve_path.kspl` tries three things in order:
+**An undefined name's error says what to write, as far as ksplc can tell** ("1. Diagnostic codes, and the errors that have none" in [`SPEC-diagnostics.md`](SPEC-diagnostics.md)). `append_name_hint` in `sema/body/resolve_path.kspl` tries these in order:
 
 1. **Another language's word** (`True`, `print`, `range`): a table beside it gives KSPL's spelling. A type's table is in `sema/decl/type_check.kspl` (`int`, `String`, and Rust's `i32` in lower case).
-2. **A name in scope one typo away**: the locals and this file's own values and functions. `Nearest` in `base/near.kspl` holds the rule, which a misspelled member (`sema/body/dot.kspl`) and subcommand (`cli.kspl`) share.
-3. Otherwise, the general advice.
+2. **A name of the standard library**, with the `import` line it needs. `base/std_names.kspl` reads std's own files as text, after an error alone (about 2 ms). So no list of names has to be kept in step with std.
+3. **A variant with no `.` before it**, of an enum that this file or a file it imports declares (`append_variant_note` in `sema/decl/name_hint.kspl`).
+4. **The nearest name that fits the place.** `sema/decl/name_hint.kspl` holds the search and its one wording, for a member, a variant and a name of an imported file too. `Nearest` in `base/near.kspl` says what is near, for a misspelt subcommand (`cli.kspl`) as well.
+5. Otherwise, the general advice.
+
+**A missing member is told in the same order** (`append_known_member` in `sema/body/dot.kspl`). std's own method comes first, then another language's name for a member (`append` for `push`, in `base/near.kspl`), then the nearest name. A row of that table counts only where the receiver has KSPL's member, or std gives its type one.
 
 **`x = 5` with no `x` declared names the declaration** (`Fn_ctx.assign_target`, read by `report_undefined_path`), since Python and JavaScript declare by assigning. Inside an anonymous function the capture's note stands instead.
 
@@ -110,8 +114,9 @@ In the `T=F32` instance, `F32$@::(a)` is an identity cast, so [I0301] fires. In 
 
 ## An error in a generic's body names its instantiation
 
-**A generic's body is checked once per instantiation, so an error there can come from the caller's type argument.** So the error carries one Note per instantiation it stands in, innermost first, up to the caller's own line (`instance_notes` in `sema/session/ctx.kspl`). Each Note names the instance and the line that asked for it (`in 'app.smaller<|app.Pt|>', instantiated at app.kspl:8:12`).
+**A generic's body is checked once per instantiation, so an error there can come from the caller's type argument.** So the error carries one Note per instantiation it stands in, innermost first, up to the caller's own line (`instance_notes` in `sema/session/instance_error.kspl`). Each Note names the instance and the line that asked for it (`in 'app.smaller<|app.Pt|>', instantiated at app.kspl:8:12`).
 
+* **It stands at your own line, not the generic's.** The report goes out to the first of those lines in the package being compiled, and the first Note names the generic's line (`report_in_instance`). In the editor it goes out to the open file, whose marks are all that an editor is sent.
 * **The first to ask is named.** A body is queued once (`queue_fn_body`). Its record keeps what asked for it and which body was being analysed then (`Pending_inst.site` / `from`).
 * **A method is named by its first call.** Its body is queued with its type, whose first place is often a line of the library. The first call takes that place's part (`note_first_call` in `sema/decl/mono_queue.kspl`).
 * **A type's instance is named as well.** A field or a variant of a generic type can be wrong for one argument (the elements of `I32[2][]`). `Generic_state.making` holds the instances being filled in, each with the type that asked for it.

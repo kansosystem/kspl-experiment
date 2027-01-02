@@ -196,6 +196,10 @@ export async function benchMenus(t) {
   await t.d.press("Escape");
   check(await t.d.js(`!${open("File")}`) && await t.d.js(focusName) === "Log",
     "Escape closes it, and the focus stands where it stood before the bar", await t.d.js(focusName));
+  await t.press(barName("File"));
+  await t.press(barName("File"));
+  check(await t.d.js(`!${open("File")}`) && await t.d.js(focusName) === "Log",
+    "so it does after a second press on the menu's title", await t.d.js(focusName));
   // A press on the window's blank leaves the focus nowhere, so no part has it to take back.
   for (const set of ["false", "true"]) {
     await t.d.js("document.activeElement.blur()");

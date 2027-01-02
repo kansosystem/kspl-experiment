@@ -130,15 +130,12 @@ uint32_t ksos_port_run_counter(void) {
         return 0u;
     }
     uint32_t primask = ksos_port_irq_save();
-    uint32_t before = *(volatile uint32_t*)0xE000E018u; // SysTick->VAL, which counts down
-    uint32_t ctrl = *(volatile uint32_t*)0xE000E010u;   // SysTick->CTRL; clears COUNTFLAG
-    uint32_t val = *(volatile uint32_t*)0xE000E018u;
-    // A wrap before the CTRL read shows in COUNTFLAG. One between the CTRL read and the second
-    // VAL read shows as VAL reaching 0 or going up, and leaves COUNTFLAG set: read CTRL again to
-    // clear it.
-    if ((ctrl & (1u << 16)) != 0u || (before != 0u && (val == 0u || before < val))) {
+    uint32_t val = *(volatile uint32_t*)0xE000E018u; // SysTick->VAL, which counts down
+    // Caution: **Read VAL first, and CTRL once.** With COUNTFLAG clear, every wrap before this VAL
+    // is counted. A second read of CTRL would clear one that nothing has counted.
+    if ((*(volatile uint32_t*)0xE000E010u & (1u << 16)) != 0u) { // SysTick->CTRL
         g_run_whole += g_run_reload;
-        (void)*(volatile uint32_t*)0xE000E010u;
+        val = *(volatile uint32_t*)0xE000E018u;
     }
     uint32_t now = g_run_whole + (val == 0u ? 0u : g_run_reload - val);
     ksos_port_irq_restore(primask);
@@ -150,10 +147,13 @@ uint32_t ksos_port_run_counter(void) {
 // SysTick counts LOAD down to 0, so its period is LOAD+1: LOAD takes reload-1. LOAD has 24 bits,
 // so a larger reload would be cut without a word (1 Hz at 125 MHz would tick every 56.9 ms).
 // A LOAD of 0 stops SysTick.
+// Caution: **No interrupt may come in the middle.** Started again at another rate, SysTick's own
+// handler would read the run-time counter from half of each, and the counter would go back.
 uint32_t ksos_port_tick_start(uint32_t reload) {
     if (reload == 0 || reload > (1u << 24)) {
         return 0;
     }
+    uint32_t primask = ksos_port_irq_save();
     g_run_whole = ksos_port_run_counter(); // a new rate keeps the time counted so far
     g_run_reload = reload;
     // SHPR3: PendSV (bits23:16) and SysTick (bits31:24) share the lowest priority. So SysTick
@@ -162,6 +162,7 @@ uint32_t ksos_port_tick_start(uint32_t reload) {
     * (volatile uint32_t*)0xE000E014u = reload - 1u;     // SysTick->LOAD
     * (volatile uint32_t*)0xE000E018u = 0;               // SysTick->VAL
     * (volatile uint32_t*)0xE000E010u = 0x7u;            // SysTick->CTRL: ENABLE|TICKINT|CLKSOURCE
+    ksos_port_irq_restore(primask);
     return 1;
 }
 

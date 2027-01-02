@@ -309,17 +309,21 @@ cm_link = $(call bare_link,$(CM_CC),$(CM_OUT),$(CM_DIR)/link.ld,$(CM_OBJS),$(LIB
 
 # $(call qemu_run,<machine>,<cpu>,<elf>): runs it on a QEMU board, under the cap
 # (`ksos_capped_run`), the only stop for a hung demo. QEMU's exit status is the demo's verdict.
-# Caution: **Keep `-icount shift=auto,sleep=off`**: it makes the board's clock count executed
-# instructions. Without `-icount` the SysTick follows the host's clock, and a host that stalls QEMU
-# gets two ticks delivered back to back to catch up, which no real board does: the control loop's
-# period check then sees a one-tick slip in about one run in ten (`cortex_m_control_ai_probe.kspl`).
+# Caution: **Keep `-icount` with a fixed shift and `sleep=off`**: it makes the board's clock count
+# executed instructions. Without `-icount` the SysTick follows the host's clock, and a host that
+# stalls QEMU gets two ticks delivered back to back to catch up, which no real board does: the
+# control loop's period check then sees a one-tick slip in about one run in ten
+# (`cortex_m_control_ai_probe.kspl`).
 # **`sleep=off` keeps the host's clock out of a sleep too.** With sleep on, a CPU waiting in WFI
 # lets the board's clock run with the host's, past the next deadline, so several SysTick periods
 # end in one interrupt. A Windows host's timer, late by up to 15.6 ms, made 2 ms periods merge:
 # the run counter lost wraps, and `ksos-cm-run-time` read 99% for a task of 30%. Off, the clock
 # jumps to the next deadline exactly.
+# **`shift=5` makes one instruction last 32 ns**, 0.8 cycles of the 25 MHz Cortex-M3. `shift=auto`
+# follows the host: on a busy one it reached 1024 ns, so a tick's handler outlasted a period of
+# 5000 cycles, no task ran, and `ksos-cm-run-time` failed in up to half of the runs.
 # Caution: **The comma stays in `QEMU_ICOUNT`.** Written in the `call`, it ends the argument there.
-QEMU_ICOUNT := shift=auto,sleep=off
+QEMU_ICOUNT := shift=5,sleep=off
 qemu_run = $(call ksos_capped_run,qemu-system-arm -M $(1) -cpu $(2) \
     -display none -monitor none -serial null -semihosting -icount $(QEMU_ICOUNT) -kernel $(3) </dev/null)
 

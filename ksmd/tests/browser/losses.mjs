@@ -6,6 +6,7 @@
 import fs from "fs";
 import path from "path";
 import { CTRL, H, check } from "./drive.mjs";
+import { grayPng } from "./pictures.mjs";
 
 const CELLS = `${H}Text.\n\n:::table name="t"\n| "a" | "b" |\n| 1 | 2 |\n:::\n`;
 // A file the reader refuses: its version is not one ksmd reads.
@@ -27,7 +28,7 @@ const LOSE_ANSWER = "(() => { const send = window.fetch; let lost = false; windo
   "const got = await send.call(window, url, how); if (lost || !how || how.method !== 'PUT') return got; " +
   "lost = true; throw new TypeError('Failed to fetch'); }; })();";
 
-export function losses({ withTab, idle, said, noticed, choose, typeAtEnd, openInDialog, grayPng }) {
+export function losses({ withTab, idle, said, noticed, choose, typeAtEnd, openInDialog }) {
   const held = (d) => d.until("document.querySelector('.menubar .state').textContent.includes('draft')");
   const state = (d) => d.js("document.querySelector('.menubar .state').textContent");
   const docName = (d) => d.js("document.querySelector('.menubar .doc-name').textContent");

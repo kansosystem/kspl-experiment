@@ -28,10 +28,12 @@ function ksmdDiagram(ks) {
   const SIZE = { box: [160, 80], diamond: [120, 80], group: [240, 160], note: [160, 60] };
   const LINE = 18; // the words' line height, at 14 pixels
 
-  let tool = null; // { block, kind } while a tool waits to draw
-  let chosen = null; // { block, part: "fig" or "link", index }
+  let tool = null; // { fig, kind } while a tool waits to draw in the diagram `fig`
+  // { fig, part: "fig" or "link", index }. **It holds the diagram's element, not its place**: a file
+  // read again keeps the element of a block it did not change, wherever that block now stands.
+  let chosen = null;
   let drag = null; // what a press started
-  let last = null; // the part the last press chose, and when, to know a second press on it
+  let last = null; // the part the last press was on, and when, to know a second press on it
   let colour = "";
   let fill = "";
 
@@ -141,8 +143,7 @@ function ksmdDiagram(ks) {
     svg.setAttribute("height", d.h);
     svg.setAttribute("viewBox", `0 0 ${d.w} ${d.h}`);
     svg.appendChild(node("rect", { class: "dg-ground", x: 0, y: 0, width: d.w, height: d.h }));
-    const block = blockOf(fig);
-    const mine = chosen && chosen.block === block;
+    const mine = chosen && chosen.fig === fig;
     // Groups stand under the rest, so a press inside one reaches the shapes it holds.
     const order = d.figs.map((f, i) => i).sort((a, b) => (d.figs[b].kind === "group") - (d.figs[a].kind === "group"));
     for (const i of order) {
@@ -245,7 +246,7 @@ function ksmdDiagram(ks) {
   }
 
   function choose(fig, part = null, index = -1) {
-    chosen = part === null ? null : { block: blockOf(fig), part, index };
+    chosen = part === null ? null : { fig, part, index };
     for (const f of ks.root.querySelectorAll(".diagram")) if (f.dg) paint(f);
     if (chosen) fig.querySelector("svg.diagram-svg").focus({ preventScroll: true });
   }
@@ -338,13 +339,12 @@ function ksmdDiagram(ks) {
     }
     e.preventDefault();
     const p = spot(fig, e);
-    const block = blockOf(fig);
     if (!editable(fig)) {
       return;
     }
     const d = fig.dg;
     ks.table.take();
-    if (tool && tool.block === block) {
+    if (tool && tool.fig === fig) {
       if (tool.kind === "arrow" || tool.kind === "line") {
         const from = figAt(e);
         if (from < 0) {
@@ -359,30 +359,27 @@ function ksmdDiagram(ks) {
       return;
     }
     const handle = e.target.closest("[data-handle]");
+    const link = e.target.closest("[data-link]");
+    const shape = e.target.closest("[data-fig]");
+    // A second press on the part just pressed writes its words, as a double-click; on a bend, it
+    // takes the bend away. The page tells the two presses apart itself: the first draws the diagram
+    // again, so the browser, whose press ended on another element, sends no click and no
+    // double-click, and a `pointerdown` counts none. The first press on an arrow also draws a dot
+    // under the pointer, so a dot counts as its arrow, and a bend as itself once pressed.
+    const part = link ? ["link", Number(link.dataset.link)] : shape ? ["fig", Number(shape.dataset.fig)] : null;
+    const [what, j] = handle ? handle.dataset.handle.split(":") : [];
+    const bend = what === "bend" ? Number(j) : null;
+    const second = part && last && last.fig === fig && last.part === part[0] && last.index === part[1] &&
+      (last.bend === null || last.bend === bend) && e.timeStamp - last.at < 500 ? last : null;
+    last = part && !second ? { fig, part: part[0], index: part[1], bend, at: e.timeStamp } : null;
     if (handle) {
-      const [what, j] = handle.dataset.handle.split(":");
-      if (what === "bend" && e.detail >= 2) {
-        const k = d.links[chosen.index];
-        const next = { ...d, links: d.links.map((x, i) => (i === chosen.index ? { ...k, via: k.via.filter((_, b) => b !== Number(j)) } : x)) };
-        send(fig, next, { part: "link", index: chosen.index });
-        return;
-      }
       // A bend's handle names its place in `via`; an added bend goes between the stretch's ends.
-      drag = { fig, what, start: p, index: chosen ? chosen.index : -1, bend: j === undefined ? 0 : Number(j) };
+      // A second press acts as the button comes up, so a quick drag is still a drag.
+      drag = { fig, what, start: p, index: chosen ? chosen.index : -1, bend: j === undefined ? 0 : Number(j), second };
       svg.setPointerCapture(e.pointerId);
       return;
     }
-    const link = e.target.closest("[data-link]");
-    const shape = e.target.closest("[data-fig]");
-    // A second press on the part just pressed writes its words, as a double-click. The page
-    // tells the two presses apart itself: the first draws the diagram again, so the browser,
-    // whose press ended on another element, sends no click and no double-click.
-    const part = link ? ["link", Number(link.dataset.link)] : shape ? ["fig", Number(shape.dataset.fig)] : null;
-    const again = part && last && last.block === block && last.part === part[0] && last.index === part[1] &&
-      e.timeStamp - last.at < 500;
-    last = part && { block, part: part[0], index: part[1], at: e.timeStamp };
-    if (again) {
-      last = null;
+    if (second) {
       askText(fig);
       return;
     }
@@ -440,8 +437,14 @@ function ksmdDiagram(ks) {
     }
     if (!far) {
       paint(dr.fig);
+      if (dr.second && dr.second.bend === null) askText(dr.fig);
+      else if (dr.second) {
+        const links = d.links.map((k, i) => (i === dr.index ? { ...k, via: k.via.filter((_, b) => b !== dr.bend) } : k));
+        send(dr.fig, { ...d, links }, { part: "link", index: dr.index });
+      }
       return;
     }
+    last = null; // a drag, then a press, are no two presses
     const next = dragged(dr, p);
     const keep = dr.what === "area" ? chosen && { part: chosen.part, index: chosen.index } :
       { part: dr.what === "move" || dr.what === "size" ? "fig" : "link", index: dr.index };
@@ -522,18 +525,17 @@ function ksmdDiagram(ks) {
 
   // Picture ▸ Draw: picks a tool for this diagram, or puts it down where it was picked already.
   function pick(fig, kind) {
-    const block = blockOf(fig);
-    const same = tool && tool.block === block && tool.kind === kind;
+    const same = tool && tool.fig === fig && tool.kind === kind;
     stopTool();
     if (!same) {
-      tool = { block, kind };
+      tool = { fig, kind };
       fig.classList.add("drawing-now");
     }
   }
 
   // Whether a part of this diagram is chosen; where none is, it says to choose one.
   function hasChosen(fig) {
-    if (chosen && chosen.block === blockOf(fig)) return true;
+    if (chosen && chosen.fig === fig) return true;
     ks.say("Choose a shape or an arrow first: press on it.");
     return false;
   }
@@ -554,7 +556,7 @@ function ksmdDiagram(ks) {
   function paintWith(fig, value, isFill) {
     if (isFill) fill = value;
     else colour = value;
-    if (!chosen || chosen.block !== blockOf(fig)) return null;
+    if (!chosen || chosen.fig !== fig) return null;
     const d = fig.dg;
     const keep = { part: chosen.part, index: chosen.index };
     if (chosen.part === "fig") {
@@ -567,10 +569,9 @@ function ksmdDiagram(ks) {
   // What the Picture menu ticks for this diagram: its tool, and the colour, the fill and Mono of
   // the chosen part, or those of what is drawn next.
   function state(fig) {
-    const block = blockOf(fig);
     const d = fig.dg;
-    const part = chosen && chosen.block === block ? (chosen.part === "fig" ? d.figs[chosen.index] : d.links[chosen.index]) : null;
-    return { tool: tool && tool.block === block ? tool.kind : null,
+    const part = chosen && chosen.fig === fig ? (chosen.part === "fig" ? d.figs[chosen.index] : d.links[chosen.index]) : null;
+    return { tool: tool && tool.fig === fig ? tool.kind : null,
       colour: part ? part.color || "" : colour, fill: part ? (chosen.part === "fig" ? part.fill || "" : null) : fill,
       mono: !!(part && chosen.part === "fig" && part.mono) };
   }
@@ -603,8 +604,8 @@ function ksmdDiagram(ks) {
       return;
     }
     if (!chosen || ks.readOnly || typing()) return;
-    const fig = ks.view.blocks()[chosen.block];
-    if (!fig || !fig.dg) return;
+    const { fig } = chosen;
+    if (!fig.isConnected) return;
     if (e.key === "Delete" || e.key === "Backspace") {
       e.preventDefault();
       e.stopPropagation();

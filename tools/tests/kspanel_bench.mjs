@@ -24,7 +24,8 @@ import { started } from "../../ksmd/tests/browser/started.mjs";
 import { sectionTimes } from "../../ksmd/tests/browser/times.mjs";
 import { benchClipboard, benchFiles, benchHolders, benchLater, benchMenus, benchOwnMenus,
   benchQuestions } from "./kspanel_commands.mjs";
-import { atEnd, cell, check, DARK, inCell, lineCount, lines, LIT, part, tab, textOf } from "./kspanel_tab.mjs";
+import { atEnd, cell, check, DARK, inCell, lineCount, lines, LIT, NOTICE, part, tab,
+  textOf } from "./kspanel_tab.mjs";
 
 const [browserBin, benchExe, floodExe, work] = process.argv.slice(2);
 // `cwd` is the folder the program works in, where its file dialog starts.
@@ -378,7 +379,7 @@ async function floodLog(t) {
   await t.watchEvents();
 }
 
-async function floodTable(t) {
+async function floodTable(t, browser, url) {
   verdict.part = "table: rows";
   await t.press(part("Build"));
   check(await t.d.until(`${part("Grid")}.querySelectorAll("tbody tr").length === 20`), "a table of 20 rows is built");
@@ -501,12 +502,47 @@ async function floodTable(t) {
   // The program sends the whole window again, and the focus stays where it was.
   verdict.part = "table: sent again";
   for (const [what, at] of [["a table", part("Grid")], ["a table's drop-down", inCell("Grid", 3, 1)],
-    ["a table's button", inCell("Grid", 3, 3)], ["a log", part("Lines shown")]]) {
+    ["a table's button", inCell("Grid", 3, 3)], ["a log", part("Lines shown")],
+    ["a menu's title", "document.querySelector('#bar .menu-name')"]]) {
     await t.d.js(`(() => { window.old = ${part("Grid")}; ${at}.focus(); ${part("Again")}.click(); })()`);
     check(await t.d.until(`${part("Grid")} !== window.old`) && await t.d.js(`document.activeElement === ${at}`),
       `${what} keeps the focus through a frame that holds the whole window`,
       await t.d.js("document.activeElement.outerHTML.slice(0, 90)"));
   }
+  // A dialog stays as the person left it while such frames come, and goes with the answer.
+  const asked = "document.querySelector('#layer dialog[open]')";
+  const inFocus = "[document.activeElement.dataset.name, document.activeElement.value].join(' ')";
+  const again = async () => {
+    await t.d.js(`(window.old = ${part("Grid")}, true)`);
+    return t.d.until(`${part("Grid")} !== window.old`);
+  };
+  await t.d.js(`(${part("Repeat")}.click(), ${part("Save as")}.click())`);
+  check(await t.d.until(`${asked} !== null`), "a file dialog opens while the window is sent over and over");
+  await t.d.js("document.activeElement.select()");
+  await t.d.type("motor.log");
+  check(await again() && await t.d.js(inFocus) === "File name motor.log", "the name typed in it stays, in focus",
+    await t.d.js(inFocus));
+  await t.d.press("Tab");
+  check(await again() && await t.d.js(inFocus) === "Save " &&
+    await t.d.js(`${asked}.querySelector('[data-name="File name"]').value`) === "motor.log",
+  "and so they do once Tab has moved on to its button", await t.d.js(inFocus));
+  // Another page shows the window for a while. A page that fell behind loses it the same way.
+  const other = await browser.open(url);
+  await t.d.until(`${NOTICE} !== ''`);
+  await t.d.js("document.getElementById('notice-act').click()");
+  check(await t.d.until(`${asked} !== null`) && await t.d.js(inFocus) === "Save " &&
+    await t.d.js(`${asked}.querySelector('[data-name="File name"]').value`) === "motor.log",
+  "and so they do once the window has been shown elsewhere", await t.d.js(inFocus));
+  await browser.closeTab(other);
+  await t.d.press("Escape");
+  check(await t.d.until(`${asked} === null && ${textOf("said")} === "given up"`), "the answer takes the dialog away");
+  await t.d.js(`${part("Ask")}.click()`);
+  await t.d.until(`${asked} !== null`);
+  await t.d.press("Tab");
+  check(await again() && await t.d.js(inFocus) === "Cancel ", "a message keeps the button in focus", await t.d.js(inFocus));
+  await t.d.press("Enter");
+  check(await t.d.until(`${asked} === null && ${textOf("said")} === "stopped"`), "and Enter presses that button");
+  await t.d.js(`${part("Repeat")}.click()`);
 }
 
 // A narrow window: a long button keeps its text on one line, Japanese too, and a spin box keeps the
@@ -618,7 +654,7 @@ async function main() {
     check(await f.shown("said"), "the fixture's page shows its window");
     await f.watchEvents();
     await floodLog(f);
-    await floodTable(f);
+    await floodTable(f, browser, flood.url);
     await floodNarrow(f);
     await floodFold(f);
     check(f.page.errors.length === 0 && browser.blocked.length === 0,

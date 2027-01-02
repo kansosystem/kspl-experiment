@@ -320,7 +320,7 @@ data: {"n":7,"set":[{"id":9,"cells":[{"row":4,"column":2,"text":"●","tint":"gr
 * **It keeps a log's newest line in sight while the log stands at its bottom.** Once the person scrolls up, it keeps their place, also while lines leave the top.
 * **It shows a toggle button's press at once.** The program keeps the mark, and does not send it back.
 * **A value for a field the person is writing in waits.** The page shows it when they leave the field, unless they wrote more since.
-* **A new part changes no part the page has.** A frame that holds the whole window makes every part anew. It keeps the focus where it was, and the text being written. A table then stands at its top, and a log at its newest line.
+* **A new part changes no part the page has.** A frame that holds the whole window makes every part anew. It keeps the focus where it was, and the text being written. A dialog whose question still stands stays as the person left it, also after a lost stream or a while on another page. A table then stands at its top, and a log at its newest line.
 * **It keeps every tab's box in the page, and hides those that do not show.** The row of titles is one stop for the Tab key. The arrow keys, Home and End choose a tab, and its box shows at once.
 * **It shows a splitter's divider as a `separator` that takes the focus.** It sends the divider's place when a drag ends, and at each arrow key, Home or End.
 * **It hides a part with `display: none`**, so the part takes no room. The focus inside it moves first to the next control in sight, or else to the one before.

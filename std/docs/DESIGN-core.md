@@ -45,6 +45,7 @@ Each row is a bug or attack that other libraries are known for. It says what `st
 | :-- | :-- | :-- | :-- |
 | `str` | **A NUL byte cuts a string short** ("the poison NUL byte"). A KSPL string carries its length and can hold a byte 0, but C reads only up to the first 0. So a conversion to a C string silently drops the rest. PHP and Java had path checks bypassed this way | C's strings | `to_cstr()` returns `U8$@?`: `.none` when the input holds a NUL, which `switch` makes the caller handle. `contains_nul()` is public too |
 | `checked_int` | **Signed overflow is undefined behavior**: the C compiler can assume it never happens, so optimization changes the result | C's integer arithmetic | The plain operators wrap around (`mod 2^N`), through the unsigned type of the same width, so no wrapping type is needed. Native `checked_*` methods report failure |
+| `checked_int` | **A narrowing cast drops the high bits**, so a length of 258 becomes 2 and a later check passes on the wrong number | An integer cast that keeps the low bits | `U8.fit(n)` stops and names the number and the caller's line; `U8.try_fit(n)` gives `.none` |
 | `math` | **The absolute value of a signed integer's minimum is the minimum itself**, so a check `abs(x) >= 0` fails | C's `abs` (undefined), Java's `Math.abs` | `math.abs` stops the program there, naming the reason |
 | `lang` (`Option`) | **Null references**: a forgotten check for `null` still compiles | A raw pointer's `null` | `T?`'s content comes out only through `switch`. The linter's [H0701] proposes `T?` for a raw pointer returned as `null` |
 | `chars`, `regex`, `subproc` and the rest | **"None" spelt as a value of the answer's own type**: a `-1`, an empty string or a flag beside the value. A forgotten check still compiles, and the stand-in flows on as data | C's `EOF` and `-1`, an `indexOf` or `find` answering -1 | "There can be none" is `T?`, and "it failed" is `T!E`, never a stand-in ("Absent or failed: one rule" below) |
@@ -319,7 +320,9 @@ What the report gives up:
 
 To be a key of `Map<|K, V|>`, a type must conform to the trait `list.Hashable<|Key|>`, which asks for `hash` and `equals`. A type that does not conform gets an error where you used it, not one deep inside `std`.
 
-Caution: **Do not express a requirement by name agreement alone.** It is then written nowhere, and a key type that fails it gets a distant `has no field or method named 'hash'` inside `std/map.kspl`. Express it as a trait: the rule is ② in `docs/DESIGN-programming-language.md` "The order of decision". Every key type declares its conformance (std's own are `I32` / `I64` / `Sz` / `U8[]`).
+Caution: **Do not express a requirement by name agreement alone.** It is then written nowhere, and a key type that fails it gets a distant `has no field or method named 'hash'` inside `std/map.kspl`. Express it as a trait: the rule is ② in `docs/DESIGN-programming-language.md` "The order of decision". Every key type declares its conformance. `std/list` declares it for every integer type, `Bool` and `U8[]`, and the compiler makes it for an enum whose variants carry no payload.
+
+**A floating-point number is no key.** NaN equals nothing, itself included, so an entry under it could never be found again. Key on the integer it stands for.
 
 **`Hashable.equals` and `Eq` are different requirements.** `Eq` is what `==` desugars to, and `Hashable.equals` asks by an explicit call whether two keys are the same. `U8[]` deliberately does not implement `Eq`. `a == b` would become an O(N) comparison, and a reader could not tell contents from pointers. That is why `switch` cannot take a `U8[]` subject ("7.1 Branching" in `docs/SPEC-programming-language.md`). The other key arrives as the type argument `Key`, since `Self` stands only on the receiver ("Why a trait's receiver is fixed to a bare `Self`" in `docs/DESIGN-programming-language.md`).
 
@@ -418,7 +421,7 @@ Caution: **Do not turn it back into a function pointer.** `where` / `any` / `all
 
 ### `contains` compares by the element's own `equals`
 
-**`xs.contains(x)` answers whether an element equals `x`, on a `List` and on a slice.** It calls the element's `equals`, the method that a `Map` key provides. So a list of texts or of numbers needs no closure and no loop of its own.
+**`xs.contains(x)` answers whether an element equals `x`, on a `List` and on a slice.** It calls the element's `equals`, the method that a `Map` key provides. So a list of texts, whole numbers, `Bool`s or plain enums needs no closure and no loop of its own. A list of floating-point numbers takes `any`, which says how near counts as equal.
 
 * **Why no closure, as `distinct` takes**: the common question is "is this name in this list", and a closure would repeat `a.equals(b$)` at every call. A test of any other kind is `any`.
 * **Why no trait bound on the `impl`**: a bound on an `impl` is checked for every instance of the type. A `List` of structs would then fail to compile where nothing calls `contains`. Without it, a type with no `equals` is refused where it is called, with the type named.
@@ -532,6 +535,15 @@ Caution: **Do not make `chars` point at `str`.** `str` imports `chars`, so the c
 
 `U8[]`'s `hash` and `equals` sit in `std/list`, beside `Hashable` and the integer keys. So `Map<|U8[], V|>` needs only `std/map` and `std/list`, and comparing two strings does not bring in `std/str`. `to_cstr` cannot move to `chars`, since it allocates. `std/strfmt` and `std/strnum` never allocate, so a program that only prints or reads numbers does not bring in `std/str`.
 
+### Texts that differ only in case fold to one form
+
+**`std/letters`' `fold_case` gives each letter the small letter of its capital**, for every script. Two people's spellings of one name are then equal: "HIẾU" and "hiếu", "ԱՐԱՄ" and "արամ". The caller keeps the text as it was written, and compares by the form.
+
+* **Through the capital, not straight to the small letter.** σ and ς are then one. So are the four i's of Turkish and English (I, i, İ, ı): "IŞIL" equals "Işıl", and "INCI" equals "inci". Unicode's own fold table keeps ı and İ apart from both, so those two names would not be equal. The cost is that two Turkish words that differ only in ı and i count as one.
+* **One letter gives one letter.** ß does not become "ss", and a letter with its accent does not equal the letter and an accent that follows it. The first needs rules for a few words of German, the second a normalization table of its own.
+* **It stands in a file of its own**, since its table takes 2.5 KB. A program that compares protocol names does not carry it.
+* **The form can be longer than the text**: Ⱥ takes two bytes, and ⱥ three. So the form goes into an arena, never over the text.
+
 ### A string allocated and returned is returned read-only
 
 **A function that returns a newly allocated string returns `U8[]`**, the read-only type, though you own the copy: `filepath.join`, `str.replace`, `str.join` and the rest. A writable `U8$[]` comes back only where a writable buffer was asked for: `arena.dup_str`, `Str.slice`, `sub_mut`, and the buffer that `rand.fill` receives. The binding's `$` remains the caller's choice ("4.2 The two axes of mutability" in [`../../docs/SPEC-programming-language.md`](../../docs/SPEC-programming-language.md#42-the-two-axes-of-mutability)).
@@ -545,6 +557,8 @@ Caution: **Do not make `chars` point at `str`.** `str` imports `chars`, so the c
 **`I32.is_unicode_space` takes the 29 code points of Python's `str.isspace`.** A tool ported from Python then finds the same spaces, no-break space (U+00A0) and ideographic space (U+3000) included. U+200B, the zero-width space, is not in the set, as in Python. **There is no trim by Unicode spaces.** `str` brings `chars` along, so every program that uses strings would pay for its lines (`make test-thin-use` caps them). A caller builds one from `codepoint_at` and `is_unicode_space`.
 
 **`codepoint_at` reads one strict sequence**, the one `utf8_seq_len` accepts, and gives none for anything else. A broken byte, an offset inside a character and an offset past the end all give none. So a decoder cannot read an overlong form as a `/` or a `.`, which bypassed path checks in other programs.
+
+**`codepoint(n)` writes a character by its number**, into a `Str` or an arena's text, and stops where no character has that number. Each format has its own rule for a bad number: XML refuses more of them than TOML, and a Word field then shows nothing. So the caller checks a number from outside by that rule first, and a bad one here is the program's own mistake.
 
 ### `dedent`, which removes common indentation, empties a whitespace-only line
 

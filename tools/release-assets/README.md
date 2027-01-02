@@ -43,7 +43,7 @@ Then:
 | how it is written | where it looks from |
 | :-- | :-- |
 | `import std/io` | from the `std/` that came with it |
-| `import hw` / `"./hw"` / `"../hw"` (no `/`, or starting with `.`) | from **beside the file containing the import** |
+| `import hw` / `import ./hw` / `import ../hw` (no `/`, or starting with `.`) | from **beside the file containing the import** |
 | `import src/hw` (holds a `/` and does not start with `.`) | from **the folder `ksplc` was run in** |
 
 So with `hw.kspl` beside `main.kspl`, `main.kspl` writes `import hw`. `import src/hw` looks in `src/` and fails if nothing is there; the error lists every folder it looked in.

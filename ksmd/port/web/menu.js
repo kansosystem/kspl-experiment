@@ -434,10 +434,10 @@ function ksmdMenus(ks) {
     if (name) name.focus();
   }, true);
 
-  // A press anywhere outside the open menus closes them.
+  // A press anywhere outside the open menus closes them, in the bar beside their names too.
   document.addEventListener("mousedown", (e) => {
     if (!openName && context.hidden) return;
-    if (e.target.closest && (e.target.closest(".menubar") || e.target.closest(".menu.context"))) return;
+    if (e.target.closest && e.target.closest(".menu-names, .menu.context")) return;
     shut(false);
   }, true);
   window.addEventListener("blur", () => shut(false));

@@ -36,7 +36,7 @@ These marks appear in examples from the first chapter on. Each is defined in the
 
 ## 2. Lexical structure
 
-**Source code is encoded in UTF-8, throughout.** A byte that begins no well-formed UTF-8 sequence stops the compile at its line and column. An overlong form and a surrogate's encoding are such bytes too. The rule holds in a comment or a string as anywhere else. A byte that is not text is written as a number (`0xFFU8`), and a character as itself or with `\uXXXX` ([2.3.3](#233-writing-a-code-point-with-uxxxx)).
+**Source code is encoded in UTF-8, throughout.** A byte that begins no well-formed UTF-8 sequence stops the compile at its line and column. An overlong form and a surrogate's encoding are such bytes too. The rule holds in a comment or a string as anywhere else. A byte that is not text is written as a number (`0xFFU8`), and a character as itself or with `\u{…}` ([2.3.3](#233-writing-a-code-point-with-u)).
 
 **A line ends with `\n` or `\r\n`, and with nothing else.** A carriage return (`\r`) with no line feed right after it stops the compile at its line and column. This holds wherever it stands, in a comment or a string too. Line ends are the file's spelling, not the program's ([2.3](#23-literals)).
 
@@ -182,7 +182,7 @@ An infinity is the result of arithmetic (`1.0e308 * 10.0`, `1.0 / 0.0`), never a
 
 **Two shapes are the exception.** An operation in literals alone has no width of its own, so all of it takes the expected type (the table's fifth row). The other is an integer literal with no fixed type (the third and fourth rows). It takes the outer expected type only when that type is the other operand's, so in `y: I32 = x + 100` the `100` stays `I32`. Such a literal then has a fixed type, so the range check applies (`y: U8 = x + 300` is a compile error). **Shifts are outside the exception** (the right side is a shift amount, whose type is independent of the left side's).
 
-**To write the type, use a suffix** (`x + 300U8`). A prefix cast (`x + U8::300`) gives the same type, but skips the range check and truncates silently. Use it only when truncation is the intent.
+**To write the type, use a suffix** (`x + 300U8`). A prefix cast (`x + U8::300`) gives the same type, but skips the range check and truncates silently. Use it only when truncation is the intent. For a value that must fit, `U8.fit(n)` checks it ([6.4](#64-type-conversion--and-implicit-casts)).
 
 **An integer literal with no type written must fit the type actually computed**, or it is a compile error. It is judged against one of two types:
 
@@ -201,23 +201,25 @@ An escape sequence is a `\` followed by a code that stands for one byte. In an o
 | `\r` | 13 (carriage return) | `\"` | 34 (`"`) |
 | `\t` | 9 (tab) | `\\` | 92 (`\`) |
 | `\0` | 0 (NUL) | `\{` / `\}` | 123 / 125 (`{` / `}`) |
-| `\uXXXX` | The 1 to 3 bytes representing code point U+XXXX in UTF-8 | | |
+| `\u{…}` | The 1 to 4 bytes of a code point in UTF-8 ([2.3.3](#233-writing-a-code-point-with-u)) | | |
 
 **A notation absent from the table is a compile error** (`"\b"` / `"\x41"` / `"\101"`). For the character itself, write no backslash; for the backslash itself, write `\\`. There is no octal or hex notation: a byte written as a number is `0x41U8`.
 
 **In a string, `\{` and `\}` open and close interpolation** (§3.6); only in a character literal do they denote `{` and `}` (`'\{'`). A bare `{` or `}` is written directly in a string, with no doubling.
 
-#### 2.3.3 Writing a code point with `\uXXXX`
+#### 2.3.3 Writing a code point with `\u{…}`
 
-`\u` followed by four hex digits writes one Unicode character by its number (its code point). **The hex is exactly four digits** (`"\u00E9"` is `é`, `"\u3042"` is `あ`). Too few is a compile error, and a fifth digit is not taken in (`"\u00410"` is the two characters `A` and `0`).
+`\u{…}` writes one Unicode character by its number (its code point), in **one to six hex digits**: `"\u{E9}"` is `é`, `"\u{3042}"` is `あ` and `"\u{1F600}"` is `😀`. The braces end the number, so a letter after them is text (`"\u{C1}da"` is `Áda`). No digit, a seventh one, a missing brace and the form without braces (`"\u00E9"`) are compile errors.
 
 | Where, or which code point | Result |
 | :-- | :-- |
-| In a string | **A UTF-8 byte sequence**, which `.len` counts (`"\u3042".len` is 3) |
-| In a character literal | **One byte, so only up to U+007F** (`'\u00E9'` is a compile error, and so is `'あ'` written directly) |
+| In a string | **A UTF-8 byte sequence**, which `.len` counts (`"\u{3042}".len` is 3) |
+| In a character literal | **One byte, so only up to U+007F** (`'\u{E9}'` is a compile error, and so is `'あ'` written directly) |
 | A surrogate code point (U+D800–U+DFFF) | **Cannot be written**: mapped to UTF-8, it gives an invalid byte sequence |
-| Above U+FFFF | **Cannot be written with `\u`**: write the character itself into the source, which is UTF-8 (an emoji is accepted as one character) |
+| Above U+10FFFF, where Unicode ends | **Cannot be written** |
 | In a comment or a raw string | Nothing: `\u` is expanded only where a literal's bytes are decided |
+
+A number known only at run time is written with `out.codepoint(n)` of `std/str`.
 
 #### 2.3.4 A `\` at a line's end continues a string
 
@@ -529,6 +531,8 @@ On a type with a hand-written `fmt`, that one wins (only `variant_name` is synth
 
 * **An `enum` with a payload variant gets none of them.** Naming one is a compile error that names the variant carrying data.
 * **A name the file already uses is left to it.** Where the file writes a method of that name for the `enum`, or the `enum` has a variant of that name, that one is not synthesized. `E.x` reads a variant before a function of the type, so with a variant named `variants`, `E.variants` is that variant.
+
+**Such an `enum` conforms to `std/list`'s `Hashable` too**, so `xs.contains(.red)` finds a variant and `Map<|Color, V|>` takes it as a key. The compiler writes its `equals`, which is `==`, and its `hash`. Where the file writes either, or an `eq` for the `enum`, or a variant has either name, it writes neither.
 
 **Generic enums** declare type parameters `<|T|>` as a struct does. One copy of the code is built per filled-in type (monomorphization). A value is built with `Tree<|I32|>.leaf(0)` and taken apart with `switch`.
 
@@ -902,6 +906,8 @@ A write is allowed only when **every step** on the path there allows writing. Wh
 A method's receiver is the value it is called on. An `impl`'s receiver is written `r: Self@` for reads only and `r: Self$@` to update fields ([5.2](#52-implementations-impl-and-receivers)).
 
 **A method taking `Self$@` implicitly takes the receiver's address**, so it cannot be called on a read-only place. A method that takes `Self@` has declared that it does not write, so it can.
+
+**Where the receiver is a pointer, its own type decides, wherever the pointer stands.** In a method on `r: Self@` with a field `arena: Arena$@`, `r.arena.dup_str(x)` is allowed: it writes what `arena` points at, not `r`. A field `arena: Arena@` refuses it, whatever `r` is.
 
 ```kspl
 struct Box
@@ -1489,6 +1495,13 @@ fn send(byte: U32)
     (U32$@::UART_TX_REG)$ = byte
 ```
 
+**A cast between integers keeps the low bits that the target type holds**, and says nothing where that changes the number. **For a number that must fit, call `U8.fit(n)` or `U8.try_fit(n)`** after `import std/checked_int`. Every integer type has both, `Sz` included, and both take any integer.
+
+| `n` | `U8::n` | `U8.fit(n)` | `U8.try_fit(n)` |
+| :-- | :-- | :-- | :-- |
+| `200`, which a `U8` holds | `200` | `200` | `.some(200)` |
+| `258` or `-1`, which it does not | `2` or `255` | Stops the program: `258 does not fit in U8`, with the caller's line | `.none` |
+
 **A pointer comes from a pointer, a function or `null`.** A pointer type here is any `T@` / `T$@`, `Void@` / `Void$@` and a function type.
 
 | The source | Cast to a pointer type |
@@ -2072,6 +2085,7 @@ pub fn assert(cond: Bool, msg: U8[], file: U8[] = caller_file, line: Sz = caller
 * They take **the call's position**, and an explicit argument overrides them.
 * **They go back only one step.** To carry the position down a chain of calls, have each function in between take the same two parameters and pass them on (the `panic(msg, file, line)` above).
 * They work on a `trait`'s method too. **An entry point that does not receive the position emits none.** A caller with no position passes `""` and `0`, and the stop then ends without ` at <file>:<line>`. The library's own line never stands for a user's mistake.
+* **Taken as a value, such a function shows both in its type**: `mem.alloc` is an `fn(Sz, U8[], Sz): Void$@`. Where an `fn(Sz): Void$@` is wanted, pass `fn(n: Sz): Void$@ { return mem.alloc(n); }`.
 * Note: The out-of-range check on a built-in slice or array embeds the position in the generated code instead ([13. Conditions that stop execution at run time](#13-conditions-that-stop-execution-at-run-time)).
 
 #### 8.1.2 Anonymous functions
@@ -2510,7 +2524,7 @@ Caution: **No row of this table stops a program at run time.** Keeping each view
 | The same | `List.free` | The block is freed |
 | An entry of a `Map<\|K, V\|>`, such as each `e` that `for e in m.items()` gives | Any `set` (`m[k] = v`) | A set can rebuild the table first, and that moves every pair |
 | The same | Removing its key (`m.remove(k)`), or freeing the map (`m.free()`) | The pair is released |
-| `Str.slice` | A write (`s`, `c`, `escape_and_append`, interpolation into it) that grows the builder, or `reserve` | The bytes move to a new block |
+| `Str.slice` | A write (`s`, `c`, `codepoint`, `escape_and_append`, interpolation into it) that grows the builder, or `reserve` | The bytes move to a new block |
 | The same | `drop_prefix`, `clear` or `truncate` | The bytes move to the start, or the next write overwrites them |
 | The same | `Str.free` | The block is freed |
 | Memory an `Arena` gave out (`alloc`, `create`, `dup_str`, `arena.text()…take()`) | `Arena.restore` to a mark saved before it, or `Arena.reset` | The arena gives the memory out again, so the view reads another value's bytes |
@@ -2597,7 +2611,7 @@ impl Tests: suite.Suite {} // the compiler writes `run`
 
 fn test_sum()
     verdict.start("sum")
-    assert(1 + 1 == 2, "the sum")
+    verdict.assert_equal(1 + 1, 2, "the sum") // shows both values where they differ
     verdict.pass("one and one make two")
 
 fn test_text(arena: Arena$@)
@@ -2631,7 +2645,7 @@ fn main(): I32
 
 **A step that another test calls is not named `test_…`** (`check_…` is the usual name).
 
-**A test fails in one of two ways.** It returns nothing, or `Void!E` where a step in it can fail:
+**A test fails in one of three ways.** It returns nothing, or `Void!E` where a step in it can fail:
 
 ```kspl
 fn test_folder_is_made(): Void!fs.Fs_error
@@ -2642,7 +2656,8 @@ fn test_folder_is_made(): Void!fs.Fs_error
 | How it fails | What happens |
 | :-- | :-- |
 | `!` or `throw` ends it | `run` reports it and runs the tests left. **Then it stops the program**, so a `main` that reads no verdict cannot pass |
-| An `assert` or a `panic` | The program stops at once |
+| An `assert`, a `verdict.assert_equal` or a `panic` | The program stops at once |
+| A `verdict.check` that does not hold | The test goes on. `verdict.finish()` names each such check and gives `main` the exit code for it |
 
 The report is a `FAIL` line, then the path the error came through, both on standard error. The line names the test and the error, as a failing `main`'s line names it ([8.2](#82-the-entry-point)):
 
@@ -2653,7 +2668,18 @@ stack backtrace:
    1: std.fs.mkdir at std/fs.kspl:294
 ```
 
-**`before_each` and `after_each` run around each test**, each given the test's name; their default bodies do nothing. `after_each` runs after a test that `!` or `throw` ended too, but not after a failed `assert`, which stopped the program. **`test_failed` writes the report**; an `impl` that writes its own is given the test's name and the error's.
+**`--test=<part>` on the program's command line runs only some tests**: those whose `<file>:<test>` holds the part. The file is its path as an import writes it. A second `--test=` adds the tests that fit it:
+
+```sh
+ksplc run lib/ksxml/tests/main.kspl --test=tree_test                 # the tests of one file
+ksplc run lib/ksxml/tests/main.kspl --test=tree_test:test_tree_limits  # one test
+```
+
+The order stays the same. At its end the program writes `1 of 20 tests ran, as --test= names them` to standard error. **Where no test fits, it ends with a failure**, so a slip in a name does not pass for a good run. Without the option every test runs. A suite chooses by another rule where its `impl` writes `wants` itself.
+
+**`before_each` and `after_each` run around each test that runs**, each given the test's name; their default bodies do nothing. `after_each` runs after a test that `!` or `throw` ended too, but not after a failed `assert`, which stopped the program. **`test_failed` writes the report**; an `impl` that writes its own is given the test's name and the error's.
+
+**Each test stays a function of its own in the output**, as `#noinline` keeps one. With `run` as its only caller, a C compiler would join them all into that one function.
 
 **A test that would not run is reported**, for a compile that has a `main`:
 
@@ -2969,7 +2995,7 @@ The table lists the attributes, what each can stand before, and which backend ho
 
 | Notation | Target | Backends supported | Description |
 | --- | --- | --- | --- |
-| `#cfg(flag)` | Every position an attribute can be written | C / LLVM | **Conditional compilation**: compiled only when the flag is defined on the command line (`ksplc --define=flag`), or with `!flag` only when it is absent. What is left out does not appear at all in later processing ([10.1](#101-dropping-in-bulk-with-cfg)). |
+| `#cfg(flag)` | Every position an attribute can be written | C / LLVM | **Conditional compilation**: compiled only when the flag is defined on the command line (`ksplc --define=flag`), or with `!flag` only when it is absent. **No platform sets one**: `#cfg(windows)` needs `--define=windows` on Windows too. Only `--freestanding` sets its own, `freestanding`. What is left out does not appear at all in later processing ([10.1](#101-dropping-in-bulk-with-cfg)). |
 | `#inline` | A function | C / LLVM | **An optimization hint** strongly recommending inlining; the behavior does not change. |
 | `#section("name")` | A function, a variable, a `const` | C / LLVM | **Places it in a named linker section**, such as a ROM bank. The name is letters, digits, `_` and `.` in a plain string (a compile error otherwise). It must match the linker's layout exactly (`.foo`, no dot added); a mismatched section lands at the default location. On a function it requires `#noinline` (a compile error otherwise). A C compiler without GNU C places it by two macros that the port defines. genc writes `KSPL_SECTION_OPEN(kind, name, ident, sym)` on the line before the definition and `KSPL_SECTION_CLOSE()` after it. `kind` is `P` for a function, `C` for a `const`, `D` for a variable with a value, `B` for one left all zeros. `name` is the string; `ident` drops a leading `.` and turns every other `.` into `_`. `sym` is the C symbol. |
 | `#noinline` | A function | C / LLVM | **Forbids inlining**: exactly one definition, never expanded into a caller. A compile error with `#inline`. |
@@ -3068,13 +3094,14 @@ A type whose memory layout is KSPL's own cannot be an argument or a return at th
 | A raw pointer (`T@`) | Yes |
 | A function type (`fn(…): R`) | Yes, if each parameter and the result can cross. Each is passed by value, so under `--to=llvm` none is a `struct` |
 | A plain `struct` | Yes, if every field can cross. Under `--to=llvm` not by value: pass it by pointer (`T@`) |
+| An array in a `struct`'s field (`struct Guid { data: U8[16] }`) | Yes, if the C side defines the function. One that KSPL defines cannot take it or return it by value |
 | The `T!E` type | No |
 | A slice (`T[]`) | No |
-| An array (`T[N]`) | No |
+| An array (`T[N]`) by itself | No. C turns one into a pointer, so pass a pointer |
 | A trait value (an address paired with a table of call targets) | No |
 | An `enum` holding attached data | No |
 
-To cross with one of the refused types, pass a raw pointer (`T@`) and the size as separate arguments. **The check walks inside a `struct` and a function type**: wrapping, as in `W { items: U8[] }`, does not let a type cross, and nor does a callback such as `fn(s: U8[]): I32`. C calls the callback with C's layout.
+To cross with one of the refused types, pass a raw pointer (`T@`) and the size as separate arguments. **The check walks inside a `struct` and a function type**: wrapping a slice, as in `W { items: U8[] }`, does not let it cross. Nor does a callback such as `fn(s: U8[]): I32`. C calls the callback with C's layout.
 
 A KSPL string (`U8[]`) carries its length, while a C function takes **a null-terminated pointer**. `slice.to_cstr()` allocates one and returns a `U8$@?` (`.none` when the input contains a NUL). Into a `...`, pass that pointer for a `%s`, or pass `I32::s.len` and `s.ptr` for a `%.*s`.
 
@@ -3105,6 +3132,8 @@ pub extern fn kai_init(model_path: Void@): llama_model@
 // (`frames_drawn` is a counter that the program's own C file defines: `int64_t frames_drawn;`)
 pub extern frames_drawn: I64
 ```
+
+**Two files can bring in the same C type.** C has one type of a name in a whole program, so a pointer from the one file fits the other. Each file declares it beside the functions it calls.
 
 **A C name that a header defines as a macro cannot be brought in as a variable.** `errno` is one: it stands for a value per thread, not for a variable of that name. To read why a start failed, use `std/subproc`'s `start_error`. For another C call, write a C function that returns `errno`, and bring that function in.
 
@@ -3196,7 +3225,7 @@ __kspl_asm_volatile("hlt")
 Two libraries are two arguments, each before the ones it uses (`##link("ssl", "crypto")`).
 
 * **Only a `##link` the compile keeps names its libraries**, whether or not a call reaches a declaration. One in a group `#cfg` drops ([10.1](#101-dropping-in-bulk-with-cfg)) names nothing.
-* **The order**: a file's libraries stand before those of the files it imports, and within a file in the order written. A library named twice is linked once, at its first place.
+* **The order**: a library stands before every library that any kept `##link` names after it, whichever file is read first. Two that name each other have no such order. Otherwise a file's libraries stand before those of the files it imports, and within a file in the order written. A library named twice is linked once.
 * **Where the library is looked for, and static or dynamic linking, are the environment's and the linker's choice** (`LIBRARY_PATH`, `LIB`, a `-L` passed to the link).
 
 **`ksplc run` links the names itself.** A build that links by hand has the compiler write them out (`--emit-libs` in the development tools specification), and passes that file to the C compiler.
@@ -3281,6 +3310,22 @@ The rules that **cannot be decided at translation time** are checked while the p
 
 **Every stop has one notation**: the prefix `panic: `, a wording that begins in lower case, and the position at the end as `at <file>:<line>`, as `std/lang`'s `panic` emits it ([8.1.1](#811-default-arguments)). `make test-conventions` holds it.
 
+**A program can note why it stops**: it sets `panic_hook`, a function that takes a text. Each stop calls it, with the same text less its `panic: `:
+
+```kspl
+import std/io
+
+fn note(msg: U8[]) // msg: `division by zero at app/main:12`
+    io.write_file("out/last_stop.txt", msg) catch {}
+
+fn main()
+    panic_hook = note
+```
+
+With an OS, the line is on standard error before the call. The program then ends as it does without a hook, and what the hook wrote arrives. A stop inside the hook ends the program at once, and so does one in another thread while it runs.
+
+**A debugger lists who called the function that stopped.** `gdb -q -batch -ex run -ex bt ./prog` runs the program, then prints one line for each caller, with its `.kspl` file and line.
+
 **Stopping is the only outcome.** No value is rounded into range (the shift amount taken modulo the width, the index truncated), and nothing proceeds undefined.
 
 **Only this table is checked at run time.** Overflow wraps `mod 2^N` unchecked, `I32::MIN / -1` included ("A run-time overflow" in [6.8](#68-integer-arithmetic-folding-overflow-division-shifts)).
@@ -3289,7 +3334,7 @@ The rules that **cannot be decided at translation time** are checked while the p
 
 **A shift amount, a cast to an enum or an index fixed at translation time is caught then.** The shift amount and the cast give a compile error ([6.8](#68-integer-arithmetic-folding-overflow-division-shifts), [6.4](#64-type-conversion--and-implicit-casts)), and the index the warning `[W0101]`.
 
-**A fault the OS stops is not one of these stops.** A read or a write through a null pointer, or a stack run out, is refused by the OS. With an OS, the runtime names it in one line opening `crash: ` (`crash: null pointer dereference (SIGSEGV at address 0x0)`), and the program ends as the fault ends it. The line carries the address the fault names, not `at <file>:<line>`.
+**A fault the OS stops is not one of these stops.** A read or a write through a null pointer, or a stack run out, is refused by the OS. With an OS, the runtime names it in one line opening `crash: ` (`crash: null pointer dereference (SIGSEGV at address 0x0)`), and the program ends as the fault ends it. The line carries the address the fault names, not `at <file>:<line>`. It does not call `panic_hook`.
 
 ## 14. What the implementation decides
 
@@ -3378,16 +3423,25 @@ KSPL leaves these features out on purpose. The table names each one and what to 
 | **A separate prefixed string form for formatting** (Python's `f"…"`) | An ordinary string literal with `\{x\}` ([3.6](#36-the-expansion-specification-for-string-interpolation)). |
 | **Block comments `/* */`** | Line comments `//` ([2.1](#21-comments)). |
 | **A documentation comment in front of what it documents** (`///`, `/** */`, a `@param x` tag), or inside it (`//!`) | `//<` after the thing, on its own line ([2.1](#21-comments)). `///` and `//!` are a warning. |
-| **Escapes outside the ten** (`\b` `\x41` `\101`) | The character itself (`\\` for a backslash, `\uXXXX` for a code point) ([2.3.2](#232-escape-sequences)). |
+| **Escapes outside the ten** (`\b` `\x41` `\101`) | The character itself (`\\` for a backslash, `\u{…}` for a code point) ([2.3.2](#232-escape-sequences)). |
 | **A built-in `Char` type** | `U8`, printed as a character with `\{b:c\}` ([3.6.2](#362-format-specifiers)). |
 | **A multi-byte character literal** (`'あ'` / `'ab'`) | A string (`U8[]`); a character literal holds exactly one byte ([2.3](#23-literals)). |
 | **An octal literal** (`0755`, `0o755`), and a decimal integer that starts with `0` | Hexadecimal (`0x1ed`) ([2.3](#23-literals)). |
 | **Link flags in the source** (Go's `#cgo LDFLAGS`, MSVC's `#pragma comment(linker, ...)`) | `##link("name")` in the file; a search path and every other flag stay with the build ([11.5](#115-naming-the-libraries-a-file-needs-link)). |
 | **A name declared by assigning it** (Python's `x = 5`, JavaScript's `let x = 5` and `var x = 5`, Rust's `let mut x = 5`) | `x: = 5`, or `$x: = 5` for a name that changes ([4.1.1](#411-the-shape-of-a-declaration)). Each is an error whose message writes the declaration. |
+| **A type before its name** (C's and Java's `int x = 5` and `int main(void)`), or no `:` between the two (Go's `x int`) | `x: I32 = 5` ([4.1.1](#411-the-shape-of-a-declaration)) and `fn main(): I32` ([8.1](#81-definitions)). Each is a syntax error whose note writes the declaration. |
+| **A mark or a word in front of a type or a value** (`&x`, `*p`, `(long)x`, `*T`, `[]T`, `[1, 2]`, `new P()`), and `p->x` | What marks a thing follows it: `x@`, `p$`, `T@`, `T[]` ([3.2](#32-derived-types)). A type comes before its value: `I64::x`, `I32[]::{ 1, 2 }`, `P(1)`. A field through a pointer is `p.x`. Each is a syntax error whose note says so. |
+| **`class`**, and Rust's `impl Trait for Type` | `struct` with its methods in an `impl` ([5.2](#52-implementations-impl-and-receivers)), and `impl Type: Trait`. Each is a syntax error whose note writes the line. |
 | **Python's heads** (`if x > 2:`, `elif`, `def f():`, `->` before a return type) | `if x > 2` with no `:`, `else if`, `fn f()` and `fn f(): I32` ([7.1](#71-branching), [8.1](#81-definitions)). Each is a syntax error whose note writes the line. |
 | **`and`, `or` and `not`** (Python's) | `&&`, `\|\|` and `!` ([6. Expressions and operators](#6-expressions-and-operators)). Each is a syntax error whose note writes the line with them. |
 | **`++` and `--`** (C's, Java's and JavaScript's) | `i += 1` and `i -= 1` ([6.5](#65-assignment-and-compound-assignment)). Each is a syntax error whose note writes the statement. |
 | **Another language's names for values and types** (`True`, `None`, `print`, `range`, `len`, `int`, `String`) | `true`, `.none`, `io.out().s(…)`, `Range(n)`, `s.len`, `I32` and `U8[]`. The error for each name gives KSPL's spelling. |
+| **Another language's names for members** (`append`, `length`, `strip`, `toString`), and `+` between two texts | `xs.push(…)`, `text.len`, `text.trim_spaces()`, and a writer's `out.s("\{x\}")` or `out.s(a).s(b)`. Each error's hint says so. |
+| **A statement outside every function** (Python's and JavaScript's scripts) | The statement in `fn main()`, indented under it. The syntax error's note says so. |
+| **C's preprocessor** (`#include`, `#define`, `#ifdef`) | `import` ([9](#9-files-and-import)), `const`, and `#cfg` ([10](#10-compiler-directives-and-attributes)). Each is a syntax error whose note says so. |
+| **`public`, `export`, `private`**, and C's `static` before a declaration | `pub` lets other packages use a name, and `priv` keeps it to its file ([9.4](#94-circular-imports-and-visibility)). Each is a syntax error whose note says so. |
+| **`goto`** | `defer` for what each way out must do ([8.4.1](#841-the-defer-statement)), and `break name` out of a labelled block or loop ([7.3](#73-labelled-blocks-and-breaking-out-of-nested-constructs)). |
+| **`union`** | An `enum` whose variants carry data ([3.4](#34-enums-enum)). |
 | **A postfix `if` / a conditional `break`** (`break if done`) | `break` / `continue` inside an ordinary `if` block. |
 | **A deprecation mark** (Rust's `#[deprecated]`, Java's `@Deprecated`, Swift's `@available(*, deprecated)`) | Remove the feature, and change its callers in the same change; `#deprecated` is an unknown attribute ([10](#10-compiler-directives-and-attributes)). |
 

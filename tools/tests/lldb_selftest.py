@@ -144,6 +144,9 @@ def check_c(rep, c_text):
                    not in c_text]
         rep.check("the enumerators of %s are named kspl_<type>_<case>" % name, not missing,
                   "missing: %s" % missing)
+        # A name given by a `typedef` alone is left out of what `-g` writes.
+        rep.check("the enum of %s has a name of its own" % name,
+                  "enum __k_tag_%s {" % name in c_text)
     rep.check("an enum's payload holds one member per case with a payload",
               enums.get("tools_tests_lldb_sample_Shape", ([], []))[1] ==
               ["circle", "square", "int" + C_NAME_SUFFIX],
@@ -245,7 +248,7 @@ def check_lldb(rep, exe):
     log = os.path.join(os.path.dirname(exe), "lldb.log")
     base = ["lldb", "--batch", "--no-lldbinit",
             "-o", "log enable -T -n -f \"%s\" lldb api break dyld process script state" % log,
-            "-o", "command script import " + PRINTER, "-o", "settings set target.disable-aslr false"]
+            "-o", "command script import \"%s\"" % PRINTER, "-o", "settings set target.disable-aslr false"]
     out = run_lldb(rep, "LLDB at the sample's stop",
                    base + ["-o", "breakpoint set -n " + SAMPLE_STOP, "-o", "run",
                            "-o", "up", "-o", "frame variable", "--", exe], log)

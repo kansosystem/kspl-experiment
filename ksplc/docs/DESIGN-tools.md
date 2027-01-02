@@ -113,6 +113,8 @@ The walk reaches files that cannot be built, such as the fixtures in `tests/nega
 
 **"Find all references" and "rename" use one list of uses, so they can never disagree.** One walk of the tree makes it (`ksplc/lsp/uses.kspl`). It is rebuilt into `Location`s for `textDocument/references` and into `changes` for `textDocument/rename`. **Gathered in two places, the day only one is fixed, a use appears in the references that the renaming leaves unchanged.**
 
+**`ksplc doc --used-by` asks it from the command line** (`write_uses` in `ksplc/lsp/worker.kspl`). It finds the declaration in the file, and asks for the references of its name as an editor would.
+
 Caution: **Match on the definition, not the spelling**: the same spelling appears in comments, strings and other names.
 
 **A name in a selective import's braces is a place of what it names.** In `import lib { helper }`, the `helper` is a use of `lib`'s `helper` (the analysis binds it, `check_import_symbols` in `ksplc/sema/decl/access.kspl`). Skipped, a rename would leave the import line naming a function `lib` no longer declares.
@@ -273,7 +275,7 @@ So the document view checks `main_file`'s bodies and no others (`Bodies.main_fil
 | the document view (`build_document_state`) | the open file's only | hover, jump to definition, the outline, folding, this document's diagnostics |
 | the workspace view (`build_workspace_state`) | every file's that names the word, or a generic using it | references, renaming, the call hierarchy |
 
-**Nothing shown depends on other files' bodies.** Diagnostics are filtered to the open file when sent (`is_same_file` in `lsp/msg.kspl`).
+**Nothing shown depends on other files' bodies, except a generic's that this file uses.** Diagnostics are filtered to the open file when sent (`is_same_file` in `lsp/msg.kspl`). So an error in such a body is placed at this file's own call ("An error in a generic's body names its instantiation" in [`DESIGN-diagnostics.md`](DESIGN-diagnostics.md)).
 
 Caution: **The workspace view must keep every body that can hold a site.** A call site naming the word lives in a body that names it, or in an instance of a generic that does. So the workspace view (`Bodies.mentioning`) checks the bodies naming the word, or the name of a generic using it. The names grow through the generics until none is added (`wanted_names` in `sema/body/infer.kspl`). On the repository's own tree, a common name's callers come back in about half the time. The editor's final pass, which resolves the names in each declaration for references, is narrowed the same way. `tests/support/conventions_lsp.kspl` keeps `build_workspace_state`'s `mentioning` apart from `build_document_state`'s `main_file`.
 

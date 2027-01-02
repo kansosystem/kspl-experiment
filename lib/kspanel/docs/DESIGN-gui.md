@@ -459,7 +459,7 @@ Caution: **A tint must not carry a meaning alone.** Some people cannot tell red 
 
 **`run` hands the browser a page's path, never the URL.** The URL holds the token, and a command line is open to every user on the machine. The handed page moves on to the URL. kssrv's window writes its text and starts the browser, as it does for the launchers ([`lib/kssrv/docs/DESIGN-local.md`](../../kssrv/docs/DESIGN-local.md)).
 
-**The handed page goes in the system's folder for such files**: `TMPDIR` or `/tmp` on POSIX, and the user's `TEMP` on Windows. It is written for its owner alone, and removed when `run` returns.
+**The handed page goes in the system's folder for such files**: `TMPDIR` or `/tmp` on POSIX, and the user's `TEMP` on Windows. A browser packaged as a snap reads no `/tmp`, so for one the page goes in the snap's own folder (`page_dir` in [`lib/kssrv/window.kspl`](../../kssrv/window.kspl)). The page is written for its owner alone, and removed when `run` returns.
 
 **`KSPANEL_SHOW` in the environment prints the URL and starts no browser.** It is an environment variable because the arguments are the program's own. A library that read them would take an option's name away from every program.
 

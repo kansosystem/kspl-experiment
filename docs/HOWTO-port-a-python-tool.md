@@ -25,6 +25,7 @@ Three differences meet a Python programmer on every line:
 | `s.replace(a, b)` | `s.replace(a, b, arena)` | `std/str` | `import std/str` |
 | `", ".join(parts)` | `", ".join(parts, arena)`; a `List` passes `parts.view()` | `std/str` | `import std/str` |
 | `s.lower()` | `s.to_lower_ascii(arena)`: ASCII letters only | `std/str` | `import std/str` |
+| `s.casefold()` | `s.fold_case(arena)`, to compare by: every script's letters, one for one (`ß` stays) | `std/letters` | `import std/letters as _letters` |
 | `s.startswith(p)`, `s.endswith(p)` | `s.starts_with(p)`, `s.ends_with(p)` | `std/chars` | `import std/chars` |
 | `s.find(t)` | `s.find_str(t)`: an `Sz?`, none where Python gives -1 | `std/chars` | `import std/chars` |
 | `s.partition(t)` | `s.cut(t)`: `before` and `after`, both views; none where `t` is not there | `std/chars` | `import std/chars` |
@@ -34,6 +35,7 @@ Three differences meet a Python programmer on every line:
 | `int(s, 16)` | `s.to_u64_hex()`: with or without `0x`, no sign | `std/strnum` | `import std/strnum` |
 | `f"{x} and {y}"` | `arena.text().s("\{x\} and \{y\}").take()` | `std/str` | `import std/str` |
 | `print(f"{x}")` | `io.out().s("\{x\}\n")`: a literal formats `\{x\}` itself | `std/io` | `import std/io` |
+| `chr(n)` | `arena.text().codepoint(n).take()`; a known one stands in the text, as `"\u{E9}"` | `std/str` | `import std/str` |
 | `len(s)` | `s.len`, in bytes | None | None |
 
 ```kspl
@@ -136,6 +138,8 @@ fn main()
 | Python | KSPL | File | Import |
 | :-- | :-- | :-- | :-- |
 | `open(p).read()` | `io.read_file(p, arena)` | `std/io` | `import std/io` |
+| `input()` | `io.read_line(arena)`: none at the input's end | `std/io` | `import std/io` |
+| Python's `sys.stdin.read()` | `io.read_stdin(arena)` | `std/io` | `import std/io` |
 | `open(p, "w").write(s)` | `io.write_file(p, s)` | `std/io` | `import std/io` |
 | `open(p, "a")` | `io.open(p, "a")`, a `File_stream` | `std/io` | `import std/io` |
 | Python's `sys.argv` | `sys.args()`, indexed as `args[i]` | `std/sys` | `import std/sys` |
@@ -162,6 +166,13 @@ fn main()
 | Python's `json.loads(s)`, `data["k"]` | `json.parse(s, arena)`, then `doc.val.get("k").as_str()` | `std/json` | `import std/json` |
 | Python's `data["srcs"]`, a list of strings | `doc.val.get("srcs").str_list(arena)`: a `List<\|U8[]\|>`, or `.none` unless every element is a string | `std/json` | `import std/json` |
 | Python's `json.dumps(data)` | `value.dump(out@)` into a `Str` | `std/json`, `std/str` | `import std/json` |
+
+**After an empty match, `find_all` goes on one character later.** Python's `re` first looks for a longer match at the same place, so it can give one match more. The pattern `(^|,)([^,]*)` on the text `,a,b` shows it, by the second group of each match:
+
+* KSPL's `find_all` gives an empty text and `b`.
+* Python's `re.finditer` gives an empty text, `a` and `b`.
+
+To cut a line into its fields, call `line.split(',', arena)`.
 
 **A child process gets an argument list, never a shell line**, so no quoting is needed and none can go wrong. A time limit is required: past it, the child and all it started are stopped.
 

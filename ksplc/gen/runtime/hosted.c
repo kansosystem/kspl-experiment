@@ -3,8 +3,6 @@
  *
  * **The substance half is split per subject.** This side holds what every subject shares, and
  * the subjects too small for a file of their own. In order:
- *   - the checks that stop a program (an index out of bounds, a division by zero, a bad shift or
- *     tag) and main's failure;
  *   - the clock, and a wait's length;
  *   - the shared pieces: a string made C's, a descriptor kept from a child, a wait through a
  *     signal, UTF-16 for Windows, the OS's argv;
@@ -13,7 +11,7 @@
  *   - a handler the program sets for a signal;
  *   - a crash said in words (SIGSEGV / SIGBUS, Windows's access violation and stack overflow);
  *   - argc and argv, the standard streams, and memory poisoned under the address sanitizer.
- * hosted_io / hosted_proc / hosted_thread / hosted_fs / hosted_fs_win /
+ * hosted_stop / hosted_io / hosted_proc / hosted_thread / hosted_fs / hosted_fs_win /
  * hosted_spawn / hosted_spawn_win / hosted_net join behind it **in that order** to make one
  * translation unit. write_impl in ksplc/gen/runtime.kspl holds the order.
  * **The standard for splitting is the
@@ -31,79 +29,6 @@
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #endif
-
-#include <stdarg.h>
-
-/* Keep buffered output before a check stops the program, on either backend. */
-static __attribute__((noreturn)) void kspl_check_fail(const char *format, ...)
-{
-    va_list args;
-    va_start(args, format);
-    fflush(stdout);
-    vfprintf(stderr, format, args);
-    va_end(args);
-    fflush(stderr);
-    abort();
-}
-
-KSPL_LINK __attribute__((noreturn)) void kspl_bounds_fail(int64_t idx, int64_t len, const char* file, int line)
-{
-    kspl_check_fail("panic: index out of bounds in array (idx: %lld, len: %lld) at %s:%d\n", (long long)idx, (long long)len, file, line);
-}
-KSPL_LINK __attribute__((noreturn)) void kspl_div_fail(const char* file, int line)
-{
-    kspl_check_fail("panic: division by zero at %s:%d\n", file, line);
-}
-KSPL_LINK __attribute__((noreturn)) void kspl_shift_fail(int64_t amount, int64_t width, int amount_unsigned, const char* file, int line)
-{
-    /* The formats are %lld and %llu. The argument being 64 bits, %td does not match. */
-    if (amount_unsigned) {
-        kspl_check_fail("panic: shift amount out of range (amount: %llu, width: %lld) at %s:%d\n",
-            (unsigned long long)amount, (long long)width, file, line);
-    } else {
-        kspl_check_fail("panic: shift amount out of range (amount: %lld, width: %lld) at %s:%d\n",
-            (long long)amount, (long long)width, file, line);
-    }
-}
-KSPL_LINK __attribute__((noreturn)) void kspl_tag_fail(int64_t value, int value_unsigned, const char* enum_name, const char* file, int line)
-{
-    if (value_unsigned) {
-        kspl_check_fail("panic: enum %s has no tag %llu at %s:%d\n", enum_name,
-            (unsigned long long)value, file, line);
-    } else {
-        kspl_check_fail("panic: enum %s has no tag %lld at %s:%d\n", enum_name, (long long)value,
-            file, line);
-    }
-}
-
-/* The largest number a failure's exit status passes on as it is; any other gives 1. A POSIX shell
- * sees only the low 8 bits, so 256 would read as 0, success. **A failure always exits non-zero**,
- * and with one rule on every OS a program's status is the same everywhere. */
-#define KSPL_EXIT_CODE_MAX 255
-
-/* What the generated main does when `main` returns an error: it prints the failure line on
- * standard error and returns the exit status. The generated main then prints the propagation
- * trace and returns that status. Both backends call it, so a program fails alike on either.
- * `err_kind` says what the error is. The numbers are ksplc's `Main_err` (ksplc/gen/entry.kspl):
- * 0 any other type; 1 a signed integer in `code`; 2 an unsigned integer, `code` holding its bits;
- * 3 an enum, its variant's name in `variant`. */
-KSPL_LINK int kspl_main_fail(int err_kind, int64_t code, const char* variant)
-{
-    switch (err_kind) {
-    case 1:
-        fprintf(stderr, "[Kanso] Error: main() failed with code %lld\n", (long long)code);
-        return (code >= 1 && code <= KSPL_EXIT_CODE_MAX) ? (int)code : 1;
-    case 2:
-        fprintf(stderr, "[Kanso] Error: main() failed with code %llu\n", (unsigned long long)code);
-        return ((uint64_t)code >= 1 && (uint64_t)code <= KSPL_EXIT_CODE_MAX) ? (int)code : 1;
-    case 3:
-        fprintf(stderr, "[Kanso] Error: main() failed with %s\n", variant);
-        return 1;
-    default:
-        fprintf(stderr, "[Kanso] Error: main() failed.\n");
-        return 1;
-    }
-}
 
 #include <time.h>
 /* The monotonically increasing real time (in microseconds). The origin is not settled — only a
@@ -375,6 +300,8 @@ int __cdecl kspl_crt_configure_wide_argv(int mode) KSPL_SYMBOL("_configure_wide_
 int __cdecl kspl_crt_wgetmainargs(int *argc, wchar_t ***argv, wchar_t ***env, int expand,
     int *new_mode) KSPL_SYMBOL("__wgetmainargs");
 #endif
+/* Defined in hosted_stop.c, which joins behind this file. */
+static KSPL_NORETURN void kspl_check_fail(const char *file, int line, const char *format, ...);
 #endif
 
 /* Returns the argv the generated main took, in the shape KSPL holds (UTF-8).
@@ -417,8 +344,8 @@ KSPL_LINK char **kspl_os_argv(int argc, char **argv) {
     for (i = 0; i < argc; i++) {
         out[i] = kspl_win_utf8_dup(wav[i]);
         if (out[i] == NULL) {
-            kspl_check_fail("panic: argument %d is not valid Unicode (it holds an unpaired "
-                "surrogate), so it has no UTF-8 form\n", i);
+            kspl_check_fail(NULL, 0, "argument %d is not valid Unicode (it holds an unpaired "
+                "surrogate), so it has no UTF-8 form", i);
         }
     }
     out[argc] = NULL;

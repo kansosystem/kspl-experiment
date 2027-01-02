@@ -84,7 +84,7 @@ fn run(root: Ast_node$@, ctx: Sema_ctx$@, parser: kspeg.Target$@): Void!Sema_err
     // told first, at its import line.
     ctx.check_import_symbols()
     build_registries(root, ctx)!
-    check_const_storage(root, ctx)
+    check_whole_types(root, ctx)
     check_visibility_widths(root, ctx)!
 
 priv fn check_all_attributes(root: Ast_node@, ctx: Sema_ctx$@) //<
@@ -200,7 +200,7 @@ priv fn register_value_symbols(root: Ast_node@, ctx: Sema_ctx$@): Void!Sema_erro
             name: = child.get_decl_id_text()
             if name.len > 0
                 fqn: = ctx.make_fqn(name)
-                sym: = ctx.symtab.resolve(fqn).unwrap_or(null)
+                sym: = ctx.symtab.peek(fqn).unwrap_or(null)
                 if sym != null
                     ctx.resolve_alias_sym(sym)!
             // Caution: **Run a typedef through the leak check too.** Wider than its target, it lets
@@ -263,19 +263,23 @@ priv fn build_registries(root: Ast_node@, ctx: Sema_ctx$@): Void!Sema_error //<
         child.check_spelled_out_sugar(ctx)
     ctx.drain_pending_instances()!
 
-priv fn check_const_storage(root: Ast_node@, ctx: Sema_ctx$@) //<
-    //< Pass 4: the storage check on `const` declarations
+priv fn check_whole_types(root: Ast_node@, ctx: Sema_ctx$@) //<
+    //< Pass 4: the checks that walk into a type's fields, on `const` and `extern` declarations
     // Caution: It must come after Pass 3. The field list is complete only after
     // build_struct_registry; earlier, it misses a `const D: D` whose field is an array of mutable
-    // elements.
+    // elements, and a C function's `W` whose field is a slice.
     for top_node in root.children
         child: = top_node.unwrap_top_level()
-        if child.kind_id != .k_decl_const
-            continue
         ctx.set_current_file(child.loc.file())
-        for name_node in child.children
-            if name_node.kind_id == .k_identifier
-                ctx.check_const_decl_storage(child.type_id, name_node.text, name_node)
+        switch child.kind_id
+        case .k_decl_const
+            for name_node in child.children
+                if name_node.kind_id == .k_identifier
+                    ctx.check_const_decl_storage(child.type_id, name_node.text, name_node)
+        case .k_decl_extern
+            for item in child.children
+                item.check_crosses_to_c(ctx)
+        default {}
 
 priv fn impl_needs_early_collect(node: Ast_node$@): Bool //<
     //< Whether monomorphization builds this impl's method table
@@ -542,7 +546,11 @@ impl Ast_node
         m_name: = node.find_text(.k_identifier)
         type_node: = node.get_decl_type_node()
         local_full_name: = sema_session_ctx.join_dotted_name(base_name, m_name)
-        arena_full_name: = sema_session_ctx.join_dotted_name(target_fqn, m_name)
+        // A template is looked up under the type itself, whichever typedef of it the impl names.
+        owner: =
+            (ctx.env.get_str(ctx.env.get_real_type(ctx.env.get_or_add(target_fqn)))
+            if m_has_gen && impl_params == null else target_fqn)
+        arena_full_name: = sema_session_ctx.join_dotted_name(owner, m_name)
 
         if impl_params != null || m_has_gen
             prev: = ctx.generics.templates.get(arena_full_name).unwrap_or(null)
@@ -560,20 +568,17 @@ impl Ast_node
         sym.type_id = resolve_ret_type_or_void(type_node, ctx)!
 
         sym.apply_attributes()
-        ctx.declare_symbol_with_fqn(local_full_name, arena_full_name, sym)
-
         t_id: = ctx.env.get_or_add(target_fqn)
         params: = node.get_fn_params()
         if params != null
             params.bind_self(t_id)
         t_entry: = ctx.env.id_to_type.get(ctx.env.get_real_type(t_id))
-        if t_entry == null
-            return
-        switch t_entry.get_method(m_name)
-        case .some
-            ctx.clear_scratch().s("method '\{m_name\}' is already defined for this type")
-            ctx.err(node, ctx.scratch.slice())
-        case .none
+        if t_entry != null
+            if first: = t_entry.peek_method(m_name)
+                ctx.report_method_twice(node, m_name, first.node)
+                return
+        ctx.declare_symbol_with_fqn(local_full_name, arena_full_name, sym)
+        if t_entry != null
             t_entry.add_method(m_name, sym)
 
     priv fn bind_self(r: Ast_node$@, owner_id: I32) //< gives each `Self` written below r its type
@@ -611,8 +616,7 @@ impl Ast_node
                 ctx.generics.specific_methods.set(key, prev)
                 sema_decl_declare.register_template(ctx, key, node)
             return
-        ctx.clear_scratch().s("method '\{m_name\}' is already defined for this type")
-        ctx.err(node, ctx.scratch.slice())
+        ctx.report_method_twice(node, m_name, prev)
 
     priv fn collect_extern_decl(r: Ast_node@, ctx: Sema_ctx$@): Void!Sema_error
         for item in r.children
@@ -626,7 +630,7 @@ impl Ast_node
             default {}
 
     priv fn collect_extern_fn(item: Ast_node$@, ctx: Sema_ctx$@): Void!Sema_error //<
-        //< Declares a C function `extern` brings in, and checks its types cross to C
+        //< Declares a C function `extern` brings in
         name: = item.find_text(.k_identifier)
         type_node: = item.get_decl_type_node()
         is_variadic: = item.has_variadic_param()
@@ -637,9 +641,6 @@ impl Ast_node
         sym.flags.is_ext = true
 
         sym.type_id = resolve_ret_type_or_void(type_node, ctx)!
-        if type_node != null
-            ctx.check_ffi_safety(sym.type_id, type_node)
-
         sym.apply_attributes()
         ctx.declare_global_symbol(name, sym)
         params: = item.get_fn_params()
@@ -648,14 +649,26 @@ impl Ast_node
         for p_node in base_ast_ext.Param_cursor(params, false)
             pt_node: = p_node.get_decl_type_node()
             if pt_node != null
-                pt_id: = pt_node.resolve_type(ctx)!
-                ctx.check_ffi_safety(pt_id, pt_node)
+                pt_node.resolve_type(ctx)!
             // **The C side has no notion of a default value**, so nothing fills it (Principle 5).
             d_node: = p_node.get_param_default()
             if d_node != null
                 ctx.err(d_node,
                     "an extern function parameter cannot have a default value. C does not support \
                         default parameter values")
+
+    priv fn check_crosses_to_c(item: Ast_node$@, ctx: Sema_ctx$@) //<
+        //< Checks that the types of a C function or variable `extern` brings in cross to C
+        type_node: = item.get_decl_type_node()
+        if type_node != null
+            ctx.check_ffi_safety(type_node.type_id, type_node, true)
+        params: = item.get_fn_params()
+        if params == null
+            return
+        for p_node in base_ast_ext.Param_cursor(params, false)
+            p_type: = p_node.get_decl_type_node()
+            if p_type != null
+                ctx.check_ffi_safety(p_type.type_id, p_type, true)
 
     priv fn collect_extern_var(item: Ast_node$@, ctx: Sema_ctx$@): Void!Sema_error //<
         //< Declares a C variable `extern` brings in, which must name its type
@@ -664,7 +677,6 @@ impl Ast_node
         id_node: = item.find_child(.k_identifier)
         if type_node != null && type_node.kind_id != .k_empty
             t_id = type_node.resolve_type(ctx)!
-            ctx.check_ffi_safety(t_id, type_node)
         else
             // An extern variable has no initializer to guess from.
             t_id = require_toplevel_type(ctx, id_node.text if id_node != null else "", item)
@@ -692,8 +704,12 @@ impl Ast_node
         sym.vis = item.get_visibility()
         sym.flags.is_ext = true
         sym.type_id = ctx.env.get_or_add(name)
+        // **C has one type of a name in a whole program**, so a second file that writes it means
+        // that one, as a second `extern fn` of a name means the same function.
+        first: = ctx.symtab.global_scope.get(base_core.pools.intern_name(name)).unwrap_or(null)
+        is_again: = first != null && first.flags.is_ext && first.kind.is_type()
         qualified: = ctx.make_fqn(name)
-        if ctx.declare_symbol(name, sym, true)
+        if ctx.declare_symbol(name, sym, !is_again)
             ctx.declare_symbol(qualified, sym, true)
             ctx.env.type_to_id.set(qualified, sym.type_id)
 
@@ -749,7 +765,7 @@ impl Ast_node
             c_child: = r.get_child(k)
             if c_child.kind_id == .k_identifier
                 name: = c_child.text
-                sym: = ctx.symtab.resolve(ctx.make_fqn(name)).unwrap_or(null)
+                sym: = ctx.symtab.peek(ctx.make_fqn(name)).unwrap_or(null)
                 if sym == null
                     continue
                 sym.type_id =

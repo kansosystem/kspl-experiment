@@ -174,6 +174,21 @@ function ksmdCellBox(ks, table) {
   document.addEventListener("focusin", (e) => {
     if (open && e.target !== open.input && !open.held && !carrying) take();
   });
+  // **Esc drops a refused edit from anywhere in the document**, as the page tells the person: a press
+  // in the text gives the keys to the text, and leaves the cell open.
+  ks.root.addEventListener("keydown", (e) => {
+    if (!open || e.key !== "Escape" || e.target === open.input || ks.imeKey(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    drop();
+  }, true);
+
+  // Drops the edit: the cell's own text comes back, and the reason for a refusal goes.
+  function drop() {
+    open.input.value = open.before;
+    take();
+    ks.say("");
+  }
 
   // Moves the edit open in a cell into the formula bar's `box`, with its text: the cell's own box
   // becomes the copy, and takes no more keys.
@@ -451,8 +466,7 @@ function ksmdCellBox(ks, table) {
       // The edit is dropped and the cell stays chosen, as in a spreadsheet; a second Esc leaves
       // the table. Ctrl+Z in a cell typed into does the same: the box held nothing before the
       // first key, so the browser's own undo emptied the cell rather than giving its value back.
-      open.input.value = open.before;
-      take();
+      drop();
       table.choose(block, row, column);
       ks.range.focus();
       e.preventDefault();

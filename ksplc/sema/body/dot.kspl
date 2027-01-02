@@ -13,6 +13,7 @@ import ksplc/base/{
     near as base_near,
 }
 import ksplc/sema/body/{
+    call as sema_body_call,
     coerce as _sema_body_coerce,
     postfix as sema_body_postfix,
     resolve_path as sema_body_resolve_path,
@@ -24,6 +25,7 @@ import ksplc/sema/decl/{
     mono_name as sema_decl_mono_name,
     mono_queue as sema_decl_mono_queue,
     name as sema_decl_name,
+    name_hint as _sema_decl_name_hint,
     resolve as sema_decl_resolve,
     type_check as sema_decl_type_check,
 }
@@ -78,6 +80,12 @@ priv fn refuse_type_args_on_member(ctx: Sema_ctx$@, node: Ast_node$@, member: As
         .s("'\{member.text\}' takes no type arguments of its own. Remove '\{args.text\}'")
     ctx.err(args, ctx.scratch.slice())
 
+priv fn refuse_missing_payload(ctx: Sema_ctx$@, node: Ast_node$@,
+    def: sema_type_def.Enum_variant@) //<
+        //< Reports `Shape.circle` with no call, whose payload would read as zeros
+    if ctx.fn_ctx.callee != node
+        sema_body_call.check_variant_call_arity(ctx, node, null, def, false)
+
 fn infer_namespace_access(ctx: Sema_ctx$@, node: Ast_node$@, left: Ast_node$@,
     sym_ptr: Sema_symbol$@, is_enum: Bool, expected_id: I32): I32!Sema_error
     member_node: = node.get_postfix_member()
@@ -117,6 +125,7 @@ fn infer_namespace_access(ctx: Sema_ctx$@, node: Ast_node$@, left: Ast_node$@,
                 if d: = inst_def.get_variant(member_name)
                     member_node.def_node = d.node
                     refuse_type_args_on_member(ctx, node, member_node)
+                    refuse_missing_payload(ctx, node, d)
                     node.set_kind(.k_enum_init)
                     node.type_id = cid
                     return cid
@@ -137,6 +146,7 @@ fn infer_namespace_access(ctx: Sema_ctx$@, node: Ast_node$@, left: Ast_node$@,
             // rename read the link.
             member_node.def_node = variant_def.node
             refuse_type_args_on_member(ctx, node, member_node)
+            refuse_missing_payload(ctx, node, variant_def)
             node.set_kind(.k_enum_init)
             node.type_id = sym_ptr.type_id
             return sym_ptr.type_id
@@ -620,12 +630,14 @@ priv fn report_missing_member(ctx: Sema_ctx$@, member_node: Ast_node$@, recv: As
         // The array's type is written with `$` whatever its binding; a writable view needs one.
         elem: = held.strip_suffix("$") if ctx.place_is_readonly(recv) else held
         ctx.clear_scratch()
-            .s("type '\{base_type_str\}' has no field or method named '\{member_name_raw\}'\n  \
-                Note: a fixed-length array is not a slice. It takes a slice method only behind a \
-                pointer or in a global, since a view of a local array would point into this frame \
-                unseen. View it as a slice with an explicit cast: \
-                '(\{elem\}[]::x).\{member_name_raw\}(…)', where x is the array. Use parentheses so \
-                that the cast covers only the array.")
+            .s("type '\{base_type_str\}' has no field or method named '\{member_name_raw\}'")
+        if !append_known_member(ctx, member_node, recv_id, false) // its length, in another spelling
+            ctx.scratch
+                .s("\n  Note: a fixed-length array is not a slice. It takes a slice method only \
+                    behind a pointer or in a global, since a view of a local array would point into \
+                    this frame unseen. View it as a slice with an explicit cast: \
+                    '(\{elem\}[]::x).\{member_name_raw\}(…)', where x is the array. Use parentheses \
+                    so that the cast covers only the array.")
         ctx.err(member_node, ctx.scratch.slice())
         return
 
@@ -650,43 +662,45 @@ priv fn report_missing_member(ctx: Sema_ctx$@, member_node: Ast_node$@, recv: As
     // **Without a call, only a field can stand there**, and no other file can add one. Name the
     // field a typo most likely meant, never the import of an extension method. With a call, a
     // method of a near name is the likelier cause than a file not imported.
-    near: = "" if unmet.len > 0 else nearest_member(ctx, recv_id, member_name_raw, is_call)
+    near: = ctx.nearest_member(recv_id, member_name_raw, .method if is_call else .field)
     held: = sema_session_mismatch.unopened(ctx.env, ctx.env.strip_ptr(recv_id))
-    if near.len > 0
-        ctx.scratch
-            .s("\n  Note: the \{"method" if is_call else "field"\} with the nearest name is \
-                '\{near\}'.")
-    else if held.len > 0
+    // A name another language gives the member, or std's own, comes before a name near it.
+    is_told: =
+        unmet.len == 0 &&
+        ((!ctx.is_instantiating() && append_known_member(ctx, member_node, recv_id, is_call)) ||
+        ctx.append_near_note(near, "."))
+    if held.len > 0 && !is_told
         ctx.scratch.s("\n  Note: it is ").s(held).s(".")
-    else if is_call && unmet.len == 0
+    else if is_call && unmet.len == 0 && !is_told && member_name_raw.equals("fmt")
+        sema_session_mismatch.impl_hint(ctx.env, recv_id, "std.lang.Formattable", ctx.scratch@)
+    else if is_call && unmet.len == 0 && !is_told && ctx.is_instantiating()
+        ctx.scratch
+            .s("\n  Note: a generic asks this method of the type it is used with. An 'impl' of that \
+                type can give it one.")
+    else if is_call && unmet.len == 0 && !is_told
         ctx.scratch
             .s("\n  Note: an extension method is visible only where its defining file is imported. \
                 If '\{member_name_raw\}' comes from another file, import that file. Check that the \
                 import is not cyclic.")
     ctx.err(member_node, ctx.scratch.slice())
 
-priv fn nearest_member(ctx: Sema_ctx@, recv_id: I32, name: U8[], is_call: Bool): U8[] //<
-    //< The receiver's field, or method for a call, whose name is nearest to `name`, or empty
-    //< Near is `Nearest` in `ksplc/base/near.kspl`. Another file's `priv` method is not offered.
-    entry: = ctx.env.id_to_type
-        .get(ctx.env.get_clean_real_type(ctx.env.strip_ptr(recv_id)))
-    if entry == null
-        return ""
-    $near: = base_near.nearest_to(name)
-    if is_call
-        if entry.methods != null
-            here: =
-                ctx.symtab.current_file.file_name if ctx.symtab.current_file != null else ""
-            for m in entry.methods.items()
-                if m.value.vis != .file_private || m.value.get_defined_in().equals(here)
-                    near.offer(m.key)
-        return near.found().unwrap_or("")
-    switch entry.info
-    case .struct_type(def)
-        for field in def.fields_list
-            near.offer(field.name)
-    default {}
-    return near.found().unwrap_or("")
+priv fn append_known_member(ctx: Sema_ctx$@, member_node: Ast_node$@, recv_id: I32, is_call: Bool):
+    Bool //<
+        //< Writes to scratch KSPL's member for a name of another language, or std's of this name
+    name: = member_node.text
+    shown: = ctx.env.display(ctx.env.strip_ptr(recv_id))
+    if is_call && ctx.append_std_note(member_node, name, shown)
+        return true
+    for row in base_near.OTHER_LANGUAGE_MEMBERS
+        if !base_near.names(row[0], name)
+            continue
+        member: = base_near.member_named(row[1])
+        if ctx.has_member(recv_id, member)
+            ctx.scratch.s("\n  Hint: write '.\{row[1]\}' here.")
+            return true
+        if is_call && ctx.append_std_note(member_node, member, shown)
+            return true
+    return is_call && sema_body_resolve_path.append_other_language_note(ctx, name)
 
 priv fn refuse_method_value_on_value(ctx: Sema_ctx$@, member_node: Ast_node$@, recv_id: I32) //<
     //< Refuses a method named through a value without being called (`p.m`)

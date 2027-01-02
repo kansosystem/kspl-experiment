@@ -24,12 +24,9 @@
 #define KSPL_CALLS_THREAD_ENTRY
 #endif
 
-/* Stops the program on a misused lock, as a panic does (the message, then abort()). */
-static void kspl_lock_misuse(const char *what) {
-    fflush(stdout); /* The same reason as kspl_bounds_check in hosted.h */
-    fprintf(stderr, "panic: %s\n", what);
-    fflush(stderr);
-    abort();
+/* Stops the program on a misused lock, as a panic does. */
+static KSPL_NORETURN void kspl_lock_misuse(const char *what) {
+    kspl_check_fail(NULL, 0, "%s", what);
 }
 
 /* **A zero Mutex or Cond_var holds no lock**: a global never given `new()`. Passed over, two

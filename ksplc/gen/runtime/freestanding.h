@@ -4,8 +4,8 @@
  * the head of core.h). A substance carrying external linkage is on the freestanding.c side.
  *
  * **The four run-time checks are core.h's.** This side only says what a breach does: it builds
- * the reason hosted.c prints, without the `panic: `, and stops through std/lang's `panic`, which
- * adds the place.
+ * the reason hosted_stop.c prints, without the `panic: `, and stops through std/lang's `panic`,
+ * which adds the place.
  * Caution: **Throw an unused argument away with `(void)`**, or -Wunused-parameter fires
  * (Principle 2); `KSPL_UNUSED` is empty on a target without attributes. */
 

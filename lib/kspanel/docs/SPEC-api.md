@@ -400,7 +400,7 @@ fn main(): Void!gui.Run_error
 | `KSPANEL_SHOW` is not set | It prints `<program>: opening http://127.0.0.1:<port>/ in a browser`. It starts Chrome or Edge with a window of the page's own, or else a tab of the default browser. Where neither starts, it prints `<program>: could not start a browser. Open <file> in one yourself` to standard error |
 | `KSPANEL_SHOW` is set, to any value | It prints `<program>: open http://127.0.0.1:<port>/#t=<token>`, and starts no browser |
 
-**The file handed to the browser stands in the folder `TMPDIR` names, or `/tmp`; on Windows, in the folder `TEMP` or `TMP` names.** Only its owner can read it on POSIX. `run` removes it when it returns, with the browser's start-up log beside it.
+**The file handed to the browser stands in the folder `TMPDIR` names, or `/tmp`; on Windows, in the folder `TEMP` or `TMP` names.** Where the browser is a snap, it stands in `~/snap/<name>/common`, which that browser can read. Only its owner can read it on POSIX. `run` removes it when it returns, with the browser's start-up log beside it.
 
 ## What stops the program
 

@@ -203,6 +203,15 @@ priv fn f(): Shape!Err
 
 **There is no conversion that gives none instead.** A caller that must know a bound was reached compares the value with the range before the cast (Principle 1). Caution: **The right bounds are open one past the range** (`-128.9` truncates to `-128` and fits `I8`).
 
+### A cast between integers cuts, and `fit` refuses to
+
+**`U8::n` keeps the low bits; `U8.fit(n)` and `U8.try_fit(n)` keep the number or give none** ("6.4 Type conversion (`::`) and implicit casts" in [`SPEC-programming-language.md`](SPEC-programming-language.md)). Each answers another question, as an enum's cast and `from_tag` do, so no two are one means spelled twice (Principle 6).
+
+* **The cast stays unchecked.** A hash, a checksum and a byte taken out of a word cut on purpose, in the innermost loop. A check there costs time and would stop a correct program.
+* **Without `fit`, "this fits" had no spelling.** A health of 258 went out as 2, and a reader could not tell a meant cut from a mistaken one. An `assert` before each cast says it twice, and the two drift apart.
+* **`fit` stops, and `try_fit` gives none.** A number of the program's own that does not fit is a defect. One from a file or a message is ordinary input.
+* **They belong to the target type, in `std/checked_int`.** The type to reach is written where the cast writes it, and the type left is inferred. A program that imports nothing of it carries nothing.
+
 ### An integer becomes a pointer only where it is marked
 
 **`T@::n` with `n` an integer compiles only in a function marked `#raw_address`**, or in a top-level `const` or `var` so marked ("6.4 Type conversion (`::`) and implicit casts" in [`SPEC-programming-language.md`](SPEC-programming-language.md)).
@@ -222,6 +231,12 @@ priv fn f(): Shape!Err
 * **The list is a constant slice**, so nothing is allocated or freed. It is a function of the type, since a KSPL type has functions as its members and no constants.
 * **A name not found gives `.none`.** An unknown name from a file is ordinary input, and the caller decides what it means.
 * **An enum with a payload gets none of them**, since a name or a tag cannot supply the data. Asking for one is a compile error naming the variant carrying data.
+
+**The same enum can be searched for in a list, and can be a `Map`'s key.** `==` already tells two variants apart, so a container's question has one right answer, and a program gains nothing by writing it.
+
+* **The compiler makes `equals` and `hash`, and both or neither.** A `Map` needs equal keys to hash alike. An `equals` of the program's own beside a made `hash` would lose entries with no word. So would an `eq` of its own that calls two variants the same, and it takes both away too.
+* **They are made with the enum, and the conformance is recorded where it is first asked for.** The enum's file need not import `std/list`, so a program without a container brings none in.
+* **An enum with a payload gets neither.** Which parts of the data count as the same is the program's to say, as with a struct.
 
 ### A slice is a std struct, under generics' rules
 
@@ -640,6 +655,13 @@ Caution: Mixed into a general-purpose file, a name whose renaming silently disab
 **The suite is a trait**, by (2): the compiler requires `run` of it and writes that body. Its file, `std/suite`, holds that trait alone ("When it can sit outside `std/lang`").
 
 **The order is fixed, never random.** Tests share one process, so a random order would make a failure come and go. The suite's own file comes first, then the files it imports in import order, each file's tests in the order declared. A test that must run first is placed by that order alone: its file's name sorts its import first.
+
+**A name on the command line (`--test=<part>`) chooses tests, and the source stays as it is.** Without it, whoever changed one line waited for every test, or wrote a second program for one file.
+
+* **The suite's trait asks, not the compiler** (`Suite.wants`). So the rule is a function of `std` with a default, and a suite can write another.
+* **An option, not a plain argument**: many test programs take arguments of their own, such as the path of a compiler to start.
+* **A name that fits no test is a failure.** Elsewhere such a run is a common false pass: it prints that it ran no test, and ends with 0. The count is taken at the program's end, since a program can hold several suites.
+* **A chosen test runs without those before it.** One that passes only after another then fails, which shows the hidden tie.
 
 #### Why a test can end with a failure
 
@@ -1188,7 +1210,7 @@ Caution: **Writing `long` as `I64` breaks silently on Windows.** The 32-bit retu
 | 1. **A name, never a flag or a place** | A flag in the source forces one machine's link line on every machine, and can run code at build time. Where to look, and static or dynamic, belong to the building machine |
 | 2. **A directive of the file, under a `#cfg` group where the declarations have one** | The libraries go with the declarations they serve, and a group drops both together. Outside the group, it would link into a build that dropped every declaration needing it |
 | 3. **The source is the one place the name is written** | The compile writes the names of the directives it kept, and `ksplc run` and a hand-made link both take them from there |
-| 4. **The order is the one a linker reading once from the left needs** | A library comes before the ones it uses, which is the order of a file's imports and of a directive's arguments. A repeat is dropped at its later place |
+| 4. **The order is the one a linker reading once from the left needs** | A library comes before the ones it uses, which a directive's arguments say. Their order holds in the whole program, and the order of a file's imports settles the rest. `ksplc fmt` sorts the import lines, so they alone must not decide whether a program links |
 
 **What is given up**:
 

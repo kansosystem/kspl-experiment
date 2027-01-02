@@ -20,13 +20,16 @@ KSPL_LINK char **kspl_os_argv(int argc, char **argv);
 /* So that what a KSPL program writes to standard output is what lands. */
 KSPL_LINK void kspl_io_set_stdio_binary(void);
 
+/* std/lang's function that calls the program's `panic_hook`, where it set one. */
+KSPL_LINK void kspl_tell_stop(const U8 *text, Sz len);
+
 KSPL_LINK __attribute__((noreturn)) void kspl_bounds_fail(int64_t idx, int64_t len, const char* file, int line);
 KSPL_LINK __attribute__((noreturn)) void kspl_div_fail(const char* file, int line);
 KSPL_LINK __attribute__((noreturn)) void kspl_shift_fail(int64_t amount, int64_t width, int amount_unsigned, const char* file, int line);
 KSPL_LINK __attribute__((noreturn)) void kspl_tag_fail(int64_t value, int value_unsigned, const char* enum_name, const char* file, int line);
 
 /* The generated main calls it when `main` returns an error: it prints the line and gives the exit
- * status (the reason for each is in hosted.c). */
+ * status (the reason for each is in hosted_stop.c). */
 KSPL_LINK int kspl_main_fail(int err_kind, int64_t code, const char* variant);
 
 /* What a breach of `kspl_bounds_check` and the other checks in core.h does: the `kspl_*_fail` above

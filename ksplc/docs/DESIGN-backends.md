@@ -428,7 +428,7 @@ A `store zeroinitializer` at the head of a compound literal lets the backend nar
 
 Bounds, division, shift and enum-tag checks keep their comparisons inline, so each optimizer can remove checks it proves unnecessary. On hosted targets, a failed check calls the runtime's `kspl_*_fail` function with the original operands and source position. That function owns the message: it flushes stdout, writes and flushes stderr, then aborts. Freestanding checks keep their target's failure policy.
 
-**A `main` that returns an error is reported the same way.** Both backends call `kspl_main_fail` in `gen/runtime/hosted.c` with the error's kind (`Main_err` in `gen/entry.kspl`), the error as a 64-bit integer and an enum variant's name. The runtime owns the failure line and the exit status; only the choice of the variant's name stays in each backend.
+**A `main` that returns an error is reported the same way.** Both backends call `kspl_main_fail` in `gen/runtime/hosted_stop.c` with the error's kind (`Main_err` in `gen/entry.kspl`), the error as a 64-bit integer and an enum variant's name. The runtime owns the failure line and the exit status; only the choice of the variant's name stays in each backend.
 
 ### Passing an aggregate is an explicit internal ABI
 
